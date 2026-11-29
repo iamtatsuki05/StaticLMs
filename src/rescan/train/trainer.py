@@ -64,10 +64,15 @@ class StepTimer(TrainerCallback):
     def on_evaluate(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        self._last = time.perf_counter()
+        self._restart()
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
-        self._last = time.perf_counter()
+        self._restart()
+
+    def _restart(self) -> None:
+        # Before the first step (eval_on_start) the clock must stay off: a resume replays data after this.
+        if self._last is not None:
+            self._last = time.perf_counter()
 
     def on_step_end(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
