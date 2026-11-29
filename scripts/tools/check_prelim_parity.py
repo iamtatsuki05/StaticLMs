@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from rescan import ReScanConfig, ReScanDecoder
 from rescan.common.utils.cli_utils import load_cli_config
+from rescan.common.utils.logging_utils import configure_cli_logging
 
 VOCAB_SIZE, STATIC_DIM, HIDDEN_SIZE, LENGTH, BATCH = 37, 12, 16, 8, 4
 
@@ -172,4 +173,5 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
 
 
 if __name__ == '__main__':
+    configure_cli_logging()
     fire.Fire(main)
