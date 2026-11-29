@@ -1,8 +1,9 @@
-"""Files that describe a training run, written next to the checkpoints in `output_dir`.
+"""Files that describe a training run, written to `<output_dir>/_rescan/` next to the checkpoints.
 
 `Trainer` already saves `trainer_state.json` (with `log_history`) and `training_args.bin` in every checkpoint.
 It does not record which code, environment and config produced the run, or when the run started, resumed and
-saved. `RunRecordsCallback` adds those files. Only the world process zero writes them.
+saved. `RunRecordsCallback` adds those files. Only the world process zero writes them. The directory name starts
+with `_` because `Trainer.push_to_hub` leaves `_*` out of the upload.
 """
 
 import json
@@ -22,6 +23,7 @@ import yaml
 from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
+RECORDS_DIR = '_rescan'
 PROGRESS_FILE = 'progress.jsonl'
 
 
@@ -110,28 +112,28 @@ def collect_run_meta(
     return meta, patch
 
 
-def launch_index(output_dir: Path) -> int:
-    """Number of earlier launches that wrote records into `output_dir` (0 for a fresh directory)."""
-    if not (output_dir / 'run_meta.json').exists():
+def launch_index(records_dir: Path) -> int:
+    """Number of earlier launches that wrote records into `records_dir` (0 for a fresh directory)."""
+    if not (records_dir / 'run_meta.json').exists():
         return 0
     n = 1
-    while (output_dir / f'run_meta.{n}.json').exists():
+    while (records_dir / f'run_meta.{n}.json').exists():
         n += 1
     return n
 
 
-def record_path(output_dir: Path, stem: str, suffix: str, launch: int) -> Path:
+def record_path(records_dir: Path, stem: str, suffix: str, launch: int) -> Path:
     """`<stem><suffix>` for the first launch, `<stem>.<launch><suffix>` after it, so a resume never overwrites."""
-    return output_dir / (f'{stem}{suffix}' if launch == 0 else f'{stem}.{launch}{suffix}')
+    return records_dir / (f'{stem}{suffix}' if launch == 0 else f'{stem}.{launch}{suffix}')
 
 
-def _output_dir(args: TrainingArguments) -> Path:
+def _records_dir(args: TrainingArguments) -> Path:
     assert args.output_dir is not None  # TrainingArguments fills in a default
-    return Path(args.output_dir)
+    return Path(args.output_dir) / RECORDS_DIR
 
 
 class RunRecordsCallback(TrainerCallback):
-    """Write the resolved config, `run_meta.json` and `progress.jsonl` into `output_dir`.
+    """Write the resolved config, `run_meta.json` and `progress.jsonl` into `<output_dir>/_rescan/`.
 
     At train begin it writes `config.yaml`, `run_meta.json` and, if the checkout has uncommitted changes,
     `uncommitted.patch`. A later launch into the same directory (a resume) writes `config.1.yaml`,
@@ -161,7 +163,7 @@ class RunRecordsCallback(TrainerCallback):
             'launch': self.launch,
             **extra,
         }
-        with (_output_dir(args) / PROGRESS_FILE).open('a', encoding='utf-8') as f:
+        with (_records_dir(args) / PROGRESS_FILE).open('a', encoding='utf-8') as f:
             f.write(json.dumps(entry) + '\n')
 
     def on_train_begin(
@@ -169,19 +171,19 @@ class RunRecordsCallback(TrainerCallback):
     ) -> None:
         if not state.is_world_process_zero:
             return
-        output_dir = _output_dir(args)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        self.launch = launch_index(output_dir)
+        records_dir = _records_dir(args)
+        records_dir.mkdir(parents=True, exist_ok=True)
+        self.launch = launch_index(records_dir)
         meta, patch = collect_run_meta(args.world_size, self.environment, self.exclude)
         meta = {'launch': self.launch, **meta}
         if patch:
-            patch_path = record_path(output_dir, 'uncommitted', '.patch', self.launch)
+            patch_path = record_path(records_dir, 'uncommitted', '.patch', self.launch)
             patch_path.write_text(patch, encoding='utf-8')
             meta['git']['patch'] = patch_path.name
-        record_path(output_dir, 'config', '.yaml', self.launch).write_text(
+        record_path(records_dir, 'config', '.yaml', self.launch).write_text(
             yaml.safe_dump(self.config, sort_keys=False, allow_unicode=True), encoding='utf-8'
         )
-        record_path(output_dir, 'run_meta', '.json', self.launch).write_text(
+        record_path(records_dir, 'run_meta', '.json', self.launch).write_text(
             json.dumps(meta, indent=2, ensure_ascii=False) + '\n', encoding='utf-8'
         )
         self._progress(args, state, 'resume' if state.global_step > 0 else 'start')

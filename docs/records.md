@@ -1,6 +1,6 @@
 # Run records and metrics
 
-`rescan-train` writes files that say which code, software, hardware and config produced a run, and when it started, resumed and saved. They sit in `output_dir` next to the Trainer's checkpoints. Only the world process zero writes them.
+`rescan-train` writes files that say which code, software, hardware and config produced a run, and when it started, resumed and saved. They sit in `<output_dir>/_rescan/`, next to the Trainer's checkpoints. Only the world process zero writes them. The directory name starts with `_` because the Trainer's `push_to_hub` leaves `_*` out of the upload, so the records stay on your machine.
 
 ## What the Trainer already records
 
@@ -11,6 +11,8 @@ The Trainer keeps these, so rescan does not duplicate them:
 - With `include_num_input_tokens_seen: true` (set in the shipped configs), every log gets `num_input_tokens_seen` and `train_tokens_per_second`, the average since this launch started.
 
 ## Files rescan adds
+
+All in `<output_dir>/_rescan/`:
 
 | File | Written | Content |
 |---|---|---|

@@ -1,6 +1,6 @@
 # run の記録と指標
 
-`rescan-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `output_dir` で、Trainer の checkpoint と同じ場所です。書くのは world process zero だけです。
+`rescan-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `<output_dir>/_rescan/` で、Trainer の checkpoint と並びます。書くのは world process zero だけです。ディレクトリ名を `_` で始めているのは、Trainer の `push_to_hub` が `_*` をアップロードから外すためで、記録は手元にだけ残ります。
 
 ## Trainer がすでに記録しているもの
 
@@ -11,6 +11,8 @@
 - `include_num_input_tokens_seen: true`(同梱の設定で指定済み)のとき、各 log に `num_input_tokens_seen` と `train_tokens_per_second`(この起動の開始からの平均)が付く。
 
 ## rescan が足すファイル
+
+すべて `<output_dir>/_rescan/` に置きます。
 
 | ファイル | 書く時点 | 内容 |
 |---|---|---|

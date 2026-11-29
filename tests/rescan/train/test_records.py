@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 import yaml
+from huggingface_hub.utils import filter_repo_objects
 from pydantic import ValidationError
 
 from rescan.train.arguments import RecordsArguments, TrainConfig
@@ -14,23 +15,24 @@ from rescan.train.run import build_trainer, train
 from rescan.train.trainer import is_log_spaced_save_step
 
 
-def _events(output_dir: Path) -> list[dict[str, Any]]:
-    lines = (output_dir / 'progress.jsonl').read_text().splitlines()
+def _events(records: Path) -> list[dict[str, Any]]:
+    lines = (records / 'progress.jsonl').read_text().splitlines()
     return [json.loads(line) for line in lines]
 
 
 def test_run_records_survive_a_resume(train_config: dict[str, Any]) -> None:
     out = Path(train_config['training']['output_dir'])
+    records = out / '_rescan'
     train_config['training'].update(
         max_steps=20, save_strategy='steps', save_steps=10, include_num_input_tokens_seen=True
     )
     train(TrainConfig.model_validate(train_config))
-    first_meta = (out / 'run_meta.json').read_text()
+    first_meta = (records / 'run_meta.json').read_text()
 
     train_config['training']['resume_from_checkpoint'] = str(out / 'checkpoint-10')
     train(TrainConfig.model_validate(train_config))
 
-    events = [(e['event'], e['step'], e['launch']) for e in _events(out)]
+    events = [(e['event'], e['step'], e['launch']) for e in _events(records)]
     assert events == [
         ('start', 0, 0),
         ('save', 10, 0),
@@ -41,13 +43,27 @@ def test_run_records_survive_a_resume(train_config: dict[str, Any]) -> None:
         ('end', 20, 1),
     ]
     tokens_per_step = 16 * 8  # per_device_train_batch_size x max_positions
-    assert [e['num_input_tokens_seen'] for e in _events(out)][:3] == [0, 10 * tokens_per_step, 20 * tokens_per_step]
-    assert (out / 'run_meta.json').read_text() == first_meta
+    assert [e['num_input_tokens_seen'] for e in _events(records)][:3] == [
+        0,
+        10 * tokens_per_step,
+        20 * tokens_per_step,
+    ]
+    assert (records / 'run_meta.json').read_text() == first_meta
     assert json.loads(first_meta)['launch'] == 0
-    assert json.loads((out / 'run_meta.1.json').read_text())['launch'] == 1
-    resumed_config = TrainConfig.model_validate(yaml.safe_load((out / 'config.1.yaml').read_text()))
+    assert json.loads((records / 'run_meta.1.json').read_text())['launch'] == 1
+    resumed_config = TrainConfig.model_validate(yaml.safe_load((records / 'config.1.yaml').read_text()))
     assert resumed_config.training['resume_from_checkpoint'] == str(out / 'checkpoint-10')
-    assert TrainConfig.model_validate(yaml.safe_load((out / 'config.yaml').read_text())).model.hidden_size == 32
+    assert TrainConfig.model_validate(yaml.safe_load((records / 'config.yaml').read_text())).model.hidden_size == 32
+
+
+def test_records_stay_out_of_a_hub_upload(train_config: dict[str, Any]) -> None:
+    # Trainer.push_to_hub uploads output_dir with ignore_patterns=['_*', 'checkpoint-*'].
+    final_dir = train(TrainConfig.model_validate(train_config))
+    out = final_dir.parent
+    files = [str(p.relative_to(out)) for p in out.rglob('*') if p.is_file()]
+    assert (out / '_rescan' / 'run_meta.json').exists()
+    uploaded = list(filter_repo_objects(files, ignore_patterns=['_*', 'checkpoint-*']))
+    assert uploaded and all(name.startswith('final/') for name in uploaded)
 
 
 def test_disabled_records_write_nothing(train_config: dict[str, Any]) -> None:

@@ -63,7 +63,7 @@ All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `lea
 
 ### `records`
 
-Run records written to `output_dir` (see [records.md](records.md)).
+Run records written to `<output_dir>/_rescan/` (see [records.md](records.md)).
 
 | Field | Default | Meaning |
 |---|---|---|

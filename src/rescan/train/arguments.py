@@ -84,7 +84,7 @@ class DataArguments(BaseModel):
 
 
 class RecordsArguments(BaseModel):
-    """Run records written to `output_dir` (see `rescan.train.records`).
+    """Run records written to `<output_dir>/_rescan/` (see `rescan.train.records`).
 
     Attributes:
         enabled: Write `config.yaml`, `run_meta.json` and `progress.jsonl`.
@@ -116,7 +116,7 @@ class TrainConfig(BaseModel):
         table: Static table.
         data: Token files.
         training: Keyword arguments of `ReScanTrainingArguments`.
-        records: Run records in `output_dir`.
+        records: Run records in `<output_dir>/_rescan/`.
     """
 
     model_config = ConfigDict(extra='forbid')

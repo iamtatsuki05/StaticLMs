@@ -95,7 +95,7 @@ model = ReScanDecoder(config, table)
 - [構成](docs/ja/architecture.md): データの形、forward、条件づけ、registry
 - [設定](docs/ja/configuration.md): 設定項目の一覧
 - [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、指標、結果の JSON
-- [run の記録と指標](docs/ja/records.md): `output_dir` に書くファイル、log する指標、対数間隔の checkpoint
+- [run の記録と指標](docs/ja/records.md): `<output_dir>/_rescan/` に書くファイル、log する指標、対数間隔の checkpoint
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
 - [拡張](docs/ja/extending.md): 条件づけ、backbone、scheduler の足し方
 

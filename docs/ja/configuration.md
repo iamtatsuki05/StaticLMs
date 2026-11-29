@@ -63,7 +63,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 ### `records`
 
-`output_dir` に書く run の記録です([records.md](records.md) を参照)。
+`<output_dir>/_rescan/` に書く run の記録です([records.md](records.md) を参照)。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
