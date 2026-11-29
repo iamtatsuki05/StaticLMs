@@ -17,6 +17,7 @@ Each extension point is a registry: write one class or function, add one dict en
 2. Write an `nn.Module` whose constructor takes `(hidden_size, num_layers, num_heads, max_positions)` and whose `forward` maps `(B, T, H)` to `(B, T, H)` causally.
 3. Add it to `BACKBONES`. Use `functools.partial` if one class serves several names, as `RecurrentBackbone` does for `gru` and `lstm`.
 4. If it uses module types other than `nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.GRU` and `nn.LSTM`, extend `ReScanDecoder._init_weights` so `from_pretrained` can initialize missing weights.
+5. To support `activation_checkpointing`, make each repeated layer a `transformers.modeling_layers.GradientCheckpointingLayer` and pass the hidden states to it positionally, as `TransformerLayer` does. A backbone without such layers rejects `activation_checkpointing`.
 
 ## Add a learning-rate schedule
 

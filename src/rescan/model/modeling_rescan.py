@@ -1,9 +1,11 @@
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import PreTrainedModel
+from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput
 
 from rescan.model.backbones import build_backbone
@@ -55,6 +57,8 @@ class ReScanDecoder(PreTrainedModel):
     config_class = ReScanConfig
     base_model_prefix = 'rescan'
     main_input_name = 'input_ids'
+    supports_gradient_checkpointing = True
+    _input_embed_layer = 'token_embedding'
     static_table: torch.Tensor
 
     def __init__(self, config: ReScanConfig, static_table: torch.Tensor | None = None) -> None:
@@ -74,6 +78,36 @@ class ReScanDecoder(PreTrainedModel):
         )
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size)
         self.post_init()
+
+    def activation_checkpointing_enable(
+        self,
+        activation_checkpointing_kwargs: dict[str, Any] | None = None,
+        every_n_layers: int = 1,
+        offload: bool = False,
+    ) -> None:
+        """Recompute each Transformer layer in the backward pass instead of keeping its activations.
+
+        Raises:
+            ValueError: For the `gru` and `lstm` backbones and for zero layers, which have no layer to recompute.
+        """
+        if not any(isinstance(module, GradientCheckpointingLayer) for module in self.modules()):
+            raise ValueError(
+                'activation checkpointing recomputes Transformer layers, but backbone='
+                f'{self.config.backbone!r} with num_layers={self.config.num_layers} has none; '
+                'turn activation_checkpointing off'
+            )
+        super().activation_checkpointing_enable(activation_checkpointing_kwargs, every_n_layers, offload)
+
+    def resize_token_embeddings(
+        self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
+    ) -> nn.Embedding:
+        """Refused unless the size stays the same: the static table and the output layer keep the vocabulary size."""
+        if new_num_tokens in (None, self.config.vocab_size) and pad_to_multiple_of is None:
+            return self.token_embedding
+        raise NotImplementedError(
+            'ReScanDecoder cannot resize its vocabulary: the static table and lm_head are sized by it too; '
+            'build a new static table and model instead'
+        )
 
     def _init_weights(self, module: nn.Module) -> None:
         # PyTorch's default initialization, which the reference experiments were trained with.

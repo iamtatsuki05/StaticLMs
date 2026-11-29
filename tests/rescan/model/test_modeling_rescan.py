@@ -7,7 +7,7 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoConfig, AutoModel
 
 from rescan import ReScanConfig, ReScanDecoder
-from rescan.model.backbones import BACKBONES, Backbone
+from rescan.model.backbones import BACKBONES, Backbone, TransformerLayer
 from rescan.model.conditioning import CONDITIONINGS, Conditioning, ResidualConditioning
 
 V, D, H, T = 23, 8, 16, 6
@@ -129,3 +129,52 @@ def test_save_and_load_keep_logits(tmp_path: Path, backbone: str, num_layers: in
         expected = model(x).logits
         for other in (loaded, auto):
             torch.testing.assert_close(other(x).logits, expected, rtol=0, atol=0)
+
+
+def _loss_and_grads(model: ReScanDecoder, ids: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    model.train()
+    model.zero_grad()
+    loss = model(ids, labels=ids).loss
+    assert loss is not None
+    loss.backward()
+    return loss.detach(), {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
+
+
+def test_activation_checkpointing_recomputes_layers_and_keeps_loss_and_gradients() -> None:
+    ids = torch.randint(0, V, (4, T), generator=torch.Generator().manual_seed(1))
+    plain = make_model(num_layers=2)
+    checkpointed = make_model(num_layers=2)
+    checkpointed.activation_checkpointing_enable()
+    attention_calls = [0]
+    for layer in checkpointed.modules():
+        if isinstance(layer, TransformerLayer):
+            layer.attn.register_forward_hook(lambda *_: attention_calls.__setitem__(0, attention_calls[0] + 1))
+
+    loss, grads = _loss_and_grads(plain, ids)
+    loss_ckpt, grads_ckpt = _loss_and_grads(checkpointed, ids)
+
+    assert attention_calls[0] == 4  # two layers, each run in the forward pass and again in the backward pass
+    assert torch.equal(loss, loss_ckpt)
+    assert grads.keys() == grads_ckpt.keys() and len(grads) == len(list(plain.parameters()))
+    for name in grads:
+        torch.testing.assert_close(grads_ckpt[name], grads[name], rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize(('backbone', 'num_layers'), [('gru', 1), ('lstm', 2), ('transformer', 0)])
+def test_activation_checkpointing_needs_transformer_layers(backbone: str, num_layers: int) -> None:
+    model = make_model(backbone=backbone, num_layers=num_layers)
+    with pytest.raises(ValueError, match=f"backbone='{backbone}' with num_layers={num_layers} has none"):
+        model.activation_checkpointing_enable()
+
+
+def test_resizing_the_vocabulary_is_refused() -> None:
+    # The static table and the output layer are sized by the vocabulary too; growing only the token embedding
+    # would leave a model whose parts disagree.
+    model = make_model()
+    rows = model.token_embedding.num_embeddings
+    with pytest.raises(NotImplementedError, match='static table'):
+        model.resize_token_embeddings(V + 1)
+    assert model.token_embedding.num_embeddings == rows
+    # Generic scripts call resize_token_embeddings(len(tokenizer)); with the same size there is nothing to refuse.
+    assert model.resize_token_embeddings() is model.token_embedding
+    assert model.resize_token_embeddings(V) is model.token_embedding

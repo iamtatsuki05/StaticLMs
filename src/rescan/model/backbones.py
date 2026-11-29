@@ -14,6 +14,7 @@ from functools import partial
 import torch
 import torch.nn.functional as F
 from torch import nn
+from transformers.modeling_layers import GradientCheckpointingLayer
 
 
 class Backbone(StrEnum):
@@ -40,8 +41,12 @@ class CausalSelfAttention(nn.Module):
         return self.out(y.transpose(1, 2).reshape(B, T, H))
 
 
-class TransformerLayer(nn.Module):
-    """Pre-LayerNorm block: causal attention, then a 4x GELU MLP."""
+class TransformerLayer(GradientCheckpointingLayer):
+    """Pre-LayerNorm block: causal attention, then a 4x GELU MLP.
+
+    `GradientCheckpointingLayer` lets `activation_checkpointing` recompute the block in the backward pass. It adds
+    no parameters, so the state dict is unchanged.
+    """
 
     def __init__(self, hidden_size: int, num_heads: int) -> None:
         super().__init__()

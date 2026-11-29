@@ -49,7 +49,7 @@ All 15 cases agree within 4.8e-7 (tolerance 1e-5). The `.npz` file stores the in
 
 ## 3. Same settings, same dev cross-entropy
 
-`config/train/prelim_repro.yaml` uses the prototype's settings: `prelim_cosine` (warmup 300), learning rate 1e-3, AdamW betas (0.9, 0.95), weight decay 0.01 on every parameter, gradient clipping 1.0, 10,000 steps of 32,768 tokens (1,024 windows of 32), one Transformer layer, bf16 autocast, seed 0. The dev score is the mean cross-entropy over the first 4,000 windows of `valid.bin`.
+`config/train/prelim_repro.yaml` uses the prototype's settings: `prelim_cosine` (warmup 300), learning rate 1e-3, AdamW betas (0.9, 0.95), weight decay 0.01 on every parameter, gradient clipping 1.0, 10,000 steps of 32,768 tokens (1,024 windows of 32 on one GPU), one Transformer layer, bf16 autocast, seed 0. The dev score is the mean cross-entropy over the first 4,000 windows of `valid.bin`.
 
 Trainer draws its batches from a different random stream than the prototype, so the runs are not bit-identical. The target is the prototype's value within 0.03 nats.
 
