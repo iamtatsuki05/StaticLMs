@@ -43,6 +43,10 @@ training:
   save_steps: 2000
   save_total_limit: 1  # remove (or --training.save_total_limit=None) to use log_spaced_saves
   dataloader_num_workers: 4
+  # Every rank reads the window stream and keeps its share, instead of rank 0 reading and sending all shares:
+  # about 5% faster on 2 and 4 GPUs (docs/distributed.md). No effect on one GPU.
+  accelerator_config:
+    dispatch_batches: false
   torch_compile: false  # true compiles the model with torch.compile (Trainer option)
   # deepspeed: config/deepspeed/zero1.json  # ZeRO or AutoTP; set bf16: false, the DeepSpeed configs autocast to bf16
   report_to: none

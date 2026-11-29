@@ -41,7 +41,14 @@ sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CO
 - `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分の窓を読み、各 rank にその分を送る。
 - `false`: 各 rank が `IterableDatasetShard` を通して列の全体を読み、自分の分だけを残す。
 
-どちらでも、各 rank は別々の窓を受け取り、同じ窓を 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。MEASURED_DISPATCH
+どちらでも、各 rank は別々の窓を受け取り、同じ窓を 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。`config/train/distributed.yaml` は `dispatch_batches: false` にしてあります。対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。
+
+| GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
+|---|---|---|
+| 2 | 0.0333、0.0342、0.0355、0.0352(平均 0.0346) | 0.0320、0.0322、0.0324、0.0339(平均 0.0326) |
+| 4 | 0.0215、0.0240、0.0231、0.0228(平均 0.0229) | 0.0208、0.0216、0.0224、0.0224(平均 0.0218) |
+
+窓の読み込みはどちらの方法でも軽い処理です(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。[実測](#実測) の 10,000 step の DDP の run は、accelerate の既定の `true` で動かしたものです。
 
 ## DDP、ZeRO、AutoTP の使い分け
 
@@ -51,7 +58,7 @@ sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CO
 | DeepSpeed ZeRO-1 / 2 | batch に加えて、optimizer の状態(1)と勾配(2) | optimizer の状態が載らないとき |
 | DeepSpeed AutoTP | 各層の重み。グループ内の GPU は同じ batch を読む | GPU あたりの batch を小さくしても 1 step が遅く、モデルが分割できる幅を持つとき |
 
-MEASURED_CHOICE
+rescan のデコーダでは、GPU を増やすなら DDP(または ZeRO-1)のほうが速く、`torch_compile` と組み合わせるのが最も速い構成でした(GPU 4 枚で GPU 1 枚の 3.0 倍)。AutoTP は測ったどの大きさでも遅くなりました([実測](#実測) を参照)。AutoTP が効くのは語彙方向の分割をしたときだけです。1 step の大部分を出力層が占めるためです。AutoTP を選ぶのは、モデルが GPU 1 枚に載らなくなったときです。
 
 ## DeepSpeed
 
@@ -92,11 +99,62 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 ## torch.compile
 
-`training.torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。MEASURED_COMPILE
+`training.torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。GPU 1 枚では、既定の設定が 1.73 倍速くなり、最大メモリは半分になりました(下の表)。
 
 ## 実測
 
-MEASURED_TABLE
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step、bf16)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `rescan-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+
+| 構成 | GPU | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
+|---|---|---|---|---|---|---|---|
+| GPU 1 枚 | 1 | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
+| DDP | 2 | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
+| DDP | 4 | 2.1878 | 1,486,000 | 0.0222 | 2.37 | 3.07 | 223 |
+| AutoTP、語彙方向の分割あり | 2 | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
+| AutoTP、語彙方向の分割あり | 4 | 2.1880 | 1,283,000 | 0.0255 | 2.07 | 3.07 | 258 |
+| AutoTP、語彙方向の分割なし | 2 | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
+| AutoTP、語彙方向の分割なし | 4 | 2.1897 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | 2.1889 | 1,104,000 | 0.0297 | 1.77 | 5.78 | 299 |
+| GPU 1 枚、`torch_compile` | 1 | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
+| DDP、`torch_compile` | 2 | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
+| DDP、`torch_compile` | 4 | 2.1877 | 1,888,000 | 0.0175 | 3.01 | 2.62 | 195 |
+
+dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、rescan の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
+
+### 1 step の内訳
+
+GPU 1 枚で同じモデルと batch を使い、warm-up の 50 step の後の 200 step を CUDA event で計りました。処理を重ねずに計った、1 step あたりのミリ秒です。
+
+| 部分 | 1 層、hidden 256 | 8 層、hidden 256 | 8 層、hidden 1024 |
+|---|---|---|---|
+| データ(次の batch を待つ時間) | 0.5 | 0.5 | 0.5 |
+| forward: 埋め込みと Transformer | 1.9 | 9.3 | 46.2 |
+| forward: 出力層と loss | 17.3 | 17.2 | 22.4 |
+| backward: 出力層と loss | 23.4 | 23.4 | 34.0 |
+| backward: それ以外 | 3.5 | 23.6 | 112.5 |
+| optimizer(clip と AdamW) | 0.6 | 0.7 | 4.9 |
+| 合計 | 46.8 | 74.3 | 220.0 |
+
+1 層のモデルでは、出力層(32,768 位置 x 29,528 クラス)とその loss が step の 87% を占めます。データの読み込みは律速になっていません。
+
+### 層を深く・幅を広くした場合
+
+1,000 step で速度だけを測りました(s/step と、同じモデルの GPU 1 枚に対する速度比)。
+
+| モデル | GPU 1 枚 | DDP 2 | DDP 4 | AutoTP 2、語彙あり | AutoTP 4、語彙あり | AutoTP 2、語彙なし | AutoTP 4、語彙なし |
+|---|---|---|---|---|---|---|---|
+| 8 層、hidden 256、4 head | 0.0821 | 0.0607 (1.35) | 0.0522 (1.57) | 0.0750 (1.09) | 0.0602 (1.36) | 0.0857 (0.96) | 0.0806 (1.02) |
+| 8 層、hidden 1024、16 head | 0.2264 | 0.1300 (1.74) | 0.0797 (2.84) | 0.2006 (1.13) | 0.1435 (1.58) | 0.2130 (1.06) | 0.1769 (1.28) |
+
+DDP が最も速いままです。AutoTP は層の幅が広いほど伸びますが、hidden 1024 でも DDP には大きく届きません。
+
+### 速くならなかった構成と、その見立て
+
+- **語彙方向の分割なしの AutoTP**(実測: GPU 2 枚でも 4 枚でも 1.05 倍、最大メモリは GPU 1 枚と同じ)。どの rank も、step の大部分を占める出力層と loss を batch 全体について計算するので、Transformer の層を分けても短くなる部分がわずかです。
+- **語彙方向の分割ありの AutoTP が DDP より遅い**(1 step の内訳からの推論。AutoTP 下での profile は取っていません)。AutoTP の各 rank は、埋め込み、conditioning、LayerNorm を batch 全体について計算します。さらに、分けた層と語彙並列の loss のたびに、forward と backward で activation の all-reduce が入ります。DDP はすべての処理を分け、通信は 1 step に 1 回です。
+- **DDP が線形に伸びない**(GPU 4 枚で 2.37 倍。原因は測っていません)。推測では、GPU あたりの batch が小さくなっても減らない費用があります。たとえば Trainer の step ごとの処理(上の内訳を計った単純なループは 46.8 ms、Trainer では 52.7 ms)と、勾配の all-reduce です。
+- **ZeRO-1 が DDP より速い**(1 回の実測で 0.0297 と 0.0329 s/step。原因は測っていません)。推測では、`torch_autocast` のとき DeepSpeed は線形層の勾配を bfloat16 で集約するので、DDP の float32 の all-reduce の半分の量で済みます。また、各 rank は optimizer の状態の半分だけを更新します。
+- **torch.compile**(実測: 1.73 倍、最大メモリは 11.39 GiB から 5.98 GiB)。推論では、コンパイルが logits の float32 への変換と cross-entropy をまとめるので、32,768 x 29,528 の logits の float32 の複製をメモリに書かずに済みます。この部分が step の大半を占めるためです。
 
 ## 制約
 
