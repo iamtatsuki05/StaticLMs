@@ -8,7 +8,7 @@ Training runs on `transformers.Trainer`. rescan adds no loop of its own: checkpo
 - `get_decay_parameter_names` returns every parameter when `decay_all_parameters: true`.
 - `log` adds throughput, parameter norm, perplexity and GPU memory to every log, and `log_spaced_saves: true` saves checkpoints at log-spaced steps. `rescan-train` also writes the resolved config, `run_meta.json` and `progress.jsonl` into `output_dir`. See [records.md](records.md).
 
-The training set is an endless stream of windows of `max_positions` tokens, each starting at a uniformly random offset of `train_file` (with replacement). The offsets come from a NumPy generator seeded by `[training.seed, worker id]`, so runs with different seeds never share a worker's stream. Because the stream is endless, `max_steps` must be set. One step sees `per_device_train_batch_size * max_positions` tokens (32,768 in the shipped configs).
+The training set is an endless stream of windows of `max_positions` tokens, each starting at a uniformly random offset of `train_file` (with replacement). The offsets come from a NumPy generator seeded by `[training.seed, worker id]`, so runs with different seeds never share a worker's stream. Because the stream is endless, `max_steps` must be set. One optimizer step sees `per_device_train_batch_size x world size x gradient_accumulation_steps x max_positions` tokens (32,768 with the shipped configs on one GPU; see [Batch size and memory](#batch-size-and-memory)).
 
 ## Learning-rate schedules
 
@@ -37,6 +37,15 @@ or on the command line: `--training.lr_scheduler_type=cosine --training.lr_sched
 ## Optimizer
 
 The default is the Trainer's AdamW, which skips weight decay on biases and LayerNorm weights. `config/train/prelim_repro.yaml` matches the preliminary experiment instead: `optim: adamw_torch`, betas (0.9, 0.95), `weight_decay: 0.01` on every parameter (`decay_all_parameters: true`), gradient clipping at 1.0.
+
+## Batch size and memory
+
+Both settings are the Trainer's own; rescan only makes the model support checkpointing.
+
+- `gradient_accumulation_steps: k` runs `k` micro-batches of `per_device_train_batch_size` windows before each optimizer step. The model's loss is a mean over equally long windows, and the Trainer divides each micro-batch loss by `k`, so accumulating 4 micro-batches of `B/4` gives the same gradient as one batch of `B`. A test checks this on the same windows with SGD (weights within 1e-7). `max_steps`, `logging_steps`, `save_steps` and the schedule count optimizer steps, not micro-batches.
+- `activation_checkpointing: true` (the transformers 5 name; `gradient_checkpointing` is its deprecated alias) recomputes each Transformer layer in the backward pass instead of keeping its activations. The loss and the gradients are the same as without it (a test checks both). It needs at least one Transformer layer: the `gru` and `lstm` backbones and `num_layers: 0` raise an error.
+
+Tokens per optimizer step = `per_device_train_batch_size x world size x gradient_accumulation_steps x max_positions`. To keep the shipped 32,768 tokens with less memory on one GPU, use `per_device_train_batch_size: 256` with `gradient_accumulation_steps: 4`.
 
 ## Precision
 

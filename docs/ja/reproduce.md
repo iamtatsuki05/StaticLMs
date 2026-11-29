@@ -49,7 +49,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
 
 ## 3. 同じ設定で同じ dev の CE
 
-`config/train/prelim_repro.yaml` には試作と同じ設定を書いてあります。`prelim_cosine`(warmup 300)、学習率 1e-3、AdamW の betas (0.9, 0.95)、全パラメータに weight decay 0.01、勾配の clip 1.0、32,768 トークン(32 トークンの窓 1,024 個)の step を 10,000 回、Transformer 1 層、bf16 の autocast、seed 0 という組み合わせで、dev の値は `valid.bin` の先頭 4,000 窓の CE の平均を使います。
+`config/train/prelim_repro.yaml` には試作と同じ設定を書いてあります。`prelim_cosine`(warmup 300)、学習率 1e-3、AdamW の betas (0.9, 0.95)、全パラメータに weight decay 0.01、勾配の clip 1.0、32,768 トークン(GPU 1 枚で 32 トークンの窓 1,024 個)の step を 10,000 回、Transformer 1 層、bf16 の autocast、seed 0 という組み合わせで、dev の値は `valid.bin` の先頭 4,000 窓の CE の平均を使います。
 
 Trainer はバッチを試作とは別の乱数列から作るので、bit 単位では一致しません。試作の値から 0.03 nats 以内に入ることを目標にします。
 

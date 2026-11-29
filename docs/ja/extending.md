@@ -17,6 +17,7 @@ enum に名前があれば、`ReScanConfig` と `ModelArguments` はその名前
 2. コンストラクタが `(hidden_size, num_layers, num_heads, max_positions)` を受け取り、`forward` が `(B, T, H)` を因果的に `(B, T, H)` へ写す `nn.Module` を書く。
 3. `BACKBONES` に登録する。1 つのクラスで複数の名前をまかなうときは、`RecurrentBackbone` が `gru` と `lstm` でしているように `functools.partial` を使う。
 4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が足りない重みを初期化できるよう `ReScanDecoder._init_weights` を広げる。
+5. `activation_checkpointing` に対応させるには、`TransformerLayer` と同じく、繰り返す各層を `transformers.modeling_layers.GradientCheckpointingLayer` の派生にし、hidden states を位置引数で渡す。そのような層を持たない backbone では `activation_checkpointing` がエラーになる。
 
 ## 学習率の scheduler を足す
 
