@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -5,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from transformers import TrainingArguments
 from transformers.trainer_utils import SaveStrategy, SchedulerType
+from transformers.utils import strtobool
 
 from rescan.model.backbones import Backbone
 from rescan.model.conditioning import Conditioning
@@ -192,6 +194,11 @@ class TrainConfig(BaseModel):
                 )
             if not isinstance(global_batch_size, int) or global_batch_size < 1:
                 raise ValueError(f'training.global_batch_size must be a positive integer, got {global_batch_size!r}')
+            if self.training.get('auto_find_batch_size'):
+                raise ValueError(
+                    'training.auto_find_batch_size halves per_device_train_batch_size after running out of memory, '
+                    'which would shrink global_batch_size; use gradient_accumulation_steps instead'
+                )
         tensor_parallel = autotp_size(load_deepspeed_config(self.training.get('deepspeed')))
         if tensor_parallel > 1:
             if self.model.backbone != Backbone.TRANSFORMER or self.model.num_layers == 0:
@@ -248,6 +255,11 @@ class ReScanTrainingArguments(TrainingArguments):
     )
 
     def __post_init__(self) -> None:
+        if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
+            raise ValueError(
+                'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
+                "rescan's checks; pass the DeepSpeed config with training.deepspeed instead"
+            )
         if self.deepspeed is not None:
             deepspeed_config = load_deepspeed_config(self.deepspeed)
             assert deepspeed_config is not None

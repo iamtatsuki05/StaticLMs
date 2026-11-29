@@ -25,8 +25,8 @@ AUTOTP = {
 
 @pytest.mark.parametrize(
     ('world_size', 'deepspeed', 'expected'),
-    [(None, None, 1), ('4', None, 4), ('4', AUTOTP, 2), ('2', AUTOTP, 1)],
-    ids=['single process', 'torchrun x4', 'AutoTP 2 of 4', 'AutoTP 2 of 2'],
+    [(None, None, 1), ('4', None, 4), ('2', AUTOTP, 1)],
+    ids=['single process', 'torchrun x4', 'AutoTP over both processes'],
 )
 def test_data_parallel_size_counts_tensor_parallel_ranks_once(
     monkeypatch: pytest.MonkeyPatch, world_size: str | None, deepspeed: dict[str, Any] | None, expected: int
@@ -88,10 +88,41 @@ def test_deepspeed_optimizer_and_scheduler_sections_are_rejected(tmp_path: Path,
         ReScanTrainingArguments(output_dir=str(tmp_path), use_cpu=True, deepspeed={section: {'type': 'AdamW'}})
 
 
-def test_autotp_without_weight_gathering_is_rejected(tmp_path: Path) -> None:
-    deepspeed = {'tensor_parallel': {'autotp_size': 2}}
+@pytest.mark.parametrize('gather', [None, 'auto', False])
+def test_autotp_without_weight_gathering_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gather: str | bool | None
+) -> None:
+    monkeypatch.setenv('WORLD_SIZE', '2')
+    zero: dict[str, Any] = {'stage': 0}
+    if gather is not None:  # "auto" would be filled in as false
+        zero['stage3_gather_16bit_weights_on_model_save'] = gather
+    deepspeed = {'tensor_parallel': {'autotp_size': 2}, 'zero_optimization': zero}
     with pytest.raises(ValueError, match='stage3_gather_16bit_weights_on_model_save'):
         ReScanTrainingArguments(output_dir=str(tmp_path), use_cpu=True, deepspeed=deepspeed)
+
+
+@pytest.mark.parametrize(('world_size', 'autotp_size'), [('4', 2), ('1', 2), ('2', 0)])
+def test_autotp_must_span_every_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world_size: str, autotp_size: int
+) -> None:
+    # accelerate puts all processes in one tensor-parallel group, so 2-way AutoTP on 4 processes would repeat batches.
+    monkeypatch.setenv('WORLD_SIZE', world_size)
+    deepspeed = {**AUTOTP, 'tensor_parallel': {'autotp_size': autotp_size}}
+    with pytest.raises(ValueError, match='autotp_size'):
+        ReScanTrainingArguments(output_dir=str(tmp_path), use_cpu=True, deepspeed=deepspeed)
+
+
+def test_deepspeed_chosen_through_accelerate_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('ACCELERATE_USE_DEEPSPEED', 'true')
+    with pytest.raises(ValueError, match='training.deepspeed'):
+        ReScanTrainingArguments(output_dir=str(tmp_path), use_cpu=True)
+
+
+def test_global_batch_size_rejects_auto_find_batch_size(train_config: dict[str, Any]) -> None:
+    del train_config['training']['per_device_train_batch_size']
+    train_config['training'].update(global_batch_size=16, auto_find_batch_size=True)
+    with pytest.raises(ValidationError, match='auto_find_batch_size'):
+        TrainConfig.model_validate(train_config)
 
 
 @pytest.mark.skipif(importlib.util.find_spec('deepspeed') is not None, reason='checks the error without DeepSpeed')

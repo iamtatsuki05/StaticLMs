@@ -30,7 +30,14 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
     config = copy.deepcopy(train_config)
     np.random.default_rng(1).integers(0, 40, size=20000, dtype=np.uint16).tofile(config['data']['train_file'])
     del config['training']['per_device_train_batch_size']
-    config['training'].update(global_batch_size=16, max_steps=6, logging_steps=1, use_cpu=False, bf16=False)
+    config['training'].update(
+        global_batch_size=16,
+        max_steps=6,
+        logging_steps=1,
+        use_cpu=False,
+        bf16=False,
+        include_num_input_tokens_seen=True,
+    )
     config['data']['eval_file'] = None
     config['records'] = {'enabled': False}
     return config
@@ -52,6 +59,10 @@ def test_deepspeed_on_two_gpus_matches_one_gpu(
         return [entry['loss'] for entry in result['log_history'] if 'loss' in entry]
 
     assert losses(ranks[0]) == pytest.approx(losses(single), abs=1e-4)
+    # Throughput counts the 16 windows of a step once, also when the AutoTP ranks all read them.
+    for entry in (e for e in ranks[0]['log_history'] if 'samples_per_second' in e):
+        assert entry['samples_per_second'] * entry['seconds_per_step'] == pytest.approx(16)
+        assert entry['tokens_per_second'] * entry['seconds_per_step'] == pytest.approx(16 * 8)
     # The saved model is whole (AutoTP shards gathered) and holds the same weights.
     expected = ReScanDecoder.from_pretrained(tmp_path / 'single/final').state_dict()
     saved = ReScanDecoder.from_pretrained(tmp_path / 'multi/final').state_dict()

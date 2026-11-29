@@ -16,7 +16,7 @@ export HF_HUB_DISABLE_TELEMETRY=1
 OUT="$RESCAN_ROOT/outputs/$NAME"
 if [ -f "$OUT/eval.json" ]; then echo "skip $NAME: $OUT/eval.json exists"; exit 0; fi
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-NUM_GPUS=$(nvidia-smi --list-gpus | wc -l)
+NUM_GPUS=${SLURM_GPUS_ON_NODE:?request GPUs with --gres}
 BIN="$RESCAN_ROOT/venv/bin"
 cd "$RESCAN_ROOT/code"
 # shellcheck disable=SC2086  # TRAIN_ARGS is a list of flags

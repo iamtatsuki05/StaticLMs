@@ -14,7 +14,7 @@ training:
 
 rescan sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (on the command line, add `--training.per_device_train_batch_size=None` to override a config that sets it). `config/train/distributed.yaml` is the default recipe with `global_batch_size: 1024`.
 
-The data-parallel processes are the processes that read different batches. rescan reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `rescan-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, so the count is `WORLD_SIZE / tensor_parallel.autotp_size`. After building the Trainer, rescan checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
+The data-parallel processes are the processes that read different batches. rescan reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `rescan-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the count is 1 (`autotp_size` must equal `WORLD_SIZE`). After building the Trainer, rescan checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
 Tokens per optimizer step = `global_batch_size x max_positions` = 32,768 with the shipped configs, on any number of GPUs.
 
@@ -72,6 +72,7 @@ Write `False` with a capital F: the command line reads Python literals, and `fal
 - **Precision.** The example configs set `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`, so `training.bf16` must be `False` (the Trainer reports a mismatch otherwise). DeepSpeed's own `bf16` mode casts the whole model to bfloat16, the static table included, and sums the sentence vector in bfloat16. Autocast keeps the weights and the table in float32 and runs the matrix products in bfloat16, as the Trainer does with `bf16: true`.
 - **Optimizer and schedule stay the Trainer's.** A config with an `optimizer` or `scheduler` section is an error: DeepSpeed would build its own and ignore `optim`, `lr_scheduler_type`, `custom_lr_scheduler` and `decay_all_parameters`. Batch sizes and clipping are `"auto"`, so the Trainer fills them in.
 - **Without DeepSpeed installed**, a `deepspeed` setting is an error that names the extra.
+- **Pass the config with `training.deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
 
 ### AutoTP
 
@@ -101,7 +102,7 @@ MEASURED_TABLE
 - AutoTP gives each rank whole attention heads: `num_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
-- The Trainer's AutoTP uses a tensor-parallel group of all ranks (`autotp_size` equal to the number of processes). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
+- The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/deepspeed/autotp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
 - Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. rescan's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).
 - The DeepSpeed tests (`tests/rescan/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 
