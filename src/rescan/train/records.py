@@ -98,18 +98,23 @@ def rescan_checkout(package_dir: Path) -> Path | None:
 
     A wheel installed into another project's virtualenv, or under a home directory kept in git, sits inside a
     repository that has nothing to do with rescan. Recording that repository's commit and diff would be wrong.
+
+    Raises:
+        OSError, subprocess.SubprocessError: If `package_dir` is in rescan's checkout but git cannot read it
+            (git missing, an unsafe directory, a timeout).
     """
-    try:
-        top = Path(_text(_git(package_dir, 'rev-parse', '--show-toplevel')).strip())
-    except (OSError, subprocess.SubprocessError):
-        return None  # git is missing or package_dir is not in a checkout
-    if (top / 'src' / 'rescan').resolve() != package_dir.resolve():
+    package_dir = package_dir.resolve()
+    top = package_dir.parents[1]
+    if package_dir.parent.name != 'src' or not (top / '.git').exists():
         return None
     try:
         name = tomllib.loads((top / 'pyproject.toml').read_text(encoding='utf-8'))['project']['name']
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return top if name == 'rescan' else None
+    if name != 'rescan':
+        return None
+    toplevel = Path(_text(_git(top, 'rev-parse', '--show-toplevel')).strip())
+    return top if toplevel.resolve() == top else None
 
 
 def git_state(package_dir: Path) -> tuple[dict[str, Any] | None, bytes]:

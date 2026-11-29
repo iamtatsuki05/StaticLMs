@@ -37,9 +37,9 @@
 | `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
 | `command` | `sys.argv`。名前に `token`、`key`、`secret`、`password` を含むオプションの値は、`--name=value` と `--name value` のどちらの形でも `<MASKED>` に置き換える(パスにホームディレクトリが含まれることがある) | `command` |
 
-git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が rescan のリポジトリであるとき(最上位に project 名が `rescan` の `pyproject.toml` があり、パッケージが `src/rescan` にあるとき)だけです。wheel から入れた場合(`pip install rescan` や `pip install 'rescan[tracking]'`)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
+git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が rescan のリポジトリであるとき(最上位に project 名が `rescan` の `pyproject.toml` があり、パッケージが `src/rescan` にあるとき)だけです。wheel として入れた場合(`pip install git+https://github.com/iamtatsuki05/rescan.git` や `pip install rescan`。`[tracking]` の有無は問わない)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
 
-集められなかった項目(git の失敗、GPU の問い合わせの例外など)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
+集められなかった項目(rescan の checkout の中で git が無い・失敗する、GPU の問い合わせが例外を出すなど)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
 
 `environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、設定を読み込む時点でエラーにします。
 

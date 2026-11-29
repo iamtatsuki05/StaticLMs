@@ -202,6 +202,19 @@ def test_sections_that_fail_are_null_with_one_warning(
     assert 'hostname' in warnings[0].getMessage() and 'versions' in warnings[0].getMessage()
 
 
+def test_git_failing_inside_a_rescan_checkout_is_null_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    package = _rescan_checkout(tmp_path)
+    monkeypatch.setenv('PATH', str(tmp_path / 'no-git-here'))  # git missing, as in a container image without it
+    with caplog.at_level(logging.WARNING, logger=records.__name__):
+        meta, patch = collect_run_meta(world_size=1, environment=[], exclude=[], package_dir=package)
+
+    assert meta['git'] is None and patch == b''
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and 'git' in warnings[0]
+
+
 def test_uncommitted_patch_is_capped(tmp_path: Path) -> None:
     package = _rescan_checkout(tmp_path)
     (package / '__init__.py').write_text('x = 1\n' * 1000)
@@ -268,11 +281,14 @@ def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any
     assert max(intervals[1:]) < SLOW / 5 / 2
 
 
+@pytest.mark.parametrize('eval_on_start', [False, True])  # with True, an evaluation runs before the replay
 def test_throughput_after_a_resume_leaves_out_the_skipped_data(
-    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, eval_on_start: bool
 ) -> None:
     out = Path(train_config['training']['output_dir'])
     train_config['training'].update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
+    if eval_on_start:
+        train_config['training'].update(eval_strategy='steps', eval_steps=10, eval_on_start=True)
     train_config['records'] = {'enabled': False}
     build_trainer(TrainConfig.model_validate(train_config)).train()
 
