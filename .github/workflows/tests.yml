@@ -7,6 +7,7 @@ on:
 
 jobs:
   test-uv:
+    # arm64 Linux matches the torch-cpu marker in [tool.uv.sources], so uv.lock installs CPU torch, not CUDA.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
