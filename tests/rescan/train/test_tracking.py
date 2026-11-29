@@ -12,6 +12,7 @@ from rescan.train import tracking
 from rescan.train.arguments import TrackingArguments, TrainConfig
 from rescan.train.run import build_trainer, main, train
 from rescan.train.tracking import TrackerExtra
+from rescan.train.trainer import ReScanTrainer
 
 TRACKING_VARIABLES = (
     'WANDB_PROJECT',
@@ -104,17 +105,34 @@ def test_wandb_tags_cannot_hold_commas() -> None:
         TrackingArguments(wandb_tags=['residual', 'lr=1e-3,wd'])
 
 
-def test_two_trainings_in_one_process_stay_apart(train_config: dict[str, Any]) -> None:
+@pytest.mark.parametrize('first_fails', [False, True])
+def test_two_trainings_in_one_process_stay_apart(
+    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, first_fails: bool
+) -> None:
     pytest.importorskip('tensorboard')
     pytest.importorskip('wandb')
-    os.environ['WANDB_MODE'] = 'offline'  # the autouse fixture removes it again
+    monkeypatch.setenv('WANDB_MODE', 'offline')
     first = _tracked_config(copy.deepcopy(train_config), ['tensorboard', 'wandb'])
     first['tracking'] = {'wandb_project': 'rescan-first'}
     second = copy.deepcopy(first)
     second['training'].update(output_dir=str(Path(first['training']['output_dir']).parent / 'out2'), run_name='two')
     second['tracking'] = {'wandb_project': 'rescan-second'}
 
-    train(TrainConfig.model_validate(first))
+    if first_fails:  # a notebook or sweep catches the error and trains again
+        metrics = ReScanTrainer.training_metrics
+        calls = [0]
+
+        def fail_once(self: ReScanTrainer, loss: float) -> dict[str, float]:
+            calls[0] += 1
+            if calls[0] == 1:
+                raise RuntimeError('interrupted')
+            return metrics(self, loss)
+
+        monkeypatch.setattr(ReScanTrainer, 'training_metrics', fail_once)
+        with pytest.raises(RuntimeError, match='interrupted'):
+            train(TrainConfig.model_validate(first))
+    else:
+        train(TrainConfig.model_validate(first))
     assert not any(name in os.environ for name in ('WANDB_PROJECT', 'WANDB_DIR', 'TENSORBOARD_LOGGING_DIR'))
     train(TrainConfig.model_validate(second))
 
