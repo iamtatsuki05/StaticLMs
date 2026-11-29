@@ -1,0 +1,111 @@
+"""Tokenize a text corpus with a model2vec tokenizer and write the static table next to it.
+
+Outputs, in `output_dir`:
+    table.npy: `(V, D)` float32 embedding matrix of the static model (not normalized).
+    <split>.bin: uint16 token ids of every non-empty line, concatenated in corpus order.
+"""
+
+import logging
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import fire
+import numpy as np
+from datasets import load_dataset
+from pydantic import BaseModel, ConfigDict
+from tokenizers import Tokenizer
+
+from rescan.common.utils.cli_utils import load_cli_config
+from rescan.common.utils.logging_utils import configure_cli_logging
+from rescan.model.static_table import load_model2vec_table, resolve_model_file
+
+logger = logging.getLogger(__name__)
+
+TOKEN_DTYPE = np.uint16
+
+
+class PrepareArguments(BaseModel):
+    """Settings for `prepare`.
+
+    Attributes:
+        output_dir: Directory to write `table.npy` and the `.bin` files to.
+        static_model: model2vec model (Hub id or local directory) giving the tokenizer and table.
+        dataset_name: Name passed to `datasets.load_dataset`.
+        dataset_config: Configuration name passed to `datasets.load_dataset`.
+        data_files: Optional `data_files` for `datasets.load_dataset`, for local corpora.
+        splits: Output file stem -> dataset split.
+        text_column: Column holding the text.
+        batch_size: Lines per tokenizer call.
+    """
+
+    model_config = ConfigDict(extra='forbid')
+
+    output_dir: Path
+    static_model: str = 'minishlab/potion-base-8M'
+    dataset_name: str = 'Salesforce/wikitext'
+    dataset_config: str | None = 'wikitext-103-raw-v1'
+    data_files: dict[str, str] | None = None
+    splits: dict[str, str] = {'train': 'train', 'valid': 'validation', 'test': 'test'}
+    text_column: str = 'text'
+    batch_size: int = 20000
+
+
+def tokenize_lines(tokenizer: Tokenizer, lines: Iterable[str], batch_size: int) -> np.ndarray:
+    """Tokenize non-empty lines without special tokens and concatenate the ids.
+
+    Args:
+        tokenizer: Tokenizer with padding and truncation disabled.
+        lines: Text lines. Lines that are empty after stripping are skipped.
+        batch_size: Lines per `encode_batch` call.
+
+    Returns:
+        1-D uint16 array of token ids.
+    """
+    kept = [line for line in lines if line.strip()]
+    chunks = [np.zeros(0, dtype=TOKEN_DTYPE)]
+    for start in range(0, len(kept), batch_size):
+        for encoding in tokenizer.encode_batch(kept[start : start + batch_size], add_special_tokens=False):
+            chunks.append(np.asarray(encoding.ids, dtype=TOKEN_DTYPE))
+    return np.concatenate(chunks)
+
+
+def prepare(args: PrepareArguments) -> dict[str, int]:
+    """Write `table.npy` and one `.bin` file per split.
+
+    Args:
+        args: Settings.
+
+    Returns:
+        Number of tokens written per split.
+
+    Raises:
+        ValueError: If the vocabulary does not fit in uint16 or the table and tokenizer disagree.
+    """
+    table = load_model2vec_table(args.static_model)
+    tokenizer = Tokenizer.from_file(str(resolve_model_file(args.static_model, 'tokenizer.json')))
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
+    if table.shape[0] != tokenizer.get_vocab_size() or table.shape[0] > np.iinfo(TOKEN_DTYPE).max:
+        raise ValueError(f'table rows {table.shape[0]} vs vocab {tokenizer.get_vocab_size()} (must match and fit uint16)')
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    np.save(args.output_dir / 'table.npy', table)
+    counts = {}
+    for name, split in args.splits.items():
+        dataset = load_dataset(args.dataset_name, args.dataset_config, data_files=args.data_files, split=split)
+        ids = tokenize_lines(tokenizer, dataset[args.text_column], args.batch_size)
+        ids.tofile(args.output_dir / f'{name}.bin')
+        counts[name] = len(ids)
+        logger.info(f'{name}: {len(ids)} tokens')
+    return counts
+
+
+def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
+    """Prepare data from a config file plus command-line overrides."""
+    prepare(PrepareArguments.model_validate(load_cli_config(config_file_path, **kwargs)))
+
+
+def cli() -> None:
+    configure_cli_logging()
+    fire.Fire(main)
