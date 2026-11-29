@@ -30,7 +30,8 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 On Slurm, `scripts/slurm/train_eval_multi_gpu.sbatch` starts `torchrun` with one process per GPU of the allocation and then scores the model. Request GPUs of one type on one node:
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,CONFIG=config/train/distributed.yaml,NAME=ddp4 scripts/slurm/train_eval_multi_gpu.sbatch
+sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+    code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 
 ## Data loading

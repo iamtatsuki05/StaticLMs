@@ -14,7 +14,7 @@ training:
 
 rescan は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(それを指定している設定をコマンドラインで上書きするときは `--training.per_device_train_batch_size=None` を足します)。`config/train/distributed.yaml` は、既定の設定を `global_batch_size: 1024` にしたものです。
 
-データ並列のプロセス数は、別々の batch を読むプロセスの数です。rescan はこれを環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこれを設定し、普通に `rescan-train` を動かした場合は 1 プロセスです。AutoTP では同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、1 になります(`autotp_size` は `WORLD_SIZE` と同じにします)。rescan は Trainer を作った後、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致することを確かめます。1 つのプロセスが複数の GPU を見る場合(Trainer はモデルを `nn.DataParallel` で包みます)は、ここでエラーになります。
+データ並列のプロセス数とは、別々の batch を読むプロセスの数で、rescan は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `rescan-train` を動かせば 1 プロセスです。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、データ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
 optimizer の 1 step あたりのトークン数 = `global_batch_size x max_positions` で、同梱の設定では GPU の枚数によらず 32,768 です。
 
@@ -30,7 +30,8 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 Slurm では、`scripts/slurm/train_eval_multi_gpu.sbatch` が、割り当てられた GPU の数だけプロセスを `torchrun` で起動して学習し、その後に評価します。同じ種類の GPU を 1 ノードで確保してください。
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,CONFIG=config/train/distributed.yaml,NAME=ddp4 scripts/slurm/train_eval_multi_gpu.sbatch
+sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+    code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 
 ## データの読み込み
@@ -87,7 +88,7 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 `vocab_parallel_lm_head: true` は出力層を語彙の方向に分け、loss は語彙の断片から計算します(DeepSpeed の分散 cross-entropy)。logits の全体は集めません。`vocab_parallel_embedding: true` は入力のトークン埋め込みを同じように分けます。この 2 つを指定しなければ、出力層と埋め込みは各 rank が全体を持ちます。それ以外(conditioning、位置埋め込み、LayerNorm)も全体を持ちます。
 
-このために、デコーダを AutoTP の規則に合わせています。出力層は `lm_head` という名前の `nn.Linear` で、loss はモデルの `loss_function` hook を通して計算し、AutoTP がそれを語彙並列の loss に置き換えます。attention の head 数は、入力の幅ではなく qkv の出力から決めます。静的テーブルは buffer ではなく固定したパラメータにしました。AutoTP の保存(DeepSpeed 0.20.2 の `_replace_module_consolidated_state_dict`)はパラメータしか集めないので、buffer のままだと保存したモデルからテーブルが抜けるためです。どれも state dict のキーと計算結果を変えません。以前の版で保存したモデルはこれまでどおり読み込めて、`scripts/tools/check_prelim_parity.py` も予備実験のコードと 1e-5 以内で一致します。
+このために、デコーダを AutoTP の規則に合わせています。出力層は `lm_head` という名前の `nn.Linear` で、loss はモデルの `loss_function` hook を通して計算し、AutoTP がそれを語彙並列の loss に置き換えます。attention の head 数は qkv の出力から決めます(AutoTP では各 rank の qkv が自分の head の分しか出力しないため)。静的テーブルは、buffer から固定したパラメータに変えました。AutoTP の保存(DeepSpeed 0.20.2 の `_replace_module_consolidated_state_dict`)はパラメータしか集めないので、buffer のままだと保存したモデルからテーブルが抜けるためです。どれも state dict のキーと計算結果を変えません。以前の版で保存したモデルはこれまでどおり読み込めて、`scripts/tools/check_prelim_parity.py` も予備実験のコードと 1e-5 以内で一致します。
 
 ## torch.compile
 
