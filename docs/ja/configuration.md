@@ -16,7 +16,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 ## 学習(`rescan-train`)
 
-セクションは 5 つです(`records` は省略できます)。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
+セクションは 6 つです(`records` と `tracking` は省略できます)。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
 
 ### `model`
 
@@ -59,7 +59,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
 | `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp 版 Megatron-LM と同じ対数間隔の step(1〜9、90 までは 10 ごと、9,900 までは 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要。`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
 
-ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to` など)の意味は transformers と同じです。モデルは `<output_dir>/final` に保存されます。
+ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to` など)の意味は transformers と同じです。モデルは `<output_dir>/final` に保存されます。`run_name` を指定しないと、`rescan-train` が `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` を入れます([tracking.md](tracking.md) を参照)。
 
 ### `records`
 
@@ -71,6 +71,18 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 | `exclude` | `[]` | `run_meta.json` から外す項目。`git`、`versions`、`gpus`、`hostname`、`environment`、`command` |
 | `environment` | Slurm のジョブの変数、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` | 設定されていれば記録する環境変数。これ以外の変数は読まない。認証情報に見える名前はエラーにする |
 | `max_patch_bytes` | `1000000` | `uncommitted.patch` に書く最大のバイト数。超えた差分は切り詰め、`run_meta.json` の `git.patch_truncated` を `true` にする |
+
+### `tracking`
+
+`report_to: wandb` のときの W&B の指定と、run の記録のうち tracker に送るものの指定です。W&B の指定は `wandb.init` が読む環境変数に渡します([tracking.md](tracking.md) を参照)。`report_to` に `wandb` がないのに `wandb_*` を指定したとき、すでに設定されている環境変数と食い違う値を指定したときはエラーにします。
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `wandb_project` | `null` | `WANDB_PROJECT` |
+| `wandb_entity` | `null` | `WANDB_ENTITY` |
+| `wandb_group` | `null` | `WANDB_RUN_GROUP` |
+| `wandb_tags` | `[]` | `WANDB_TAGS`。カンマを含むタグはエラー |
+| `extra_run_meta` | `[]` | 既定に加えて W&B と TensorBoard に送る `run_meta.json` の項目。`command`、`environment`、`hostname`、`git_untracked` |
 
 ## 評価(`rescan-eval`)
 

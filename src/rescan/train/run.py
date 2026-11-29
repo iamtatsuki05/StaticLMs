@@ -13,6 +13,7 @@ from rescan.model.modeling_rescan import ReScanDecoder
 from rescan.model.static_table import load_static_table
 from rescan.train.arguments import ReScanTrainingArguments, TrainConfig
 from rescan.train.records import RunRecordsCallback
+from rescan.train.tracking import check_trackers_installed, default_run_name, finish_wandb_run, tracking_environment
 from rescan.train.trainer import ReScanTrainer
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,11 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         A trainer ready for `train()`.
     """
     args = ReScanTrainingArguments(**config.training)
+    assert isinstance(args.report_to, list) and args.output_dir is not None  # both resolved by __post_init__
+    check_trackers_installed(args.report_to)
+    environment = tracking_environment(
+        args.report_to, args.output_dir, args.run_name, config.tracking.wandb_environment()
+    )
     set_seed(args.seed)
     table = load_static_table(config.table.source, config.table.path, config.table.random_seed)
     model_config = ReScanConfig(
@@ -52,6 +58,7 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         data_collator=default_data_collator,
+        environment=environment,
     )
     if config.records.enabled:
         trainer.add_callback(
@@ -60,6 +67,8 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
                 config.records.environment,
                 config.records.exclude,
                 config.records.max_patch_bytes,
+                trackers=trainer.callback_handler.callbacks,
+                tracker_extras=config.tracking.extra_run_meta,
             )
         )
     return trainer
@@ -75,7 +84,9 @@ def train(config: TrainConfig) -> Path:
         Directory of the saved model (`<output_dir>/final`).
     """
     trainer = build_trainer(config)
-    trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
+    assert isinstance(trainer.args.report_to, list)  # resolved by __post_init__
+    with finish_wandb_run(trainer.args.report_to):
+        trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
     output_dir = trainer.args.output_dir
     assert output_dir is not None  # TrainingArguments fills in a default
     final_dir = Path(output_dir) / FINAL_DIR
@@ -85,8 +96,13 @@ def train(config: TrainConfig) -> Path:
 
 
 def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
-    """Train from a config file plus command-line overrides such as `--training.max_steps=50`."""
-    train(TrainConfig.model_validate(load_cli_config(config_file_path, **kwargs)))
+    """Train from a config file plus command-line overrides such as `--training.max_steps=50`.
+
+    Unless the config sets `training.run_name`, the run is named `<config file stem>_<date-time>_<job id>`.
+    """
+    raw = load_cli_config(config_file_path, **kwargs)
+    raw.setdefault('training', {}).setdefault('run_name', default_run_name(config_file_path))
+    train(TrainConfig.model_validate(raw))
 
 
 def cli() -> None:

@@ -1,13 +1,16 @@
 import math
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import torch
 from torch import nn
 from transformers import Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from transformers.trainer_utils import TrainOutput
 
 from rescan.train.arguments import ReScanTrainingArguments
 from rescan.train.schedulers import build_custom_scheduler
+from rescan.train.tracking import environment_variables
 
 
 def is_log_spaced_save_step(step: int) -> bool:
@@ -99,16 +102,26 @@ class ReScanTrainer(Trainer):
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names.
+
+    Args:
+        environment: Environment variables set while the trainer is built and while it trains, and restored after
+            each. The `report_to` integrations read their settings from them (`rescan.train.tracking`).
     """
 
     args: ReScanTrainingArguments
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, *args: Any, environment: Mapping[str, str] | None = None, **kwargs: Any) -> None:
+        self.environment = dict(environment or {})
+        with environment_variables(self.environment):
+            super().__init__(*args, **kwargs)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
         if self.args.log_spaced_saves:
             self.add_callback(LogSpacedSaveCallback())
+
+    def train(self, *args: Any, **kwargs: Any) -> TrainOutput:
+        with environment_variables(self.environment):
+            return super().train(*args, **kwargs)
 
     def get_decay_parameter_names(self, model: nn.Module) -> list[str]:
         if self.args.decay_all_parameters:

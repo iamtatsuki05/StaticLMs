@@ -16,7 +16,7 @@ Each command runs `cli()`, which sets up logging (INFO for rescan, WARNING for o
 
 ## Training (`rescan-train`)
 
-Five sections (`records` is optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml`.
+Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml`.
 
 ### `model`
 
@@ -59,7 +59,7 @@ Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingA
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
 | `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
 
-All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`.
+All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`. `rescan-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
 
 ### `records`
 
@@ -71,6 +71,18 @@ Run records written to `<output_dir>/_rescan/` (see [records.md](records.md)).
 | `exclude` | `[]` | `run_meta.json` sections to leave out: `git`, `versions`, `gpus`, `hostname`, `environment`, `command` |
 | `environment` | Slurm job variables, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE`, `LOCAL_WORLD_SIZE` | Environment variables to record when set. No other variable is read; names that look like credentials are rejected |
 | `max_patch_bytes` | `1000000` | Longest `uncommitted.patch` to write. A longer diff is cut and `run_meta.json` has `git.patch_truncated: true` |
+
+### `tracking`
+
+W&B settings for `report_to: wandb`, exported as the environment variables `wandb.init` reads, and what the trackers get of the run records (see [tracking.md](tracking.md)). A `wandb_*` value without `wandb` in `report_to`, or one that contradicts an already set variable, is an error.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `wandb_project` | `null` | `WANDB_PROJECT` |
+| `wandb_entity` | `null` | `WANDB_ENTITY` |
+| `wandb_group` | `null` | `WANDB_RUN_GROUP` |
+| `wandb_tags` | `[]` | `WANDB_TAGS`. A tag with a comma is an error |
+| `extra_run_meta` | `[]` | `run_meta.json` items to send to W&B and TensorBoard on top of the default: `command`, `environment`, `hostname`, `git_untracked` |
 
 ## Evaluation (`rescan-eval`)
 

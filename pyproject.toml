@@ -43,6 +43,12 @@ Repository = "https://github.com/iamtatsuki05/rescan"
 Documentation = "https://github.com/iamtatsuki05/rescan/tree/main/docs"
 Issues = "https://github.com/iamtatsuki05/rescan/issues"
 
+[project.optional-dependencies]
+tracking = [
+    "tensorboard>=2.21.0",
+    "wandb>=0.31.2",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/rescan"]
 
@@ -115,6 +121,8 @@ dev = [
     "pytest-timeout>=2.3.1",
     "pytest-xdist>=3.8.0",
     "ruff==0.17.6",
+    "tensorboard>=2.21.0",
     "tox>=4.21.2",
     "types-pyyaml>=6.0.12.20250402",
+    "wandb>=0.31.2",
 ]

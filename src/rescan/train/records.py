@@ -26,6 +26,8 @@ import torch
 import yaml
 from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
+from rescan.train.tracking import TrackerExtra, publish_run_records, tracker_run_meta
+
 logger = logging.getLogger(__name__)
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -238,6 +240,9 @@ class RunRecordsCallback(TrainerCallback):
         environment: Environment variable names to record.
         exclude: `run_meta.json` sections to leave out.
         max_patch_bytes: Longest `uncommitted.patch` to write.
+        trackers: The trainer's callbacks. The W&B and TensorBoard integrations among them get the masked config
+            and part of `run_meta.json` (`rescan.train.tracking.tracker_run_meta`).
+        tracker_extras: `run_meta.json` items to send to the trackers on top of the default.
     """
 
     def __init__(
@@ -246,11 +251,15 @@ class RunRecordsCallback(TrainerCallback):
         environment: list[str],
         exclude: list[MetaField],
         max_patch_bytes: int = DEFAULT_MAX_PATCH_BYTES,
+        trackers: list[TrainerCallback] | None = None,
+        tracker_extras: list[TrackerExtra] | None = None,
     ) -> None:
         self.config = mask_secrets(config)
         self.environment = environment
         self.exclude = exclude
         self.max_patch_bytes = max_patch_bytes
+        self.trackers = trackers or []
+        self.tracker_extras = tracker_extras or []
         self.launch = 0
 
     def _progress(self, args: TrainingArguments, state: TrainerState, event: str, **extra: Any) -> None:
@@ -288,6 +297,7 @@ class RunRecordsCallback(TrainerCallback):
         record_path(records_dir, 'run_meta', '.json', self.launch).write_text(
             json.dumps(meta, indent=2, ensure_ascii=False) + '\n', encoding='utf-8'
         )
+        publish_run_records(self.trackers, tracker_run_meta(meta, self.tracker_extras), self.config)
         self._progress(args, state, 'resume' if state.global_step > 0 else 'start')
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:

@@ -2,7 +2,7 @@
 
 ## Training loop
 
-Training runs on `transformers.Trainer`. rescan adds no loop of its own: checkpoints, resuming, logging (`report_to`), seeding, evaluation intervals and bf16 mixed precision are the Trainer's. `report_to: wandb` or `report_to: tensorboard` needs that package installed separately; rescan does not install either. `ReScanTrainer` changes these things:
+Training runs on `transformers.Trainer`. rescan adds no loop of its own: checkpoints, resuming, logging (`report_to`), seeding, evaluation intervals and bf16 mixed precision are the Trainer's. `report_to: wandb` or `report_to: tensorboard` needs the `tracking` extra (`pip install 'rescan[tracking]'`); see [tracking.md](tracking.md). `ReScanTrainer` changes these things:
 
 - `create_scheduler` builds the schedule named by `custom_lr_scheduler` from `rescan.train.schedulers.CUSTOM_SCHEDULERS` (currently `prelim_cosine`).
 - `get_decay_parameter_names` returns every parameter when `decay_all_parameters: true`.
