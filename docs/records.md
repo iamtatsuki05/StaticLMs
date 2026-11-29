@@ -71,7 +71,7 @@ At every `logging_steps`, `ReScanTrainer.log` adds these to the Trainer's `loss`
 |---|---|
 | `perplexity` | `exp(loss)` |
 | `param_norm` | L2 norm of all parameters |
-| `seconds_per_step` | Wall time per optimizer step over the logging interval. Data loading counts; evaluation and checkpoint saving do not |
+| `seconds_per_step` | Wall time per optimizer step over the logging interval. Data loading counts; evaluation and checkpoint saving do not. The clock starts at the first step of each launch, so start-up and, on a resume, replaying the window stream up to the checkpoint do not count (nor does the data loading of that first step) |
 | `samples_per_second` | Windows per second over the interval, all processes together (`per_device_train_batch_size x world size x gradient_accumulation_steps / seconds_per_step`) |
 | `tokens_per_second` | Input tokens per second over the interval, all processes together. Needs `include_num_input_tokens_seen` |
 | `max_memory_allocated_gib` | Peak `torch.cuda.max_memory_allocated` on this process's GPU since the previous log. Absent on CPU |

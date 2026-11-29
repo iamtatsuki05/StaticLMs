@@ -71,7 +71,7 @@ records:
 |---|---|
 | `perplexity` | `exp(loss)` |
 | `param_norm` | 全パラメータの L2 ノルム |
-| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない |
+| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint までの窓の列を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
 | `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計(`per_device_train_batch_size x world size x gradient_accumulation_steps / seconds_per_step`) |
 | `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`include_num_input_tokens_seen` が必要 |
 | `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |

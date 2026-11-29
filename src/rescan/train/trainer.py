@@ -36,11 +36,12 @@ class StepTimer(TrainerCallback):
     """Wall time spent in training steps since the last `take`, leaving out evaluation and checkpoint saving.
 
     Each step is timed from the end of the previous step (or the end of the evaluation or save that followed it),
-    so data loading counts and evaluation does not.
+    so data loading counts and evaluation does not. The clock starts at the first step of a launch, not at train
+    begin, so start-up and, on a resume, replaying the window stream up to the checkpoint do not count.
     """
 
     def __init__(self) -> None:
-        self._last = 0.0
+        self._last: float | None = None
         self._seconds = 0.0
         self._steps = 0
         self._tokens = 0
@@ -48,8 +49,14 @@ class StepTimer(TrainerCallback):
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        self._last = time.perf_counter()
+        self._last = None
         self._seconds, self._steps, self._tokens = 0.0, 0, state.num_input_tokens_seen
+
+    def on_step_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if self._last is None:
+            self._last = time.perf_counter()
 
     def on_evaluate(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
@@ -63,6 +70,7 @@ class StepTimer(TrainerCallback):
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
         now = time.perf_counter()
+        assert self._last is not None  # set by on_step_begin
         self._seconds += now - self._last
         self._steps += 1
         self._last = now

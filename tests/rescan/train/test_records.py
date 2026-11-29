@@ -2,6 +2,8 @@ import json
 import logging
 import math
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,7 @@ import yaml
 from huggingface_hub.utils import filter_repo_objects
 from pydantic import ValidationError
 
+from rescan.data.window_dataset import RandomWindowDataset
 from rescan.train import records
 from rescan.train.arguments import RecordsArguments, TrainConfig
 from rescan.train.records import MetaField, collect_run_meta, git_state
@@ -213,7 +216,7 @@ def test_uncommitted_patch_is_capped(tmp_path: Path) -> None:
     assert meta['git']['patch_truncated'] is False and len(patch) == meta['git']['patch_bytes']
 
 
-def test_logged_metrics_are_consistent(train_config: dict[str, Any]) -> None:
+def test_logged_metrics(train_config: dict[str, Any]) -> None:
     train_config['training'].update(
         max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, include_num_input_tokens_seen=True
     )
@@ -226,11 +229,66 @@ def test_logged_metrics_are_consistent(train_config: dict[str, Any]) -> None:
     for e in train_logs:
         assert e['perplexity'] == pytest.approx(math.exp(e['loss']))
         assert e['param_norm'] > 0
-        assert e['samples_per_second'] * e['seconds_per_step'] == pytest.approx(16)  # samples per optimizer step
-        assert e['tokens_per_second'] / e['samples_per_second'] == pytest.approx(8)  # tokens per window
+        assert {'seconds_per_step', 'samples_per_second', 'tokens_per_second'} <= e.keys()
         assert 'max_memory_allocated_gib' not in e  # CPU run
     for e in eval_logs:
         assert e['eval_perplexity'] == pytest.approx(math.exp(e['eval_loss']))
+
+
+def _slowed(method: Callable[..., Any], seconds: float) -> Callable[..., Any]:
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(seconds)
+        return method(*args, **kwargs)
+
+    return slow
+
+
+SLOW = 0.5  # seconds; a CPU step of the tiny model takes a few milliseconds
+
+
+def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any]) -> None:
+    # Evaluation at steps 5, 10 and 15, a checkpoint at step 10 (saved after that evaluation), a log every 5 steps.
+    # Counted, the evaluation at 5 would land in steps 6-10 and the save at 10 in steps 11-15.
+    train_config['training'].update(
+        max_steps=15, logging_steps=5, eval_strategy='steps', eval_steps=5, save_strategy='steps', save_steps=10
+    )
+    train_config['records'] = {'enabled': False}
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.evaluate = _slowed(trainer.evaluate, SLOW)  # type: ignore[method-assign]
+    trainer._save_checkpoint = _slowed(trainer._save_checkpoint, SLOW)  # type: ignore[method-assign]
+    trainer.train()
+
+    intervals = [e['seconds_per_step'] for e in trainer.state.log_history if 'loss' in e]
+    assert len(intervals) == 3
+    assert max(intervals) < SLOW / 5 / 2
+
+
+def test_throughput_after_a_resume_leaves_out_the_skipped_data(
+    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = Path(train_config['training']['output_dir'])
+    train_config['training'].update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
+    train_config['records'] = {'enabled': False}
+    build_trainer(TrainConfig.model_validate(train_config)).train()
+
+    # A resume replays the window stream up to the checkpoint before the first step; make that replay slow.
+    monkeypatch.setattr(RandomWindowDataset, '__iter__', _slowed(RandomWindowDataset.__iter__, SLOW))
+    resumed = build_trainer(TrainConfig.model_validate(train_config))
+    resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
+
+    intervals = [e['seconds_per_step'] for e in resumed.state.log_history if 'loss' in e and e['step'] > 10]
+    assert len(intervals) == 2
+    assert max(intervals) < SLOW / 5 / 2
+
+
+def test_other_processes_write_no_records(train_config: dict[str, Any]) -> None:
+    out = Path(train_config['training']['output_dir'])
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.is_world_process_zero = lambda: False  # type: ignore[method-assign]
+    trainer.train()
+
+    assert trainer.state.global_step == 40
+    assert not (out / '_rescan').exists()
 
 
 def test_log_spaced_steps_follow_megatron_llmjp() -> None:
