@@ -1,0 +1,36 @@
+# 拡張
+
+拡張する場所はどれも registry になっています。クラスか関数を 1 つ書いて dict に 1 行足せば、その名前を設定で使えるようになり、ほかのファイルに分岐を足す必要はありません。
+
+## 条件づけを足す
+
+1. `src/rescan/model/conditioning.py` の `Conditioning` に名前を足す(例: `GATED = 'gated'`)。
+2. `__init__(self, static_dim, hidden_size)` と `forward(self, sentence_embedding, target_rows) -> (B, T, H)` を持つ `nn.Module` を書く。位置 `t` で使ってよいのは `target_rows[:, :t]` だけ。
+3. `CONDITIONINGS` に登録する。
+4. テストを足す。`test_logits_do_not_depend_on_later_tokens` は `Conditioning` で parametrize しているので、新しい名前も自動で対象になる。これに加えて、そのモジュールが出すべきベクトルを確かめるテストを書く。
+
+enum に名前があれば、`ReScanConfig` と `ModelArguments` はその名前を受け付けます。
+
+## backbone を足す
+
+1. `src/rescan/model/backbones.py` の `Backbone` に名前を足す。
+2. コンストラクタが `(hidden_size, num_layers, num_heads, max_positions)` を受け取り、`forward` が `(B, T, H)` を因果的に `(B, T, H)` へ写す `nn.Module` を書く。
+3. `BACKBONES` に登録する。1 つのクラスで複数の名前をまかなうときは、`RecurrentBackbone` が `gru` と `lstm` でしているように `functools.partial` を使う。
+4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が足りない重みを初期化できるよう `ReScanDecoder._init_weights` を広げる。
+
+## 学習率の scheduler を足す
+
+transformers にある scheduler は `lr_scheduler_type` でそのまま選べます。新しいものを足すとき:
+
+1. `src/rescan/train/schedulers.py` に `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR` を書く。
+2. `CUSTOM_SCHEDULERS` に登録する。
+3. `custom_lr_scheduler: <name>` で選ぶ。独自の scheduler は `lr_scheduler_kwargs` を受け取らないので、設定を変えたものは別の名前で登録する。
+
+## 入れていないもの
+
+予備実験では、このパッケージより多くの構成を試しました。次のものは意図して入れていません。必要になったら上の registry から足してください。
+
+- 順序つきの和を 2 本目の目標にする構成(`sd.py` の `target co`): もう 1 本のベクトルを受け取る条件づけとして足せる。
+- 文ベクトルを先に予測してから復号する二段の構成(`plan joint/detach/free`): 出力を `sentence_embedding` に渡す別のモデルとして作れる。
+- seq2seq のデコーダや、平均・L2 正規化など別の形式の文ベクトル: 条件づけ、または `z` の作り方を変える前処理として足せる。
+- 学習中に文ベクトルへノイズを加えること: `forward` はすでに `noise_std` を受け取るので、学習の設定からそれを渡せばよい。

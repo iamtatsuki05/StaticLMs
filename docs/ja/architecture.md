@@ -1,0 +1,80 @@
+# 構成
+
+rescan は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+
+## データの形
+
+| 名前 | 形 | 意味 |
+|---|---|---|
+| static 埋め込みの表 `E` | `(V, D)` float32 | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。モデルの `static_table` buffer として持ち、重みと一緒に保存する |
+| `input_ids` | `(B, T)` long | 復元したい文(正解) |
+| `labels` | `(B, T)` long | ふつうは `input_ids` と同じ。`-100` は loss で無視する |
+| 文ベクトル `z` | `(B, D)` float32 | 既定では `E[input_ids].sum(1)`。`sentence_embedding` で外から渡すこともできる |
+| `logits` | `(B, T, V)` | `logits[:, t]` がトークン `t` を予測する |
+
+学習のバッチは `{"input_ids": (B, T), "labels": (B, T)}` です。`z` はモデルの中で作るので、データの側は表のことを知らなくてよくなっています。
+
+## forward
+
+```
+shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS は id V。埋め込みの行を 1 つ足してある
+hidden_t  = token_embedding(shifted_t)
+          + conditioning(z, E[x])_t                      # (B, T, H)。x_{<t} だけを使う
+          + offset_embedding_t                           # 位置ごとに学習するベクトル
+logits    = lm_head(backbone(hidden))
+loss      = cross_entropy(logits.float(), labels)
+```
+
+位置 `t` が見るのは `z` と `t` より前のトークンだけです。`tests/rescan/model/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
+
+`generate(sentence_embedding, num_tokens)` は greedy に生成します。1 トークンごとに forward を 1 回まるごと回しますが、ここで使う文の長さ(32 トークン)なら軽い処理です。transformers の `GenerationMixin.generate` は使いません。`forward` は位置 `t` でトークン `t` を採点し、BOS を暗黙に置きます。一方 `GenerationMixin` は最後の位置から次のトークンを読み、prompt を必要とし、速さは KV cache から得ます。このモデルには KV cache がありません。
+
+## 条件づけ
+
+条件づけのモジュールは、`z` をデコーダにどう渡すかを決めます。`z` と正解の static 埋め込み `E[x]` を受け取り、位置ごとに 1 本のベクトルを返します。
+
+| 名前 | 位置 `t` のベクトル | 役割 |
+|---|---|---|
+| `raw` | `W_c z` | どの位置にも同じベクトル。基準 |
+| `show_rows` | `W_c z + W_r E[x_{t-1}]` | どの行を出したかは見えるが、引き算はデコーダが自分でする。対照 |
+| `residual` | `W_c (z - sum_{i<t} E[x_i])` | `z` のうち、出したトークンでまだ説明されていない部分。提案手法 |
+
+`W_c` は `conditioning.sentence_proj`、`W_r` は `conditioning.row_proj` で、どちらも bias なしです。`show_rows` の位置 0 の行はゼロです。
+
+## backbone
+
+| 名前 | モジュール | 補足 |
+|---|---|---|
+| `transformer` | `TransformerBackbone` | Pre-LayerNorm のブロック(4 head、4 倍の GELU MLP)、学習する位置埋め込み、最後の LayerNorm。`num_layers: 0` のときは最後の LayerNorm だけで、位置埋め込みも持たない |
+| `gru`、`lstm` | `RecurrentBackbone` | 一方向、`num_layers >= 1`、最後に LayerNorm。cuDNN に bf16 の RNN kernel がないため、bf16 の autocast の中でも float32 で計算する |
+
+### ブロックを rescan の中に書く理由
+
+Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn.TransformerEncoderLayer` や transformers のモデルを使わず、rescan の中に約 40 行で書いています。パラメータが試作のものと 1 対 1 に対応する(`att.qkv` が `attn.qkv`、`n1` が `norm1` など。[reproduce.md](reproduce.md) を参照)ので、`check_prelim_parity.py` が試作の重みを読み込み、logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分け方と名前が違い、eval mode では fused kernel に切り替わるため、state dict のキーと数値の両方が変わります。attention の計算そのものは PyTorch の `F.scaled_dot_product_attention` を、RNN の backbone は `nn.GRU` / `nn.LSTM` を使っています。
+
+## registry
+
+どちらの選択も dict から名前で引くので、ほかのコードはこの名前で分岐しません。
+
+- `rescan.model.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `rescan.model.backbones.BACKBONES: dict[Backbone, factory]`
+
+`Conditioning` と `Backbone` は `StrEnum` です。`ReScanConfig` はその文字列を持ち、知らない名前は config を作った時点で拒否します。追加の手順は [extending.md](extending.md) にあります。
+
+## Hugging Face との関係
+
+- `ReScanConfig` は `model_type = "rescan"` の `PretrainedConfig` です。
+- `ReScanDecoder` は `PreTrainedModel` です。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻ります。
+- `import rescan` で `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で読めます。
+- 重みの初期化は PyTorch の既定(`reset_parameters`)です。transformers の既定(正規分布、標準偏差 0.02)は使いません。基準にした実験は PyTorch の既定で学習しており、transformers の既定にするとどの埋め込みも初期値が 50 分の 1 になります。
+
+## パッケージの構成
+
+```
+src/rescan/
+  model/        configuration_rescan.py、modeling_rescan.py、backbones.py、conditioning.py、static_table.py
+  data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
+  train/        arguments.py、schedulers.py、trainer.py、run.py
+  eval/         metrics.py、run.py
+  common/utils/ 設定の読み込みとコマンドラインからの上書き
+```

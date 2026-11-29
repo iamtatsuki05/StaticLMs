@@ -1,0 +1,94 @@
+# 設定
+
+どのコマンドも設定ファイルを 1 つ読み、処理を始める前に pydantic で検証します。知らない項目や不正な値があれば、その項目名を示すエラーで止まります。
+
+## 形式と上書き
+
+設定ファイルは YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のどれでも書けます。同梱のファイルは YAML で、`config/` の下に `scripts/` や `src/rescan/` と同じ木構造で置いてあります。
+
+どの値もコマンドラインから上書きできます。セクションの中の項目はドットで指定します。
+
+```bash
+rescan-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
+```
+
+どのコマンドも `cli()` を実行します。`cli()` は logging を設定し(rescan は INFO、ほかのライブラリは WARNING)、`main(config_file_path, **kwargs)` を `fire` で呼びます。`scripts/` の script も同じ `cli()` を呼ぶので、`python scripts/train/train.py ...` でも同じ上書きが使えます。ライブラリとして import したときは、利用者の logging の設定を変えません。
+
+## 学習(`rescan-train`)
+
+セクションは 4 つです。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
+
+### `model`
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `backbone` | `transformer` | `transformer`、`gru`、`lstm` |
+| `conditioning` | `residual` | `raw`、`show_rows`、`residual`([architecture.md](architecture.md) を参照) |
+| `hidden_size` | 256 | デコーダの幅 |
+| `num_layers` | 1 | backbone の層数。`transformer` は `0` も可 |
+| `num_heads` | 4 | attention の head 数 |
+| `max_positions` | 32 | 文の長さ。学習の窓はちょうどこのトークン数になる |
+
+`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
+
+### `table`
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `source` | `npy` | `npy`(`.npy` ファイル)または `model2vec`(Hub の id か、`model.safetensors` のあるローカルのディレクトリ) |
+| `path` | 必須 | ファイル、ディレクトリ、Hub の id |
+| `random_seed` | `null` | 指定すると、同じ形の正規乱数で値を置き換える(乱数の表の対照) |
+
+表は常に、行ノルムの中央値が 1 になるように割ってから使います。
+
+### `data`
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `train_file` | 必須 | `rescan-prepare` が書いた uint16 の `.bin` |
+| `eval_file` | `null` | 学習中の評価(`eval_strategy`)に使う `.bin`。省略可 |
+| `max_eval_windows` | `null` | `eval_file` の先頭から取る窓の数 |
+
+### `training`
+
+`ReScanTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 2 つを足したものです。
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `custom_lr_scheduler` | `null` | transformers にない scheduler(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` も指定するとエラーになる |
+| `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
+
+ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to` など)の意味は transformers と同じです。モデルは `<output_dir>/final` に保存されます。
+
+## 評価(`rescan-eval`)
+
+`config/eval/default.yaml` を参照してください。
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `model_path` | 必須 | `save_pretrained` で保存したディレクトリ、または Hub の id |
+| `eval_file` | 必須 | uint16 の `.bin` |
+| `output_file` | 必須 | 結果の JSON |
+| `max_windows` | 4000 | `eval_file` の先頭から取る、`max_positions` トークンの窓の数 |
+| `batch_size` | 256 | 1 回の forward に入れる窓の数 |
+| `bf16` | `true` | CUDA で bf16 の autocast を使う。CPU では無視する |
+| `noise_ratios` | `[0.2, 0.5]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る |
+| `greedy` | `true` | greedy に生成し、語の重なりも測る |
+| `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
+| `seed` | 0 | ノイズと bootstrap の seed |
+
+## データの準備(`rescan-prepare`)
+
+`config/data/wikitext103_potion8m.yaml` を参照してください。
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `output_dir` | 必須 | `table.npy` と `<split>.bin` の出力先 |
+| `static_model` | `minishlab/potion-base-8M` | tokenizer と表を取る model2vec のモデル |
+| `dataset_name`、`dataset_config` | WikiText-103 raw | `datasets.load_dataset` に渡す |
+| `data_files` | `null` | ローカルのコーパスを使うときの `data_files`(例: `dataset_name: text` と組み合わせる) |
+| `splits` | train / valid / test | 出力ファイル名と dataset の split の対応 |
+| `text_column` | `text` | 本文の列 |
+| `batch_size` | 20000 | tokenizer に 1 回で渡す行数 |
+
+空行は捨てます。トークン id は special token なしでコーパスの順に連結するので、窓は行の境目をまたぐことがあります。

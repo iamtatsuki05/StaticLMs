@@ -1,0 +1,76 @@
+# Training and evaluation
+
+## Training loop
+
+Training runs on `transformers.Trainer`. rescan adds no loop of its own: checkpoints, resuming, logging (`report_to`), seeding, evaluation intervals and bf16 mixed precision are the Trainer's. `ReScanTrainer` changes only two things, both driven by `ReScanTrainingArguments`:
+
+- `create_scheduler` builds the schedule named by `custom_lr_scheduler` from `rescan.train.schedulers.CUSTOM_SCHEDULERS` (currently `prelim_cosine`).
+- `get_decay_parameter_names` returns every parameter when `decay_all_parameters: true`.
+
+The training set is an endless stream of windows of `max_positions` tokens, each starting at a uniformly random offset of `train_file` (with replacement). The offsets come from a NumPy generator seeded by `[training.seed, worker id]`, so runs with different seeds never share a worker's stream. Because the stream is endless, `max_steps` must be set. One step sees `per_device_train_batch_size * max_positions` tokens (32,768 in the shipped configs).
+
+## Learning-rate schedules
+
+Set `training.lr_scheduler_type`. The shipped default is WSD (warmup, stable, decay):
+
+```yaml
+lr_scheduler_type: warmup_stable_decay
+warmup_steps: 0.03            # a value below 1 is a fraction of max_steps
+lr_scheduler_kwargs:
+  num_decay_steps: 3000       # 30% of 10,000 steps; the stable phase is the remainder
+  decay_type: cosine
+  min_lr_ratio: 0.0
+```
+
+To switch to cosine, change one line and drop the WSD-only arguments:
+
+```yaml
+lr_scheduler_type: cosine
+lr_scheduler_kwargs: {}
+```
+
+or on the command line: `--training.lr_scheduler_type=cosine --training.lr_scheduler_kwargs='{}'`. `linear`, `constant_with_warmup`, `cosine_with_min_lr` and the other transformers schedules work the same way.
+
+`custom_lr_scheduler: prelim_cosine` reproduces the preliminary experiment: the factor at step `s` is `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))`. Unlike transformers' `cosine`, the cosine starts at step 0 instead of after warmup. `custom_lr_scheduler` replaces `lr_scheduler_type`, so leave `lr_scheduler_type` and `lr_scheduler_kwargs` unset; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` raises an error. To go back to a transformers schedule from `prelim_repro.yaml`, add `--training.custom_lr_scheduler=None`.
+
+## Optimizer
+
+The default is the Trainer's AdamW, which skips weight decay on biases and LayerNorm weights. `config/train/prelim_repro.yaml` matches the preliminary experiment instead: `optim: adamw_torch`, betas (0.9, 0.95), `weight_decay: 0.01` on every parameter (`decay_all_parameters: true`), gradient clipping at 1.0.
+
+## Precision
+
+With `bf16: true` the forward pass runs under bf16 autocast; weights and optimizer state stay float32, and the loss is computed from float32 logits. The `gru` and `lstm` backbones switch autocast off and run in float32.
+
+## Evaluation
+
+`rescan-eval` scores the first `max_windows` non-overlapping windows of `eval_file` (4,000 windows of 32 tokens from `valid.bin` in the shipped config). Every metric is computed per window, and the reported value is the mean over windows with a 95% bootstrap interval that resamples windows. The interval comes from `scipy.stats.bootstrap` (percentile method, `bootstrap_samples` resamples, a NumPy generator seeded with `seed`). It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
+
+| Metric | Meaning |
+|---|---|
+| `ce` | Mean token cross-entropy (nats) |
+| `ce_q0` ... `ce_q3` | Cross-entropy of the first to last quarter of the positions |
+| `ce_noise0.2`, `ce_noise0.5` | Cross-entropy when a random direction of 20% / 50% of the sentence vector's length is added to it |
+| `gen_bag_overlap` | Greedy decoding from the true sentence vector: fraction of reference tokens produced, counting repeats |
+| `gen_bigram_overlap` | Same for adjacent token pairs |
+
+### Result schema
+
+```json
+{
+  "model_path": "outputs/default/final",
+  "eval_file": "data/wikitext103_potion8m/valid.bin",
+  "num_windows": 4000,
+  "window_length": 32,
+  "device": "NVIDIA A100-SXM4-40GB",
+  "metrics": {
+    "ce": {"mean": 2.33, "ci_low": 2.31, "ci_high": 2.35},
+    "ce_q0": {"mean": 0.0, "ci_low": 0.0, "ci_high": 0.0}
+  }
+}
+```
+
+Every entry in `metrics` has the same three fields. The numbers above only show the shape.
+
+## Slurm
+
+`scripts/slurm/setup.sbatch` builds a venv with pip (no uv needed on compute nodes), and `scripts/slurm/train_eval.sbatch` trains one config and evaluates it. Both are submitted from the work directory `$RESCAN_ROOT`, which holds `code/` (this repository), `venv/`, `outputs/` and `logs/`. See [reproduce.md](reproduce.md) for the exact commands.

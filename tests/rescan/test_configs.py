@@ -6,6 +6,7 @@ import pytest
 
 from rescan.common.utils.file.config import load_config
 from rescan.data.prepare import PrepareArguments
+from rescan.eval.run import EvalArguments
 from rescan.train.arguments import ReScanTrainingArguments, TrainConfig
 
 CONFIG_DIR = Path(__file__).parents[2] / 'config'
@@ -19,5 +20,9 @@ def test_train_configs_validate(path: Path) -> None:
     assert args.max_steps > 0  # the training window stream is endless, so a step budget is required
 
 
-def test_data_config_validates() -> None:
-    PrepareArguments.model_validate(load_config(CONFIG_DIR / 'data' / 'wikitext103_potion8m.yaml'))
+@pytest.mark.parametrize(
+    ('model', 'path'),
+    [(PrepareArguments, 'data/wikitext103_potion8m.yaml'), (EvalArguments, 'eval/default.yaml')],
+)
+def test_other_configs_validate(model: type[PrepareArguments | EvalArguments], path: str) -> None:
+    model.model_validate(load_config(CONFIG_DIR / path))
