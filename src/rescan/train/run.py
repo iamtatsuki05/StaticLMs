@@ -70,6 +70,7 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
                 config.model_dump(mode='json'),
                 config.records.environment,
                 config.records.exclude,
+                config.records.max_patch_bytes,
                 trackers=trainer.callback_handler.callbacks,
             )
         )

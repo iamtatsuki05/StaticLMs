@@ -96,7 +96,7 @@ model = ReScanDecoder(config, table)
 - [Architecture](docs/architecture.md): data shapes, forward pass, conditioning modes, registries
 - [Configuration](docs/configuration.md): every config field
 - [Training and evaluation](docs/training.md): Trainer, schedules, optimizer, metrics, result schema
-- [Run records and metrics](docs/records.md): files written to `output_dir`, logged metrics, log-spaced checkpoints
+- [Run records and metrics](docs/records.md): files written to `<output_dir>/_rescan/`, logged metrics, log-spaced checkpoints
 - [Experiment tracking](docs/tracking.md): W&B and TensorBoard, run names, offline mode
 - [Reproduction](docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
 - [Extending](docs/extending.md): adding a conditioning mode, a backbone or a schedule

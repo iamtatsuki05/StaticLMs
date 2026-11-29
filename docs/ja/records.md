@@ -1,6 +1,6 @@
 # run の記録と指標
 
-`rescan-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `output_dir` で、Trainer の checkpoint と同じ場所です。書くのは world process zero だけです。
+`rescan-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `<output_dir>/_rescan/` で、Trainer の checkpoint と並びます。書くのは world process zero だけです。ディレクトリ名を `_` で始めているのは、Trainer の `push_to_hub` が `_*` をアップロードから外すためで、記録は手元にだけ残ります。
 
 ## Trainer がすでに記録しているもの
 
@@ -12,11 +12,13 @@
 
 ## rescan が足すファイル
 
+すべて `<output_dir>/_rescan/` に置きます。
+
 | ファイル | 書く時点 | 内容 |
 |---|---|---|
-| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`rescan-train config.yaml` で同じ設定を再実行できる |
+| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`_token` で終わるキー(`training.hub_token` など)の値は、`TrainingArguments.to_dict` と同じく `<KEY>` に置き換える。`rescan-train config.yaml` で同じ設定を再実行できる(token を使った run では token を渡し直す) |
 | `run_meta.json` | 学習の開始時 | コード、ソフトウェア、ハードウェア、起動の情報(下表) |
-| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` |
+| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` をバイト列のまま書く。`records.max_patch_bytes`(既定 1,000,000)で切り詰める |
 | `progress.jsonl` | 開始、再開、checkpoint の保存、終了のたびに追記 | 1 行に 1 つの JSON |
 
 同じ `output_dir` に 2 回目に起動したとき(ふつうは再開)は `config.1.yaml`、`run_meta.1.json`、`uncommitted.1.patch`(その次は `.2`)に書くので、初回のファイルは上書きされません。2 回目の `progress.jsonl` の行には `"launch": 1` が付きます。
@@ -28,14 +30,16 @@
 | `launch` | `output_dir` への初回の起動は 0、以降 1、2、... | 外せない |
 | `time` | UTC との差を付けたローカル時刻 | 外せない |
 | `world_size` | 学習のプロセス数 | 外せない |
-| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)、`patch`(あればファイル名)。コードが git の checkout にないときは `null` | `git` |
+| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)。追跡中のファイルに変更があるときは、さらに `patch`(ファイル名)、`patch_bytes`(差分全体の大きさ)、`patch_truncated`。コードが rescan の git の checkout にないときは `null` | `git` |
 | `versions` | `python`、`torch`、`cuda`(torch のビルドに使った CUDA の版)、`transformers`、`rescan` | `versions` |
 | `gpus` | 見えている CUDA デバイスの `count` と `names` | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
-| `command` | `sys.argv`(パスにホームディレクトリが含まれることがある) | `command` |
+| `command` | `sys.argv`。名前に `token`、`key`、`secret`、`password` を含むオプションの値は、`--name=value` と `--name value` のどちらの形でも `<MASKED>` に置き換える(パスにホームディレクトリが含まれることがある) | `command` |
 
-git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` で入れた場合は、このリポジトリそのものです。
+git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が rescan のリポジトリであるとき(最上位に project 名が `rescan` の `pyproject.toml` があり、パッケージが `src/rescan` にあるとき)だけです。wheel から入れた場合(`pip install rescan` や `pip install 'rescan[tracking]'`)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
+
+集められなかった項目(git の失敗、GPU の問い合わせの例外など)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
 
 `environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、設定を読み込む時点でエラーにします。
 
@@ -67,7 +71,7 @@ records:
 |---|---|
 | `perplexity` | `exp(loss)` |
 | `param_norm` | 全パラメータの L2 ノルム |
-| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない |
+| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint までの窓の列を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
 | `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計(`per_device_train_batch_size x world size x gradient_accumulation_steps / seconds_per_step`) |
 | `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`include_num_input_tokens_seen` が必要 |
 | `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |
@@ -77,4 +81,9 @@ records:
 
 ## 対数間隔の checkpoint
 
-`training.log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。Trainer の `save_total_limit` は古い checkpoint を消すので、すべて残したいときは指定しないでください。
+`training.log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。
+
+次の項目は `log_spaced_saves` と一緒に指定するとエラーになります。
+
+- `save_total_limit`: 対数間隔で残したい序盤の checkpoint を消してしまう。同梱の設定は `save_total_limit: 1` を指定しているので、その行を消すか `--training.save_total_limit=None` を渡す。
+- `load_best_model_at_end` と `metric_for_best_model`: 評価で最良だった step はたいてい保存する step ではないので、Trainer が最良でない checkpoint を残したり読み込んだりする。

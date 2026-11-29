@@ -57,19 +57,20 @@ Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingA
 |---|---|---|
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
-| `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps` (see [records.md](records.md)) |
+| `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
 
 All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`. `rescan-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
 
 ### `records`
 
-Run records written to `output_dir` (see [records.md](records.md)).
+Run records written to `<output_dir>/_rescan/` (see [records.md](records.md)).
 
 | Field | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Write `config.yaml`, `run_meta.json`, `uncommitted.patch` and `progress.jsonl` |
 | `exclude` | `[]` | `run_meta.json` sections to leave out: `git`, `versions`, `gpus`, `hostname`, `environment`, `command` |
 | `environment` | Slurm job variables, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE`, `LOCAL_WORLD_SIZE` | Environment variables to record when set. No other variable is read; names that look like credentials are rejected |
+| `max_patch_bytes` | `1000000` | Longest `uncommitted.patch` to write. A longer diff is cut and `run_meta.json` has `git.patch_truncated: true` |
 
 ### `tracking`
 

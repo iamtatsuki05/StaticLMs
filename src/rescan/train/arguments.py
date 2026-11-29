@@ -9,7 +9,7 @@ from transformers.trainer_utils import SaveStrategy, SchedulerType
 from rescan.model.backbones import Backbone
 from rescan.model.conditioning import Conditioning
 from rescan.model.static_table import TableSource
-from rescan.train.records import MetaField
+from rescan.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from rescan.train.schedulers import CUSTOM_SCHEDULERS
 
 DEFAULT_RECORDED_ENVIRONMENT = [
@@ -84,13 +84,14 @@ class DataArguments(BaseModel):
 
 
 class RecordsArguments(BaseModel):
-    """Run records written to `output_dir` (see `rescan.train.records`).
+    """Run records written to `<output_dir>/_rescan/` (see `rescan.train.records`).
 
     Attributes:
         enabled: Write `config.yaml`, `run_meta.json` and `progress.jsonl`.
         exclude: `run_meta.json` sections to leave out, for example `hostname` or `command`.
         environment: Environment variables to record when set. Only listed names are read, and names that look
             like credentials are rejected.
+        max_patch_bytes: Longest `uncommitted.patch` to write. A longer diff is cut, and `run_meta.json` says so.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -98,6 +99,7 @@ class RecordsArguments(BaseModel):
     enabled: bool = True
     exclude: list[MetaField] = Field(default_factory=list)
     environment: list[str] = Field(default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT))
+    max_patch_bytes: int = Field(default=DEFAULT_MAX_PATCH_BYTES, ge=0)
 
     @field_validator('environment')
     @classmethod
@@ -143,7 +145,7 @@ class TrainConfig(BaseModel):
         table: Static table.
         data: Token files.
         training: Keyword arguments of `ReScanTrainingArguments`.
-        records: Run records in `output_dir`.
+        records: Run records in `<output_dir>/_rescan/`.
         tracking: W&B settings.
     """
 
@@ -190,6 +192,17 @@ class ReScanTrainingArguments(TrainingArguments):
         if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
             raise ValueError(
                 f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'
+            )
+        # load_best_model_at_end sets metric_for_best_model in super().__post_init__().
+        if self.log_spaced_saves and self.metric_for_best_model is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with load_best_model_at_end or metric_for_best_model: the best '
+                'evaluation step is usually not a saved step, so the Trainer would keep or load another checkpoint'
+            )
+        if self.log_spaced_saves and self.save_total_limit is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with save_total_limit, which deletes the early checkpoints '
+                'that log-spaced saving is for'
             )
         if self.custom_lr_scheduler is None:
             return
