@@ -1,0 +1,39 @@
+# Same settings as the preliminary experiment (prelim/sd.py, runs4 g32_res_r1 / g32_z_r1):
+# warmup x cosine from step 0, AdamW(0.9, 0.95) with weight decay 0.01 on every parameter.
+model:
+  backbone: transformer
+  conditioning: residual
+  hidden_size: 256
+  num_layers: 1
+  num_heads: 4
+  max_positions: 32
+
+table:
+  source: npy
+  path: data/wikitext103_potion8m/table.npy
+
+data:
+  train_file: data/wikitext103_potion8m/train.bin
+
+training:
+  output_dir: outputs/prelim_repro
+  seed: 0
+  max_steps: 10000
+  per_device_train_batch_size: 1024  # 32,768 tokens per step
+  learning_rate: 1.0e-3
+  optim: adamw_torch
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_epsilon: 1.0e-8
+  weight_decay: 0.01
+  decay_all_parameters: true
+  max_grad_norm: 1.0
+  custom_lr_scheduler: prelim_cosine
+  warmup_steps: 300
+  bf16: true
+  logging_steps: 250
+  save_strategy: steps
+  save_steps: 2000
+  save_total_limit: 1
+  dataloader_num_workers: 4
+  report_to: none

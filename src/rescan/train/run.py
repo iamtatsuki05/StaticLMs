@@ -1,0 +1,83 @@
+import logging
+from pathlib import Path
+from typing import Any
+
+import fire
+from transformers import default_data_collator, set_seed
+
+from rescan.common.utils.cli_utils import load_cli_config
+from rescan.common.utils.logging_utils import configure_cli_logging
+from rescan.data.window_dataset import ContiguousWindowDataset, RandomWindowDataset
+from rescan.model.configuration_rescan import ReScanConfig
+from rescan.model.modeling_rescan import ReScanDecoder
+from rescan.model.static_table import load_static_table
+from rescan.train.arguments import ReScanTrainingArguments, TrainConfig
+from rescan.train.trainer import ReScanTrainer
+
+logger = logging.getLogger(__name__)
+
+FINAL_DIR = 'final'
+
+
+def build_trainer(config: TrainConfig) -> ReScanTrainer:
+    """Build the model, datasets and trainer described by `config`.
+
+    Args:
+        config: Validated training configuration.
+
+    Returns:
+        A trainer ready for `train()`.
+    """
+    args = ReScanTrainingArguments(**config.training)
+    set_seed(args.seed)
+    table = load_static_table(config.table.source, config.table.path, config.table.random_seed)
+    model_config = ReScanConfig(
+        vocab_size=table.shape[0], static_dim=table.shape[1], **config.model.model_dump(mode='json')
+    )
+    model = ReScanDecoder(model_config, table)
+    num_parameters = sum(p.numel() for p in model.parameters())
+    logger.info(
+        f'{model_config.backbone} x{model_config.num_layers}, {model_config.conditioning}: {num_parameters} parameters'
+    )
+    train_dataset = RandomWindowDataset(config.data.train_file, model_config.max_positions, seed=args.seed)
+    eval_dataset = None
+    if config.data.eval_file is not None:
+        eval_dataset = ContiguousWindowDataset(
+            config.data.eval_file, model_config.max_positions, config.data.max_eval_windows
+        )
+    return ReScanTrainer(
+        model=model,
+        args=args,
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
+        data_collator=default_data_collator,
+    )
+
+
+def train(config: TrainConfig) -> Path:
+    """Train a decoder and save the final weights with `save_pretrained`.
+
+    Args:
+        config: Validated training configuration.
+
+    Returns:
+        Directory of the saved model (`<output_dir>/final`).
+    """
+    trainer = build_trainer(config)
+    trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
+    output_dir = trainer.args.output_dir
+    assert output_dir is not None  # TrainingArguments fills in a default
+    final_dir = Path(output_dir) / FINAL_DIR
+    trainer.save_model(str(final_dir))
+    logger.info(f'Saved model to {final_dir}')
+    return final_dir
+
+
+def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
+    """Train from a config file plus command-line overrides such as `--training.max_steps=50`."""
+    train(TrainConfig.model_validate(load_cli_config(config_file_path, **kwargs)))
+
+
+def cli() -> None:
+    configure_cli_logging()
+    fire.Fire(main)
