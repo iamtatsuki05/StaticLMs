@@ -165,3 +165,13 @@ def test_activation_checkpointing_needs_transformer_layers(backbone: str, num_la
     model = make_model(backbone=backbone, num_layers=num_layers)
     with pytest.raises(ValueError, match=f"backbone='{backbone}' with num_layers={num_layers} has none"):
         model.activation_checkpointing_enable()
+
+
+def test_resizing_the_vocabulary_is_refused() -> None:
+    # The static table and the output layer are sized by the vocabulary too; growing only the token embedding
+    # would leave a model whose parts disagree.
+    model = make_model()
+    rows = model.token_embedding.num_embeddings
+    with pytest.raises(NotImplementedError, match='static table'):
+        model.resize_token_embeddings(V + 1)
+    assert model.token_embedding.num_embeddings == rows

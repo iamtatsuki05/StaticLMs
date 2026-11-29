@@ -98,6 +98,15 @@ class ReScanDecoder(PreTrainedModel):
             )
         super().activation_checkpointing_enable(activation_checkpointing_kwargs, every_n_layers, offload)
 
+    def resize_token_embeddings(
+        self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
+    ) -> nn.Embedding:
+        """Refused: the static table and the output layer would keep the old vocabulary size."""
+        raise NotImplementedError(
+            'ReScanDecoder cannot resize its vocabulary: the static table and lm_head are sized by it too; '
+            'build a new static table and model instead'
+        )
+
     def _init_weights(self, module: nn.Module) -> None:
         # PyTorch's default initialization, which the reference experiments were trained with.
         # The transformers default (normal with std 0.02) changes the scale of every embedding.
