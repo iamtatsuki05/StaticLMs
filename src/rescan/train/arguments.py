@@ -9,8 +9,9 @@ from transformers.trainer_utils import SaveStrategy, SchedulerType
 from rescan.model.backbones import Backbone
 from rescan.model.conditioning import Conditioning
 from rescan.model.static_table import TableSource
-from rescan.train.records import MetaField
+from rescan.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from rescan.train.schedulers import CUSTOM_SCHEDULERS
+from rescan.train.tracking import TrackerExtra
 
 DEFAULT_RECORDED_ENVIRONMENT = [
     'SLURM_JOB_ID',
@@ -84,13 +85,14 @@ class DataArguments(BaseModel):
 
 
 class RecordsArguments(BaseModel):
-    """Run records written to `output_dir` (see `rescan.train.records`).
+    """Run records written to `<output_dir>/_rescan/` (see `rescan.train.records`).
 
     Attributes:
         enabled: Write `config.yaml`, `run_meta.json` and `progress.jsonl`.
         exclude: `run_meta.json` sections to leave out, for example `hostname` or `command`.
         environment: Environment variables to record when set. Only listed names are read, and names that look
             like credentials are rejected.
+        max_patch_bytes: Longest `uncommitted.patch` to write. A longer diff is cut, and `run_meta.json` says so.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -98,6 +100,7 @@ class RecordsArguments(BaseModel):
     enabled: bool = True
     exclude: list[MetaField] = Field(default_factory=list)
     environment: list[str] = Field(default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT))
+    max_patch_bytes: int = Field(default=DEFAULT_MAX_PATCH_BYTES, ge=0)
 
     @field_validator('environment')
     @classmethod
@@ -109,13 +112,18 @@ class RecordsArguments(BaseModel):
 
 
 class TrackingArguments(BaseModel):
-    """W&B settings for `report_to: wandb`, passed to `wandb.init` through its environment variables.
+    """W&B settings for `report_to: wandb`, and what the trackers get of the run records.
+
+    The `wandb_*` fields are passed to `wandb.init` through its environment variables and need `wandb` in
+    `report_to`.
 
     Attributes:
         wandb_project: `WANDB_PROJECT`. W&B's default project is `huggingface`.
         wandb_entity: `WANDB_ENTITY`, the user or team.
         wandb_group: `WANDB_RUN_GROUP`.
-        wandb_tags: `WANDB_TAGS`.
+        wandb_tags: `WANDB_TAGS`. A tag cannot contain a comma, the separator of that variable.
+        extra_run_meta: `run_meta.json` items to send to the trackers on top of the default (git commit and dirty
+            flag, versions, GPUs, world size).
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -124,6 +132,15 @@ class TrackingArguments(BaseModel):
     wandb_entity: str | None = None
     wandb_group: str | None = None
     wandb_tags: list[str] = Field(default_factory=list)
+    extra_run_meta: list[TrackerExtra] = Field(default_factory=list)
+
+    @field_validator('wandb_tags')
+    @classmethod
+    def _no_commas(cls, tags: list[str]) -> list[str]:
+        for tag in tags:
+            if ',' in tag:
+                raise ValueError(f'W&B tag {tag!r} contains a comma, which WANDB_TAGS uses to separate tags')
+        return tags
 
     def wandb_environment(self) -> dict[str, str | None]:
         """`WANDB_*` variable name to value, `None` where the config leaves it unset."""
@@ -143,7 +160,7 @@ class TrainConfig(BaseModel):
         table: Static table.
         data: Token files.
         training: Keyword arguments of `ReScanTrainingArguments`.
-        records: Run records in `output_dir`.
+        records: Run records in `<output_dir>/_rescan/`.
         tracking: W&B settings.
     """
 
@@ -190,6 +207,17 @@ class ReScanTrainingArguments(TrainingArguments):
         if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
             raise ValueError(
                 f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'
+            )
+        # load_best_model_at_end sets metric_for_best_model in super().__post_init__().
+        if self.log_spaced_saves and self.metric_for_best_model is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with load_best_model_at_end or metric_for_best_model: the best '
+                'evaluation step is usually not a saved step, so the Trainer would keep or load another checkpoint'
+            )
+        if self.log_spaced_saves and self.save_total_limit is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with save_total_limit, which deletes the early checkpoints '
+                'that log-spaced saving is for'
             )
         if self.custom_lr_scheduler is None:
             return

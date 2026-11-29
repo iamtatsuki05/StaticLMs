@@ -37,6 +37,6 @@ training:
   include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
   save_strategy: steps
   save_steps: 2000
-  save_total_limit: 1
+  save_total_limit: 1  # remove (or --training.save_total_limit=None) to use log_spaced_saves
   dataloader_num_workers: 4
   report_to: none

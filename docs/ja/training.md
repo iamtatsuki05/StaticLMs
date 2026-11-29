@@ -6,7 +6,7 @@
 
 - `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `rescan.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
-- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `rescan-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `output_dir` に書く。[records.md](records.md) を参照。
+- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `rescan-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `<output_dir>/_rescan/` に書く。[records.md](records.md) を参照。
 
 学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `max_positions` トークンの窓の、終わりのない列です。開始位置は、`[training.seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。列に終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x world size x gradient_accumulation_steps x max_positions` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。
 
