@@ -155,7 +155,7 @@ def test_activation_checkpointing_recomputes_layers_and_keeps_loss_and_gradients
 
     assert attention_calls[0] == 4  # two layers, each run in the forward pass and again in the backward pass
     assert torch.equal(loss, loss_ckpt)
-    assert grads.keys() == grads_ckpt.keys() and len(grads) == len(list(plain.parameters()))
+    assert grads.keys() == grads_ckpt.keys() and len(grads) == len([p for p in plain.parameters() if p.requires_grad])
     for name in grads:
         torch.testing.assert_close(grads_ckpt[name], grads[name], rtol=0, atol=1e-6)
 

@@ -164,7 +164,7 @@ class ReScanTrainer(Trainer):
         """
         assert self.model is not None
         with torch.no_grad():
-            norms = torch.stack([p.detach().float().norm() for p in self.model.parameters()])
+            norms = torch.stack([p.detach().float().norm() for p in self.model.parameters() if p.requires_grad])
         metrics = {'perplexity': perplexity(loss), 'param_norm': torch.linalg.vector_norm(norms).item()}
         seconds, steps, tokens = self.step_timer.take(self.state)
         if steps and seconds > 0:

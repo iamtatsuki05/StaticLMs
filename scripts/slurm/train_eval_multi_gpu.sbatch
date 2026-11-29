@@ -9,7 +9,7 @@
 # Request GPUs of one type on one node, for example `sbatch --gres=gpu:a6000:4 ...`. Same variables as
 # train_eval.sbatch: RESCAN_ROOT, DATA_DIR, CONFIG, NAME, optional TRAIN_ARGS. Use CONFIG=config/train/distributed.yaml
 # to keep 1,024 windows per step on any number of GPUs; add TRAIN_ARGS="--training.deepspeed=config/deepspeed/zero1.json
-# --training.bf16=false" for DeepSpeed (needs `pip install -e 'code[distributed]'`).
+# --training.bf16=False" for DeepSpeed (needs `pip install -e 'code[distributed]'`).
 set -euo pipefail
 : "${RESCAN_ROOT:?}" "${DATA_DIR:?}" "${CONFIG:?}" "${NAME:?}"
 export HF_HUB_DISABLE_TELEMETRY=1

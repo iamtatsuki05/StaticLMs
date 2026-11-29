@@ -37,7 +37,9 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize('deepspeed_file', ['zero1.json', 'zero2.json', 'autotp.json'])
-def test_deepspeed_on_two_gpus_matches_one_gpu(train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str) -> None:
+def test_deepspeed_on_two_gpus_matches_one_gpu(
+    train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str
+) -> None:
     config = _gpu_config(train_config)
     single = run_workers(config, tmp_path / 'single', nproc=1, num_batches=0)[0]
 

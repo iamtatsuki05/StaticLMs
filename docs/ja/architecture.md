@@ -6,7 +6,7 @@ rescan は、文ベクトル(文中のトークンの static 埋め込み、つ�
 
 | 名前 | 形 | 意味 |
 |---|---|---|
-| static 埋め込みの表 `E` | `(V, D)` float32 | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。モデルの `static_table` buffer として持ち、重みと一緒に保存する |
+| static 埋め込みの表 `E` | `(V, D)` float32 | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。モデルの固定したパラメータ `static_table`(`requires_grad=False`。学習しない)として持ち、重みと一緒に保存する |
 | `input_ids` | `(B, T)` long | 復元したい文(正解) |
 | `labels` | `(B, T)` long | ふつうは `input_ids` と同じ。`-100` は loss で無視する |
 | 文ベクトル `z` | `(B, D)` float32 | 既定では `E[input_ids].sum(1)`。`sentence_embedding` で外から渡すこともできる |

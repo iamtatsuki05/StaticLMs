@@ -57,6 +57,7 @@ def run_workers(config: dict[str, Any], out: Path, nproc: int, num_batches: int)
     command += [f'--master_port={port}', f'--nproc_per_node={nproc}']
     run = subprocess.run(
         [*command, __file__, str(config_path), str(out), str(num_batches)],
+        check=False,  # the error below carries the workers' stderr
         env=env,
         capture_output=True,
         text=True,

@@ -51,15 +51,16 @@ The table is always scaled so that its median row norm is 1.
 
 ### `training`
 
-Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingArguments` plus:
+Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingArguments` plus the three fields below, and one key `rescan-train` reads itself:
 
 | Field | Default | Meaning |
 |---|---|---|
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
 | `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
+| `global_batch_size` | `null` | Windows per optimizer step over all processes, in place of `per_device_train_batch_size`, which becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, or set together with `per_device_train_batch_size`, is an error (see [distributed.md](distributed.md)) |
 
-All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`. `rescan-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
+All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and so is one when DeepSpeed is not installed (see [distributed.md](distributed.md)). The model is saved to `<output_dir>/final`. `rescan-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
 
 ### `records`
 

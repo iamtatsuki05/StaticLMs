@@ -49,8 +49,8 @@ class ReScanDecoder(PreTrainedModel):
 
     Args:
         config: Model configuration.
-        static_table: `(vocab_size, static_dim)` preprocessed static table. Stored as a buffer and
-            saved with the weights. Leave as `None` when the weights will be loaded afterwards. `None`
+        static_table: `(vocab_size, static_dim)` preprocessed static table. Stored as a frozen parameter
+            (`requires_grad=False`) and saved with the weights. Leave as `None` when the weights will be loaded afterwards. `None`
             gives an all-zero table, so every sentence vector is zero until real weights are loaded.
     """
 
@@ -68,7 +68,9 @@ class ReScanDecoder(PreTrainedModel):
             static_table = torch.zeros(expected)
         elif tuple(static_table.shape) != expected:
             raise ValueError(f'static_table has shape {tuple(static_table.shape)}, config expects {expected}')
-        self.register_buffer('static_table', static_table.float())
+        # A frozen parameter rather than a buffer: DeepSpeed AutoTP's save (`_replace_module_consolidated_state_dict`,
+        # 0.20.x) gathers parameters only and would drop a buffer. The state dict key is the same either way.
+        self.static_table = nn.Parameter(static_table.float(), requires_grad=False)
         self.bos_token_id = config.vocab_size
         self.token_embedding = nn.Embedding(config.vocab_size + 1, config.hidden_size)
         self.offset_embedding = nn.Embedding(config.max_positions, config.hidden_size)

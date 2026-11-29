@@ -70,14 +70,16 @@ records:
 | 名前 | 意味 |
 |---|---|
 | `perplexity` | `exp(loss)` |
-| `param_norm` | 全パラメータの L2 ノルム |
+| `param_norm` | 学習するすべてのパラメータの L2 ノルム(固定した静的テーブルは含めない) |
 | `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint までの窓の列を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
-| `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計(`per_device_train_batch_size x world size x gradient_accumulation_steps / seconds_per_step`) |
-| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`include_num_input_tokens_seen` が必要 |
+| `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step`。AutoTP の rank どうしは同じ batch を読むので 1 つとして数える |
+| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計で、AutoTP の rank は 1 つとして数える。`include_num_input_tokens_seen` が必要 |
 | `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |
 | `eval_perplexity` | `exp(eval_loss)`。評価のたびに log する |
 
 `samples_per_second` と `tokens_per_second` は log の間隔ごとの値です。Trainer の `train_tokens_per_second` は起動の開始からの平均なので、意味が違います。
+
+DeepSpeed AutoTP では、Trainer 自身の `num_input_tokens_seen`(log、`trainer_state.json`、`progress.jsonl`)と `train_tokens_per_second` は全 rank の batch を足すので、学習したトークン数の `autotp_size` 倍になります。rescan の `tokens_per_second` はその分を割っています。
 
 ## 対数間隔の checkpoint
 

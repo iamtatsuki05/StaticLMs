@@ -42,7 +42,7 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         vocab_size=table.shape[0], static_dim=table.shape[1], **config.model.model_dump(mode='json')
     )
     model = ReScanDecoder(model_config, table)
-    num_parameters = sum(p.numel() for p in model.parameters())
+    num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(
         f'{model_config.backbone} x{model_config.num_layers}, {model_config.conditioning}: {num_parameters} parameters'
     )

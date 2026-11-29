@@ -11,6 +11,7 @@ The model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pre
 ```bash
 pip install git+https://github.com/iamtatsuki05/rescan.git
 pip install 'rescan[tracking] @ git+https://github.com/iamtatsuki05/rescan.git'   # with W&B and TensorBoard
+pip install 'rescan[distributed] @ git+https://github.com/iamtatsuki05/rescan.git'   # with DeepSpeed (Linux + CUDA)
 ```
 
 For development:
@@ -98,6 +99,7 @@ model = ReScanDecoder(config, table)
 - [Training and evaluation](docs/training.md): Trainer, schedules, optimizer, metrics, result schema
 - [Run records and metrics](docs/records.md): files written to `<output_dir>/_rescan/`, logged metrics, log-spaced checkpoints
 - [Experiment tracking](docs/tracking.md): W&B and TensorBoard, run names, offline mode
+- [Distributed training](docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
 - [Reproduction](docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
 - [Extending](docs/extending.md): adding a conditioning mode, a backbone or a schedule
 
@@ -112,12 +114,12 @@ uv run tox          # ruff check, ruff format --check, mypy, pytest -n auto
 ## Layout
 
 ```
-config/    data/, train/, eval/ YAML files
+config/    data/, train/, eval/ YAML files, deepspeed/ JSON files
 scripts/   data/, train/, eval/ entry points, tools/check_prelim_parity.py, slurm/*.sbatch
 src/rescan/
   model/   configuration, model, backbones, conditioning, static table
   data/    corpus preparation, window datasets
-  train/   arguments, schedules, Trainer subclass, run records, tracking, train()
+  train/   arguments, schedules, Trainer subclass, run records, tracking, distributed checks, train()
   eval/    metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese
