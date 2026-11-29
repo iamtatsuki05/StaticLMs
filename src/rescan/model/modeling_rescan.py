@@ -77,6 +77,7 @@ class ReScanDecoder(PreTrainedModel):
             config.backbone, config.hidden_size, config.num_layers, config.num_heads, config.max_positions
         )
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size)
+        self.loss_type = 'ForCausalLM'
         self.post_init()
 
     def activation_checkpointing_enable(
@@ -155,7 +156,12 @@ class ReScanDecoder(PreTrainedModel):
         logits = self.lm_head(self.backbone(hidden))
         loss = None
         if labels is not None:
-            loss = F.cross_entropy(logits.float().reshape(-1, self.config.vocab_size), labels.reshape(-1))
+            # `logits[:, t]` already predicts `labels[:, t]`, so the labels go in unshifted as `shift_labels`. The
+            # loss goes through the `loss_function` hook because DeepSpeed AutoTP's vocab_parallel_lm_head
+            # replaces it with a loss over vocabulary-sharded logits.
+            loss = self.loss_function(
+                logits=logits, labels=None, vocab_size=self.config.vocab_size, shift_labels=labels
+            )
         return ReScanOutput(loss=loss, logits=logits)
 
     @torch.no_grad()

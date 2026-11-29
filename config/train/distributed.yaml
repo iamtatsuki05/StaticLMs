@@ -1,0 +1,48 @@
+# The default recipe with the batch fixed over all GPUs: 1,024 windows per optimizer step whether it runs on one
+# GPU or on many, so adding GPUs shortens each step instead of growing the batch (see docs/distributed.md).
+# One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> scripts/train/train.py config/train/distributed.yaml
+model:
+  backbone: transformer
+  conditioning: residual
+  hidden_size: 256
+  num_layers: 1
+  num_heads: 4
+  max_positions: 32
+
+table:
+  source: npy
+  path: data/wikitext103_potion8m/table.npy
+
+data:
+  train_file: data/wikitext103_potion8m/train.bin
+
+training:
+  output_dir: outputs/distributed
+  seed: 0
+  max_steps: 10000
+  # Windows per optimizer step over all processes. per_device_train_batch_size becomes
+  # global_batch_size / (data-parallel processes x gradient_accumulation_steps): 512 on 2 GPUs, 256 on 4.
+  # Tokens per optimizer step = global_batch_size x max_positions = 1024 x 32 = 32,768 on any number of GPUs.
+  global_batch_size: 1024
+  learning_rate: 1.0e-3
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  # warmup 3%, stable 67%, decay 30% (cosine to 0). The stable length is what is left over.
+  lr_scheduler_type: warmup_stable_decay
+  warmup_steps: 0.03
+  lr_scheduler_kwargs:
+    num_decay_steps: 3000
+    decay_type: cosine
+    min_lr_ratio: 0.0
+  bf16: true
+  logging_steps: 250
+  include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
+  save_strategy: steps
+  save_steps: 2000
+  save_total_limit: 1  # remove (or --training.save_total_limit=None) to use log_spaced_saves
+  dataloader_num_workers: 4
+  torch_compile: false  # true compiles the model with torch.compile (Trainer option)
+  # deepspeed: config/deepspeed/zero1.json  # ZeRO or AutoTP; set bf16: false, the DeepSpeed configs autocast to bf16
+  report_to: none

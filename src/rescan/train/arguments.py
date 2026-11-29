@@ -2,13 +2,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from transformers import TrainingArguments
 from transformers.trainer_utils import SaveStrategy, SchedulerType
 
 from rescan.model.backbones import Backbone
 from rescan.model.conditioning import Conditioning
 from rescan.model.static_table import TableSource
+from rescan.train.distributed import (
+    autotp_size,
+    check_deepspeed_config,
+    data_parallel_size,
+    load_deepspeed_config,
+    per_device_batch_size,
+)
 from rescan.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from rescan.train.schedulers import CUSTOM_SCHEDULERS
 from rescan.train.tracking import TrackerExtra
@@ -159,7 +166,8 @@ class TrainConfig(BaseModel):
         model: Architecture.
         table: Static table.
         data: Token files.
-        training: Keyword arguments of `ReScanTrainingArguments`.
+        training: Keyword arguments of `ReScanTrainingArguments`, plus `global_batch_size` (windows per optimizer
+            step over all processes) in place of `per_device_train_batch_size`.
         records: Run records in `<output_dir>/_rescan/`.
         tracking: W&B settings.
     """
@@ -172,6 +180,43 @@ class TrainConfig(BaseModel):
     training: dict[str, Any]
     records: RecordsArguments = Field(default_factory=RecordsArguments)
     tracking: TrackingArguments = Field(default_factory=TrackingArguments)
+
+    @model_validator(mode='after')
+    def _check_parallelism(self) -> 'TrainConfig':
+        global_batch_size = self.training.get('global_batch_size')
+        if global_batch_size is not None:
+            if self.training.get('per_device_train_batch_size') is not None:
+                raise ValueError(
+                    'set training.global_batch_size or training.per_device_train_batch_size, not both '
+                    '(on the command line, add --training.per_device_train_batch_size=None)'
+                )
+            if not isinstance(global_batch_size, int) or global_batch_size < 1:
+                raise ValueError(f'training.global_batch_size must be a positive integer, got {global_batch_size!r}')
+        tensor_parallel = autotp_size(load_deepspeed_config(self.training.get('deepspeed')))
+        if tensor_parallel > 1:
+            if self.model.backbone != Backbone.TRANSFORMER or self.model.num_layers == 0:
+                raise ValueError(
+                    'DeepSpeed AutoTP splits the attention and MLP layers of Transformer blocks, but backbone='
+                    f'{self.model.backbone.value!r} with num_layers={self.model.num_layers} has none; use DDP or ZeRO'
+                )
+            if self.model.num_heads % tensor_parallel:
+                raise ValueError(
+                    f'AutoTP gives each rank whole attention heads: num_heads ({self.model.num_heads}) must be '
+                    f'divisible by tensor_parallel.autotp_size ({tensor_parallel})'
+                )
+        return self
+
+    def training_arguments(self) -> 'ReScanTrainingArguments':
+        """Build the `ReScanTrainingArguments`, turning `global_batch_size` into `per_device_train_batch_size`."""
+        training = dict(self.training)
+        global_batch_size = training.pop('global_batch_size', None)
+        if global_batch_size is not None:
+            training['per_device_train_batch_size'] = per_device_batch_size(
+                global_batch_size,
+                data_parallel_size(load_deepspeed_config(training.get('deepspeed'))),
+                training.get('gradient_accumulation_steps', 1),
+            )
+        return ReScanTrainingArguments(**training)
 
 
 @dataclass
@@ -203,6 +248,10 @@ class ReScanTrainingArguments(TrainingArguments):
     )
 
     def __post_init__(self) -> None:
+        if self.deepspeed is not None:
+            deepspeed_config = load_deepspeed_config(self.deepspeed)
+            assert deepspeed_config is not None
+            check_deepspeed_config(deepspeed_config)
         super().__post_init__()
         if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
             raise ValueError(

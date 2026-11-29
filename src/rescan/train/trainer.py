@@ -168,13 +168,13 @@ class ReScanTrainer(Trainer):
         metrics = {'perplexity': perplexity(loss), 'param_norm': torch.linalg.vector_norm(norms).item()}
         seconds, steps, tokens = self.step_timer.take(self.state)
         if steps and seconds > 0:
-            samples_per_step = (
-                self.args.per_device_train_batch_size * self.args.world_size * self.args.gradient_accumulation_steps
-            )
             metrics['seconds_per_step'] = seconds / steps
-            metrics['samples_per_second'] = steps * samples_per_step / seconds
+            metrics['samples_per_second'] = steps * self.get_total_train_batch_size(self.args) / seconds
             if self.args.include_num_input_tokens_seen != 'no':
-                metrics['tokens_per_second'] = tokens / seconds
+                # num_input_tokens_seen adds up every process's batch, and the tensor-parallel ranks of one
+                # data-parallel group read the same batch.
+                ranks_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
+                metrics['tokens_per_second'] = tokens / ranks_per_batch / seconds
         if self.args.device.type == 'cuda':
             metrics['max_memory_allocated_gib'] = torch.cuda.max_memory_allocated(self.args.device) / 2**30
             torch.cuda.reset_peak_memory_stats(self.args.device)
