@@ -95,6 +95,7 @@ model = ReScanDecoder(config, table)
 - [Architecture](docs/architecture.md): data shapes, forward pass, conditioning modes, registries
 - [Configuration](docs/configuration.md): every config field
 - [Training and evaluation](docs/training.md): Trainer, schedules, optimizer, metrics, result schema
+- [Run records and metrics](docs/records.md): files written to `output_dir`, logged metrics, log-spaced checkpoints
 - [Reproduction](docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
 - [Extending](docs/extending.md): adding a conditioning mode, a backbone or a schedule
 
@@ -114,7 +115,7 @@ scripts/   data/, train/, eval/ entry points, tools/check_prelim_parity.py, slur
 src/rescan/
   model/   configuration, model, backbones, conditioning, static table
   data/    corpus preparation, window datasets
-  train/   arguments, schedules, Trainer subclass, train()
+  train/   arguments, schedules, Trainer subclass, run records, train()
   eval/    metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese

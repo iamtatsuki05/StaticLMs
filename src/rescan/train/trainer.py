@@ -1,15 +1,101 @@
+import math
+import time
+from typing import Any
+
 import torch
 from torch import nn
-from transformers import Trainer
+from transformers import Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
 from rescan.train.arguments import ReScanTrainingArguments
 from rescan.train.schedulers import build_custom_scheduler
 
 
+def is_log_spaced_save_step(step: int) -> bool:
+    """Checkpoint steps of llm-jp's Megatron-LM: 1-9, then every 10 to 90, every 100 to 9,900, then every 1,000."""
+    if step < 1:
+        return False
+    if step < 10:
+        return True
+    if step < 100:
+        return step % 10 == 0
+    if step < 10000:
+        return step % 100 == 0
+    return step % 1000 == 0
+
+
+class LogSpacedSaveCallback(TrainerCallback):
+    """Replace the `save_steps` rule with `is_log_spaced_save_step`, keeping the save at the last step."""
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        control.should_save = is_log_spaced_save_step(state.global_step) or state.global_step >= state.max_steps
+
+
+class StepTimer(TrainerCallback):
+    """Wall time spent in training steps since the last `take`, leaving out evaluation and checkpoint saving.
+
+    Each step is timed from the end of the previous step (or the end of the evaluation or save that followed it),
+    so data loading counts and evaluation does not.
+    """
+
+    def __init__(self) -> None:
+        self._last = 0.0
+        self._seconds = 0.0
+        self._steps = 0
+        self._tokens = 0
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self._last = time.perf_counter()
+        self._seconds, self._steps, self._tokens = 0.0, 0, state.num_input_tokens_seen
+
+    def on_evaluate(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self._last = time.perf_counter()
+
+    def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
+        self._last = time.perf_counter()
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        now = time.perf_counter()
+        self._seconds += now - self._last
+        self._steps += 1
+        self._last = now
+
+    def take(self, state: TrainerState) -> tuple[float, int, int]:
+        """Return `(seconds, steps, input tokens)` since the previous call and start a new interval."""
+        interval = (self._seconds, self._steps, state.num_input_tokens_seen - self._tokens)
+        self._seconds, self._steps, self._tokens = 0.0, 0, state.num_input_tokens_seen
+        return interval
+
+
+def perplexity(loss: float) -> float:
+    try:
+        return math.exp(loss)
+    except OverflowError:
+        return math.inf
+
+
 class ReScanTrainer(Trainer):
-    """`Trainer` that honours `ReScanTrainingArguments.decay_all_parameters` and custom schedules."""
+    """`Trainer` with rescan's optimizer and schedule options, extra logged metrics and log-spaced saves.
+
+    The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
+    them to the `report_to` integrations, so every destination gets the same names.
+    """
 
     args: ReScanTrainingArguments
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.step_timer = StepTimer()
+        self.add_callback(self.step_timer)
+        if self.args.log_spaced_saves:
+            self.add_callback(LogSpacedSaveCallback())
 
     def get_decay_parameter_names(self, model: nn.Module) -> list[str]:
         if self.args.decay_all_parameters:
@@ -31,3 +117,39 @@ class ReScanTrainer(Trainer):
         self.lr_scheduler = scheduler
         self._created_lr_scheduler = True
         return scheduler
+
+    def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
+        if 'loss' in logs:
+            logs.update(self.training_metrics(logs['loss']))
+        if 'eval_loss' in logs:
+            logs['eval_perplexity'] = perplexity(logs['eval_loss'])
+        super().log(logs, start_time)
+
+    def training_metrics(self, loss: float) -> dict[str, float]:
+        """Metrics for one logging interval of training, besides the Trainer's `loss`, `grad_norm` and `learning_rate`.
+
+        Args:
+            loss: Mean training loss over the interval.
+
+        Returns:
+            `perplexity`, `param_norm` and, if any step ran since the last log, `seconds_per_step`,
+            `samples_per_second` and (with `include_num_input_tokens_seen`) `tokens_per_second`. On CUDA also
+            `max_memory_allocated_gib`, the peak since the previous log on this process's device.
+        """
+        assert self.model is not None
+        with torch.no_grad():
+            norms = torch.stack([p.detach().float().norm() for p in self.model.parameters()])
+        metrics = {'perplexity': perplexity(loss), 'param_norm': torch.linalg.vector_norm(norms).item()}
+        seconds, steps, tokens = self.step_timer.take(self.state)
+        if steps and seconds > 0:
+            samples_per_step = (
+                self.args.per_device_train_batch_size * self.args.world_size * self.args.gradient_accumulation_steps
+            )
+            metrics['seconds_per_step'] = seconds / steps
+            metrics['samples_per_second'] = steps * samples_per_step / seconds
+            if self.args.include_num_input_tokens_seen != 'no':
+                metrics['tokens_per_second'] = tokens / seconds
+        if self.args.device.type == 'cuda':
+            metrics['max_memory_allocated_gib'] = torch.cuda.max_memory_allocated(self.args.device) / 2**30
+            torch.cuda.reset_peak_memory_stats(self.args.device)
+        return metrics

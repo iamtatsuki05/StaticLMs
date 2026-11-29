@@ -1,0 +1,80 @@
+# run の記録と指標
+
+`rescan-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `output_dir` で、Trainer の checkpoint と同じ場所です。書くのは world process zero だけです。
+
+## Trainer がすでに記録しているもの
+
+次のものは Trainer が残すので、rescan では重ねて記録しません。
+
+- `checkpoint-<step>/trainer_state.json`: `log_history`(log したすべての値)、global step、`num_input_tokens_seen`。
+- `checkpoint-<step>/training_args.bin`: `TrainingArguments` 全体。
+- `include_num_input_tokens_seen: true`(同梱の設定で指定済み)のとき、各 log に `num_input_tokens_seen` と `train_tokens_per_second`(この起動の開始からの平均)が付く。
+
+## rescan が足すファイル
+
+| ファイル | 書く時点 | 内容 |
+|---|---|---|
+| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`rescan-train config.yaml` で同じ設定を再実行できる |
+| `run_meta.json` | 学習の開始時 | コード、ソフトウェア、ハードウェア、起動の情報(下表) |
+| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` |
+| `progress.jsonl` | 開始、再開、checkpoint の保存、終了のたびに追記 | 1 行に 1 つの JSON |
+
+同じ `output_dir` に 2 回目に起動したとき(ふつうは再開)は `config.1.yaml`、`run_meta.1.json`、`uncommitted.1.patch`(その次は `.2`)に書くので、初回のファイルは上書きされません。2 回目の `progress.jsonl` の行には `"launch": 1` が付きます。
+
+### `run_meta.json`
+
+| キー | 内容 | `records.exclude` で外す名前 |
+|---|---|---|
+| `launch` | `output_dir` への初回の起動は 0、以降 1、2、... | 外せない |
+| `time` | UTC との差を付けたローカル時刻 | 外せない |
+| `world_size` | 学習のプロセス数 | 外せない |
+| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)、`patch`(あればファイル名)。コードが git の checkout にないときは `null` | `git` |
+| `versions` | `python`、`torch`、`cuda`(torch のビルドに使った CUDA の版)、`transformers`、`rescan` | `versions` |
+| `gpus` | 見えている CUDA デバイスの `count` と `names` | `gpus` |
+| `hostname` | `socket.gethostname()` | `hostname` |
+| `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
+| `command` | `sys.argv`(パスにホームディレクトリが含まれることがある) | `command` |
+
+git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` で入れた場合は、このリポジトリそのものです。
+
+`environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、設定を読み込む時点でエラーにします。
+
+マシンの情報を残さないようにするには、次のように書きます。
+
+```yaml
+records:
+  exclude: [hostname, command]
+```
+
+`records.enabled: false` にすると、これらのファイルを 1 つも書きません。
+
+### `progress.jsonl`
+
+```json
+{"event": "start", "time": "2026-11-30T10:00:00+09:00", "step": 0, "num_input_tokens_seen": 0, "job_id": "12345", "world_size": 1, "launch": 0}
+{"event": "save", "time": "2026-11-30T10:20:00+09:00", "step": 2000, "num_input_tokens_seen": 65536000, "job_id": "12345", "world_size": 1, "launch": 0, "checkpoint": "checkpoint-2000"}
+{"event": "resume", "time": "2026-11-30T12:00:00+09:00", "step": 2000, "num_input_tokens_seen": 65536000, "job_id": "12346", "world_size": 1, "launch": 1}
+{"event": "end", "time": "2026-11-30T13:00:00+09:00", "step": 10000, "num_input_tokens_seen": 327680000, "job_id": "12346", "world_size": 1, "launch": 1}
+```
+
+`event` は `start`、`resume`(checkpoint から始めた)、`save`、`end` のどれかです。`job_id` は `SLURM_JOB_ID` で、Slurm の外では `null` です。`num_input_tokens_seen` は、`include_num_input_tokens_seen` を有効にしていないと `null` になります。途中で落ちた run には `end` の行がありません。
+
+## log する指標
+
+`logging_steps` ごとに、`ReScanTrainer.log` が Trainer の `loss`、`grad_norm`、`learning_rate` に次の値を足します。Trainer が値を `log_history` に写し、`report_to` の integration に渡す前に足すので、どの記録先にも同じ名前で載ります。
+
+| 名前 | 意味 |
+|---|---|
+| `perplexity` | `exp(loss)` |
+| `param_norm` | 全パラメータの L2 ノルム |
+| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない |
+| `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計(`per_device_train_batch_size x world size x gradient_accumulation_steps / seconds_per_step`) |
+| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`include_num_input_tokens_seen` が必要 |
+| `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |
+| `eval_perplexity` | `exp(eval_loss)`。評価のたびに log する |
+
+`samples_per_second` と `tokens_per_second` は log の間隔ごとの値です。Trainer の `train_tokens_per_second` は起動の開始からの平均なので、意味が違います。
+
+## 対数間隔の checkpoint
+
+`training.log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。Trainer の `save_total_limit` は古い checkpoint を消すので、すべて残したいときは指定しないでください。
