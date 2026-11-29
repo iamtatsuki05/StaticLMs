@@ -50,8 +50,9 @@ class ReScanDecoder(PreTrainedModel):
     Args:
         config: Model configuration.
         static_table: `(vocab_size, static_dim)` preprocessed static table. Stored as a frozen parameter
-            (`requires_grad=False`) and saved with the weights. Leave as `None` when the weights will be loaded afterwards. `None`
-            gives an all-zero table, so every sentence vector is zero until real weights are loaded.
+            (`requires_grad=False`) and saved with the weights. Leave as `None` when the weights will be loaded
+            afterwards. `None` gives an all-zero table, so every sentence vector is zero until real weights are
+            loaded.
     """
 
     config_class = ReScanConfig
