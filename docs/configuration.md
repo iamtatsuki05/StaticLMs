@@ -74,14 +74,15 @@ Run records written to `<output_dir>/_rescan/` (see [records.md](records.md)).
 
 ### `tracking`
 
-W&B settings for `report_to: wandb`, exported as the environment variables `wandb.init` reads (see [tracking.md](tracking.md)). A value that contradicts an already set variable is an error.
+W&B settings for `report_to: wandb`, exported as the environment variables `wandb.init` reads, and what the trackers get of the run records (see [tracking.md](tracking.md)). A `wandb_*` value without `wandb` in `report_to`, or one that contradicts an already set variable, is an error.
 
 | Field | Default | Meaning |
 |---|---|---|
 | `wandb_project` | `null` | `WANDB_PROJECT` |
 | `wandb_entity` | `null` | `WANDB_ENTITY` |
 | `wandb_group` | `null` | `WANDB_RUN_GROUP` |
-| `wandb_tags` | `[]` | `WANDB_TAGS` |
+| `wandb_tags` | `[]` | `WANDB_TAGS`. A tag with a comma is an error |
+| `extra_run_meta` | `[]` | `run_meta.json` items to send to W&B and TensorBoard on top of the default: `command`, `environment`, `hostname`, `git_untracked` |
 
 ## Evaluation (`rescan-eval`)
 

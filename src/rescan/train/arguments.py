@@ -11,6 +11,7 @@ from rescan.model.conditioning import Conditioning
 from rescan.model.static_table import TableSource
 from rescan.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from rescan.train.schedulers import CUSTOM_SCHEDULERS
+from rescan.train.tracking import TrackerExtra
 
 DEFAULT_RECORDED_ENVIRONMENT = [
     'SLURM_JOB_ID',
@@ -111,13 +112,18 @@ class RecordsArguments(BaseModel):
 
 
 class TrackingArguments(BaseModel):
-    """W&B settings for `report_to: wandb`, passed to `wandb.init` through its environment variables.
+    """W&B settings for `report_to: wandb`, and what the trackers get of the run records.
+
+    The `wandb_*` fields are passed to `wandb.init` through its environment variables and need `wandb` in
+    `report_to`.
 
     Attributes:
         wandb_project: `WANDB_PROJECT`. W&B's default project is `huggingface`.
         wandb_entity: `WANDB_ENTITY`, the user or team.
         wandb_group: `WANDB_RUN_GROUP`.
-        wandb_tags: `WANDB_TAGS`.
+        wandb_tags: `WANDB_TAGS`. A tag cannot contain a comma, the separator of that variable.
+        extra_run_meta: `run_meta.json` items to send to the trackers on top of the default (git commit and dirty
+            flag, versions, GPUs, world size).
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -126,6 +132,15 @@ class TrackingArguments(BaseModel):
     wandb_entity: str | None = None
     wandb_group: str | None = None
     wandb_tags: list[str] = Field(default_factory=list)
+    extra_run_meta: list[TrackerExtra] = Field(default_factory=list)
+
+    @field_validator('wandb_tags')
+    @classmethod
+    def _no_commas(cls, tags: list[str]) -> list[str]:
+        for tag in tags:
+            if ',' in tag:
+                raise ValueError(f'W&B tag {tag!r} contains a comma, which WANDB_TAGS uses to separate tags')
+        return tags
 
     def wandb_environment(self) -> dict[str, str | None]:
         """`WANDB_*` variable name to value, `None` where the config leaves it unset."""

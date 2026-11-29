@@ -74,14 +74,15 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 ### `tracking`
 
-`report_to: wandb` のときの W&B の指定です。`wandb.init` が読む環境変数に渡します([tracking.md](tracking.md) を参照)。すでに設定されている環境変数と食い違う値はエラーにします。
+`report_to: wandb` のときの W&B の指定と、run の記録のうち tracker に送るものの指定です。W&B の指定は `wandb.init` が読む環境変数に渡します([tracking.md](tracking.md) を参照)。`report_to` に `wandb` がないのに `wandb_*` を指定したとき、すでに設定されている環境変数と食い違う値を指定したときはエラーにします。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
 | `wandb_project` | `null` | `WANDB_PROJECT` |
 | `wandb_entity` | `null` | `WANDB_ENTITY` |
 | `wandb_group` | `null` | `WANDB_RUN_GROUP` |
-| `wandb_tags` | `[]` | `WANDB_TAGS` |
+| `wandb_tags` | `[]` | `WANDB_TAGS`。カンマを含むタグはエラー |
+| `extra_run_meta` | `[]` | 既定に加えて W&B と TensorBoard に送る `run_meta.json` の項目。`command`、`environment`、`hostname`、`git_untracked` |
 
 ## 評価(`rescan-eval`)
 

@@ -1,6 +1,6 @@
 # Experiment tracking
 
-W&B and TensorBoard logging is the Trainer's `report_to` with transformers' integrations. rescan adds four things: a run name, W&B settings in the config, the extra metrics and run records in both trackers under the same names, and a clear error when a tracker is missing.
+W&B and TensorBoard logging is the Trainer's `report_to` with transformers' integrations. rescan adds four things: a run name, W&B settings in the config, the extra metrics and part of the run records in both trackers under the same names, and a clear error when a tracker is missing.
 
 ## Install
 
@@ -42,11 +42,13 @@ rescan does not call `wandb.init` itself. The `tracking` fields are exported as 
 | `wandb_group` | `WANDB_RUN_GROUP` |
 | `wandb_tags` | `WANDB_TAGS` (comma-joined) |
 
-A field left unset leaves the variable as it is. If the variable is already set to a different value, training stops with an error instead of picking one. W&B files go to `<output_dir>/wandb/` unless `WANDB_DIR` is set. Other W&B settings (`WANDB_MODE`, `WANDB_LOG_MODEL`, `WANDB_WATCH`, ...) are read from the environment as usual.
+A field left unset leaves the variable as it is. If the variable is already set to a different value, training stops with an error instead of picking one. Setting a `wandb_*` field without `wandb` in `report_to` is an error, and so is a tag that contains a comma (the separator of `WANDB_TAGS`). W&B files go to `<output_dir>/wandb/` unless `WANDB_DIR` is set. Other W&B settings (`WANDB_MODE`, `WANDB_LOG_MODEL`, `WANDB_WATCH`, ...) are read from the environment as usual.
+
+rescan sets these variables (and `TENSORBOARD_LOGGING_DIR`) only while the trainer is built and while it trains, and puts the previous values back afterwards. `rescan.train.run.train` also finishes the W&B run it started and resets wandb, which reads its environment variables once per process. Calling `train` twice in one process therefore gives two W&B runs and two TensorBoard directories, each with its own settings. When you call `trainer.train()` yourself, finish the W&B run (`wandb.finish()` and `wandb.teardown()`) before the next training.
 
 ### Offline and not logged in
 
-`WANDB_MODE=offline` logs to `<output_dir>/wandb/offline-run-*` without a network or a login; upload later with `wandb sync`. In the default online mode without a login, `wandb.init` raises `UsageError: No API key configured` when training starts, before the first step. rescan does not switch to offline mode on its own, so a run never silently goes unlogged.
+`WANDB_MODE=offline` logs to `<output_dir>/wandb/offline-run-*` without a network or a login; upload later with `wandb sync`. In the default online mode without a login, `wandb.init` raises `UsageError: No API key configured` when training starts, before the first step, and training stops. rescan does not switch to offline mode on its own, so a run never silently goes unlogged. This differs from the design of this feature (design v2), which asked that training go on without a login; set `WANDB_MODE=offline` for that.
 
 W&B records its own system metadata as well (host, git state, command). See the W&B documentation to turn that off.
 
@@ -58,7 +60,30 @@ W&B records its own system metadata as well (host, git state, command). See the 
 | rescan metrics (`perplexity`, `param_norm`, `seconds_per_step`, `samples_per_second`, `tokens_per_second`, `max_memory_allocated_gib`, `eval_perplexity`) | `train/<name>`, `eval/perplexity` | same names |
 | `TrainingArguments` | run config | text `args` |
 | Model config | run config | text `model_config` |
-| `run_meta.json` (launch, git, versions, GPUs, ...) | run config key `run_meta` | text `run_meta` |
-| Resolved rescan config | run config key `rescan_config` | text `rescan_config` |
+| Part of `run_meta.json` (below) | run config key `run_meta` | text `run_meta` |
+| Resolved rescan config, tokens masked | run config key `rescan_config` | text `rescan_config` |
 
 The `train/` and `eval/` prefixes come from transformers' `rewrite_logs`, which both integrations use. See [records.md](records.md) for the metrics and `run_meta.json`. The records reach the trackers only when `records.enabled` is true.
+
+## What stays local and what the trackers get
+
+Trackers are often shared with other people, so they get less than the local records by default.
+
+| Item | Local, `<output_dir>/_rescan/` | W&B and TensorBoard |
+|---|---|---|
+| Resolved config (`config.yaml`), values of `*_token` keys masked | yes | yes, as `rescan_config` |
+| `git.commit`, `git.dirty` | yes | yes |
+| `versions`, `gpus`, `world_size` | yes | yes |
+| `git.untracked` (paths of untracked files) | yes | only with `git_untracked` in `tracking.extra_run_meta` |
+| `hostname` | yes | only with `hostname` |
+| `environment` (Slurm variables, ...) | yes | only with `environment` |
+| `command`, secret option values masked | yes | only with `command` |
+| `launch`, `time`, `git.patch*` | yes | no |
+| `uncommitted.patch`, `progress.jsonl` | yes | no |
+
+```yaml
+tracking:
+  extra_run_meta: [hostname, command]
+```
+
+Items left out with `records.exclude` are in neither place.
