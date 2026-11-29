@@ -19,6 +19,9 @@ def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 
         `{"mean", "ci_low", "ci_high"}`.
     """
     values = np.asarray(values, dtype=np.float64)
+    if len(values) == 1:
+        # scipy rejects a single observation; every resample of one window is that window, as in the prototype.
+        return {'mean': float(values[0]), 'ci_low': float(values[0]), 'ci_high': float(values[0])}
     interval = bootstrap(
         (values,),
         np.mean,
