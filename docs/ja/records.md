@@ -16,7 +16,7 @@
 
 | ファイル | 書く時点 | 内容 |
 |---|---|---|
-| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`rescan-train config.yaml` で同じ設定を再実行できる |
+| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`_token` で終わるキー(`training.hub_token` など)の値は、`TrainingArguments.to_dict` と同じく `<KEY>` に置き換える。`rescan-train config.yaml` で同じ設定を再実行できる(token を使った run では token を渡し直す) |
 | `run_meta.json` | 学習の開始時 | コード、ソフトウェア、ハードウェア、起動の情報(下表) |
 | `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` をバイト列のまま書く。`records.max_patch_bytes`(既定 1,000,000)で切り詰める |
 | `progress.jsonl` | 開始、再開、checkpoint の保存、終了のたびに追記 | 1 行に 1 つの JSON |
@@ -35,7 +35,7 @@
 | `gpus` | 見えている CUDA デバイスの `count` と `names` | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
-| `command` | `sys.argv`(パスにホームディレクトリが含まれることがある) | `command` |
+| `command` | `sys.argv`。名前に `token`、`key`、`secret`、`password` を含むオプションの値は、`--name=value` と `--name value` のどちらの形でも `<MASKED>` に置き換える(パスにホームディレクトリが含まれることがある) | `command` |
 
 git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が rescan のリポジトリであるとき(最上位に project 名が `rescan` の `pyproject.toml` があり、パッケージが `src/rescan` にあるとき)だけです。wheel から入れた場合(`pip install rescan` や `pip install 'rescan[tracking]'`)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
 

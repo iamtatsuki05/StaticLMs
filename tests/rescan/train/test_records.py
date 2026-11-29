@@ -68,6 +68,30 @@ def test_records_stay_out_of_a_hub_upload(train_config: dict[str, Any]) -> None:
     assert uploaded and all(name.startswith('final/') for name in uploaded)
 
 
+def test_secrets_are_masked_in_the_saved_config_and_command(
+    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train_config['training']['hub_token'] = 'hf_FAKE_SECRET'
+    monkeypatch.setattr(
+        'sys.argv',
+        ['rescan-train', 'cfg.yaml', '--training.hub_token=hf_FAKE_SECRET', '--api_key', 'sk-FAKE', '--seed=1'],
+    )
+    records = train(TrainConfig.model_validate(train_config)).parent / '_rescan'
+
+    saved = yaml.safe_load((records / 'config.yaml').read_text())
+    assert saved['training']['hub_token'] == '<HUB_TOKEN>'  # the rule of TrainingArguments.to_dict
+    command = json.loads((records / 'run_meta.json').read_text())['command']
+    assert command == [
+        'rescan-train',
+        'cfg.yaml',
+        '--training.hub_token=<MASKED>',
+        '--api_key',
+        '<MASKED>',
+        '--seed=1',
+    ]
+    assert not any('FAKE' in (records / name).read_text() for name in ('config.yaml', 'run_meta.json'))
+
+
 def test_disabled_records_write_nothing(train_config: dict[str, Any]) -> None:
     train_config['records'] = {'enabled': False}
     final_dir = train(TrainConfig.model_validate(train_config))

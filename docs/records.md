@@ -16,7 +16,7 @@ All in `<output_dir>/_rescan/`:
 
 | File | Written | Content |
 |---|---|---|
-| `config.yaml` | at train begin | The config after command-line overrides and validation. `rescan-train config.yaml` reruns it |
+| `config.yaml` | at train begin | The config after command-line overrides and validation, with the value of every key ending in `_token` (such as `training.hub_token`) replaced by `<KEY>`, as `TrainingArguments.to_dict` does. `rescan-train config.yaml` reruns it; pass the token again if the run used one |
 | `run_meta.json` | at train begin | Code, software, hardware and launch (below) |
 | `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary`, byte for byte, cut at `records.max_patch_bytes` (default 1,000,000) |
 | `progress.jsonl` | appended at start, resume, every checkpoint save and end | One JSON object per line |
@@ -35,7 +35,7 @@ A second launch into the same `output_dir`, usually a resume, writes `config.1.y
 | `gpus` | `count` and `names` of the visible CUDA devices | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | The variables listed in `records.environment` that are set | `environment` |
-| `command` | `sys.argv` (paths can include your home directory) | `command` |
+| `command` | `sys.argv` with the value of every option whose name contains `token`, `key`, `secret` or `password` replaced by `<MASKED>`, in both `--name=value` and `--name value` form (paths can include your home directory) | `command` |
 
 The git state is read from the checkout that holds the imported `rescan` package, which is the repository itself with `pip install -e` or `uv sync`. It is recorded only when that checkout is rescan's repository: its top level holds `pyproject.toml` with the project name `rescan` and the package at `src/rescan`. Installed from a wheel (`pip install rescan` or `pip install 'rescan[tracking]'`), the package sits in `site-packages`, so no git information is kept and `git` is `null`, even when the virtualenv or your home directory is inside another git repository.
 

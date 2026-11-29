@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -31,6 +32,8 @@ PACKAGE_DIR = Path(__file__).resolve().parents[1]
 RECORDS_DIR = '_rescan'
 PROGRESS_FILE = 'progress.jsonl'
 DEFAULT_MAX_PATCH_BYTES = 1_000_000
+SECRET_OPTION = re.compile('token|key|secret|password', re.IGNORECASE)
+MASK = '<MASKED>'
 
 
 class MetaField(StrEnum):
@@ -46,6 +49,40 @@ class MetaField(StrEnum):
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def mask_secrets(value: Any) -> Any:
+    """Replace the value of every key ending in `_token` with `<KEY>`, the rule of `TrainingArguments.to_dict`."""
+    if isinstance(value, dict):
+        return {
+            k: f'<{k.upper()}>' if k.endswith('_token') and v is not None else mask_secrets(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [mask_secrets(v) for v in value]
+    return value
+
+
+def mask_argv(argv: list[str]) -> list[str]:
+    """`argv` with the value of each option whose name contains token, key, secret or password replaced by `MASK`.
+
+    Both `--name=value` and `--name value` are masked.
+    """
+    masked: list[str] = []
+    hide_next = False
+    for arg in argv:
+        if hide_next and not arg.startswith('-'):
+            masked.append(MASK)
+            hide_next = False
+            continue
+        name, equals, _ = arg.partition('=')
+        hide_next = arg.startswith('-') and SECRET_OPTION.search(name) is not None
+        if hide_next and equals:
+            masked.append(f'{name}={MASK}')
+            hide_next = False
+        else:
+            masked.append(arg)
+    return masked
 
 
 def _git(cwd: Path, *args: str) -> bytes:
@@ -147,7 +184,7 @@ def collect_run_meta(
         MetaField.GPUS: _gpus,
         MetaField.HOSTNAME: socket.gethostname,
         MetaField.ENVIRONMENT: lambda: {name: os.environ[name] for name in environment if name in os.environ},
-        MetaField.COMMAND: lambda: list(sys.argv),
+        MetaField.COMMAND: lambda: mask_argv(sys.argv),
     }
     sections: dict[str, Any] = {}
     failures: list[str] = []
@@ -192,7 +229,7 @@ class RunRecordsCallback(TrainerCallback):
     `run_meta.1.json`, ... instead. `progress.jsonl` gets one line per start, resume, checkpoint save and end.
 
     Args:
-        config: Resolved config to save as YAML.
+        config: Resolved config to save as YAML. Values of keys ending in `_token` are masked.
         environment: Environment variable names to record.
         exclude: `run_meta.json` sections to leave out.
         max_patch_bytes: Longest `uncommitted.patch` to write.
@@ -205,7 +242,7 @@ class RunRecordsCallback(TrainerCallback):
         exclude: list[MetaField],
         max_patch_bytes: int = DEFAULT_MAX_PATCH_BYTES,
     ) -> None:
-        self.config = config
+        self.config = mask_secrets(config)
         self.environment = environment
         self.exclude = exclude
         self.max_patch_bytes = max_patch_bytes
