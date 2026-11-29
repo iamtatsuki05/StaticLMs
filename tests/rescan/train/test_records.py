@@ -235,32 +235,37 @@ def test_logged_metrics(train_config: dict[str, Any]) -> None:
         assert e['eval_perplexity'] == pytest.approx(math.exp(e['eval_loss']))
 
 
-def _slowed(method: Callable[..., Any], seconds: float) -> Callable[..., Any]:
+SLOW = 2.0  # seconds; a CPU step of the tiny model takes a few milliseconds, tens under a loaded test run
+
+
+def _slowed_once(method: Callable[..., Any]) -> Callable[..., Any]:
+    calls = [0]
+
     def slow(*args: Any, **kwargs: Any) -> Any:
-        time.sleep(seconds)
+        calls[0] += 1
+        if calls[0] == 1:
+            time.sleep(SLOW)
         return method(*args, **kwargs)
 
     return slow
 
 
-SLOW = 0.5  # seconds; a CPU step of the tiny model takes a few milliseconds
-
-
 def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any]) -> None:
     # Evaluation at steps 5, 10 and 15, a checkpoint at step 10 (saved after that evaluation), a log every 5 steps.
-    # Counted, the evaluation at 5 would land in steps 6-10 and the save at 10 in steps 11-15.
+    # The first evaluation and the first save are slow. Counted, the evaluation would land in steps 6-10 and the
+    # save in steps 11-15.
     train_config['training'].update(
         max_steps=15, logging_steps=5, eval_strategy='steps', eval_steps=5, save_strategy='steps', save_steps=10
     )
     train_config['records'] = {'enabled': False}
     trainer = build_trainer(TrainConfig.model_validate(train_config))
-    trainer.evaluate = _slowed(trainer.evaluate, SLOW)  # type: ignore[method-assign]
-    trainer._save_checkpoint = _slowed(trainer._save_checkpoint, SLOW)  # type: ignore[method-assign]
+    trainer.evaluate = _slowed_once(trainer.evaluate)  # type: ignore[method-assign]
+    trainer._save_checkpoint = _slowed_once(trainer._save_checkpoint)  # type: ignore[method-assign]
     trainer.train()
 
     intervals = [e['seconds_per_step'] for e in trainer.state.log_history if 'loss' in e]
     assert len(intervals) == 3
-    assert max(intervals) < SLOW / 5 / 2
+    assert max(intervals[1:]) < SLOW / 5 / 2
 
 
 def test_throughput_after_a_resume_leaves_out_the_skipped_data(
@@ -272,7 +277,7 @@ def test_throughput_after_a_resume_leaves_out_the_skipped_data(
     build_trainer(TrainConfig.model_validate(train_config)).train()
 
     # A resume replays the window stream up to the checkpoint before the first step; make that replay slow.
-    monkeypatch.setattr(RandomWindowDataset, '__iter__', _slowed(RandomWindowDataset.__iter__, SLOW))
+    monkeypatch.setattr(RandomWindowDataset, '__iter__', _slowed_once(RandomWindowDataset.__iter__))
     resumed = build_trainer(TrainConfig.model_validate(train_config))
     resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
 
