@@ -1,0 +1,89 @@
+# Run records and metrics
+
+`rescan-train` writes files that say which code, software, hardware and config produced a run, and when it started, resumed and saved. They sit in `<output_dir>/_rescan/`, next to the Trainer's checkpoints. Only the world process zero writes them. The directory name starts with `_` because the Trainer's `push_to_hub` leaves `_*` out of the upload, so the records stay on your machine.
+
+## What the Trainer already records
+
+The Trainer keeps these, so rescan does not duplicate them:
+
+- `checkpoint-<step>/trainer_state.json`: `log_history` (every logged value), the global step and `num_input_tokens_seen`.
+- `checkpoint-<step>/training_args.bin`: the full `TrainingArguments`.
+- With `include_num_input_tokens_seen: true` (set in the shipped configs), every log gets `num_input_tokens_seen` and `train_tokens_per_second`, the average since this launch started.
+
+## Files rescan adds
+
+All in `<output_dir>/_rescan/`:
+
+| File | Written | Content |
+|---|---|---|
+| `config.yaml` | at train begin | The config after command-line overrides and validation, with the value of every key ending in `_token` (such as `training.hub_token`) replaced by `<KEY>`, as `TrainingArguments.to_dict` does. `rescan-train config.yaml` reruns it; pass the token again if the run used one |
+| `run_meta.json` | at train begin | Code, software, hardware and launch (below) |
+| `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary`, byte for byte, cut at `records.max_patch_bytes` (default 1,000,000) |
+| `progress.jsonl` | appended at start, resume, every checkpoint save and end | One JSON object per line |
+
+A second launch into the same `output_dir`, usually a resume, writes `config.1.yaml`, `run_meta.1.json` and `uncommitted.1.patch` (then `.2`, ...), so the first launch's files are never overwritten. Its `progress.jsonl` lines carry `"launch": 1`.
+
+### `run_meta.json`
+
+| Key | Content | Leave out with `records.exclude` |
+|---|---|---|
+| `launch` | 0 for the first launch into `output_dir`, then 1, 2, ... | no |
+| `time` | Local time with UTC offset | no |
+| `world_size` | Number of training processes | no |
+| `git` | `commit`, `dirty`, `untracked` (paths of untracked files) and, when there are tracked changes, `patch` (file name), `patch_bytes` (size of the whole diff) and `patch_truncated`. `null` if the code is not in a git checkout of rescan | `git` |
+| `versions` | `python`, `torch`, `cuda` (the CUDA version torch was built with), `transformers`, `rescan` | `versions` |
+| `gpus` | `count` and `names` of the visible CUDA devices | `gpus` |
+| `hostname` | `socket.gethostname()` | `hostname` |
+| `environment` | The variables listed in `records.environment` that are set | `environment` |
+| `command` | `sys.argv` with the value of every option whose name contains `token`, `key`, `secret` or `password` replaced by `<MASKED>`, in both `--name=value` and `--name value` form (paths can include your home directory) | `command` |
+
+The git state is read from the checkout that holds the imported `rescan` package, which is the repository itself with `pip install -e` or `uv sync`. It is recorded only when that checkout is rescan's repository: its top level holds `pyproject.toml` with the project name `rescan` and the package at `src/rescan`. Installed as a wheel (`pip install git+https://github.com/iamtatsuki05/rescan.git`, `pip install rescan`, with or without `[tracking]`), the package sits in `site-packages`, so no git information is kept and `git` is `null`, even when the virtualenv or your home directory is inside another git repository.
+
+If a section cannot be collected (git is missing or fails inside rescan's checkout, a GPU query raises, ...), it is written as `null` and one warning names it. Training goes on.
+
+`environment` is an allowlist. No other variable is read. The default list is `SLURM_JOB_ID`, `SLURM_JOB_NAME`, `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_JOB_PARTITION`, `SLURM_JOB_NUM_NODES`, `SLURM_NTASKS`, `SLURM_GPUS_ON_NODE`, `SLURM_CPUS_PER_TASK`, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE` and `LOCAL_WORLD_SIZE`. A name containing `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` is rejected when the config is loaded.
+
+To leave the machine out of the records:
+
+```yaml
+records:
+  exclude: [hostname, command]
+```
+
+`records.enabled: false` writes none of these files.
+
+### `progress.jsonl`
+
+```json
+{"event": "start", "time": "2026-11-30T10:00:00+09:00", "step": 0, "num_input_tokens_seen": 0, "job_id": "12345", "world_size": 1, "launch": 0}
+{"event": "save", "time": "2026-11-30T10:20:00+09:00", "step": 2000, "num_input_tokens_seen": 65536000, "job_id": "12345", "world_size": 1, "launch": 0, "checkpoint": "checkpoint-2000"}
+{"event": "resume", "time": "2026-11-30T12:00:00+09:00", "step": 2000, "num_input_tokens_seen": 65536000, "job_id": "12346", "world_size": 1, "launch": 1}
+{"event": "end", "time": "2026-11-30T13:00:00+09:00", "step": 10000, "num_input_tokens_seen": 327680000, "job_id": "12346", "world_size": 1, "launch": 1}
+```
+
+`event` is `start`, `resume` (the run began from a checkpoint), `save` or `end`. `job_id` is `SLURM_JOB_ID`, `null` outside Slurm. `num_input_tokens_seen` is `null` unless `include_num_input_tokens_seen` is on. A run that crashes has no `end` line.
+
+## Logged metrics
+
+At every `logging_steps`, `ReScanTrainer.log` adds these to the Trainer's `loss`, `grad_norm` and `learning_rate`. They are added before the Trainer copies the values into `log_history` and passes them to the `report_to` integrations, so every destination gets the same names.
+
+| Name | Meaning |
+|---|---|
+| `perplexity` | `exp(loss)` |
+| `param_norm` | L2 norm of all parameters |
+| `seconds_per_step` | Wall time per optimizer step over the logging interval. Data loading counts; evaluation and checkpoint saving do not. The clock starts at the first step of each launch, so start-up and, on a resume, replaying the window stream up to the checkpoint do not count (nor does the data loading of that first step) |
+| `samples_per_second` | Windows per second over the interval, all processes together (`per_device_train_batch_size x world size x gradient_accumulation_steps / seconds_per_step`) |
+| `tokens_per_second` | Input tokens per second over the interval, all processes together. Needs `include_num_input_tokens_seen` |
+| `max_memory_allocated_gib` | Peak `torch.cuda.max_memory_allocated` on this process's GPU since the previous log. Absent on CPU |
+| `eval_perplexity` | `exp(eval_loss)`, logged with each evaluation |
+
+`samples_per_second` and `tokens_per_second` are per interval, unlike the Trainer's `train_tokens_per_second`, which averages from the start of the launch.
+
+## Log-spaced checkpoints
+
+`training.log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`.
+
+These options are errors together with `log_spaced_saves`:
+
+- `save_total_limit`: it deletes the early, densely spaced checkpoints that log-spaced saving is for. The shipped configs set `save_total_limit: 1`, so remove that line or pass `--training.save_total_limit=None`.
+- `load_best_model_at_end` and `metric_for_best_model`: the best evaluation step is usually not a saved step, so the Trainer would keep or load a checkpoint that is not the best.

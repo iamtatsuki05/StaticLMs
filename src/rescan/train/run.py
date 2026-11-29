@@ -12,6 +12,7 @@ from rescan.model.configuration_rescan import ReScanConfig
 from rescan.model.modeling_rescan import ReScanDecoder
 from rescan.model.static_table import load_static_table
 from rescan.train.arguments import ReScanTrainingArguments, TrainConfig
+from rescan.train.records import RunRecordsCallback
 from rescan.train.trainer import ReScanTrainer
 
 logger = logging.getLogger(__name__)
@@ -45,13 +46,23 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         eval_dataset = ContiguousWindowDataset(
             config.data.eval_file, model_config.max_positions, config.data.max_eval_windows
         )
-    return ReScanTrainer(
+    trainer = ReScanTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         data_collator=default_data_collator,
     )
+    if config.records.enabled:
+        trainer.add_callback(
+            RunRecordsCallback(
+                config.model_dump(mode='json'),
+                config.records.environment,
+                config.records.exclude,
+                config.records.max_patch_bytes,
+            )
+        )
+    return trainer
 
 
 def train(config: TrainConfig) -> Path:

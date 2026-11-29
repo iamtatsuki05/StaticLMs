@@ -16,7 +16,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 ## 学習(`rescan-train`)
 
-セクションは 4 つです。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
+セクションは 5 つです(`records` は省略できます)。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
 
 ### `model`
 
@@ -51,14 +51,26 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 ### `training`
 
-`ReScanTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 2 つを足したものです。
+`ReScanTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 3 つを足したものです。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にない scheduler(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` も指定するとエラーになる |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
+| `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp 版 Megatron-LM と同じ対数間隔の step(1〜9、90 までは 10 ごと、9,900 までは 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要。`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
 
 ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to` など)の意味は transformers と同じです。モデルは `<output_dir>/final` に保存されます。
+
+### `records`
+
+`<output_dir>/_rescan/` に書く run の記録です([records.md](records.md) を参照)。
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `enabled` | `true` | `config.yaml`、`run_meta.json`、`uncommitted.patch`、`progress.jsonl` を書く |
+| `exclude` | `[]` | `run_meta.json` から外す項目。`git`、`versions`、`gpus`、`hostname`、`environment`、`command` |
+| `environment` | Slurm のジョブの変数、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` | 設定されていれば記録する環境変数。これ以外の変数は読まない。認証情報に見える名前はエラーにする |
+| `max_patch_bytes` | `1000000` | `uncommitted.patch` に書く最大のバイト数。超えた差分は切り詰め、`run_meta.json` の `git.patch_truncated` を `true` にする |
 
 ## 評価(`rescan-eval`)
 

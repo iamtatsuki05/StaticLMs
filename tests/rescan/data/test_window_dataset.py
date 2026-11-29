@@ -1,10 +1,10 @@
 from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
-from torch.utils.data import DataLoader
 
 from rescan.data.window_dataset import ContiguousWindowDataset, RandomWindowDataset
 
@@ -47,17 +47,26 @@ def test_random_windows_are_contiguous_slices_and_seeded(token_file: Path) -> No
     assert starts != [int(s['input_ids'][0]) for s in other]
 
 
-def _worker_starts(path: Path, seed: int) -> list[list[int]]:
-    """Window starts of each of two dataloader workers, which take turns yielding samples."""
+def _worker_starts(path: Path, seed: int, monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
+    """Window starts that dataloader workers 0 and 1 would draw, without starting worker processes.
+
+    `get_worker_info` is what a worker process sees; replacing it runs each worker's stream in this process.
+    Forking a process that has loaded torch can deadlock, as it did under pytest-xdist on macOS.
+    """
     dataset = RandomWindowDataset(path, window_length=8, seed=seed)
-    # fork: spawned workers re-import torch, which takes about 30 s on macOS.
-    loader = DataLoader(dataset, batch_size=None, num_workers=2, multiprocessing_context='fork')
-    starts = [int(s['input_ids'][0]) for s in islice(loader, 400)]
-    return [starts[0::2], starts[1::2]]
+    streams = []
+    for worker_id in (0, 1):
+        info = SimpleNamespace(id=worker_id, num_workers=2, seed=0, dataset=dataset)
+        monkeypatch.setattr('rescan.data.window_dataset.get_worker_info', lambda info=info: info)
+        streams.append([int(s['input_ids'][0]) for s in islice(dataset, 200)])
+    return streams
 
 
-def test_runs_with_different_seeds_draw_different_worker_streams(token_file: Path) -> None:
-    run0, run1 = _worker_starts(token_file, seed=0), _worker_starts(token_file, seed=1)
+def test_runs_with_different_seeds_draw_different_worker_streams(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run0 = _worker_starts(token_file, seed=0, monkeypatch=monkeypatch)
+    run1 = _worker_starts(token_file, seed=1, monkeypatch=monkeypatch)
 
     assert run0[0] != run0[1]
     assert all(a != b for a in run0 for b in run1)

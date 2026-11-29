@@ -74,7 +74,7 @@ Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn
 src/rescan/
   model/        configuration_rescan.py、modeling_rescan.py、backbones.py、conditioning.py、static_table.py
   data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
-  train/        arguments.py、schedulers.py、trainer.py、run.py
+  train/        arguments.py、schedulers.py、trainer.py、records.py、run.py
   eval/         metrics.py、run.py
   common/utils/ 設定の読み込みとコマンドラインからの上書き
 ```

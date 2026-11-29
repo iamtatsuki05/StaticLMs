@@ -2,14 +2,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from transformers import TrainingArguments
-from transformers.trainer_utils import SchedulerType
+from transformers.trainer_utils import SaveStrategy, SchedulerType
 
 from rescan.model.backbones import Backbone
 from rescan.model.conditioning import Conditioning
 from rescan.model.static_table import TableSource
+from rescan.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from rescan.train.schedulers import CUSTOM_SCHEDULERS
+
+DEFAULT_RECORDED_ENVIRONMENT = [
+    'SLURM_JOB_ID',
+    'SLURM_JOB_NAME',
+    'SLURM_ARRAY_JOB_ID',
+    'SLURM_ARRAY_TASK_ID',
+    'SLURM_JOB_PARTITION',
+    'SLURM_JOB_NUM_NODES',
+    'SLURM_NTASKS',
+    'SLURM_GPUS_ON_NODE',
+    'SLURM_CPUS_PER_TASK',
+    'CUDA_VISIBLE_DEVICES',
+    'WORLD_SIZE',
+    'LOCAL_WORLD_SIZE',
+]
+SECRET_NAME_PARTS = ('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH')
 
 
 class ModelArguments(BaseModel):
@@ -66,6 +83,33 @@ class DataArguments(BaseModel):
     max_eval_windows: int | None = Field(None, ge=1)
 
 
+class RecordsArguments(BaseModel):
+    """Run records written to `<output_dir>/_rescan/` (see `rescan.train.records`).
+
+    Attributes:
+        enabled: Write `config.yaml`, `run_meta.json` and `progress.jsonl`.
+        exclude: `run_meta.json` sections to leave out, for example `hostname` or `command`.
+        environment: Environment variables to record when set. Only listed names are read, and names that look
+            like credentials are rejected.
+        max_patch_bytes: Longest `uncommitted.patch` to write. A longer diff is cut, and `run_meta.json` says so.
+    """
+
+    model_config = ConfigDict(extra='forbid')
+
+    enabled: bool = True
+    exclude: list[MetaField] = Field(default_factory=list)
+    environment: list[str] = Field(default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT))
+    max_patch_bytes: int = Field(default=DEFAULT_MAX_PATCH_BYTES, ge=0)
+
+    @field_validator('environment')
+    @classmethod
+    def _no_secrets(cls, names: list[str]) -> list[str]:
+        for name in names:
+            if any(part in name.upper() for part in SECRET_NAME_PARTS):
+                raise ValueError(f'{name!r} looks like a credential; run records never store such variables')
+        return names
+
+
 class TrainConfig(BaseModel):
     """Everything `rescan.train.run.train` needs.
 
@@ -74,6 +118,7 @@ class TrainConfig(BaseModel):
         table: Static table.
         data: Token files.
         training: Keyword arguments of `ReScanTrainingArguments`.
+        records: Run records in `<output_dir>/_rescan/`.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -82,15 +127,17 @@ class TrainConfig(BaseModel):
     table: TableArguments
     data: DataArguments
     training: dict[str, Any]
+    records: RecordsArguments = Field(default_factory=RecordsArguments)
 
 
 @dataclass
 class ReScanTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with two additions.
+    """`TrainingArguments` with three additions.
 
     `custom_lr_scheduler` selects a schedule from `rescan.train.schedulers.CUSTOM_SCHEDULERS` (for example
-    `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
-    parameter instead of skipping biases and LayerNorm weights.
+    `prelim_cosine`) in place of `lr_scheduler_type`, `decay_all_parameters` applies weight decay to every
+    parameter instead of skipping biases and LayerNorm weights, and `log_spaced_saves` saves checkpoints at
+    llm-jp Megatron-LM's log-spaced steps instead of every `save_steps`.
     """
 
     custom_lr_scheduler: str | None = field(
@@ -103,9 +150,31 @@ class ReScanTrainingArguments(TrainingArguments):
     decay_all_parameters: bool = field(
         default=False, metadata={'help': 'Apply weight decay to biases and LayerNorm weights too.'}
     )
+    log_spaced_saves: bool = field(
+        default=False,
+        metadata={
+            'help': 'Save at steps 1-9, every 10 to 90, every 100 to 9,900, then every 1,000, and at the last step, '
+            'in place of every save_steps. Needs save_strategy=steps.'
+        },
+    )
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
+            raise ValueError(
+                f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'
+            )
+        # load_best_model_at_end sets metric_for_best_model in super().__post_init__().
+        if self.log_spaced_saves and self.metric_for_best_model is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with load_best_model_at_end or metric_for_best_model: the best '
+                'evaluation step is usually not a saved step, so the Trainer would keep or load another checkpoint'
+            )
+        if self.log_spaced_saves and self.save_total_limit is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with save_total_limit, which deletes the early checkpoints '
+                'that log-spaced saving is for'
+            )
         if self.custom_lr_scheduler is None:
             return
         if self.custom_lr_scheduler not in CUSTOM_SCHEDULERS:

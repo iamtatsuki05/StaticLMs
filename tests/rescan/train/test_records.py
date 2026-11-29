@@ -1,0 +1,353 @@
+import json
+import logging
+import math
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from huggingface_hub.utils import filter_repo_objects
+from pydantic import ValidationError
+
+from rescan.data.window_dataset import RandomWindowDataset
+from rescan.train import records
+from rescan.train.arguments import RecordsArguments, TrainConfig
+from rescan.train.records import MetaField, collect_run_meta, git_state
+from rescan.train.run import build_trainer, train
+from rescan.train.trainer import is_log_spaced_save_step
+
+
+def _events(records: Path) -> list[dict[str, Any]]:
+    lines = (records / 'progress.jsonl').read_text().splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_run_records_survive_a_resume(train_config: dict[str, Any]) -> None:
+    out = Path(train_config['training']['output_dir'])
+    records = out / '_rescan'
+    train_config['training'].update(
+        max_steps=20, save_strategy='steps', save_steps=10, include_num_input_tokens_seen=True
+    )
+    train(TrainConfig.model_validate(train_config))
+    first_meta = (records / 'run_meta.json').read_text()
+
+    train_config['training']['resume_from_checkpoint'] = str(out / 'checkpoint-10')
+    train(TrainConfig.model_validate(train_config))
+
+    events = [(e['event'], e['step'], e['launch']) for e in _events(records)]
+    assert events == [
+        ('start', 0, 0),
+        ('save', 10, 0),
+        ('save', 20, 0),
+        ('end', 20, 0),
+        ('resume', 10, 1),
+        ('save', 20, 1),
+        ('end', 20, 1),
+    ]
+    tokens_per_step = 16 * 8  # per_device_train_batch_size x max_positions
+    assert [e['num_input_tokens_seen'] for e in _events(records)][:3] == [
+        0,
+        10 * tokens_per_step,
+        20 * tokens_per_step,
+    ]
+    assert (records / 'run_meta.json').read_text() == first_meta
+    assert json.loads(first_meta)['launch'] == 0
+    assert json.loads((records / 'run_meta.1.json').read_text())['launch'] == 1
+    resumed_config = TrainConfig.model_validate(yaml.safe_load((records / 'config.1.yaml').read_text()))
+    assert resumed_config.training['resume_from_checkpoint'] == str(out / 'checkpoint-10')
+    assert TrainConfig.model_validate(yaml.safe_load((records / 'config.yaml').read_text())).model.hidden_size == 32
+
+
+def test_records_stay_out_of_a_hub_upload(train_config: dict[str, Any]) -> None:
+    # Trainer.push_to_hub uploads output_dir with ignore_patterns=['_*', 'checkpoint-*'].
+    final_dir = train(TrainConfig.model_validate(train_config))
+    out = final_dir.parent
+    files = [str(p.relative_to(out)) for p in out.rglob('*') if p.is_file()]
+    assert (out / '_rescan' / 'run_meta.json').exists()
+    uploaded = list(filter_repo_objects(files, ignore_patterns=['_*', 'checkpoint-*']))
+    assert uploaded and all(name.startswith('final/') for name in uploaded)
+
+
+def test_secrets_are_masked_in_the_saved_config_and_command(
+    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train_config['training']['hub_token'] = 'hf_FAKE_SECRET'
+    monkeypatch.setattr(
+        'sys.argv',
+        ['rescan-train', 'cfg.yaml', '--training.hub_token=hf_FAKE_SECRET', '--api_key', 'sk-FAKE', '--seed=1'],
+    )
+    records = train(TrainConfig.model_validate(train_config)).parent / '_rescan'
+
+    saved = yaml.safe_load((records / 'config.yaml').read_text())
+    assert saved['training']['hub_token'] == '<HUB_TOKEN>'  # the rule of TrainingArguments.to_dict
+    command = json.loads((records / 'run_meta.json').read_text())['command']
+    assert command == [
+        'rescan-train',
+        'cfg.yaml',
+        '--training.hub_token=<MASKED>',
+        '--api_key',
+        '<MASKED>',
+        '--seed=1',
+    ]
+    assert not any('FAKE' in (records / name).read_text() for name in ('config.yaml', 'run_meta.json'))
+
+
+def test_disabled_records_write_nothing(train_config: dict[str, Any]) -> None:
+    train_config['records'] = {'enabled': False}
+    final_dir = train(TrainConfig.model_validate(train_config))
+    assert sorted(p.name for p in final_dir.parent.iterdir()) == ['final']
+
+
+def test_run_meta_keeps_only_listed_environment_and_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('SLURM_JOB_ID', '12345')
+    monkeypatch.setenv('SOME_OTHER_VARIABLE', 'not recorded')
+    monkeypatch.delenv('SLURM_ARRAY_TASK_ID', raising=False)
+    meta, _ = collect_run_meta(
+        world_size=2,
+        environment=['SLURM_JOB_ID', 'SLURM_ARRAY_TASK_ID'],
+        exclude=[MetaField.HOSTNAME, MetaField.COMMAND, MetaField.GIT],
+    )
+    assert meta['environment'] == {'SLURM_JOB_ID': '12345'}
+    assert meta['world_size'] == 2
+    assert set(meta) == {'time', 'world_size', 'versions', 'gpus', 'environment'}
+    assert set(meta['versions']) == {'python', 'torch', 'cuda', 'transformers', 'rescan'}
+
+
+def test_credential_like_environment_names_are_rejected() -> None:
+    with pytest.raises(ValidationError, match='credential'):
+        RecordsArguments(environment=['SLURM_JOB_ID', 'HF_TOKEN'])
+    with pytest.raises(ValidationError):
+        RecordsArguments.model_validate({'exclude': ['no_such_section']})
+
+
+def _git(repo: Path, *args: str) -> None:
+    identity = ['-c', 'user.name=test', '-c', 'user.email=test@example.com']
+    subprocess.run(['git', *identity, *args], cwd=repo, check=True, capture_output=True)
+
+
+def _rescan_checkout(root: Path, name: str = 'rescan') -> Path:
+    """A git repository laid out like rescan's: `pyproject.toml` naming the project and the package in `src/rescan`."""
+    package = root / 'src' / 'rescan'
+    package.mkdir(parents=True)
+    (root / 'pyproject.toml').write_text(f'[project]\nname = "{name}"\n')
+    (package / '__init__.py').write_text('')
+    _git(root, 'init', '-q')
+    _git(root, 'add', '.')
+    _git(root, 'commit', '-q', '-m', 'init')
+    return package
+
+
+def test_git_state_reports_commit_dirty_tree_and_patch(tmp_path: Path) -> None:
+    package = _rescan_checkout(tmp_path)
+    clean, patch = git_state(package)
+    assert clean is not None and len(clean['commit']) == 40
+    assert clean['dirty'] is False and patch == b''
+
+    (package / '__init__.py').write_text('x = 1\n')
+    (tmp_path / 'new.txt').write_text('x\n')
+    dirty, patch = git_state(package)
+    assert dirty == {'commit': clean['commit'], 'dirty': True, 'untracked': ['new.txt']}
+    assert b'+x = 1' in patch
+
+
+def test_git_state_keeps_a_non_utf8_diff_as_bytes(tmp_path: Path) -> None:
+    package = _rescan_checkout(tmp_path)
+    (tmp_path / 'latin1.txt').write_bytes(b'caf\xe9\n')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-q', '-m', 'latin-1 file')
+    (tmp_path / 'latin1.txt').write_bytes(b'caf\xe9 2\n')
+
+    info, patch = git_state(package)
+    assert info is not None and info['dirty'] is True
+    assert b'+caf\xe9 2' in patch
+
+
+def test_git_state_ignores_repositories_that_are_not_rescan(tmp_path: Path) -> None:
+    assert git_state(tmp_path) == (None, b'')  # not in a checkout
+
+    # rescan installed from a wheel into the virtualenv of another project, or under a $HOME kept in git.
+    other = tmp_path / 'other'
+    other.mkdir()
+    _git(other, 'init', '-q')
+    (other / 'settings.env').write_text('API=old\n')
+    _git(other, 'add', '.')
+    _git(other, 'commit', '-q', '-m', 'init')
+    (other / 'settings.env').write_text('API=changed\n')
+    site_package = other / '.venv' / 'lib' / 'python3.12' / 'site-packages' / 'rescan'
+    site_package.mkdir(parents=True)
+    assert git_state(site_package) == (None, b'')
+
+    # Same layout, but the project is not rescan.
+    assert git_state(_rescan_checkout(tmp_path / 'fork', name='not-rescan')) == (None, b'')
+
+
+def test_sections_that_fail_are_null_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(*args: object) -> str:
+        raise OSError('no such thing')
+
+    monkeypatch.setattr(records.socket, 'gethostname', fail)
+    monkeypatch.setattr(records, 'version', fail)
+    with caplog.at_level(logging.WARNING, logger=records.__name__):
+        meta, _ = collect_run_meta(world_size=1, environment=[], exclude=[MetaField.GIT])
+
+    assert meta['hostname'] is None and meta['versions'] is None
+    assert meta['gpus'] is not None and meta['command'] is not None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert 'hostname' in warnings[0].getMessage() and 'versions' in warnings[0].getMessage()
+
+
+def test_git_failing_inside_a_rescan_checkout_is_null_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    package = _rescan_checkout(tmp_path)
+    monkeypatch.setenv('PATH', str(tmp_path / 'no-git-here'))  # git missing, as in a container image without it
+    with caplog.at_level(logging.WARNING, logger=records.__name__):
+        meta, patch = collect_run_meta(world_size=1, environment=[], exclude=[], package_dir=package)
+
+    assert meta['git'] is None and patch == b''
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and 'git' in warnings[0]
+
+
+def test_uncommitted_patch_is_capped(tmp_path: Path) -> None:
+    package = _rescan_checkout(tmp_path)
+    (package / '__init__.py').write_text('x = 1\n' * 1000)
+
+    meta, patch = collect_run_meta(world_size=1, environment=[], exclude=[], max_patch_bytes=100, package_dir=package)
+    assert len(patch) == 100
+    assert meta['git']['patch_truncated'] is True and meta['git']['patch_bytes'] > 6000
+
+    meta, patch = collect_run_meta(
+        world_size=1, environment=[], exclude=[], max_patch_bytes=10**6, package_dir=package
+    )
+    assert meta['git']['patch_truncated'] is False and len(patch) == meta['git']['patch_bytes']
+
+
+def test_logged_metrics(train_config: dict[str, Any]) -> None:
+    train_config['training'].update(
+        max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, include_num_input_tokens_seen=True
+    )
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.train()
+
+    train_logs = [e for e in trainer.state.log_history if 'loss' in e]
+    eval_logs = [e for e in trainer.state.log_history if 'eval_loss' in e]
+    assert len(train_logs) == 4 and len(eval_logs) == 2
+    for e in train_logs:
+        assert e['perplexity'] == pytest.approx(math.exp(e['loss']))
+        assert e['param_norm'] > 0
+        assert {'seconds_per_step', 'samples_per_second', 'tokens_per_second'} <= e.keys()
+        assert 'max_memory_allocated_gib' not in e  # CPU run
+    for e in eval_logs:
+        assert e['eval_perplexity'] == pytest.approx(math.exp(e['eval_loss']))
+
+
+SLOW = 2.0  # seconds; a CPU step of the tiny model takes a few milliseconds, tens under a loaded test run
+
+
+def _slowed_once(method: Callable[..., Any]) -> Callable[..., Any]:
+    calls = [0]
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        calls[0] += 1
+        if calls[0] == 1:
+            time.sleep(SLOW)
+        return method(*args, **kwargs)
+
+    return slow
+
+
+def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any]) -> None:
+    # Evaluation at steps 5, 10 and 15, a checkpoint at step 10 (saved after that evaluation), a log every 5 steps.
+    # The first evaluation and the first save are slow. Counted, the evaluation would land in steps 6-10 and the
+    # save in steps 11-15.
+    train_config['training'].update(
+        max_steps=15, logging_steps=5, eval_strategy='steps', eval_steps=5, save_strategy='steps', save_steps=10
+    )
+    train_config['records'] = {'enabled': False}
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.evaluate = _slowed_once(trainer.evaluate)  # type: ignore[method-assign]
+    trainer._save_checkpoint = _slowed_once(trainer._save_checkpoint)  # type: ignore[method-assign]
+    trainer.train()
+
+    intervals = [e['seconds_per_step'] for e in trainer.state.log_history if 'loss' in e]
+    assert len(intervals) == 3
+    assert max(intervals[1:]) < SLOW / 5 / 2
+
+
+@pytest.mark.parametrize('eval_on_start', [False, True])  # with True, an evaluation runs before the replay
+def test_throughput_after_a_resume_leaves_out_the_skipped_data(
+    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, eval_on_start: bool
+) -> None:
+    out = Path(train_config['training']['output_dir'])
+    train_config['training'].update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
+    if eval_on_start:
+        train_config['training'].update(eval_strategy='steps', eval_steps=10, eval_on_start=True)
+    train_config['records'] = {'enabled': False}
+    build_trainer(TrainConfig.model_validate(train_config)).train()
+
+    # A resume replays the window stream up to the checkpoint before the first step; make that replay slow.
+    monkeypatch.setattr(RandomWindowDataset, '__iter__', _slowed_once(RandomWindowDataset.__iter__))
+    resumed = build_trainer(TrainConfig.model_validate(train_config))
+    resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
+
+    intervals = [e['seconds_per_step'] for e in resumed.state.log_history if 'loss' in e and e['step'] > 10]
+    assert len(intervals) == 2
+    assert max(intervals) < SLOW / 5 / 2
+
+
+def test_other_processes_write_no_records(train_config: dict[str, Any]) -> None:
+    out = Path(train_config['training']['output_dir'])
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.is_world_process_zero = lambda: False  # type: ignore[method-assign]
+    trainer.train()
+
+    assert trainer.state.global_step == 40
+    assert not (out / '_rescan').exists()
+
+
+def test_log_spaced_steps_follow_megatron_llmjp() -> None:
+    saved = [step for step in range(12001) if is_log_spaced_save_step(step)]
+    assert saved[:12] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 30]
+    assert saved[17:20] == [90, 100, 200]
+    assert saved[-4:] == [9900, 10000, 11000, 12000]
+
+
+def test_log_spaced_saves_replace_save_steps(train_config: dict[str, Any]) -> None:
+    out = Path(train_config['training']['output_dir'])
+    train_config['training'].update(max_steps=25, save_strategy='steps', save_steps=7, log_spaced_saves=True)
+    train_config['records'] = {'enabled': False}
+    build_trainer(TrainConfig.model_validate(train_config)).train()
+
+    steps = sorted(int(p.name.removeprefix('checkpoint-')) for p in out.glob('checkpoint-*'))
+    assert steps == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 25]
+
+
+def test_log_spaced_saves_need_step_saves(train_config: dict[str, Any]) -> None:
+    train_config['training'].update(log_spaced_saves=True, save_strategy='no')
+    with pytest.raises(ValueError, match='save_strategy=steps'):
+        build_trainer(TrainConfig.model_validate(train_config))
+
+
+@pytest.mark.parametrize(
+    'conflict',
+    [
+        {'load_best_model_at_end': True},  # the best step is usually not a log-spaced one
+        {'metric_for_best_model': 'eval_loss'},
+        {'save_total_limit': 2},  # would delete the early, densely spaced checkpoints
+    ],
+)
+def test_log_spaced_saves_reject_options_that_undo_them(
+    train_config: dict[str, Any], conflict: dict[str, Any]
+) -> None:
+    train_config['training'].update(
+        log_spaced_saves=True, save_strategy='steps', eval_strategy='steps', eval_steps=10, save_steps=10, **conflict
+    )
+    with pytest.raises(ValueError, match='log_spaced_saves'):
+        build_trainer(TrainConfig.model_validate(train_config))

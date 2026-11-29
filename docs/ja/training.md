@@ -2,10 +2,11 @@
 
 ## 学習のループ
 
-学習には `transformers.Trainer` を使い、rescan 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、そのパッケージを別に install してください。rescan はどちらも install しません。`ReScanTrainer` が変えるのは次の 2 点だけで、どちらも `ReScanTrainingArguments` の値で動きます。
+学習には `transformers.Trainer` を使い、rescan 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、そのパッケージを別に install してください。rescan はどちらも install しません。`ReScanTrainer` が変えるのは次の点です。
 
 - `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `rescan.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
+- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `rescan-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `<output_dir>/_rescan/` に書く。[records.md](records.md) を参照。
 
 学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `max_positions` トークンの窓の、終わりのない列です。開始位置は、`[training.seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。列に終わりがないので `max_steps` の指定が必要です。1 step で見るトークン数は `per_device_train_batch_size * max_positions` で、同梱の設定では 32,768 です。
 
