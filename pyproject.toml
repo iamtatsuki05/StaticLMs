@@ -20,6 +20,7 @@ keywords = ["static-embeddings", "model2vec", "sentence-embeddings", "embedding-
 dependencies = [
     "torch>=2.6.0",
     "transformers>=5.24.1",
+    "accelerate>=1.6.0",
     "numpy>=2.2.0",
     "pydantic>=2.5.3",
     "fire>=0.5.0",
@@ -32,6 +33,7 @@ dependencies = [
 
 [project.scripts]
 rescan-prepare = "rescan.data.prepare:cli"
+rescan-train = "rescan.train.run:cli"
 
 [project.urls]
 Homepage = "https://github.com/iamtatsuki05/rescan"
