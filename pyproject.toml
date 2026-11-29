@@ -1,0 +1,86 @@
+[project]
+name = "rescan"
+version = "0.1.0"
+description = "Decode a sentence back from the sum of its static token embeddings."
+readme = "README.md"
+authors = [{ name = "The rescan authors" }]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+keywords = ["static-embeddings", "model2vec", "sentence-embeddings", "embedding-inversion", "decoder", "transformers"]
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/iamtatsuki05/rescan"
+Repository = "https://github.com/iamtatsuki05/rescan"
+Documentation = "https://github.com/iamtatsuki05/rescan/tree/main/docs"
+Issues = "https://github.com/iamtatsuki05/rescan/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rescan"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.ruff]
+line-length = 119
+target-version = "py312"
+exclude = [".git", ".venv", "__pycache__", "data", "dist", ".tox"]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+
+[tool.ruff.lint]
+extend-select = [
+    "I", # isort
+]
+ignore = ["E501", "E741"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["rescan"]
+section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
+split-on-trailing-comma = true
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+ignore_missing_imports = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+allow_redefinition = true
+show_error_codes = true
+pretty = true
+allow_untyped_globals = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.11.2",
+    "pre-commit>=4.0.1",
+    "pytest>=8.3.3",
+    "pytest-xdist>=3.8.0",
+    "ruff==0.17.6",
+    "tox>=4.21.2",
+    "types-pyyaml>=6.0.12.20250402",
+]
