@@ -13,6 +13,12 @@ from rescan.model.modeling_rescan import ReScanDecoder
 from rescan.model.static_table import load_static_table
 from rescan.train.arguments import ReScanTrainingArguments, TrainConfig
 from rescan.train.records import RunRecordsCallback
+from rescan.train.tracking import (
+    apply_tracking_environment,
+    check_trackers_installed,
+    default_run_name,
+    tracking_environment,
+)
 from rescan.train.trainer import ReScanTrainer
 
 logger = logging.getLogger(__name__)
@@ -30,6 +36,11 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         A trainer ready for `train()`.
     """
     args = ReScanTrainingArguments(**config.training)
+    assert isinstance(args.report_to, list) and args.output_dir is not None  # both resolved by __post_init__
+    check_trackers_installed(args.report_to)
+    apply_tracking_environment(
+        *tracking_environment(args.report_to, args.output_dir, args.run_name, config.tracking.wandb_environment())
+    )
     set_seed(args.seed)
     table = load_static_table(config.table.source, config.table.path, config.table.random_seed)
     model_config = ReScanConfig(
@@ -55,7 +66,12 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
     )
     if config.records.enabled:
         trainer.add_callback(
-            RunRecordsCallback(config.model_dump(mode='json'), config.records.environment, config.records.exclude)
+            RunRecordsCallback(
+                config.model_dump(mode='json'),
+                config.records.environment,
+                config.records.exclude,
+                trackers=trainer.callback_handler.callbacks,
+            )
         )
     return trainer
 
@@ -80,8 +96,13 @@ def train(config: TrainConfig) -> Path:
 
 
 def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
-    """Train from a config file plus command-line overrides such as `--training.max_steps=50`."""
-    train(TrainConfig.model_validate(load_cli_config(config_file_path, **kwargs)))
+    """Train from a config file plus command-line overrides such as `--training.max_steps=50`.
+
+    Unless the config sets `training.run_name`, the run is named `<config file stem>_<date-time>_<job id>`.
+    """
+    raw = load_cli_config(config_file_path, **kwargs)
+    raw.setdefault('training', {}).setdefault('run_name', default_run_name(config_file_path))
+    train(TrainConfig.model_validate(raw))
 
 
 def cli() -> None:

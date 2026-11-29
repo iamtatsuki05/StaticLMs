@@ -2,7 +2,7 @@
 
 ## 学習のループ
 
-学習には `transformers.Trainer` を使い、rescan 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、そのパッケージを別に install してください。rescan はどちらも install しません。`ReScanTrainer` が変えるのは次の点です。
+学習には `transformers.Trainer` を使い、rescan 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、extra の `tracking` を入れてください(`pip install 'rescan[tracking]'`)。[tracking.md](tracking.md) を参照。`ReScanTrainer` が変えるのは次の点です。
 
 - `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `rescan.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。

@@ -10,6 +10,7 @@ rescan は、文ベクトル(文中のトークンの static 埋め込み、つ�
 
 ```bash
 pip install git+https://github.com/iamtatsuki05/rescan.git
+pip install 'rescan[tracking] @ git+https://github.com/iamtatsuki05/rescan.git'   # W&B と TensorBoard も入れる
 ```
 
 開発する場合:
@@ -96,6 +97,7 @@ model = ReScanDecoder(config, table)
 - [設定](docs/ja/configuration.md): 設定項目の一覧
 - [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、指標、結果の JSON
 - [run の記録と指標](docs/ja/records.md): `output_dir` に書くファイル、log する指標、対数間隔の checkpoint
+- [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
 - [拡張](docs/ja/extending.md): 条件づけ、backbone、scheduler の足し方
 
@@ -115,7 +117,7 @@ scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slu
 src/rescan/
   model/   config、モデル、backbone、条件づけ、static 埋め込みの表
   data/    コーパスの前処理、窓の Dataset
-  train/   引数、scheduler、Trainer の派生、run の記録、train()
+  train/   引数、scheduler、Trainer の派生、run の記録、追跡、train()
   eval/    指標、evaluate()
 tests/     src/ と同じ木構造
 docs/      英語の文書。docs/ja/ に日本語版

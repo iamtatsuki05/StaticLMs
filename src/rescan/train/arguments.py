@@ -108,6 +108,33 @@ class RecordsArguments(BaseModel):
         return names
 
 
+class TrackingArguments(BaseModel):
+    """W&B settings for `report_to: wandb`, passed to `wandb.init` through its environment variables.
+
+    Attributes:
+        wandb_project: `WANDB_PROJECT`. W&B's default project is `huggingface`.
+        wandb_entity: `WANDB_ENTITY`, the user or team.
+        wandb_group: `WANDB_RUN_GROUP`.
+        wandb_tags: `WANDB_TAGS`.
+    """
+
+    model_config = ConfigDict(extra='forbid')
+
+    wandb_project: str | None = None
+    wandb_entity: str | None = None
+    wandb_group: str | None = None
+    wandb_tags: list[str] = Field(default_factory=list)
+
+    def wandb_environment(self) -> dict[str, str | None]:
+        """`WANDB_*` variable name to value, `None` where the config leaves it unset."""
+        return {
+            'WANDB_PROJECT': self.wandb_project,
+            'WANDB_ENTITY': self.wandb_entity,
+            'WANDB_RUN_GROUP': self.wandb_group,
+            'WANDB_TAGS': ','.join(self.wandb_tags) or None,
+        }
+
+
 class TrainConfig(BaseModel):
     """Everything `rescan.train.run.train` needs.
 
@@ -117,6 +144,7 @@ class TrainConfig(BaseModel):
         data: Token files.
         training: Keyword arguments of `ReScanTrainingArguments`.
         records: Run records in `output_dir`.
+        tracking: W&B settings.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -126,6 +154,7 @@ class TrainConfig(BaseModel):
     data: DataArguments
     training: dict[str, Any]
     records: RecordsArguments = Field(default_factory=RecordsArguments)
+    tracking: TrackingArguments = Field(default_factory=TrackingArguments)
 
 
 @dataclass

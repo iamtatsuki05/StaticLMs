@@ -74,7 +74,7 @@ Both choices are names looked up in a dict, so no other code branches on them.
 src/rescan/
   model/        configuration_rescan.py, modeling_rescan.py, backbones.py, conditioning.py, static_table.py
   data/         prepare.py (tokenize, write table.npy and .bin), window_dataset.py
-  train/        arguments.py, schedulers.py, trainer.py, records.py, run.py
+  train/        arguments.py, schedulers.py, trainer.py, records.py, tracking.py, run.py
   eval/         metrics.py, run.py
   common/utils/ config loading and command-line overrides
 ```

@@ -21,6 +21,8 @@ import torch
 import yaml
 from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
+from rescan.train.tracking import publish_run_records
+
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 PROGRESS_FILE = 'progress.jsonl'
 
@@ -141,12 +143,21 @@ class RunRecordsCallback(TrainerCallback):
         config: Resolved config to save as YAML.
         environment: Environment variable names to record.
         exclude: `run_meta.json` sections to leave out.
+        trackers: The trainer's callbacks. The W&B and TensorBoard integrations among them get the records too
+            (`rescan.train.tracking.publish_run_records`).
     """
 
-    def __init__(self, config: dict[str, Any], environment: list[str], exclude: list[MetaField]) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        environment: list[str],
+        exclude: list[MetaField],
+        trackers: list[TrainerCallback] | None = None,
+    ) -> None:
         self.config = config
         self.environment = environment
         self.exclude = exclude
+        self.trackers = trackers or []
         self.launch = 0
 
     def _progress(self, args: TrainingArguments, state: TrainerState, event: str, **extra: Any) -> None:
@@ -184,6 +195,7 @@ class RunRecordsCallback(TrainerCallback):
         record_path(output_dir, 'run_meta', '.json', self.launch).write_text(
             json.dumps(meta, indent=2, ensure_ascii=False) + '\n', encoding='utf-8'
         )
+        publish_run_records(self.trackers, meta, self.config)
         self._progress(args, state, 'resume' if state.global_step > 0 else 'start')
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
