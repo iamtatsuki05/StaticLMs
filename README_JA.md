@@ -1,0 +1,125 @@
+# rescan
+
+[English](README.md) / 日本語
+
+rescan は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から元の文を生成するデコーダです。デコーダは文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
+
+モデルは Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
+
+## インストール
+
+```bash
+pip install git+https://github.com/iamtatsuki05/rescan.git
+```
+
+開発する場合:
+
+```bash
+git clone https://github.com/iamtatsuki05/rescan.git
+cd rescan
+uv sync
+```
+
+Python 3.12 以上が必要です。
+
+## 使い方
+
+clone したリポジトリのルートで実行してください。`config/` は wheel に含まれません。
+
+```bash
+rescan-prepare config/data/wikitext103_potion8m.yaml        # WikiText-103 をトークン化し、table.npy と *.bin を書き出す
+rescan-train config/train/default.yaml                      # 学習。outputs/default/final に保存する
+rescan-eval config/eval/default.yaml                        # dev の指標を outputs/default/eval.json に書く
+```
+
+設定の値はコマンドラインから上書きできます。入れ子の項目はドットでつなぎます。
+
+```bash
+rescan-train config/train/default.yaml --model.conditioning=raw --training.lr_scheduler_type=cosine \
+    --training.lr_scheduler_kwargs='{}' --training.output_dir=outputs/raw_cosine
+```
+
+どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
+
+`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`rescan-prepare`、`rescan-train`、`rescan-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`table.path` と `data.train_file` を手元のファイルに書き換えます。
+
+```bash
+rescan-train path/to/train.yaml
+```
+
+YAML を使わずに、下の Python API から使うこともできます。
+
+## Python から使う
+
+```python
+import torch
+from huggingface_hub import hf_hub_download
+from tokenizers import Tokenizer
+from transformers import AutoModel
+
+import rescan  # AutoConfig / AutoModel に登録される
+
+tokenizer = Tokenizer.from_file(hf_hub_download('minishlab/potion-base-8M', 'tokenizer.json'))
+model = AutoModel.from_pretrained('outputs/default/final').eval()
+ids = torch.tensor([tokenizer.encode('the cat sat on the mat', add_special_tokens=False).ids])
+
+out = model(ids, labels=ids)  # out.loss。out.logits[:, t] が ids[:, t] を予測する
+z = model.sentence_embedding(ids)  # (1, 256): static 埋め込みの和
+decoded = model.generate(z, num_tokens=ids.shape[1])  # ベクトルだけから greedy に生成する
+print(tokenizer.decode(decoded[0].tolist()))
+```
+
+モデルを新しく作る場合:
+
+```python
+from rescan import ReScanConfig, ReScanDecoder, load_static_table
+
+table = load_static_table('model2vec', 'minishlab/potion-base-8M')
+config = ReScanConfig(
+    vocab_size=table.shape[0], static_dim=table.shape[1], backbone='transformer', num_layers=1, conditioning='residual'
+)
+model = ReScanDecoder(config, table)
+```
+
+## 選べるもの
+
+| 設定 | 値 |
+|---|---|
+| `model.conditioning` | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
+| `model.backbone` | `transformer`(0 層以上)、`gru`、`lstm` |
+| `training.lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
+| `training.custom_lr_scheduler` | `prelim_cosine`(`lr_scheduler_type` の代わりに使う) |
+
+## 文書
+
+- [構成](docs/ja/architecture.md): データの形、forward、条件づけ、registry
+- [設定](docs/ja/configuration.md): 設定項目の一覧
+- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、指標、結果の JSON
+- [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
+- [拡張](docs/ja/extending.md): 条件づけ、backbone、scheduler の足し方
+
+英語版は [docs/](docs/) にあります。
+
+## 開発
+
+```bash
+uv run tox          # ruff check、ruff format --check、mypy、pytest -n auto
+```
+
+## ディレクトリ
+
+```
+config/    data/、train/、eval/ の YAML
+scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
+src/rescan/
+  model/   config、モデル、backbone、条件づけ、static 埋め込みの表
+  data/    コーパスの前処理、窓の Dataset
+  train/   引数、scheduler、Trainer の派生、train()
+  eval/    指標、evaluate()
+tests/     src/ と同じ木構造
+docs/      英語の文書。docs/ja/ に日本語版
+```
+
+## ライセンス
+
+MIT

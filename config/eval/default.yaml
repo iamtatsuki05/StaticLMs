@@ -1,0 +1,11 @@
+# Dev-set scoring used for every reported number: the first 4,000 windows of valid.bin.
+model_path: outputs/default/final
+eval_file: data/wikitext103_potion8m/valid.bin
+output_file: outputs/default/eval.json
+max_windows: 4000
+batch_size: 256
+bf16: true
+noise_ratios: [0.2, 0.5]
+greedy: true
+bootstrap_samples: 1000
+seed: 0

@@ -1,0 +1,94 @@
+# Configuration
+
+Every command reads one config file and validates it with pydantic before doing any work. Unknown keys and invalid values stop the command with an error that names the field.
+
+## File formats and overrides
+
+Config files can be YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`). The shipped files are YAML, under `config/`, in the same tree as `scripts/` and `src/rescan/`.
+
+Any value can be overridden on the command line. A dot addresses a field inside a section:
+
+```bash
+rescan-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
+```
+
+Each command runs `cli()`, which sets up logging (INFO for rescan, WARNING for other libraries) and runs `main(config_file_path, **kwargs)` through `fire`. The scripts under `scripts/` call the same `cli()`, so the same overrides work with `python scripts/train/train.py ...`. Importing rescan as a library does not change your logging configuration.
+
+## Training (`rescan-train`)
+
+Four sections. See `config/train/default.yaml` and `config/train/prelim_repro.yaml`.
+
+### `model`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `backbone` | `transformer` | `transformer`, `gru` or `lstm` |
+| `conditioning` | `residual` | `raw`, `show_rows` or `residual` (see [architecture.md](architecture.md)) |
+| `hidden_size` | 256 | Decoder width |
+| `num_layers` | 1 | Backbone depth. `0` is allowed for `transformer` |
+| `num_heads` | 4 | Attention heads |
+| `max_positions` | 32 | Sentence length. Training windows have exactly this many tokens |
+
+`vocab_size` and `static_dim` come from the table and are not set here.
+
+### `table`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `source` | `npy` | `npy` (a `.npy` file) or `model2vec` (a Hub id or local directory with `model.safetensors`) |
+| `path` | required | File, directory or Hub id |
+| `random_seed` | `null` | If set, the values are replaced by Gaussian noise of the same shape (random-table control) |
+
+The table is always scaled so that its median row norm is 1.
+
+### `data`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `train_file` | required | uint16 `.bin` file from `rescan-prepare` |
+| `eval_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
+| `max_eval_windows` | `null` | Windows taken from the start of `eval_file` |
+
+### `training`
+
+Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingArguments` plus:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
+| `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
+
+All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`.
+
+## Evaluation (`rescan-eval`)
+
+See `config/eval/default.yaml`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `model_path` | required | Directory from `save_pretrained`, or a Hub id |
+| `eval_file` | required | uint16 `.bin` file |
+| `output_file` | required | JSON result |
+| `max_windows` | 4000 | Windows of `max_positions` tokens from the start of `eval_file` |
+| `batch_size` | 256 | Windows per forward pass |
+| `bf16` | `true` | bf16 autocast on CUDA. Ignored on CPU |
+| `noise_ratios` | `[0.2, 0.5]` | Extra cross-entropy with noise of this relative length on the sentence vector |
+| `greedy` | `true` | Also decode greedily and score word overlap |
+| `bootstrap_samples` | 1000 | Resamples for the 95% intervals |
+| `seed` | 0 | Seed for noise and bootstrap |
+
+## Data preparation (`rescan-prepare`)
+
+See `config/data/wikitext103_potion8m.yaml`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `output_dir` | required | Where `table.npy` and `<split>.bin` go |
+| `static_model` | `minishlab/potion-base-8M` | model2vec model giving the tokenizer and the table |
+| `dataset_name`, `dataset_config` | WikiText-103 raw | Passed to `datasets.load_dataset` |
+| `data_files` | `null` | `data_files` for local corpora (for example with `dataset_name: text`) |
+| `splits` | train / valid / test | Output file stem to dataset split |
+| `text_column` | `text` | Column with the text |
+| `batch_size` | 20000 | Lines per tokenizer call |
+
+Empty lines are dropped. Token ids are concatenated in corpus order without special tokens, so windows can cross line boundaries.
