@@ -46,7 +46,7 @@ sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CO
 | GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
 |---|---|---|
 | 2 | 0.0333、0.0342、0.0355、0.0352(平均 0.0346) | 0.0320、0.0322、0.0324、0.0339(平均 0.0326) |
-| 4 | 0.0215、0.0240、0.0231、0.0228(平均 0.0229) | 0.0208、0.0216、0.0224、0.0224(平均 0.0218) |
+| 4 | 0.0215、0.0240、0.0231、0.0228(平均 0.0228) | 0.0208、0.0216、0.0224、0.0224(平均 0.0218) |
 
 窓の読み込みはどちらの方法でも軽い処理です(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。[実測](#実測) の 10,000 step の DDP の run は、accelerate の既定の `true` で動かしたものです。
 
@@ -103,21 +103,21 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 ## 実測
 
-すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step、bf16)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `rescan-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step、bf16。ただし `dispatch_batches` は accelerate の既定の `true`)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `rescan-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
 
 | 構成 | GPU | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
 |---|---|---|---|---|---|---|---|
 | GPU 1 枚 | 1 | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
 | DDP | 2 | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
-| DDP | 4 | 2.1878 | 1,486,000 | 0.0222 | 2.37 | 3.07 | 223 |
+| DDP | 4 | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
 | AutoTP、語彙方向の分割あり | 2 | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
-| AutoTP、語彙方向の分割あり | 4 | 2.1880 | 1,283,000 | 0.0255 | 2.07 | 3.07 | 258 |
+| AutoTP、語彙方向の分割あり | 4 | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
 | AutoTP、語彙方向の分割なし | 2 | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
-| AutoTP、語彙方向の分割なし | 4 | 2.1897 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
-| ZeRO-1 | 2 | 2.1889 | 1,104,000 | 0.0297 | 1.77 | 5.78 | 299 |
+| AutoTP、語彙方向の分割なし | 4 | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
 | GPU 1 枚、`torch_compile` | 1 | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
 | DDP、`torch_compile` | 2 | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
-| DDP、`torch_compile` | 4 | 2.1877 | 1,888,000 | 0.0175 | 3.01 | 2.62 | 195 |
+| DDP、`torch_compile` | 4 | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
 dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、rescan の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
 
@@ -133,7 +133,7 @@ GPU 1 枚で同じモデルと batch を使い、warm-up の 50 step の後の 2
 | backward: 出力層と loss | 23.4 | 23.4 | 34.0 |
 | backward: それ以外 | 3.5 | 23.6 | 112.5 |
 | optimizer(clip と AdamW) | 0.6 | 0.7 | 4.9 |
-| 合計 | 46.8 | 74.3 | 220.0 |
+| 合計(データを除く) | 46.8 | 74.3 | 220.0 |
 
 1 層のモデルでは、出力層(32,768 位置 x 29,528 クラス)とその loss が step の 87% を占めます。データの読み込みは律速になっていません。
 
@@ -152,7 +152,7 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 
 - **語彙方向の分割なしの AutoTP**(実測: GPU 2 枚でも 4 枚でも 1.05 倍、最大メモリは GPU 1 枚と同じ)。どの rank も、step の大部分を占める出力層と loss を batch 全体について計算するので、Transformer の層を分けても短くなる部分がわずかです。
 - **語彙方向の分割ありの AutoTP が DDP より遅い**(1 step の内訳からの推論。AutoTP 下での profile は取っていません)。AutoTP の各 rank は、埋め込み、conditioning、LayerNorm を batch 全体について計算します。さらに、分けた層と語彙並列の loss のたびに、forward と backward で activation の all-reduce が入ります。DDP はすべての処理を分け、通信は 1 step に 1 回です。
-- **DDP が線形に伸びない**(GPU 4 枚で 2.37 倍。原因は測っていません)。推測では、GPU あたりの batch が小さくなっても減らない費用があります。たとえば Trainer の step ごとの処理(上の内訳を計った単純なループは 46.8 ms、Trainer では 52.7 ms)と、勾配の all-reduce です。
+- **DDP が線形に伸びない**(GPU 4 枚で 2.38 倍。原因は測っていません)。推測では、GPU あたりの batch が小さくなっても減らない費用があります。たとえば Trainer の step ごとの処理(上の内訳を計った単純なループは 46.8 ms、Trainer では 52.7 ms)と、勾配の all-reduce です。
 - **ZeRO-1 が DDP より速い**(1 回の実測で 0.0297 と 0.0329 s/step。原因は測っていません)。推測では、`torch_autocast` のとき DeepSpeed は線形層の勾配を bfloat16 で集約するので、DDP の float32 の all-reduce の半分の量で済みます。また、各 rank は optimizer の状態の半分だけを更新します。
 - **torch.compile**(実測: 1.73 倍、最大メモリは 11.39 GiB から 5.98 GiB)。推論では、コンパイルが logits の float32 への変換と cross-entropy をまとめるので、32,768 x 29,528 の logits の float32 の複製をメモリに書かずに済みます。この部分が step の大半を占めるためです。
 

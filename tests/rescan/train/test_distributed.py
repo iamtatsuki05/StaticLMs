@@ -70,14 +70,16 @@ def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str,
         ({'backbone': 'gru'}, "backbone='gru'"),
         ({'num_layers': 0}, 'num_layers=0'),
         ({'num_heads': 3, 'hidden_size': 48}, r'num_heads \(3\)'),
+        ({'autotp_size': 0}, 'at least 1'),
     ],
-    ids=['recurrent', 'zero layers', 'heads not divisible'],
+    ids=['recurrent', 'zero layers', 'heads not divisible', 'autotp_size 0'],
 )
 def test_autotp_rejects_models_it_cannot_split(
     train_config: dict[str, Any], model: dict[str, Any], message: str
 ) -> None:
+    tensor_parallel = {'autotp_size': model.pop('autotp_size', 2)}
     train_config['model'].update(model)
-    train_config['training']['deepspeed'] = AUTOTP
+    train_config['training']['deepspeed'] = {**AUTOTP, 'tensor_parallel': tensor_parallel}
     with pytest.raises(ValidationError, match=message):
         TrainConfig.model_validate(train_config)
 

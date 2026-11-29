@@ -200,6 +200,9 @@ class TrainConfig(BaseModel):
                     'which would shrink global_batch_size; use gradient_accumulation_steps instead'
                 )
         tensor_parallel = autotp_size(load_deepspeed_config(self.training.get('deepspeed')))
+        if tensor_parallel < 1:
+            # DeepSpeed reads 0 as off, but the Trainer divides the world size by it.
+            raise ValueError(f'tensor_parallel.autotp_size must be at least 1, got {tensor_parallel}')
         if tensor_parallel > 1:
             if self.model.backbone != Backbone.TRANSFORMER or self.model.num_layers == 0:
                 raise ValueError(

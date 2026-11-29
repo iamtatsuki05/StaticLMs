@@ -43,11 +43,15 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-@pytest.mark.parametrize('deepspeed_file', ['zero1.json', 'zero2.json', 'autotp.json'])
+@pytest.mark.parametrize(
+    ('deepspeed_file', 'dispatch_batches'),
+    [('zero1.json', True), ('zero2.json', True), ('autotp.json', True), ('autotp.json', False)],
+)
 def test_deepspeed_on_two_gpus_matches_one_gpu(
-    train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str
+    train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str, dispatch_batches: bool
 ) -> None:
     config = _gpu_config(train_config)
+    config['training']['accelerator_config'] = {'dispatch_batches': dispatch_batches}
     single = run_workers(config, tmp_path / 'single', nproc=1, num_batches=0)[0]
 
     deepspeed = json.loads((CONFIG_DIR / 'deepspeed' / deepspeed_file).read_text())
