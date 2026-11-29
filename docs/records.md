@@ -81,4 +81,9 @@ At every `logging_steps`, `ReScanTrainer.log` adds these to the Trainer's `loss`
 
 ## Log-spaced checkpoints
 
-`training.log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`. The Trainer's `save_total_limit` still deletes older checkpoints, so leave it unset to keep them all.
+`training.log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`.
+
+These options are errors together with `log_spaced_saves`:
+
+- `save_total_limit`: it deletes the early, densely spaced checkpoints that log-spaced saving is for. The shipped configs set `save_total_limit: 1`, so remove that line or pass `--training.save_total_limit=None`.
+- `load_best_model_at_end` and `metric_for_best_model`: the best evaluation step is usually not a saved step, so the Trainer would keep or load a checkpoint that is not the best.

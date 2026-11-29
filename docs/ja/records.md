@@ -81,4 +81,9 @@ records:
 
 ## 対数間隔の checkpoint
 
-`training.log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。Trainer の `save_total_limit` は古い checkpoint を消すので、すべて残したいときは指定しないでください。
+`training.log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。
+
+次の項目は `log_spaced_saves` と一緒に指定するとエラーになります。
+
+- `save_total_limit`: 対数間隔で残したい序盤の checkpoint を消してしまう。同梱の設定は `save_total_limit: 1` を指定しているので、その行を消すか `--training.save_total_limit=None` を渡す。
+- `load_best_model_at_end` と `metric_for_best_model`: 評価で最良だった step はたいてい保存する step ではないので、Trainer が最良でない checkpoint を残したり読み込んだりする。

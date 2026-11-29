@@ -254,3 +254,21 @@ def test_log_spaced_saves_need_step_saves(train_config: dict[str, Any]) -> None:
     train_config['training'].update(log_spaced_saves=True, save_strategy='no')
     with pytest.raises(ValueError, match='save_strategy=steps'):
         build_trainer(TrainConfig.model_validate(train_config))
+
+
+@pytest.mark.parametrize(
+    'conflict',
+    [
+        {'load_best_model_at_end': True},  # the best step is usually not a log-spaced one
+        {'metric_for_best_model': 'eval_loss'},
+        {'save_total_limit': 2},  # would delete the early, densely spaced checkpoints
+    ],
+)
+def test_log_spaced_saves_reject_options_that_undo_them(
+    train_config: dict[str, Any], conflict: dict[str, Any]
+) -> None:
+    train_config['training'].update(
+        log_spaced_saves=True, save_strategy='steps', eval_strategy='steps', eval_steps=10, save_steps=10, **conflict
+    )
+    with pytest.raises(ValueError, match='log_spaced_saves'):
+        build_trainer(TrainConfig.model_validate(train_config))

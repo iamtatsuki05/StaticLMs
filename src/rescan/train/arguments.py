@@ -164,6 +164,17 @@ class ReScanTrainingArguments(TrainingArguments):
             raise ValueError(
                 f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'
             )
+        # load_best_model_at_end sets metric_for_best_model in super().__post_init__().
+        if self.log_spaced_saves and self.metric_for_best_model is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with load_best_model_at_end or metric_for_best_model: the best '
+                'evaluation step is usually not a saved step, so the Trainer would keep or load another checkpoint'
+            )
+        if self.log_spaced_saves and self.save_total_limit is not None:
+            raise ValueError(
+                'log_spaced_saves cannot be combined with save_total_limit, which deletes the early checkpoints '
+                'that log-spaced saving is for'
+            )
         if self.custom_lr_scheduler is None:
             return
         if self.custom_lr_scheduler not in CUSTOM_SCHEDULERS:
