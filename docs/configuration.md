@@ -70,6 +70,7 @@ Run records written to `<output_dir>/_rescan/` (see [records.md](records.md)).
 | `enabled` | `true` | Write `config.yaml`, `run_meta.json`, `uncommitted.patch` and `progress.jsonl` |
 | `exclude` | `[]` | `run_meta.json` sections to leave out: `git`, `versions`, `gpus`, `hostname`, `environment`, `command` |
 | `environment` | Slurm job variables, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE`, `LOCAL_WORLD_SIZE` | Environment variables to record when set. No other variable is read; names that look like credentials are rejected |
+| `max_patch_bytes` | `1000000` | Longest `uncommitted.patch` to write. A longer diff is cut and `run_meta.json` has `git.patch_truncated: true` |
 
 ## Evaluation (`rescan-eval`)
 

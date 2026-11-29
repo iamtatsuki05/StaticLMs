@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import subprocess
 from pathlib import Path
@@ -9,6 +10,7 @@ import yaml
 from huggingface_hub.utils import filter_repo_objects
 from pydantic import ValidationError
 
+from rescan.train import records
 from rescan.train.arguments import RecordsArguments, TrainConfig
 from rescan.train.records import MetaField, collect_run_meta, git_state
 from rescan.train.run import build_trainer, train
@@ -99,22 +101,92 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(['git', *identity, *args], cwd=repo, check=True, capture_output=True)
 
 
+def _rescan_checkout(root: Path, name: str = 'rescan') -> Path:
+    """A git repository laid out like rescan's: `pyproject.toml` naming the project and the package in `src/rescan`."""
+    package = root / 'src' / 'rescan'
+    package.mkdir(parents=True)
+    (root / 'pyproject.toml').write_text(f'[project]\nname = "{name}"\n')
+    (package / '__init__.py').write_text('')
+    _git(root, 'init', '-q')
+    _git(root, 'add', '.')
+    _git(root, 'commit', '-q', '-m', 'init')
+    return package
+
+
 def test_git_state_reports_commit_dirty_tree_and_patch(tmp_path: Path) -> None:
-    assert git_state(tmp_path) == (None, '')
-
-    _git(tmp_path, 'init', '-q')
-    (tmp_path / 'tracked.txt').write_text('before\n')
-    _git(tmp_path, 'add', 'tracked.txt')
-    _git(tmp_path, 'commit', '-q', '-m', 'init')
-    clean, patch = git_state(tmp_path)
+    package = _rescan_checkout(tmp_path)
+    clean, patch = git_state(package)
     assert clean is not None and len(clean['commit']) == 40
-    assert clean['dirty'] is False and patch == ''
+    assert clean['dirty'] is False and patch == b''
 
-    (tmp_path / 'tracked.txt').write_text('after\n')
+    (package / '__init__.py').write_text('x = 1\n')
     (tmp_path / 'new.txt').write_text('x\n')
-    dirty, patch = git_state(tmp_path)
+    dirty, patch = git_state(package)
     assert dirty == {'commit': clean['commit'], 'dirty': True, 'untracked': ['new.txt']}
-    assert '-before\n+after' in patch
+    assert b'+x = 1' in patch
+
+
+def test_git_state_keeps_a_non_utf8_diff_as_bytes(tmp_path: Path) -> None:
+    package = _rescan_checkout(tmp_path)
+    (tmp_path / 'latin1.txt').write_bytes(b'caf\xe9\n')
+    _git(tmp_path, 'add', '.')
+    _git(tmp_path, 'commit', '-q', '-m', 'latin-1 file')
+    (tmp_path / 'latin1.txt').write_bytes(b'caf\xe9 2\n')
+
+    info, patch = git_state(package)
+    assert info is not None and info['dirty'] is True
+    assert b'+caf\xe9 2' in patch
+
+
+def test_git_state_ignores_repositories_that_are_not_rescan(tmp_path: Path) -> None:
+    assert git_state(tmp_path) == (None, b'')  # not in a checkout
+
+    # rescan installed from a wheel into the virtualenv of another project, or under a $HOME kept in git.
+    other = tmp_path / 'other'
+    other.mkdir()
+    _git(other, 'init', '-q')
+    (other / 'settings.env').write_text('API=old\n')
+    _git(other, 'add', '.')
+    _git(other, 'commit', '-q', '-m', 'init')
+    (other / 'settings.env').write_text('API=changed\n')
+    site_package = other / '.venv' / 'lib' / 'python3.12' / 'site-packages' / 'rescan'
+    site_package.mkdir(parents=True)
+    assert git_state(site_package) == (None, b'')
+
+    # Same layout, but the project is not rescan.
+    assert git_state(_rescan_checkout(tmp_path / 'fork', name='not-rescan')) == (None, b'')
+
+
+def test_sections_that_fail_are_null_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(*args: object) -> str:
+        raise OSError('no such thing')
+
+    monkeypatch.setattr(records.socket, 'gethostname', fail)
+    monkeypatch.setattr(records, 'version', fail)
+    with caplog.at_level(logging.WARNING, logger=records.__name__):
+        meta, _ = collect_run_meta(world_size=1, environment=[], exclude=[MetaField.GIT])
+
+    assert meta['hostname'] is None and meta['versions'] is None
+    assert meta['gpus'] is not None and meta['command'] is not None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert 'hostname' in warnings[0].getMessage() and 'versions' in warnings[0].getMessage()
+
+
+def test_uncommitted_patch_is_capped(tmp_path: Path) -> None:
+    package = _rescan_checkout(tmp_path)
+    (package / '__init__.py').write_text('x = 1\n' * 1000)
+
+    meta, patch = collect_run_meta(world_size=1, environment=[], exclude=[], max_patch_bytes=100, package_dir=package)
+    assert len(patch) == 100
+    assert meta['git']['patch_truncated'] is True and meta['git']['patch_bytes'] > 6000
+
+    meta, patch = collect_run_meta(
+        world_size=1, environment=[], exclude=[], max_patch_bytes=10**6, package_dir=package
+    )
+    assert meta['git']['patch_truncated'] is False and len(patch) == meta['git']['patch_bytes']
 
 
 def test_logged_metrics_are_consistent(train_config: dict[str, Any]) -> None:

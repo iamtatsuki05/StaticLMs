@@ -9,7 +9,7 @@ from transformers.trainer_utils import SaveStrategy, SchedulerType
 from rescan.model.backbones import Backbone
 from rescan.model.conditioning import Conditioning
 from rescan.model.static_table import TableSource
-from rescan.train.records import MetaField
+from rescan.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from rescan.train.schedulers import CUSTOM_SCHEDULERS
 
 DEFAULT_RECORDED_ENVIRONMENT = [
@@ -91,6 +91,7 @@ class RecordsArguments(BaseModel):
         exclude: `run_meta.json` sections to leave out, for example `hostname` or `command`.
         environment: Environment variables to record when set. Only listed names are read, and names that look
             like credentials are rejected.
+        max_patch_bytes: Longest `uncommitted.patch` to write. A longer diff is cut, and `run_meta.json` says so.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -98,6 +99,7 @@ class RecordsArguments(BaseModel):
     enabled: bool = True
     exclude: list[MetaField] = Field(default_factory=list)
     environment: list[str] = Field(default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT))
+    max_patch_bytes: int = Field(default=DEFAULT_MAX_PATCH_BYTES, ge=0)
 
     @field_validator('environment')
     @classmethod

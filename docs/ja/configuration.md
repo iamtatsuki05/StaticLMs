@@ -70,6 +70,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 | `enabled` | `true` | `config.yaml`、`run_meta.json`、`uncommitted.patch`、`progress.jsonl` を書く |
 | `exclude` | `[]` | `run_meta.json` から外す項目。`git`、`versions`、`gpus`、`hostname`、`environment`、`command` |
 | `environment` | Slurm のジョブの変数、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` | 設定されていれば記録する環境変数。これ以外の変数は読まない。認証情報に見える名前はエラーにする |
+| `max_patch_bytes` | `1000000` | `uncommitted.patch` に書く最大のバイト数。超えた差分は切り詰め、`run_meta.json` の `git.patch_truncated` を `true` にする |
 
 ## 評価(`rescan-eval`)
 

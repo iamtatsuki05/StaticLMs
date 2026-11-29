@@ -18,7 +18,7 @@ All in `<output_dir>/_rescan/`:
 |---|---|---|
 | `config.yaml` | at train begin | The config after command-line overrides and validation. `rescan-train config.yaml` reruns it |
 | `run_meta.json` | at train begin | Code, software, hardware and launch (below) |
-| `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary` |
+| `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary`, byte for byte, cut at `records.max_patch_bytes` (default 1,000,000) |
 | `progress.jsonl` | appended at start, resume, every checkpoint save and end | One JSON object per line |
 
 A second launch into the same `output_dir`, usually a resume, writes `config.1.yaml`, `run_meta.1.json` and `uncommitted.1.patch` (then `.2`, ...), so the first launch's files are never overwritten. Its `progress.jsonl` lines carry `"launch": 1`.
@@ -30,14 +30,16 @@ A second launch into the same `output_dir`, usually a resume, writes `config.1.y
 | `launch` | 0 for the first launch into `output_dir`, then 1, 2, ... | no |
 | `time` | Local time with UTC offset | no |
 | `world_size` | Number of training processes | no |
-| `git` | `commit`, `dirty`, `untracked` (paths of untracked files), `patch` (file name, if any). `null` if the code is not in a git checkout | `git` |
+| `git` | `commit`, `dirty`, `untracked` (paths of untracked files) and, when there are tracked changes, `patch` (file name), `patch_bytes` (size of the whole diff) and `patch_truncated`. `null` if the code is not in a git checkout of rescan | `git` |
 | `versions` | `python`, `torch`, `cuda` (the CUDA version torch was built with), `transformers`, `rescan` | `versions` |
 | `gpus` | `count` and `names` of the visible CUDA devices | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | The variables listed in `records.environment` that are set | `environment` |
 | `command` | `sys.argv` (paths can include your home directory) | `command` |
 
-The git state is read from the checkout that holds the imported `rescan` package, which is the repository itself with `pip install -e`.
+The git state is read from the checkout that holds the imported `rescan` package, which is the repository itself with `pip install -e` or `uv sync`. It is recorded only when that checkout is rescan's repository: its top level holds `pyproject.toml` with the project name `rescan` and the package at `src/rescan`. Installed from a wheel (`pip install rescan` or `pip install 'rescan[tracking]'`), the package sits in `site-packages`, so no git information is kept and `git` is `null`, even when the virtualenv or your home directory is inside another git repository.
+
+If a section cannot be collected (git fails, a GPU query raises, ...), it is written as `null` and one warning names it. Training goes on.
 
 `environment` is an allowlist. No other variable is read. The default list is `SLURM_JOB_ID`, `SLURM_JOB_NAME`, `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_JOB_PARTITION`, `SLURM_JOB_NUM_NODES`, `SLURM_NTASKS`, `SLURM_GPUS_ON_NODE`, `SLURM_CPUS_PER_TASK`, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE` and `LOCAL_WORLD_SIZE`. A name containing `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` is rejected when the config is loaded.
 

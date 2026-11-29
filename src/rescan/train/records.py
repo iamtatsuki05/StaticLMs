@@ -7,11 +7,14 @@ with `_` because `Trainer.push_to_hub` leaves `_*` out of the upload.
 """
 
 import json
+import logging
 import os
 import platform
 import socket
 import subprocess
 import sys
+import tomllib
+from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 from importlib.metadata import version
@@ -22,9 +25,12 @@ import torch
 import yaml
 from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
+logger = logging.getLogger(__name__)
+
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 RECORDS_DIR = '_rescan'
 PROGRESS_FILE = 'progress.jsonl'
+DEFAULT_MAX_PATCH_BYTES = 1_000_000
 
 
 class MetaField(StrEnum):
@@ -42,74 +48,120 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def _git(code_dir: Path, *args: str) -> str | None:
+def _git(cwd: Path, *args: str) -> bytes:
+    return subprocess.run(['git', *args], cwd=cwd, capture_output=True, timeout=60, check=True).stdout
+
+
+def _text(output: bytes) -> str:
+    return output.decode('utf-8', errors='replace')
+
+
+def rescan_checkout(package_dir: Path) -> Path | None:
+    """Top level of the git checkout holding `package_dir`, if that checkout is rescan's own repository.
+
+    A wheel installed into another project's virtualenv, or under a home directory kept in git, sits inside a
+    repository that has nothing to do with rescan. Recording that repository's commit and diff would be wrong.
+    """
     try:
-        result = subprocess.run(['git', *args], cwd=code_dir, capture_output=True, text=True, timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+        top = Path(_text(_git(package_dir, 'rev-parse', '--show-toplevel')).strip())
+    except (OSError, subprocess.SubprocessError):
+        return None  # git is missing or package_dir is not in a checkout
+    if (top / 'src' / 'rescan').resolve() != package_dir.resolve():
         return None
-    return result.stdout if result.returncode == 0 else None
+    try:
+        name = tomllib.loads((top / 'pyproject.toml').read_text(encoding='utf-8'))['project']['name']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return top if name == 'rescan' else None
 
 
-def git_state(code_dir: Path) -> tuple[dict[str, Any] | None, str]:
-    """Commit and working-tree state of the repository holding `code_dir`.
+def git_state(package_dir: Path) -> tuple[dict[str, Any] | None, bytes]:
+    """Commit and working-tree state of the rescan checkout holding `package_dir`.
 
     Args:
-        code_dir: A directory inside the checkout that ran.
+        package_dir: Directory of the imported `rescan` package.
 
     Returns:
-        `(info, patch)`. `info` is `None` when `code_dir` is not in a git checkout or git is missing. `patch` is
-        `git diff HEAD --binary` (tracked changes, staged or not), empty when there are none.
+        `(info, patch)`. `info` is `None` when `package_dir` is not in a git checkout of rescan or git is missing.
+        `patch` is `git diff HEAD --binary` (tracked changes, staged or not) as raw bytes, empty when there are none.
     """
-    commit = _git(code_dir, 'rev-parse', 'HEAD')
-    status = _git(code_dir, 'status', '--porcelain')
-    if commit is None or status is None:
-        return None, ''
-    lines = status.splitlines()
+    top = rescan_checkout(package_dir)
+    if top is None:
+        return None, b''
+    lines = _text(_git(top, 'status', '--porcelain')).splitlines()
     info = {
-        'commit': commit.strip(),
+        'commit': _text(_git(top, 'rev-parse', 'HEAD')).strip(),
         'dirty': bool(lines),
         'untracked': [line[3:] for line in lines if line.startswith('??')],
     }
-    return info, _git(code_dir, 'diff', 'HEAD', '--binary') or ''
+    return info, _git(top, 'diff', 'HEAD', '--binary')
+
+
+def _gpus() -> dict[str, Any]:
+    count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    return {'count': count, 'names': [torch.cuda.get_device_name(i) for i in range(count)]}
 
 
 def collect_run_meta(
-    world_size: int, environment: list[str], exclude: list[MetaField], code_dir: Path = PACKAGE_DIR
-) -> tuple[dict[str, Any], str]:
+    world_size: int,
+    environment: list[str],
+    exclude: list[MetaField],
+    max_patch_bytes: int = DEFAULT_MAX_PATCH_BYTES,
+    package_dir: Path = PACKAGE_DIR,
+) -> tuple[dict[str, Any], bytes]:
     """Describe the code, software, hardware and launch of this process.
+
+    A section that cannot be collected is recorded as `None` and named in one warning, so a records problem never
+    stops training.
 
     Args:
         world_size: Number of training processes.
         environment: Names of the environment variables to record. Unset ones are left out.
         exclude: Sections to leave out.
-        code_dir: Directory whose git checkout is recorded.
+        max_patch_bytes: Longest uncommitted diff to keep. A longer one is cut, and `git.patch_truncated` says so.
+        package_dir: Directory of the `rescan` package whose checkout is recorded.
 
     Returns:
         `(meta, patch)`: the `run_meta.json` content and the uncommitted diff (empty if none or excluded).
     """
-    patch = ''
-    sections: dict[MetaField, Any] = {}
-    if MetaField.GIT not in exclude:
-        sections[MetaField.GIT], patch = git_state(code_dir)
-    if MetaField.VERSIONS not in exclude:
-        sections[MetaField.VERSIONS] = {
+    patch = b''
+
+    def git() -> dict[str, Any] | None:
+        nonlocal patch
+        info, full = git_state(package_dir)
+        if info is not None and full:
+            info['patch_bytes'] = len(full)
+            info['patch_truncated'] = len(full) > max_patch_bytes
+            patch = full[:max_patch_bytes]
+        return info
+
+    collectors: dict[MetaField, Callable[[], Any]] = {
+        MetaField.GIT: git,
+        MetaField.VERSIONS: lambda: {
             'python': platform.python_version(),
             'torch': torch.__version__,
             'cuda': torch.version.cuda,
             'transformers': version('transformers'),
             'rescan': version('rescan'),
-        }
-    if MetaField.GPUS not in exclude:
-        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
-        sections[MetaField.GPUS] = {'count': count, 'names': [torch.cuda.get_device_name(i) for i in range(count)]}
-    if MetaField.HOSTNAME not in exclude:
-        sections[MetaField.HOSTNAME] = socket.gethostname()
-    if MetaField.ENVIRONMENT not in exclude:
-        sections[MetaField.ENVIRONMENT] = {name: os.environ[name] for name in environment if name in os.environ}
-    if MetaField.COMMAND not in exclude:
-        sections[MetaField.COMMAND] = sys.argv
-    meta = {'time': _now(), 'world_size': world_size, **{str(k): v for k, v in sections.items()}}
-    return meta, patch
+        },
+        MetaField.GPUS: _gpus,
+        MetaField.HOSTNAME: socket.gethostname,
+        MetaField.ENVIRONMENT: lambda: {name: os.environ[name] for name in environment if name in os.environ},
+        MetaField.COMMAND: lambda: list(sys.argv),
+    }
+    sections: dict[str, Any] = {}
+    failures: list[str] = []
+    for field, collect in collectors.items():
+        if field in exclude:
+            continue
+        try:
+            sections[field.value] = collect()
+        except (OSError, subprocess.SubprocessError, ImportError, RuntimeError, ValueError) as error:
+            sections[field.value] = None
+            failures.append(f'{field.value} ({type(error).__name__}: {error})')
+    if failures:
+        logger.warning(f'Run records could not collect {", ".join(failures)}; recorded as null')
+    return {'time': _now(), 'world_size': world_size, **sections}, patch
 
 
 def launch_index(records_dir: Path) -> int:
@@ -143,12 +195,20 @@ class RunRecordsCallback(TrainerCallback):
         config: Resolved config to save as YAML.
         environment: Environment variable names to record.
         exclude: `run_meta.json` sections to leave out.
+        max_patch_bytes: Longest `uncommitted.patch` to write.
     """
 
-    def __init__(self, config: dict[str, Any], environment: list[str], exclude: list[MetaField]) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        environment: list[str],
+        exclude: list[MetaField],
+        max_patch_bytes: int = DEFAULT_MAX_PATCH_BYTES,
+    ) -> None:
         self.config = config
         self.environment = environment
         self.exclude = exclude
+        self.max_patch_bytes = max_patch_bytes
         self.launch = 0
 
     def _progress(self, args: TrainingArguments, state: TrainerState, event: str, **extra: Any) -> None:
@@ -174,11 +234,11 @@ class RunRecordsCallback(TrainerCallback):
         records_dir = _records_dir(args)
         records_dir.mkdir(parents=True, exist_ok=True)
         self.launch = launch_index(records_dir)
-        meta, patch = collect_run_meta(args.world_size, self.environment, self.exclude)
+        meta, patch = collect_run_meta(args.world_size, self.environment, self.exclude, self.max_patch_bytes)
         meta = {'launch': self.launch, **meta}
         if patch:
             patch_path = record_path(records_dir, 'uncommitted', '.patch', self.launch)
-            patch_path.write_text(patch, encoding='utf-8')
+            patch_path.write_bytes(patch)
             meta['git']['patch'] = patch_path.name
         record_path(records_dir, 'config', '.yaml', self.launch).write_text(
             yaml.safe_dump(self.config, sort_keys=False, allow_unicode=True), encoding='utf-8'

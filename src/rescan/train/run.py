@@ -55,7 +55,12 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
     )
     if config.records.enabled:
         trainer.add_callback(
-            RunRecordsCallback(config.model_dump(mode='json'), config.records.environment, config.records.exclude)
+            RunRecordsCallback(
+                config.model_dump(mode='json'),
+                config.records.environment,
+                config.records.exclude,
+                config.records.max_patch_bytes,
+            )
         )
     return trainer
 

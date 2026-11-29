@@ -18,7 +18,7 @@
 |---|---|---|
 | `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`rescan-train config.yaml` で同じ設定を再実行できる |
 | `run_meta.json` | 学習の開始時 | コード、ソフトウェア、ハードウェア、起動の情報(下表) |
-| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` |
+| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` をバイト列のまま書く。`records.max_patch_bytes`(既定 1,000,000)で切り詰める |
 | `progress.jsonl` | 開始、再開、checkpoint の保存、終了のたびに追記 | 1 行に 1 つの JSON |
 
 同じ `output_dir` に 2 回目に起動したとき(ふつうは再開)は `config.1.yaml`、`run_meta.1.json`、`uncommitted.1.patch`(その次は `.2`)に書くので、初回のファイルは上書きされません。2 回目の `progress.jsonl` の行には `"launch": 1` が付きます。
@@ -30,14 +30,16 @@
 | `launch` | `output_dir` への初回の起動は 0、以降 1、2、... | 外せない |
 | `time` | UTC との差を付けたローカル時刻 | 外せない |
 | `world_size` | 学習のプロセス数 | 外せない |
-| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)、`patch`(あればファイル名)。コードが git の checkout にないときは `null` | `git` |
+| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)。追跡中のファイルに変更があるときは、さらに `patch`(ファイル名)、`patch_bytes`(差分全体の大きさ)、`patch_truncated`。コードが rescan の git の checkout にないときは `null` | `git` |
 | `versions` | `python`、`torch`、`cuda`(torch のビルドに使った CUDA の版)、`transformers`、`rescan` | `versions` |
 | `gpus` | 見えている CUDA デバイスの `count` と `names` | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
 | `command` | `sys.argv`(パスにホームディレクトリが含まれることがある) | `command` |
 
-git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` で入れた場合は、このリポジトリそのものです。
+git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が rescan のリポジトリであるとき(最上位に project 名が `rescan` の `pyproject.toml` があり、パッケージが `src/rescan` にあるとき)だけです。wheel から入れた場合(`pip install rescan` や `pip install 'rescan[tracking]'`)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
+
+集められなかった項目(git の失敗、GPU の問い合わせの例外など)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
 
 `environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、設定を読み込む時点でエラーにします。
 
