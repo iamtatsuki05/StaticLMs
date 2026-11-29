@@ -103,7 +103,7 @@ def finish_wandb_run(report_to: list[str]) -> Iterator[None]:
     `WandbCallback` reuses `wandb.run` when one exists, and wandb reads `WANDB_DIR`, `WANDB_RUN_GROUP`,
     `WANDB_TAGS`, ... once per process, at its first setup. Without the finish and the teardown, a second training
     would log into the first run, or start a run with the first one's settings. A run that existed before the
-    block (the caller's own `wandb.init`) stays open.
+    block (the caller's own `wandb.init`) stays open. A run that ends with an error is finished with exit code 1.
     """
     if 'wandb' not in report_to:
         yield
@@ -111,10 +111,14 @@ def finish_wandb_run(report_to: list[str]) -> Iterator[None]:
     import wandb
 
     started_before = wandb.run is not None
-    yield
-    if not started_before and wandb.run is not None:
-        wandb.finish()
-        wandb.teardown()
+    exit_code = 1
+    try:
+        yield
+        exit_code = 0
+    finally:
+        if not started_before and wandb.run is not None:
+            wandb.finish(exit_code=exit_code)
+            wandb.teardown()
 
 
 def tracker_run_meta(meta: Mapping[str, Any], extras: list[TrackerExtra]) -> dict[str, Any]:

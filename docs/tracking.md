@@ -50,7 +50,7 @@ rescan sets these variables (and `TENSORBOARD_LOGGING_DIR`) only while the train
 
 `WANDB_MODE=offline` logs to `<output_dir>/wandb/offline-run-*` without a network or a login; upload later with `wandb sync`. In the default online mode without a login, `wandb.init` raises `UsageError: No API key configured` when training starts, before the first step, and training stops. rescan does not switch to offline mode on its own, so a run never silently goes unlogged. This differs from the design of this feature (design v2), which asked that training go on without a login; set `WANDB_MODE=offline` for that.
 
-W&B records its own system metadata as well (host, git state, command). See the W&B documentation to turn that off.
+W&B records its own system metadata as well: host, user name, git state and the command line exactly as typed. rescan's masking does not reach it, so a token passed as an option (`--training.hub_token=...`) is uploaded in that metadata. Pass tokens through environment variables instead, and see the W&B documentation to turn the metadata off. The table below covers only what rescan sends.
 
 ## What both trackers get
 
