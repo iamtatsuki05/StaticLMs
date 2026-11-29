@@ -101,7 +101,9 @@ class ReScanDecoder(PreTrainedModel):
     def resize_token_embeddings(
         self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
     ) -> nn.Embedding:
-        """Refused: the static table and the output layer would keep the old vocabulary size."""
+        """Refused unless the size stays the same: the static table and the output layer keep the vocabulary size."""
+        if new_num_tokens in (None, self.config.vocab_size) and pad_to_multiple_of is None:
+            return self.token_embedding
         raise NotImplementedError(
             'ReScanDecoder cannot resize its vocabulary: the static table and lm_head are sized by it too; '
             'build a new static table and model instead'

@@ -175,3 +175,6 @@ def test_resizing_the_vocabulary_is_refused() -> None:
     with pytest.raises(NotImplementedError, match='static table'):
         model.resize_token_embeddings(V + 1)
     assert model.token_embedding.num_embeddings == rows
+    # Generic scripts call resize_token_embeddings(len(tokenizer)); with the same size there is nothing to refuse.
+    assert model.resize_token_embeddings() is model.token_embedding
+    assert model.resize_token_embeddings(V) is model.token_embedding
