@@ -93,8 +93,7 @@ def test_config_and_environment_must_agree(monkeypatch: pytest.MonkeyPatch, tmp_
 
 
 def test_wandb_settings_need_wandb_in_report_to(train_config: dict[str, Any]) -> None:
-    train_config['training']['report_to'] = ['tensorboard']
-    train_config['tracking'] = {'wandb_project': 'rescan-test'}
+    train_config['tracking'] = {'wandb_project': 'rescan-test'}  # report_to stays 'none'
     with pytest.raises(ValueError, match='report_to'):
         build_trainer(TrainConfig.model_validate(train_config))
 
