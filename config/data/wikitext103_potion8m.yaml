@@ -1,0 +1,11 @@
+# WikiText-103 tokenized with the potion-base-8M tokenizer (same files as the preliminary experiment).
+output_dir: data/wikitext103_potion8m
+static_model: minishlab/potion-base-8M
+dataset_name: Salesforce/wikitext
+dataset_config: wikitext-103-raw-v1
+splits:
+  train: train
+  valid: validation
+  test: test
+text_column: text
+batch_size: 20000

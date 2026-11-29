@@ -26,7 +26,12 @@ dependencies = [
     "pyyaml>=6.0",
     "huggingface-hub>=1.31.0",
     "safetensors>=0.4.0",
+    "tokenizers>=0.21.0",
+    "datasets>=3.6.0",
 ]
+
+[project.scripts]
+rescan-prepare = "rescan.data.prepare:cli"
 
 [project.urls]
 Homepage = "https://github.com/iamtatsuki05/rescan"
