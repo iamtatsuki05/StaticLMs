@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from pydantic import ValidationError
 
 from staticlm import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig, StaticLM, StaticLMConfig
 from staticlm.eval.run import EvalArguments, GenerationArguments, evaluate
@@ -171,3 +172,9 @@ def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match='must hold a static_lm model'):
         evaluate(_generation_arguments(tmp_path, tmp_path / 'model'))
+
+
+@pytest.mark.parametrize('overrides', [{'flow_steps': [0]}, {'flow_steps': [8, 8]}, {'temperatures': [0.0]}])
+def test_generation_rejects_bad_sampler_settings(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        GenerationArguments(evaluator_path='unused', **overrides)

@@ -372,6 +372,10 @@ def build_flow_case(
     )
     randomize(realizer)
     randomize(head, by_fan_in=True)
+    with torch.no_grad():
+        # At this scale the 16 context columns of `inp` move the flow loss by only about 1e-3, so a miswired context
+        # would hide inside the loss comparison. Scaled up 30 times, the context changes the loss by about 0.2.
+        head.inp.weight[:, head.dz : head.dz + HIDDEN_SIZE] *= 30
     x = batch(seed, SPAN_WINDOW)
     with torch.no_grad():  # flow.py's standardization, from these windows instead of 256 random training windows
         z = head.code(x.view(BATCH, -1, SPAN_LENGTH)).reshape(-1, head.dz)
@@ -420,8 +424,8 @@ def build_flow_case(
     name = f'flow_{target}' + '_unconditional' * unconditional
     case = compare(name, config, state, model, x, prelim_logits, prelim_loss, train_seed)
 
-    # The context the flow head reads (the flow loss barely depends on it at these sizes, so it is compared on its
-    # own), then one draw of the sampler for the last span from the same context and seed.
+    # The context the flow head reads, compared on its own as well, then one draw of the sampler for the last span
+    # from the same context and seed.
     model.eval()
     head.eval()
     spans = x.view(BATCH, -1, SPAN_LENGTH)

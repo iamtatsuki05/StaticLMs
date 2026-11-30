@@ -1,6 +1,8 @@
 # Experiment A: a planner predicts the vector of the next 8 tokens, a one-layer realizer emits them (WSD schedule).
 # Same model and token budget as the preliminary experiment's base two-stage run `sd.py --mode span --plan joint
-# --cond res --target co --K 8 --plan_layers 4 --layers 1` (s_res_p4_r1); only the schedule differs.
+# --cond res --target co --K 8 --plan_layers 4 --layers 1` (s_res_p4_r1).
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
+# --training.decay_all_parameters=true for the prototype's decay on every parameter.
 # model.plan: joint (default), detach (planner trained by regression alone), free (no regression), oracle (true
 # span vectors, with plan_noise during training). model.planner_only: true is `--mode planner`.
 # For longer training, raise training.max_steps and training.lr_scheduler_kwargs.num_decay_steps together.

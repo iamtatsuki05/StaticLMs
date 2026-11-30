@@ -357,14 +357,14 @@ class SpanLM(StaticTableModel):
             predicted = self.predict_plan(spans, codes)
             plan = predicted.detach() if self.plan_source == PlanSource.DETACH else predicted
             content, order = plan[..., :D], plan[..., D:]
+        # Without labels no loss is returned, so the plan loss (and the flow loss's random draws) are skipped.
         plan_loss = None
-        if predicted is not None and self.plan_source in REGRESSED_PLANS:
+        if labels is not None and predicted is not None and self.plan_source in REGRESSED_PLANS:
             plan_loss = self.plan_loss(predicted, self.target_code(codes))
-        elif self.plan_source == PlanSource.FLOW:
+        elif labels is not None and self.plan_source == PlanSource.FLOW:
             plan_loss = self.flow.loss(self.target_code(codes), self.plan_context(spans, codes))
         if self.config.planner_only:
-            assert plan_loss is not None  # planner_only needs plan=joint
-            return SpanLMOutput(loss=plan_loss if labels is not None else None)
+            return SpanLMOutput(loss=plan_loss)
 
         logits = self.realizer_logits(input_ids, codes, content, order if self.with_order else None)
         loss = None

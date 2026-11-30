@@ -1,7 +1,9 @@
 # Experiment B: the realizer learns from the true vector of each span of 8 tokens (with 30% noise) while a
 # flow-matching head learns to sample that vector from the planner's context; generation samples, then decodes.
 # Same model and token budget as the preliminary experiment's `flow.py --plan_layers 4 --layers 1` (fl_p4_r1);
-# only the schedule differs. target: content is `--code c`, flow_unconditional: true is `--uncond`.
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
+# --training.decay_all_parameters=true for the prototype's decay on every parameter.
+# target: content is `--code c`, flow_unconditional: true is `--uncond`.
 # Score generated text with config/eval/lm_generation.yaml.
 # For longer training, raise training.max_steps and training.lr_scheduler_kwargs.num_decay_steps together.
 model:

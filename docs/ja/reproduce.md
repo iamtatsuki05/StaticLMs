@@ -101,7 +101,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
 
 ### flow matching
 
-`flow.py` は `--plan true`(ノイズ 0.3)の `Span` を実現器として、別の `PlanFlow`(自分の計画器と速度の MLP)と一緒に学習します。`plan: flow` の `SpanLM` はその両方を 1 つのモデルに持ちます。`--K 4 --T 16 --plan_layers 1 --layers 1` で、`--code co` と `c` のそれぞれについて `--uncond` あり・なしを作り、`PlanFlow` の標準化をバッチから決めて、次を比べます。学習の loss(ノイズを足した正解の計画での実現器の CE と flow の loss の和。同じ seed の直後に学習 mode で動かすので、計画のノイズ、時刻、道のノイズは同じものを引く)、`fit_to_data` が求める標準化、全区間の計画器の文脈、同じ文脈と seed からの 4 ステップのサンプル 1 回です。4 通りすべてで、どの量も完全に一致しました(差 0.0)。flow のヘッドの MLP は、出力が 1 程度に収まるよう標準偏差 0.3 / sqrt(fan-in) の乱数にします。
+`flow.py` は `--plan true`(ノイズ 0.3)の `Span` を実現器として、別の `PlanFlow`(自分の計画器と速度の MLP)と一緒に学習します。`plan: flow` の `SpanLM` はその両方を 1 つのモデルに持ちます。`--K 4 --T 16 --plan_layers 1 --layers 1` で、`--code co` と `c` のそれぞれについて `--uncond` あり・なしを作り、`PlanFlow` の標準化をバッチから決めて、次を比べます。学習の loss(ノイズを足した正解の計画での実現器の CE と flow の loss の和。同じ seed の直後に学習 mode で動かすので、計画のノイズ、時刻、道のノイズは同じものを引く)、`fit_to_data` が求める標準化、全区間の計画器の文脈、同じ文脈と seed からの 4 ステップのサンプル 1 回です。4 通りすべてで、どの量も完全に一致しました(差 0.0)。flow のヘッドの MLP は、出力が 1 程度に収まるよう標準偏差 0.3 / sqrt(fan-in) の乱数にし、そのうえで入力層の文脈の列を 30 倍にします。そのままの大きさでは文脈が flow の loss を 1e-3 程度しか動かさず、loss の比較だけでは文脈の配線の誤りを見逃すからです。30 倍にすると、文脈あり・なしの loss の差は 0.17〜0.53 になり、計画器のどの重みも loss を 1e-4 より大きく動かします。
 
 この 4 通りは `prelim_lm_parity.npz` に保存しません。幅 1,024 の MLP のために 1 通りあたり約 30 MB 増えるからです。CI での flow のモデルの確認は振る舞いのテストだけなので、`FlowHead` を変えたら `flow.py` に対してこの script を実行してください。
 

@@ -5,12 +5,12 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from itertools import chain
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import fire
 import torch
 import torch.nn.functional as F
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from torch.utils.data import DataLoader
 from transformers import AutoModel
 
@@ -55,8 +55,16 @@ class GenerationArguments(BaseModel):
     evaluator_path: str
     prefix_length: int = Field(256, ge=1)
     num_tokens: int = Field(64, ge=2)
-    temperatures: list[float] = [1.0, 0.7]
-    flow_steps: list[int] = [32, 8]
+    temperatures: list[Annotated[float, Field(gt=0)]] = [1.0, 0.7]
+    flow_steps: list[Annotated[int, Field(ge=1)]] = [32, 8]
+
+    @field_validator('temperatures', 'flow_steps')
+    @classmethod
+    def _distinct(cls, values: list[Any]) -> list[Any]:
+        # Each value names its own metrics; a repeat would add the same windows twice to one metric.
+        if len(set(values)) != len(values):
+            raise ValueError(f'values must be distinct, got {values}')
+        return values
 
 
 class EvalArguments(BaseModel):
@@ -156,7 +164,9 @@ def _continuation_metrics(
     label: str, tokens: torch.Tensor, reference: torch.Tensor, evaluator: StaticLM, gen: GenerationArguments
 ) -> PerWindowMetrics:
     end = gen.prefix_length + gen.num_tokens
-    logits = evaluator(tokens[:, :end]).logits
+    # The evaluator scores in float32 even under bf16, as flow.py's nll() did outside autocast.
+    with torch.autocast(tokens.device.type, enabled=False):
+        logits = evaluator(tokens[:, :end]).logits
     assert logits is not None
     new = slice(gen.prefix_length, end)
     yield f'{label}/nll', token_cross_entropy(logits[:, new], tokens[:, new]).mean(dim=1)

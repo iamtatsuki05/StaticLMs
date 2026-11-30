@@ -271,3 +271,20 @@ def test_saved_flow_model_keeps_its_standardization(tmp_path: Path) -> None:
     assert isinstance(loaded, SpanLM)
     assert torch.equal(loaded.flow.code_mean, model.flow.code_mean)
     assert torch.equal(loaded.flow.code_std, model.flow.code_std)
+
+
+def test_flow_loss_depends_on_the_planner_context() -> None:
+    model = make_model(plan='flow')
+    x = torch.randint(0, V, (4, T))
+    spans = x.view(4, -1, K)
+    codes = model.span_codes(spans)
+    target, context = model.target_code(codes), model.plan_context(spans, codes)
+
+    def flow_loss(ctx: torch.Tensor) -> float:
+        torch.manual_seed(0)  # same times and path noise for every context
+        with torch.no_grad():
+            return model.flow.loss(target, ctx).item()
+
+    assert flow_loss(context) == flow_loss(context.clone())
+    assert abs(flow_loss(context) - flow_loss(torch.zeros_like(context))) > 1e-4
+    assert abs(flow_loss(context) - flow_loss(context.roll(1, dims=1))) > 1e-4
