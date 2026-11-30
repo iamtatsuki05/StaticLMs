@@ -29,6 +29,7 @@ def test_train_configs_validate(path: Path) -> None:
         (PrepareArguments, 'data/wikitext103_potion8m.yaml'),
         (EvalArguments, 'eval/default.yaml'),
         (EvalArguments, 'eval/lm.yaml'),
+        (EvalArguments, 'eval/lm_generation.yaml'),
     ],
 )
 def test_other_configs_validate(model: type[PrepareArguments | EvalArguments], path: str) -> None:

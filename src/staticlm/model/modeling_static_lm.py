@@ -72,3 +72,32 @@ class StaticLM(StaticTableModel):
                 logits=logits, labels=None, vocab_size=self.config.vocab_size, shift_labels=labels
             )
         return StaticLMOutput(loss=loss, logits=logits)
+
+    @torch.no_grad()
+    def sample(self, prompt: torch.Tensor, num_tokens: int, temperature: float = 1.0) -> torch.Tensor:
+        """Continue `prompt` by sampling one token at a time from the softmax at `temperature`.
+
+        Each step runs a full forward pass over the tokens so far; the model has no KV cache.
+
+        Args:
+            prompt: `(B, P)` token ids.
+            num_tokens: Tokens to append. `P + num_tokens` must not exceed `max_positions`.
+            temperature: Divides the logits before the softmax. Must be positive.
+
+        Returns:
+            `(B, P + num_tokens)` token ids.
+        """
+        B, P = prompt.shape
+        if temperature <= 0 or P + num_tokens > self.config.max_positions:
+            raise ValueError(
+                f'need temperature > 0 and prompt + num_tokens <= max_positions ({self.config.max_positions}), got '
+                f'{temperature} and {P} + {num_tokens}'
+            )
+        tokens = torch.cat([prompt, prompt.new_zeros(B, num_tokens)], dim=1)
+        for position in range(P, P + num_tokens):
+            # Tokens at positions >= `position` do not affect logits[:, position], so the placeholder is safe.
+            logits = self(tokens[:, : position + 1]).logits
+            assert logits is not None
+            probabilities = torch.softmax(logits[:, position].float() / temperature, dim=-1)
+            tokens[:, position] = torch.multinomial(probabilities, 1)[:, 0]
+        return tokens

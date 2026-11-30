@@ -149,7 +149,9 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     assert torch.equal(loaded.static_table, table)
 
 
-@pytest.mark.parametrize('extra', [{}, {'planner_only': True}, {'plan': 'oracle', 'plan_noise': 0.3}])
+@pytest.mark.parametrize(
+    'extra', [{}, {'planner_only': True}, {'plan': 'oracle', 'plan_noise': 0.3}, {'plan': 'flow', 'plan_noise': 0.3}]
+)
 def test_span_model_trains_evaluates_and_reloads(train_config: dict[str, Any], extra: dict[str, Any]) -> None:
     train_config['model'] = {
         'architecture': 'span_lm',
@@ -173,5 +175,15 @@ def test_span_model_trains_evaluates_and_reloads(train_config: dict[str, Any], e
 
 def test_span_option_combinations_are_checked_with_the_config(train_config: dict[str, Any]) -> None:
     train_config['model'] = {'architecture': 'span_lm', 'max_positions': 8, 'span_length': 4, 'plan_noise': 0.3}
-    with pytest.raises(StrictDataclassClassValidationError, match='plan_noise applies to plan=oracle only'):
+    with pytest.raises(StrictDataclassClassValidationError, match='plan_noise applies to plan=oracle or flow only'):
         TrainConfig.model_validate(train_config)
+
+
+def test_flow_standardization_is_fitted_on_training_windows(train_config: dict[str, Any]) -> None:
+    train_config['model'] = {'architecture': 'span_lm', 'max_positions': 8, 'span_length': 4, 'plan': 'flow'}
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    model = trainer.model
+    assert isinstance(model, SpanLM)
+    # The training file repeats 0..39, so every window's spans have the same few vectors: not the zero/one default.
+    assert not torch.equal(model.flow.code_mean, torch.zeros_like(model.flow.code_mean))
+    assert not torch.equal(model.flow.code_std, torch.ones_like(model.flow.code_std))

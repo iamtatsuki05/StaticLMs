@@ -11,7 +11,7 @@ staticlm is a library for small text generation models built on static (model2ve
 
 - **ReScan decoder** (`ReScanDecoder`, `model.architecture: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
 - **Language model** (`StaticLM`, `model.architecture: static_lm`): an ordinary causal language model over long windows. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
-- **Two-stage language model** (`SpanLM`, `model.architecture: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A).
+- **Two-stage language model** (`SpanLM`, `model.architecture: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
 
 Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModel`, and trains with `transformers.Trainer`. Every run is described by one YAML file.
 
@@ -49,6 +49,8 @@ The language models use the same token files:
 staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
 staticlm-train config/train/lm_static.yaml                    # input embedding fixed to the static table
 staticlm-train config/train/lm_span.yaml                      # planner + realizer
+staticlm-train config/train/lm_flow.yaml                      # flow-matching sampler + realizer
+staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 ```
 
@@ -106,7 +108,7 @@ model = ReScanDecoder(config, table)
 | Setting | Values |
 |---|---|
 | `model.architecture` | `rescan` (decoder), `static_lm` (language model), `span_lm` (two-stage language model) |
-| `model.plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle` |
+| `model.plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle`, `flow` |
 | `model.input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only` |
 | `model.conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
 | `model.backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |

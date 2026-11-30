@@ -1,0 +1,58 @@
+# Experiment B: the realizer learns from the true vector of each span of 8 tokens (with 30% noise) while a
+# flow-matching head learns to sample that vector from the planner's context; generation samples, then decodes.
+# Same model and token budget as the preliminary experiment's `flow.py --plan_layers 4 --layers 1` (fl_p4_r1);
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
+# --training.decay_all_parameters=true for the prototype's decay on every parameter.
+# target: content is `--code c`, flow_unconditional: true is `--uncond`.
+# Score generated text with config/eval/lm_generation.yaml.
+# For longer training, raise training.max_steps and training.lr_scheduler_kwargs.num_decay_steps together.
+model:
+  architecture: span_lm
+  hidden_size: 256
+  num_layers: 1          # realizer
+  planner_layers: 4
+  num_heads: 4
+  max_positions: 512
+  span_length: 8         # K
+  conditioning: residual # raw is --cond z
+  plan: flow
+  target: content_order  # content is --target c
+  gamma: 0.7
+  plan_loss_weight: 1.0  # weight of the flow-matching loss
+  plan_noise: 0.3        # --noise
+  flow_unconditional: false
+
+table:
+  source: npy
+  path: data/wikitext103_potion8m/table.npy
+
+data:
+  train_file: data/wikitext103_potion8m/train.bin
+
+training:
+  output_dir: outputs/lm_flow
+  seed: 0
+  max_steps: 10000
+  # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
+  # x max_positions: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+  per_device_train_batch_size: 64
+  learning_rate: 1.0e-3
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  # warmup 3%, stable 67%, decay 30% (cosine to 0). The stable length is what is left over.
+  lr_scheduler_type: warmup_stable_decay
+  warmup_steps: 0.03
+  lr_scheduler_kwargs:
+    num_decay_steps: 3000
+    decay_type: cosine
+    min_lr_ratio: 0.0
+  bf16: true
+  logging_steps: 250
+  include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
+  save_strategy: steps
+  save_steps: 2000
+  save_total_limit: 1  # remove (or --training.save_total_limit=None) to use log_spaced_saves
+  dataloader_num_workers: 4
+  report_to: none

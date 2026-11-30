@@ -16,7 +16,7 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 
 ## 学習(`staticlm-train`)
 
-セクションは 6 つです(`records` と `tracking` は省略できます)。デコーダは `config/train/default.yaml` と `config/train/prelim_repro.yaml`、言語モデルは `config/train/lm_baseline.yaml`、`config/train/lm_static.yaml`、`config/train/lm_span.yaml` を参照してください。
+セクションは 6 つです(`records` と `tracking` は省略できます)。デコーダは `config/train/default.yaml` と `config/train/prelim_repro.yaml`、言語モデルは `config/train/lm_baseline.yaml`、`config/train/lm_static.yaml`、`config/train/lm_span.yaml`、`config/train/lm_flow.yaml` を参照してください。
 
 ### `model`
 
@@ -56,14 +56,15 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `max_positions` | 512 | 窓の長さ。`span_length` の倍数 |
 | `span_length` | 8 | 区間のトークン数。4 以上 |
 | `conditioning` | `residual` | `raw` か `residual`。区間の中で使う |
-| `plan` | `joint` | `joint`、`detach`、`free`、`oracle` |
+| `plan` | `joint` | `joint`、`detach`、`free`、`oracle`、`flow` |
 | `target` | `content_order` | `content` か `content_order` |
 | `gamma` | 0.7 | 順序の重みの減衰 |
-| `plan_loss_weight` | 1.0 | 回帰の loss の重み(`joint`、`detach`) |
-| `plan_noise` | 0.0 | 学習中に正解の区間ベクトルに足すノイズの相対的な長さ(`plan: oracle` だけ) |
+| `plan_loss_weight` | 1.0 | 回帰の loss の重み(`joint`、`detach`)、または flow matching の loss の重み(`flow`) |
+| `plan_noise` | 0.0 | 学習中に、実現器が読む正解の区間ベクトルに足すノイズの相対的な長さ(`plan: oracle` か `flow`) |
 | `planner_only` | `false` | 計画器だけを回帰で学習する(`plan: joint` だけ) |
+| `flow_unconditional` | `false` | flow のヘッドに計画器の文脈を与えない。その loss の基準(`plan: flow` だけ) |
 
-選んだ `plan` では効果のない項目(`oracle` 以外での `plan_noise`、`joint` 以外での `planner_only`)は、設定を読んだ時点でエラーにします。
+選んだ `plan` では効果のない項目(`oracle` と `flow` 以外での `plan_noise`、`joint` 以外での `planner_only`、`flow` 以外での `flow_unconditional`)は、設定を読んだ時点でエラーにします。
 
 どのモデルでも、`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
 
@@ -125,7 +126,7 @@ DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 より大きい場合)は `
 
 ## 評価(`staticlm-eval`)
 
-デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml` を参照してください。モデルの型は保存した `config.json` から読みます。
+デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml` を参照してください。モデルの型は保存した `config.json` から読みます。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
@@ -138,7 +139,18 @@ DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 より大きい場合)は `
 | `noise_ratios` | `[0.2, 0.5]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルでは `[]` にする |
 | `greedy` | `true` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルでは `false` にする |
 | `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
-| `seed` | 0 | ノイズと bootstrap の seed |
+| `seed` | 0 | ノイズ、サンプリング、bootstrap の seed |
+| `generation` | `null` | 続きを生成して採点もする(言語モデルだけ。下を参照) |
+
+`generation`([training.md](training.md#生成の質) を参照):
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `evaluator_path` | 必須 | 生成したトークンを採点する、保存した `static_lm` のモデル |
+| `prefix_length` | 256 | 窓ごとの prompt のトークン数(`span_lm` では `span_length` の倍数) |
+| `num_tokens` | 64 | 生成するトークン数(`span_lm` では `span_length` の倍数) |
+| `temperatures` | `[1.0, 0.7]` | `static_lm` のサンプリングの温度 |
+| `flow_steps` | `[32, 8]` | `plan: flow` の `span_lm` での flow のサンプラーの Euler のステップ数 |
 
 ## データの準備(`staticlm-prepare`)
 

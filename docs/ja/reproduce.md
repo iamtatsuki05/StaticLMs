@@ -8,7 +8,7 @@ staticlm は、1 ファイルの試作コード(`sd.py`。このリポジトリ�
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
 - 言語モデル: `Direct`(`--mode direct`)と `StaticLM`。`--in_table` の 5 通りと、0 層・2 層の組み合わせ
-- 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`(下を参照)
+- 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
@@ -16,7 +16,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
     --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```
 
-デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致(差 0.0)、二段の 22 通りはすべて 3.6e-7 以内でした(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致(差 0.0)、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
 
 ### オプションの対応
 
@@ -99,7 +99,32 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
 
 出力を変えない違いがあります。`sd.py` は区間ベクトルの両方の半分を常に予測しますが、`SpanLM` は `target: content` では内容の半分だけを予測します(`sd.py` でも順序の半分は読まれず、回帰もされません)。また `SpanLM` は `order_conditioning` を `content_order` のときだけ、`log_scale` を `residual` のときだけ作ります。`sd.py` は使わない `Wo` と `log_s` も持っています。`--plan true_unit`、`--tok_static`、`--arch gru/lstm` は文ベクトルからの復号の実験のもので、`SpanLM` には入れていません。
 
-言語モデルの設定での dev の CE(3 節)は、まだ再現していません。
+### flow matching
+
+`flow.py` は `--plan true`(ノイズ 0.3)の `Span` を実現器として、別の `PlanFlow`(自分の計画器と速度の MLP)と一緒に学習します。`plan: flow` の `SpanLM` はその両方を 1 つのモデルに持ちます。`--K 4 --T 16 --plan_layers 1 --layers 1` で、`--code co` と `c` のそれぞれについて `--uncond` あり・なしを作り、`PlanFlow` の標準化をバッチから決めて、次を比べます。学習の loss(ノイズを足した正解の計画での実現器の CE と flow の loss の和。同じ seed の直後に学習 mode で動かすので、計画のノイズ、時刻、道のノイズは同じものを引く)、`fit_to_data` が求める標準化、全区間の計画器の文脈、同じ文脈と seed からの 4 ステップのサンプル 1 回です。4 通りすべてで、どの量も完全に一致しました(差 0.0)。flow のヘッドの MLP は、出力が 1 程度に収まるよう標準偏差 0.3 / sqrt(fan-in) の乱数にし、そのうえで入力層の文脈の列を 30 倍にします。そのままの大きさでは文脈が flow の loss を 1e-3 程度しか動かさず、loss の比較だけでは文脈の配線の誤りを見逃すからです。30 倍にすると、文脈あり・なしの loss の差は 0.17〜0.53 になり、計画器のどの重みも loss を 1e-4 より大きく動かします。
+
+この 4 通りは `prelim_lm_parity.npz` に保存しません。幅 1,024 の MLP のために 1 通りあたり約 30 MB 増えるからです。CI での flow のモデルの確認は振る舞いのテストだけなので、`FlowHead` を変えたら `flow.py` に対してこの script を実行してください。
+
+| `flow.py` | staticlm(`plan: flow`) |
+|---|---|
+| `--code co/c` | `target: content_order/content` |
+| `--uncond` | `flow_unconditional: true` |
+| `--noise 0.3` | `plan_noise: 0.3` |
+| `--plan_layers`、`--layers`、`--K`、`--gamma` | `planner_layers`、`num_layers`、`span_length`、`gamma` |
+| loss の `ce + fl` | `plan_loss_weight: 1.0` |
+| `--flow_steps 32` と固定の 8 | `config/eval/lm_generation.yaml` の `generation.flow_steps: [32, 8]` |
+| `--prefix 256 --gen_spans 8 --eval_windows 256` | `generation.prefix_length: 256`、`num_tokens: 64`、`max_windows: 256` |
+| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `generation.evaluator_path`(8 層の `static_lm`)。`sample_t<T>` の行は、直接型のモデルをそれぞれ `model_path` にして `staticlm-eval` を実行する |
+
+| `flow.py` の `PlanFlow` | `SpanLM` |
+|---|---|
+| `small.weight`、`sum_in.*`、`bos`、`planner.*` | `planner.small.weight`、`planner.sum_in.*`、`planner.bos`、`planner.backbone.*` |
+| `mu`、`sd` | `flow.code_mean`、`flow.code_std` |
+| `inp.*`、`blocks.*`、`out.*` | `flow.inp.*`、`flow.blocks.*`、`flow.out.*` |
+
+実現器のキーは上の表と同じ対応です。`flow_unconditional` の `SpanLM` は計画器を持ちませんが、`PlanFlow` は使わない計画器を持っています。`fit_to_data` は学習の窓の流れの先頭 256 個を使います。`flow.py` は自分の生成器で 256 個の窓をランダムに引いていました。
+
+言語モデルの設定での dev の CE と生成の数値(3 節)は、まだ再現していません。
 
 ## 2. 同じコーパスから同じトークンのファイル
 

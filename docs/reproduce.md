@@ -8,7 +8,7 @@ staticlm was extracted from a one-file prototype (`sd.py`, kept outside this rep
 
 - the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
 - the language model: `Direct` (`--mode direct`) against `StaticLM`, for the five `--in_table` values and 0 and 2 layers;
-- the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM` (see below).
+- the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM`, and `flow.py` against `SpanLM` with `plan: flow` (see below).
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
@@ -16,7 +16,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
     --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exactly (0.0), and all 22 two-stage cases agree within 3.6e-7 (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exactly (0.0), all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 ### Option mapping
 
@@ -99,7 +99,32 @@ The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for eve
 
 Differences that do not change the outputs: `sd.py` always predicts both halves of the span vector, while `SpanLM` with `target: content` predicts only the content half (the order half is never read or regressed in `sd.py`), and `SpanLM` creates `order_conditioning` only for `content_order` and `log_scale` only with `residual`, where `sd.py` keeps unused `Wo` and `log_s`. `--plan true_unit`, `--tok_static` and `--arch gru/lstm` belong to the sentence-vector runs and are not part of `SpanLM`.
 
-The dev cross-entropy of the language model configs (section 3) has not been reproduced yet.
+### Flow matching
+
+`flow.py` trains a `Span` realizer with `--plan true` (noise 0.3) and a separate `PlanFlow` (its own planner and the velocity MLP); `SpanLM` with `plan: flow` is both in one model. The check builds them with `--K 4 --T 16 --plan_layers 1 --layers 1` for `--code co` and `c`, each with and without `--uncond`, sets `PlanFlow`'s standardization from the batch, and compares: the training loss (realizer cross-entropy on the noisy true plan plus the flow loss, in training mode after the same seed, so the plan noise, the times and the path noise are the same draws), the standardization computed by `fit_to_data`, the planner context of every span, and one 4-step sample from the same context and seed. All four cases agree exactly (0.0 on every quantity). The flow head's MLP is randomized with standard deviation 0.3 / sqrt(fan-in) so its outputs stay of order one, and the context columns of its input layer are then scaled up 30 times: at the plain scale the context moves the flow loss by only about 1e-3, so the loss comparison alone would not catch a miswired context. With the scaling, the conditional and unconditional cases differ in loss by 0.17 to 0.53, and every planner weight changes the loss by more than 1e-4.
+
+These cases are not stored in `prelim_lm_parity.npz`: the 1,024-wide MLP would add about 30 MB per case. CI covers the flow model with behaviour tests only; run the script against `flow.py` after changing `FlowHead`.
+
+| `flow.py` | staticlm (`plan: flow`) |
+|---|---|
+| `--code co/c` | `target: content_order/content` |
+| `--uncond` | `flow_unconditional: true` |
+| `--noise 0.3` | `plan_noise: 0.3` |
+| `--plan_layers`, `--layers`, `--K`, `--gamma` | `planner_layers`, `num_layers`, `span_length`, `gamma` |
+| loss `ce + fl` | `plan_loss_weight: 1.0` |
+| `--flow_steps 32` and the fixed 8 | `generation.flow_steps: [32, 8]` in `config/eval/lm_generation.yaml` |
+| `--prefix 256 --gen_spans 8 --eval_windows 256` | `generation.prefix_length: 256`, `num_tokens: 64`, `max_windows: 256` |
+| evaluator `sv_d_L8.pt` and the direct samples `sv_d_L1/L2/L8` | `generation.evaluator_path` (an 8-layer `static_lm`); run `staticlm-eval` with each direct model as `model_path` for the `sample_t<T>` rows |
+
+| `flow.py` `PlanFlow` | `SpanLM` |
+|---|---|
+| `small.weight`, `sum_in.*`, `bos`, `planner.*` | `planner.small.weight`, `planner.sum_in.*`, `planner.bos`, `planner.backbone.*` |
+| `mu`, `sd` | `flow.code_mean`, `flow.code_std` |
+| `inp.*`, `blocks.*`, `out.*` | `flow.inp.*`, `flow.blocks.*`, `flow.out.*` |
+
+The realizer's keys map as in the table above. With `flow_unconditional`, `SpanLM` has no planner, where `PlanFlow` keeps an unused one. `fit_to_data` takes the first 256 windows of the training stream; `flow.py` drew 256 random windows with its own generator.
+
+The dev cross-entropy and the generation numbers of the language model configs (section 3) have not been reproduced yet.
 
 ## 2. Same corpus, same token files
 

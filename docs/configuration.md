@@ -16,7 +16,7 @@ Each command runs `cli()`, which sets up logging (INFO for staticlm, WARNING for
 
 ## Training (`staticlm-train`)
 
-Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml` for the decoder, and `config/train/lm_baseline.yaml`, `config/train/lm_static.yaml` and `config/train/lm_span.yaml` for the language models.
+Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml` for the decoder, and `config/train/lm_baseline.yaml`, `config/train/lm_static.yaml` , `config/train/lm_span.yaml` and `config/train/lm_flow.yaml` for the language models.
 
 ### `model`
 
@@ -56,14 +56,15 @@ See [architecture.md](architecture.md#two-stage-language-model). `config/train/l
 | `max_positions` | 512 | Window length, a multiple of `span_length` |
 | `span_length` | 8 | Tokens per span, at least 4 |
 | `conditioning` | `residual` | `raw` or `residual`, applied within each span |
-| `plan` | `joint` | `joint`, `detach`, `free` or `oracle` |
+| `plan` | `joint` | `joint`, `detach`, `free`, `oracle` or `flow` |
 | `target` | `content_order` | `content` or `content_order` |
 | `gamma` | 0.7 | Decay of the order weights |
-| `plan_loss_weight` | 1.0 | Weight of the regression loss (`joint`, `detach`) |
-| `plan_noise` | 0.0 | Relative noise on the true span vector during training (`plan: oracle` only) |
+| `plan_loss_weight` | 1.0 | Weight of the regression loss (`joint`, `detach`) or of the flow-matching loss (`flow`) |
+| `plan_noise` | 0.0 | Relative noise on the true span vector the realizer reads during training (`plan: oracle` or `flow`) |
 | `planner_only` | `false` | Train the planner alone on the regression loss (`plan: joint` only) |
+| `flow_unconditional` | `false` | Give the flow head no planner context, the baseline for its loss (`plan: flow` only) |
 
-An option that would have no effect with the chosen `plan` (`plan_noise` without `oracle`, `planner_only` without `joint`) is an error when the config is read.
+An option that would have no effect with the chosen `plan` (`plan_noise` without `oracle` or `flow`, `planner_only` without `joint`, `flow_unconditional` without `flow`) is an error when the config is read.
 
 For every architecture, `vocab_size` and `static_dim` come from the table and are not set here.
 
@@ -125,7 +126,7 @@ W&B settings for `report_to: wandb`, exported as the environment variables `wand
 
 ## Evaluation (`staticlm-eval`)
 
-See `config/eval/default.yaml` for the decoder and `config/eval/lm.yaml` for the language model. The command reads the model type from the saved `config.json`.
+See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the language models and `config/eval/lm_generation.yaml` for generation quality. The command reads the model type from the saved `config.json`.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -138,7 +139,18 @@ See `config/eval/default.yaml` for the decoder and `config/eval/lm.yaml` for the
 | `noise_ratios` | `[0.2, 0.5]` | Extra cross-entropy with noise of this relative length on the sentence vector. Decoder only: must be `[]` for a language model |
 | `greedy` | `true` | Also decode greedily and score word overlap. Decoder only: must be `false` for a language model |
 | `bootstrap_samples` | 1000 | Resamples for the 95% intervals |
-| `seed` | 0 | Seed for noise and bootstrap |
+| `seed` | 0 | Seed for noise, sampling and bootstrap |
+| `generation` | `null` | Also generate continuations and score them (language models only; see below) |
+
+`generation` (see [training.md](training.md#generation-quality)):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `evaluator_path` | required | Saved `static_lm` model that scores the generated tokens |
+| `prefix_length` | 256 | Prompt tokens per window (a multiple of `span_length` for `span_lm`) |
+| `num_tokens` | 64 | Tokens to generate (a multiple of `span_length` for `span_lm`) |
+| `temperatures` | `[1.0, 0.7]` | Sampling temperatures for a `static_lm` model |
+| `flow_steps` | `[32, 8]` | Euler steps of the flow sampler for a `span_lm` model with `plan: flow` |
 
 ## Data preparation (`staticlm-prepare`)
 

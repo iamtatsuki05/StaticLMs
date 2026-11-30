@@ -1,8 +1,10 @@
 import logging
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import fire
+import torch
 from transformers import default_data_collator, set_seed
 
 from staticlm.common.utils.cli_utils import load_cli_config
@@ -17,6 +19,8 @@ from staticlm.train.trainer import StaticLMTrainer
 logger = logging.getLogger(__name__)
 
 FINAL_DIR = 'final'
+FIT_WINDOWS = 256
+"""Training windows handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
 
 
 def build_trainer(config: TrainConfig) -> StaticLMTrainer:
@@ -41,6 +45,8 @@ def build_trainer(config: TrainConfig) -> StaticLMTrainer:
     logger.info(f'{config.model.model_dump(mode="json")}: {num_parameters} trainable parameters')
     window_length = config.model.max_positions
     train_dataset = RandomWindowDataset(config.data.train_file, window_length, seed=args.seed)
+    # A separate pass over the window stream; the Trainer's own iterator starts from the beginning again.
+    model.fit_to_data(torch.stack([sample['input_ids'] for sample in islice(train_dataset, FIT_WINDOWS)]))
     eval_dataset = None
     if config.data.eval_file is not None:
         eval_dataset = ContiguousWindowDataset(config.data.eval_file, window_length, config.data.max_eval_windows)

@@ -5,9 +5,10 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from pydantic import ValidationError
 
 from staticlm import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig, StaticLM, StaticLMConfig
-from staticlm.eval.run import EvalArguments, evaluate
+from staticlm.eval.run import EvalArguments, GenerationArguments, evaluate
 
 
 def test_evaluate_writes_every_metric_with_intervals(tmp_path: Path) -> None:
@@ -109,3 +110,71 @@ def test_evaluate_scores_a_span_model(tmp_path: Path, overrides: dict[str, Any],
     assert set(result['metrics']) == expected
     for name in expected - {'ce'}:
         assert -1.0 <= result['metrics'][name]['mean'] <= 1.0
+
+
+def _save_lm(path: Path, max_positions: int = 16) -> None:
+    torch.manual_seed(0)
+    StaticLM(
+        StaticLMConfig(vocab_size=20, static_dim=4, hidden_size=16, max_positions=max_positions), torch.randn(20, 4)
+    ).save_pretrained(path)
+
+
+def _generation_arguments(tmp_path: Path, model_path: Path) -> EvalArguments:
+    np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
+    return EvalArguments(
+        model_path=str(model_path),
+        eval_file=tmp_path / 'valid.bin',
+        output_file=tmp_path / 'eval.json',
+        max_windows=6,
+        batch_size=4,
+        bootstrap_samples=50,
+        noise_ratios=[],
+        greedy=False,
+        generation=GenerationArguments(
+            evaluator_path=str(tmp_path / 'evaluator'), prefix_length=8, num_tokens=8, temperatures=[1.0, 0.7],
+            flow_steps=[4, 2],
+        ),
+    )  # fmt: skip
+
+
+def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
+    _save_lm(tmp_path / 'evaluator')
+    _save_lm(tmp_path / 'model')
+
+    result = evaluate(_generation_arguments(tmp_path, tmp_path / 'model'))
+
+    labels = ['gold', 'sample_t1.0', 'sample_t0.7']
+    expected = {'ce'} | {f'{label}/{m}' for label in labels for m in ('nll', 'distinct', 'match_gold')}
+    assert set(result['metrics']) == expected - {'gold/match_gold'}
+    assert all(0 < result['metrics'][f'{label}/distinct']['mean'] <= 1 for label in labels)
+
+
+def test_generation_scores_flow_samples_and_the_oracle(tmp_path: Path) -> None:
+    _save_lm(tmp_path / 'evaluator')
+    torch.manual_seed(0)
+    config = SpanLMConfig(
+        vocab_size=20, static_dim=4, hidden_size=16, planner_layers=1, max_positions=16, span_length=4, plan='flow'
+    )
+    SpanLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
+
+    result = evaluate(_generation_arguments(tmp_path, tmp_path / 'model'))
+
+    flow = {f'flow{steps}/{m}' for steps in (4, 2) for m in ('nll', 'distinct', 'match_gold', 'cos_to_gold_code')}
+    flow |= {f'flow{steps}/recode_cos_{part}' for steps in (4, 2) for part in 'co'}
+    oracle = {f'oracle/{m}' for m in ('nll', 'distinct', 'match_gold')}
+    assert set(result['metrics']) == {'ce', 'gold/nll', 'gold/distinct'} | flow | oracle
+
+
+def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
+    _save_lm(tmp_path / 'model')
+    ReScanDecoder(ReScanConfig(vocab_size=20, static_dim=4, max_positions=16), torch.randn(20, 4)).save_pretrained(
+        tmp_path / 'evaluator'
+    )
+    with pytest.raises(ValueError, match='must hold a static_lm model'):
+        evaluate(_generation_arguments(tmp_path, tmp_path / 'model'))
+
+
+@pytest.mark.parametrize('overrides', [{'flow_steps': [0]}, {'flow_steps': [8, 8]}, {'temperatures': [0.0]}])
+def test_generation_rejects_bad_sampler_settings(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        GenerationArguments(evaluator_path='unused', **overrides)

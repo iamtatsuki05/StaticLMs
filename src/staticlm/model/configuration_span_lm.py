@@ -13,12 +13,15 @@ class PlanSource(StrEnum):
     `detach`: the same prediction, but the realizer's loss does not reach the planner (it learns by regression alone).
     `free`: the planner's output is a free latent with no regression loss.
     `oracle`: the true span vector of the tokens to emit (optionally with noise during training); no planner.
+    `flow`: the realizer learns from the true span vector, as with `oracle`, while a flow-matching head learns to
+    sample it from the planner's context. Generation samples the vector, then decodes the span.
     """
 
     JOINT = 'joint'
     DETACH = 'detach'
     FREE = 'free'
     ORACLE = 'oracle'
+    FLOW = 'flow'
 
 
 class PlanTarget(StrEnum):
@@ -34,6 +37,8 @@ class PlanTarget(StrEnum):
 
 SPAN_CONDITIONINGS = (Conditioning.RAW, Conditioning.RESIDUAL)
 REGRESSED_PLANS = (PlanSource.JOINT, PlanSource.DETACH)
+TRUE_PLANS = (PlanSource.ORACLE, PlanSource.FLOW)
+"""Plans whose realizer reads the true span vector."""
 
 
 @strict
@@ -58,10 +63,12 @@ class SpanLMConfig(PretrainedConfig):
         plan: A `PlanSource` value.
         target: A `PlanTarget` value.
         gamma: Decay of the order weights `gamma**k`.
-        plan_loss_weight: Weight of the planner's regression loss (`joint`, `detach`).
-        plan_noise: During training, add a random direction of this relative length to each true span vector
-            (`oracle` only).
+        plan_loss_weight: Weight of the planner's regression loss (`joint`, `detach`) or of the flow-matching loss
+            (`flow`).
+        plan_noise: During training, add a random direction of this relative length to each true span vector the
+            realizer reads (`oracle`, `flow`).
         planner_only: Train the planner alone on the regression loss, with no realizer (`joint` only).
+        flow_unconditional: Give the flow head no context, as a baseline for its loss (`flow` only).
     """
 
     model_type = 'span_lm'
@@ -81,6 +88,7 @@ class SpanLMConfig(PretrainedConfig):
     plan_loss_weight: float = 1.0
     plan_noise: float = 0.0
     planner_only: bool = False
+    flow_unconditional: bool = False
 
     def validate_staticlm(self) -> None:
         """Reject values the model cannot be built from, and options that would have no effect."""
@@ -99,7 +107,9 @@ class SpanLMConfig(PretrainedConfig):
                 f'span_length must be at least 4 and divide max_positions, got {self.span_length} and '
                 f'{self.max_positions}'
             )
-        if self.plan_noise < 0 or (self.plan_noise and plan != PlanSource.ORACLE):
-            raise ValueError(f'plan_noise applies to plan=oracle only and must be >= 0, got {self.plan_noise}')
+        if self.plan_noise < 0 or (self.plan_noise and plan not in TRUE_PLANS):
+            raise ValueError(f'plan_noise applies to plan=oracle or flow only and must be >= 0, got {self.plan_noise}')
+        if self.flow_unconditional and plan != PlanSource.FLOW:
+            raise ValueError(f'flow_unconditional applies to plan=flow only, got {plan.value!r}')
         if self.planner_only and plan != PlanSource.JOINT:
             raise ValueError(f'planner_only trains the planner by regression and needs plan=joint, got {plan.value!r}')

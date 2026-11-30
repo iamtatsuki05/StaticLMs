@@ -67,7 +67,21 @@ With `bf16: true` the forward pass runs under bf16 autocast; weights and optimiz
 
 A language model gets `ce`, from its own windows of `max_positions` tokens. A two-stage model (`span_lm`) whose planner is regressed (`plan: joint` or `detach`, and `planner_only`) also gets the preliminary experiment's plan metrics: `cos_c` and `cos_o`, the cosine between the predicted and the true content and order vectors (mean over spans), and `first_tok_acc`, how often the token whose unit row is closest to the predicted order vector is the span's first token. With `planner_only` there is no `ce`. `config/eval/lm.yaml` scores the first 480 windows of 512 tokens of `valid.bin` in batches of 16, as the preliminary experiment did, with `noise_ratios: []` and `greedy: false` (both are decoder options and an error for a language model).
 
-For `span_lm` with `plan: joint` or `detach`, the training `loss` (and the logged `perplexity`, which is `exp(loss)`) includes the weighted regression loss, so it is not a cross-entropy; use `staticlm-eval` for `ce`.
+For `span_lm` with `plan: joint` or `detach`, the training `loss` (and the logged `perplexity`, which is `exp(loss)`) includes the weighted regression loss, so it is not a cross-entropy; use `staticlm-eval` for `ce`. With `plan: flow` it is the cross-entropy plus the weighted flow-matching loss, and `staticlm-eval`'s `ce` is the cross-entropy given the true span vectors.
+
+### Generation quality
+
+With a `generation` section, `staticlm-eval` also continues each window and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `num_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. `config/eval/lm_generation.yaml` uses 256 windows, a 256-token prompt and 64 new tokens.
+
+| Metric | Meaning |
+|---|---|
+| `<label>/nll` | Mean cross-entropy of the new tokens under the evaluator. Lower is not always better: repetitive text scores low |
+| `<label>/distinct` | Fraction of distinct tokens among the new tokens; read it next to `nll` |
+| `<label>/match_gold` | Fraction of new tokens equal to the reference at the same position |
+| `flow<N>/cos_to_gold_code` | Cosine between each sampled span vector and the true vector of the reference span |
+| `flow<N>/recode_cos_c`, `recode_cos_o` | Cosine between each sampled vector and the vectors of the span decoded from it (content and order parts) |
+
+The labels are `gold` (the reference continuation; `nll` and `distinct` only), `sample_t<T>` for a `static_lm` sampled at each of `temperatures`, and for a `span_lm` with `plan: flow`, `flow<N>` (span vectors sampled with `N` Euler steps for each of `flow_steps`, each span decoded greedily) and `oracle` (the true span vectors of the reference decoded the same way). While a span is decoded, earlier spans keep the vectors of their own tokens, as in the prototype. The evaluator scores in float32 even with `bf16: true`, as in the prototype. Differences from the prototype: the prototype's labels `flow` and `flow8` are `flow32` and `flow8` here; `distinct` gets a per-window interval (the prototype averaged it per batch of 64), and `cos_to_gold_code` is averaged over spans per window before the bootstrap (the prototype resampled (window, span) pairs; the mean is the same, the interval differs); with `target: content` there is no `recode_cos_o` (the prototype still reported one, computed from the reference's order vector). `temperatures` and `flow_steps` must be distinct, positive values.
 
 ### Result schema
 
