@@ -16,7 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # pytest on every Python that requires-python admits; lint and docs once, on the oldest.
+          # pytest on every released Python that requires-python admits (add each new release here);
+          # lint and docs once, on the oldest.
           - { toxenv: py, python-version: "3.12" }
           - { toxenv: py, python-version: "3.13" }
           - { toxenv: py, python-version: "3.14" }
