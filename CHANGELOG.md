@@ -23,6 +23,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 - Activation checkpointing for the Transformer backbone, and documentation of gradient accumulation and tokens per optimizer step (#11).
 - `training.global_batch_size`, which keeps the global batch fixed as GPUs are added. DeepSpeed ZeRO and AutoTP tensor parallelism through `TrainingArguments.deepspeed`, the optional extra `distributed`, example DeepSpeed configs, a multi-GPU Slurm script and measurements (#12).
 - Sphinx documentation site with an API reference, GitHub Pages and PyPI Trusted Publishing workflows (not yet switched on), this changelog and `CONTRIBUTING.md`.
+- CI tests Python 3.12 to 3.15 and runs lint and the docs build as separate jobs; the package metadata lists those Python versions. A pull request template.
 
 ### Fixed
 
