@@ -1,6 +1,6 @@
 # 予備実験の再現
 
-staticlm は、1 ファイルの試作コード(`sd.py`。このリポジトリの外にある)から切り出したものです。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
+staticlm は、1 ファイルの試作コード(`prelim/sd.py`。照合の基準としてこのリポジトリに残してある)から切り出したものです。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
 
 ## 1. 同じ重みで同じ logits
 
@@ -11,7 +11,7 @@ staticlm は、1 ファイルの試作コード(`sd.py`。このリポジトリ�
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
 
 ```bash
-uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
+uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
     --output tests/staticlm/model/data/prelim_parity.npz \
     --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```

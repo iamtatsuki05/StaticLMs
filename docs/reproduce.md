@@ -1,6 +1,6 @@
 # Reproducing the preliminary experiment
 
-staticlm was extracted from a one-file prototype (`sd.py`, kept outside this repository). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
+staticlm was extracted from a one-file prototype (`prelim/sd.py`, kept in this repository as the reference). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
 
 ## 1. Same weights, same logits
 
@@ -11,7 +11,7 @@ staticlm was extracted from a one-file prototype (`sd.py`, kept outside this rep
 - the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM`, and `flow.py` against `SpanLM` with `plan: flow` (see below).
 
 ```bash
-uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
+uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
     --output tests/staticlm/model/data/prelim_parity.npz \
     --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```

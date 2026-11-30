@@ -152,6 +152,7 @@ src/staticlm/
   eval/    指標、evaluate()
 tests/     src/ と同じ木構造
 docs/      英語の文書。docs/ja/ に日本語版
+prelim/    予備実験の試作コード(sd.py、flow.py)。一致の確認の基準
 ```
 
 ## 引用
