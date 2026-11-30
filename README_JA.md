@@ -11,7 +11,7 @@ staticlm は、static 埋め込み(model2vec)を土台にした小さな文生�
 
 - **ReScan デコーダ**(`ReScanDecoder`、`model.architecture: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
 - **言語モデル**(`StaticLM`、`model.architecture: static_lm`): 長い窓を読む通常の因果言語モデルです。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
-- **二段の言語モデル**(`SpanLM`、`model.architecture: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。
+- **二段の言語モデル**(`SpanLM`、`model.architecture: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
 
 どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
 
@@ -49,6 +49,8 @@ staticlm-eval config/eval/default.yaml                        # dev の指標を
 staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline/final に保存する
 staticlm-train config/train/lm_static.yaml                    # 入力の埋め込みを static な表に固定する
 staticlm-train config/train/lm_span.yaml                      # 計画器 + 実現器
+staticlm-train config/train/lm_flow.yaml                      # flow matching のサンプラー + 実現器
+staticlm-eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 ```
 
@@ -106,7 +108,7 @@ model = ReScanDecoder(config, table)
 | 設定 | 値 |
 |---|---|
 | `model.architecture` | `rescan`(デコーダ)、`static_lm`(言語モデル)、`span_lm`(二段の言語モデル) |
-| `model.plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle` |
+| `model.plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle`、`flow` |
 | `model.input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only` |
 | `model.conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
 | `model.backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |

@@ -133,3 +133,25 @@ def test_config_rejects_unknown_input_embedding() -> None:
 def test_activation_checkpointing_needs_a_layer() -> None:
     with pytest.raises(ValueError, match='num_layers=0 has none'):
         make_model(num_layers=0).activation_checkpointing_enable()
+
+
+def test_sample_keeps_the_prompt_and_follows_the_seed() -> None:
+    model = make_model(num_layers=2)
+    prompt = torch.randint(0, V, (3, 2))
+    torch.manual_seed(0)
+    tokens = model.sample(prompt, num_tokens=T - 2)
+    torch.manual_seed(0)
+    again = model.sample(prompt, num_tokens=T - 2)
+    assert tokens.shape == (3, T) and torch.equal(tokens[:, :2], prompt) and torch.equal(tokens, again)
+
+
+def test_sampling_at_a_tiny_temperature_is_greedy() -> None:
+    model = make_model(num_layers=2)
+    tokens = model.sample(torch.randint(0, V, (3, 1)), num_tokens=T - 1, temperature=1e-4)
+    assert torch.equal(logits(model, tokens)[:, 1:].argmax(dim=-1), tokens[:, 1:])
+
+
+@pytest.mark.parametrize(('num_tokens', 'temperature'), [(T, 1.0), (2, 0.0)])
+def test_sample_rejects_bad_arguments(num_tokens: int, temperature: float) -> None:
+    with pytest.raises(ValueError, match='temperature > 0'):
+        make_model().sample(torch.randint(0, V, (1, 1)), num_tokens, temperature)

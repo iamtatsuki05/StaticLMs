@@ -127,6 +127,7 @@ class SpanLMArguments(BaseModel):
     plan_loss_weight: float = Field(1.0, ge=0)
     plan_noise: float = Field(0.0, ge=0)
     planner_only: bool = False
+    flow_unconditional: bool = False
 
     @model_validator(mode='after')
     def _check_combination(self) -> 'SpanLMArguments':

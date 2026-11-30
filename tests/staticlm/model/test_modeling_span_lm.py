@@ -182,10 +182,92 @@ def test_save_and_load_keep_outputs(tmp_path: Path, overrides: dict[str, Any]) -
         {'max_positions': 18},
         {'conditioning': 'show_rows'},
         {'plan': 'mystery'},
+        {'flow_unconditional': True},
     ],
-    ids=['noise without oracle', 'planner_only without joint', 'span shorter than 4', 'uneven spans', 'show_rows',
-         'unknown plan'],
+    ids=['noise without oracle or flow', 'planner_only without joint', 'span shorter than 4', 'uneven spans',
+         'show_rows', 'unknown plan', 'unconditional without flow'],
 )  # fmt: skip
 def test_config_rejects_invalid_combinations(overrides: dict[str, Any]) -> None:
     with pytest.raises(StrictDataclassClassValidationError):
         SpanLMConfig(**overrides)
+
+
+def test_flow_realizer_reads_the_true_vector_and_adds_the_flow_loss() -> None:
+    flow = make_model(plan='flow', plan_loss_weight=0.5)
+    oracle = make_model(plan='oracle')
+    oracle.load_state_dict({k: v for k, v in flow.state_dict().items() if k in oracle.state_dict()})
+    x = torch.randint(0, V, (2, T))
+    flow_logits, _ = run(flow, x)
+    oracle_logits, ce = run(oracle, x)
+    torch.testing.assert_close(flow_logits, oracle_logits)
+
+    spans = x.view(2, -1, K)
+    codes = flow.span_codes(spans)
+    with torch.no_grad():
+        torch.manual_seed(1)
+        loss = flow(x, labels=x).loss
+        torch.manual_seed(1)
+        flow_loss = flow.flow.loss(flow.target_code(codes), flow.plan_context(spans, codes))
+    assert loss is not None
+    torch.testing.assert_close(loss, ce + 0.5 * flow_loss)
+
+
+def test_fit_to_data_standardizes_the_span_vectors() -> None:
+    model = make_model(plan='flow')
+    x = torch.randint(0, V, (8, T))
+    model.fit_to_data(x)
+    code = model.target_code(model.span_codes(x.view(8, -1, K))).reshape(-1, 2 * D)
+    torch.testing.assert_close(model.flow.code_mean, code.mean(dim=0))
+    torch.testing.assert_close(model.flow.code_std, code.std(dim=0))
+
+
+def test_unconditional_flow_has_no_planner() -> None:
+    model = make_model(plan='flow', flow_unconditional=True)
+    assert not any(name.startswith('planner.') for name, _ in model.named_parameters())
+    spans = torch.randint(0, V, (2, T)).view(2, -1, K)
+    assert torch.equal(model.plan_context(spans, model.span_codes(spans)), torch.zeros(2, T // K, H))
+
+
+@pytest.mark.parametrize('target', ['content', 'content_order'])
+def test_generate_decodes_the_sampled_vectors_after_the_prompt(target: str) -> None:
+    model = make_model(plan='flow', target=target)
+    prompt = torch.randint(0, V, (3, 2 * K))
+    torch.manual_seed(0)
+    tokens, samples = model.generate(prompt, num_spans=2, flow_steps=3)
+    torch.manual_seed(0)
+    again, _ = model.generate(prompt, num_spans=2, flow_steps=3)
+
+    assert tokens.shape == (3, T) and samples.shape == (3, 2, 2 * D if target == 'content_order' else D)
+    assert torch.equal(tokens[:, : 2 * K], prompt) and torch.equal(tokens, again)
+    assert torch.equal(model.decode_spans(prompt, samples), tokens)
+
+
+def test_decoded_tokens_are_the_realizers_greedy_choice() -> None:
+    model = make_model(plan='flow')
+    x = torch.randint(0, V, (2, T))
+    true = model.target_code(model.span_codes(x.view(2, -1, K)))[:, 2:]
+    tokens = model.decode_spans(x[:, : 2 * K], true)
+    # While span s is decoded, it reads the vector it is decoded from, and every earlier span the true vector of its
+    # tokens (as in the preliminary experiment). Read back that way, each token is the argmax at its position.
+    decoded = model.span_codes(tokens.view(2, -1, K))
+    for s in (2, 3):
+        content, order = decoded.content.clone(), decoded.order.clone()
+        content[:, s], order[:, s] = true[:, s - 2, :D], true[:, s - 2, D:]
+        with torch.no_grad():
+            logits = model.realizer_logits(tokens, decoded, content, order)
+        assert torch.equal(logits[:, s * K : (s + 1) * K].argmax(dim=-1), tokens[:, s * K : (s + 1) * K])
+
+
+def test_generate_needs_a_flow_plan() -> None:
+    with pytest.raises(ValueError, match='needs plan=flow'):
+        make_model().generate(torch.randint(0, V, (1, K)), num_spans=1, flow_steps=2)
+
+
+def test_saved_flow_model_keeps_its_standardization(tmp_path: Path) -> None:
+    model = make_model(plan='flow')
+    model.fit_to_data(torch.randint(0, V, (8, T)))
+    model.save_pretrained(tmp_path)
+    loaded = AutoModel.from_pretrained(tmp_path)
+    assert isinstance(loaded, SpanLM)
+    assert torch.equal(loaded.flow.code_mean, model.flow.code_mean)
+    assert torch.equal(loaded.flow.code_std, model.flow.code_std)

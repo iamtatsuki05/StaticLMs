@@ -7,6 +7,11 @@ With the same weights and inputs, in float32:
 - `SpanLM` against `Span` (mode span and planner), for every `--plan`, `--cond`, `--target`, with training noise on
   the true plan, and with other `--lam`, `--gamma` and realizer depths. Training-noise cases seed both models the
   same way and run them in training mode.
+- `SpanLM` with `plan: flow` against `flow.py` (`Span` with `--plan true` as the realizer plus `PlanFlow`): the
+  training loss (realizer cross-entropy on the noisy true plan plus the flow-matching loss) in training mode under
+  one seed, the standardization statistics, the planner context of every span, and a flow sample under one seed.
+  `flow.py` is read from the directory of `sd_path`. These cases are not written to `lm_output`: the flow head's
+  1,024-wide MLP would add about 30 MB per case to the reference file.
 
 Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `lm_output` set, the
 inputs, weights and reference outputs are written to `.npz` files so that `tests/staticlm/model/test_prelim_parity.py`
@@ -22,6 +27,7 @@ import argparse
 import importlib.util
 import json
 import re
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -99,6 +105,19 @@ SPAN_RULES: KeyRules = [
     *backbone_rules('real.', 'backbone.'),
     (r'^out\.', 'lm_head.'),
 ]
+# `flow.py` PlanFlow: the planner (same layout as in `Span`) and the velocity MLP.
+FLOW_RULES: KeyRules = [
+    (r'^small\.weight$', 'planner.small.weight'),
+    (r'^sum_in\.', 'planner.sum_in.'),
+    (r'^bos$', 'planner.bos'),
+    *backbone_rules('planner.', 'planner.backbone.'),
+    (r'^mu$', 'flow.code_mean'),
+    (r'^sd$', 'flow.code_std'),
+    (r'^inp\.', 'flow.inp.'),
+    (r'^blocks\.', 'flow.blocks.'),
+    (r'^out\.', 'flow.out.'),
+]
+FLOW_STEPS = 4
 
 
 class ParityArguments(BaseModel):
@@ -109,6 +128,12 @@ class ParityArguments(BaseModel):
     lm_output: Path | None = None
     tolerance: float = 1e-5
     seed: int = 0
+
+
+def load_flow(sd_path: Path) -> ModuleType:
+    """Import `flow.py` next to `sd.py`; it imports `sd` by name, so its directory goes on `sys.path`."""
+    sys.path.insert(0, str(sd_path.parent))
+    return load_sd(sd_path.parent / 'flow.py')
 
 
 def load_sd(path: Path) -> ModuleType:
@@ -134,11 +159,13 @@ def convert_state_dict(
     return converted
 
 
-def randomize(module: torch.nn.Module) -> None:
+def randomize(module: torch.nn.Module, by_fan_in: bool = False) -> None:
+    """Draw every parameter from normal(0, 0.3). With `by_fan_in`, matrices get 0.3 / sqrt(fan-in) instead, so that
+    a wide stack (the flow head's 1,024-wide MLP) keeps outputs of order one."""
     with torch.no_grad():
         for p in module.parameters():
             # Default LayerNorm weights are all ones and zeros, which would hide a swapped mapping.
-            p.normal_(0.0, 0.3)
+            p.normal_(0.0, 0.3 / p.shape[-1] ** 0.5 if by_fan_in and p.dim() > 1 else 0.3)
     module.eval()
 
 
@@ -329,6 +356,89 @@ def span_cases(sd: ModuleType, table: torch.Tensor, seed: int) -> list[dict[str,
     return cases
 
 
+def build_flow_case(
+    sd: ModuleType, flow: ModuleType, table: torch.Tensor, seed: int, target: str, unconditional: bool
+) -> dict[str, Any]:
+    code = TARGET_TO_PRELIM[target]
+    unit = torch.nn.functional.normalize(table, dim=1)
+    realizer_args = argparse.Namespace(
+        mode='span', plan='true', cond='res', target=code, K=SPAN_LENGTH, gamma=0.7, width=HIDDEN_SIZE,
+        T=SPAN_WINDOW, layers=1, plan_layers=0, noise=0.3, lam=1.0, arch='tf', tok_static=False,
+    )  # fmt: skip
+    torch.manual_seed(seed)
+    realizer = sd.Span(realizer_args, VOCAB_SIZE, table, unit)
+    head = flow.PlanFlow(
+        VOCAB_SIZE, table, unit, SPAN_LENGTH, 0.7, HIDDEN_SIZE, 1, SPAN_WINDOW, code == 'c', unconditional
+    )
+    randomize(realizer)
+    randomize(head, by_fan_in=True)
+    x = batch(seed, SPAN_WINDOW)
+    with torch.no_grad():  # flow.py's standardization, from these windows instead of 256 random training windows
+        z = head.code(x.view(BATCH, -1, SPAN_LENGTH)).reshape(-1, head.dz)
+        head.mu.copy_(z.mean(0))
+        head.sd.copy_(z.std(0).clamp_min(1e-4))
+    config: dict[str, Any] = {
+        'model_type': 'span_lm',
+        'vocab_size': VOCAB_SIZE,
+        'static_dim': STATIC_DIM,
+        'hidden_size': HIDDEN_SIZE,
+        'num_layers': 1,
+        'planner_layers': 1,
+        'max_positions': SPAN_WINDOW,
+        'span_length': SPAN_LENGTH,
+        'conditioning': 'residual',
+        'plan': 'flow',
+        'target': target,
+        'plan_noise': 0.3,
+        'flow_unconditional': unconditional,
+    }
+    model = AutoModel.from_config(AutoConfig.for_model(**config)).eval()
+    target_keys = set(model.state_dict())
+    state = convert_state_dict(realizer.state_dict(), target_keys, SPAN_RULES)
+    state |= convert_state_dict(head.state_dict(), target_keys, FLOW_RULES)
+    state['static_table'] = table
+    missing = target_keys - set(state)
+    if missing:
+        raise KeyError(f'No prelim weights for {sorted(missing)}')
+    model.load_state_dict(state)
+    fitted = AutoModel.from_config(AutoConfig.for_model(**config))
+    fitted.load_state_dict(state)
+    fitted.fit_to_data(x)
+    stats_diff = max(
+        (fitted.flow.code_mean - head.mu).abs().max().item(), (fitted.flow.code_std - head.sd).abs().max().item()
+    )
+
+    # One training step of flow.py: real(x) draws the plan noise, then pf.loss(x) draws t and the path noise.
+    train_seed = seed + 2
+    realizer.train()
+    head.train()
+    torch.manual_seed(train_seed)
+    with torch.no_grad():
+        prelim_logits = realizer.logits(x)[0]
+        prelim_ce = torch.nn.functional.cross_entropy(prelim_logits.reshape(-1, VOCAB_SIZE), x.reshape(-1))
+        prelim_loss = prelim_ce + head.loss(x)
+    name = f'flow_{target}' + '_unconditional' * unconditional
+    case = compare(name, config, state, model, x, prelim_logits, prelim_loss, train_seed)
+
+    # The context the flow head reads (the flow loss barely depends on it at these sizes, so it is compared on its
+    # own), then one draw of the sampler for the last span from the same context and seed.
+    model.eval()
+    head.eval()
+    spans = x.view(BATCH, -1, SPAN_LENGTH)
+    with torch.no_grad():
+        prelim_context = head.context(spans)
+        context = model.plan_context(spans, model.span_codes(spans))
+        torch.manual_seed(train_seed)
+        prelim_sample = head.sample(prelim_context[:, -1], FLOW_STEPS)
+        torch.manual_seed(train_seed)
+        sample = model.flow.sample(context[:, -1], FLOW_STEPS)
+    case['context_diff'] = (context - prelim_context).abs().max().item()
+    case['prelim_sample'] = prelim_sample
+    case['sample_diff'] = (sample - prelim_sample).abs().max().item()
+    case['stats_diff'] = stats_diff
+    return case
+
+
 def save_reference(cases: list[dict[str, Any]], path: Path) -> None:
     arrays: dict[str, np.ndarray] = {}
     for case in cases:
@@ -349,10 +459,11 @@ def save_reference(cases: list[dict[str, Any]], path: Path) -> None:
 def report(cases: list[dict[str, Any]]) -> float:
     worst = 0.0
     for case in cases:
-        worst = max(worst, case['logits_diff'], case['loss_diff'])
+        extra = {key: case[key] for key in ('context_diff', 'sample_diff', 'stats_diff') if key in case}
+        worst = max(worst, case['logits_diff'], case['loss_diff'], *extra.values())
         print(
             f'{case["name"]:50s} max|dlogits|={case["logits_diff"]:.2e}  |dloss|={case["loss_diff"]:.2e}  '
-            f'loss={case["prelim_loss"]:.4f}'
+            f'loss={case["prelim_loss"]:.4f}' + ''.join(f'  {key}={value:.2e}' for key, value in extra.items())
         )
     return worst
 
@@ -373,9 +484,16 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
         for num_layers in LM_LAYERS
     ]
     lm_cases += span_cases(sd, table, args.seed)
+    flow = load_flow(args.sd_path)
+    lm_cases += [
+        build_flow_case(sd, flow, table, args.seed, target, unconditional)
+        for target in TARGET_TO_PRELIM
+        for unconditional in (False, True)
+    ]
     worst = max(report(rescan_cases), report(lm_cases))
     print(f'worst={worst:.2e} tolerance={args.tolerance:.0e} -> {"PASS" if worst <= args.tolerance else "FAIL"}')
-    for cases, path in ((rescan_cases, args.output), (lm_cases, args.lm_output)):
+    stored_lm_cases = [case for case in lm_cases if 'prelim_sample' not in case]
+    for cases, path in ((rescan_cases, args.output), (stored_lm_cases, args.lm_output)):
         if path is not None:
             save_reference(cases, path)
             print(f'wrote {path}')

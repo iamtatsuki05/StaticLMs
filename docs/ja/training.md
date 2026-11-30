@@ -67,7 +67,21 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 言語モデルの指標は `ce` で、窓の長さはモデルの `max_positions` です。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
 
-`span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。
+`span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。`plan: flow` では CE と重みつきの flow matching の loss の和で、`staticlm-eval` の `ce` は正解の区間ベクトルを与えたときの CE です。
+
+### 生成の質
+
+`generation` の節があると、`staticlm-eval` は予備実験の `flow.py` と同じく、各窓の続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `num_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。`config/eval/lm_generation.yaml` は窓 256 個、prompt 256 トークン、新しいトークン 64 個です。
+
+| 指標 | 意味 |
+|---|---|
+| `<label>/nll` | 評価用モデルでの新しいトークンの平均 CE。低いほどよいとは限らない(繰り返しの多い文は低くなる) |
+| `<label>/distinct` | 新しいトークンのうち異なるトークンの割合。`nll` と並べて読む |
+| `<label>/match_gold` | 新しいトークンのうち、同じ位置の正解と一致する割合 |
+| `flow<N>/cos_to_gold_code` | サンプルした区間ベクトルと、正解の区間の本当のベクトルの cos |
+| `flow<N>/recode_cos_c`、`recode_cos_o` | サンプルしたベクトルと、そこから復号した区間のベクトルの cos(内容と順序の部分) |
+
+ラベルは次のとおりです。`gold` は正解の続き(`nll` と `distinct` だけ)、`sample_t<T>` は `static_lm` を `temperatures` の各温度でサンプルしたもの。`plan: flow` の `span_lm` では、`flow<N>` が `flow_steps` の各ステップ数 `N` の Euler 法で区間ベクトルをサンプルし、区間を greedy に復号したもの、`oracle` が正解の区間ベクトルを同じ方法で復号したものです。区間を復号する間、それより前の区間は自分のトークンのベクトルを使います(試作と同じ)。試作とは違い、`distinct` にも窓ごとの区間を付けます(試作は 64 窓のバッチごとに平均していました)。
 
 ### 結果の JSON
 

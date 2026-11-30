@@ -2,6 +2,8 @@ import contextlib
 import json
 import logging
 from collections.abc import Callable, Iterator
+from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -15,14 +17,46 @@ from transformers import AutoModel
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.data.window_dataset import ContiguousWindowDataset
-from staticlm.eval.metrics import bag_overlap, bigram_overlap, bootstrap_interval, quarter_means, token_cross_entropy
+from staticlm.eval.metrics import (
+    bag_overlap,
+    bigram_overlap,
+    bootstrap_interval,
+    distinct_ratio,
+    quarter_means,
+    token_cross_entropy,
+)
 from staticlm.model.base import StaticTableModel
-from staticlm.model.configuration_span_lm import REGRESSED_PLANS
+from staticlm.model.configuration_span_lm import REGRESSED_PLANS, PlanSource
 from staticlm.model.modeling_rescan import ReScanDecoder
 from staticlm.model.modeling_span_lm import SpanLM
 from staticlm.model.modeling_static_lm import StaticLM
 
 logger = logging.getLogger(__name__)
+
+
+class GenerationArguments(BaseModel):
+    """Settings for scoring generated text, as in the preliminary experiment's `flow.py`.
+
+    Each window's first `prefix_length` tokens are the prompt. The model appends `num_tokens` tokens, and a separately
+    trained language model (the evaluator) scores them. A `static_lm` model samples at each temperature; a `span_lm`
+    model with `plan: flow` samples each span vector with each number of Euler steps, and also decodes the true span
+    vectors (`oracle`).
+
+    Attributes:
+        evaluator_path: A saved `static_lm` model that scores the generated tokens.
+        prefix_length: Prompt tokens per window.
+        num_tokens: Tokens to generate. A multiple of `span_length` for `span_lm`.
+        temperatures: Sampling temperatures for `static_lm`.
+        flow_steps: Euler steps of the flow sampler for `span_lm`.
+    """
+
+    model_config = ConfigDict(extra='forbid')
+
+    evaluator_path: str
+    prefix_length: int = Field(256, ge=1)
+    num_tokens: int = Field(64, ge=2)
+    temperatures: list[float] = [1.0, 0.7]
+    flow_steps: list[int] = [32, 8]
 
 
 class EvalArguments(BaseModel):
@@ -40,7 +74,8 @@ class EvalArguments(BaseModel):
         greedy: Also decode greedily from the true sentence vector and score word overlap. ReScan decoder only;
             must be false for the language models.
         bootstrap_samples: Resamples for the confidence intervals.
-        seed: Seed for the noise and the bootstrap.
+        seed: Seed for the noise, the sampling and the bootstrap.
+        generation: Also generate continuations and score them (language models only).
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -55,6 +90,7 @@ class EvalArguments(BaseModel):
     greedy: bool = True
     bootstrap_samples: int = Field(1000, ge=1)
     seed: int = 0
+    generation: GenerationArguments | None = None
 
 
 def _autocast(device: torch.device, bf16: bool) -> contextlib.AbstractContextManager[Any]:
@@ -116,6 +152,65 @@ def _span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> Pe
         yield 'first_tok_acc', (first == spans[:, :, 0]).float().mean(dim=1)
 
 
+def _continuation_metrics(
+    label: str, tokens: torch.Tensor, reference: torch.Tensor, evaluator: StaticLM, gen: GenerationArguments
+) -> PerWindowMetrics:
+    end = gen.prefix_length + gen.num_tokens
+    logits = evaluator(tokens[:, :end]).logits
+    assert logits is not None
+    new = slice(gen.prefix_length, end)
+    yield f'{label}/nll', token_cross_entropy(logits[:, new], tokens[:, new]).mean(dim=1)
+    yield f'{label}/distinct', distinct_ratio(tokens[:, new])
+    if label != 'gold':
+        yield f'{label}/match_gold', (tokens[:, new] == reference[:, new]).float().mean(dim=1)
+
+
+def _lm_generation(
+    model: StaticLM, evaluator: StaticLM, batch: torch.Tensor, gen: GenerationArguments
+) -> PerWindowMetrics:
+    yield from _continuation_metrics('gold', batch, batch, evaluator, gen)
+    for temperature in gen.temperatures:
+        tokens = model.sample(batch[:, : gen.prefix_length], gen.num_tokens, temperature)
+        yield from _continuation_metrics(f'sample_t{temperature}', tokens, batch, evaluator, gen)
+
+
+def _flow_generation(
+    model: SpanLM, evaluator: StaticLM, batch: torch.Tensor, gen: GenerationArguments
+) -> PerWindowMetrics:
+    K, D = model.config.span_length, model.config.static_dim
+    if model.plan_source != PlanSource.FLOW or gen.num_tokens % K or gen.prefix_length % K:
+        raise ValueError(
+            f'generation from a span_lm model needs plan=flow and prefix_length and num_tokens that are multiples of '
+            f'span_length ({K}); got plan={model.plan_source.value!r}, {gen.prefix_length} and {gen.num_tokens}'
+        )
+    yield from _continuation_metrics('gold', batch, batch, evaluator, gen)
+    first, count = gen.prefix_length // K, gen.num_tokens // K
+    end = gen.prefix_length + gen.num_tokens
+    prompt = batch[:, : gen.prefix_length]
+    true_codes = model.target_code(model.span_codes(batch[:, :end].view(batch.shape[0], -1, K)))[:, first:]
+    for steps in gen.flow_steps:
+        tokens, samples = model.generate(prompt, count, steps)
+        yield from _continuation_metrics(f'flow{steps}', tokens, batch, evaluator, gen)
+        yield f'flow{steps}/cos_to_gold_code', F.cosine_similarity(samples, true_codes, dim=-1).mean(dim=1)
+        # How far the decoded span is from the vector it was decoded from.
+        recoded = model.span_codes(tokens[:, :end].view(batch.shape[0], -1, K))
+        yield (
+            f'flow{steps}/recode_cos_c',
+            F.cosine_similarity(samples[..., :D], recoded.content[:, first:], dim=-1).mean(1),
+        )
+        if model.with_order:
+            cos_o = F.cosine_similarity(samples[..., D:], recoded.order[:, first:], dim=-1)
+            yield f'flow{steps}/recode_cos_o', cos_o.mean(dim=1)
+    yield from _continuation_metrics('oracle', model.decode_spans(prompt, true_codes), batch, evaluator, gen)
+
+
+GENERATORS: dict[type[StaticTableModel], Callable[..., PerWindowMetrics]] = {
+    StaticLM: _lm_generation,
+    SpanLM: _flow_generation,
+}
+"""Model class -> generation metrics `(model, evaluator, batch, generation arguments)`."""
+
+
 # Model class -> (check of the arguments, per-window metrics). A metric function yields `(name, (B,) values)`.
 METRICS: dict[type[StaticTableModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]] = {
     ReScanDecoder: (lambda args: None, _rescan_metrics),
@@ -142,12 +237,24 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
     model = AutoModel.from_pretrained(args.model_path, device_map=device).eval()
     check_arguments, per_window_metrics = METRICS[type(model)]
     check_arguments(args)
+    generation_metrics = None
+    if args.generation is not None:
+        if type(model) not in GENERATORS:
+            raise ValueError(f'generation scores language models, not {type(model).__name__}')
+        evaluator = AutoModel.from_pretrained(args.generation.evaluator_path, device_map=device).eval()
+        if not isinstance(evaluator, StaticLM):
+            raise ValueError(f'generation.evaluator_path must hold a static_lm model, got {type(evaluator).__name__}')
+        generation_metrics = partial(GENERATORS[type(model)], model, evaluator, gen=args.generation)
     length = model.config.max_positions
     dataset = ContiguousWindowDataset(args.eval_file, length, args.max_windows)
     per_window: dict[str, list[torch.Tensor]] = {}
     for batch in DataLoader(dataset, batch_size=args.batch_size):
+        input_ids = batch['input_ids'].to(device)
         with _autocast(device, args.bf16):
-            for name, values in per_window_metrics(model, batch['input_ids'].to(device), args):
+            metrics_of_batch = per_window_metrics(model, input_ids, args)
+            if generation_metrics is not None:
+                metrics_of_batch = chain(metrics_of_batch, generation_metrics(input_ids))
+            for name, values in metrics_of_batch:
                 per_window.setdefault(name, []).append(values.float().cpu())
     metrics = {
         name: bootstrap_interval(torch.cat(chunks).numpy(), args.bootstrap_samples, args.seed)

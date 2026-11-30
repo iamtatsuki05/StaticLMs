@@ -58,6 +58,9 @@ class StaticTableModel(PreTrainedModel):
             )
         super().activation_checkpointing_enable(activation_checkpointing_kwargs, every_n_layers, offload)
 
+    def fit_to_data(self, windows: torch.Tensor) -> None:
+        """Set statistics read from training windows `(N, T)` before training. Most models have none."""
+
     def layer_summary(self) -> str:
         """The config fields that decide whether the model has Transformer layers, for error messages."""
         return f'num_layers={self.config.num_layers}'

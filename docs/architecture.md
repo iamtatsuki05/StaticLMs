@@ -99,8 +99,11 @@ The realizer is a causal Transformer over the whole window, like `StaticLM`, who
 | `detach` | the prediction, detached | the same, but only the regression reaches the planner |
 | `free` | the prediction, a free latent | cross-entropy |
 | `oracle` | the true span vector (no planner), with `plan_noise` during training | cross-entropy |
+| `flow` | the true span vector, with `plan_noise` during training | cross-entropy + `plan_loss_weight` x flow-matching loss of the flow head |
 
-The regression loss is the squared error summed over each half of the vector and averaged over spans. `planner_only: true` drops the realizer and trains the planner on the regression loss alone (`sd.py --mode planner`). With `plan: oracle`, a position sees the span vector of its own span, which holds the span's later tokens: that is the point of the oracle runs, so only predicted plans keep the model causal.
+The regression loss is the squared error summed over each half of the vector and averaged over spans. `planner_only: true` drops the realizer and trains the planner on the regression loss alone (`sd.py --mode planner`). With `plan: flow` (experiment B, the prototype's `flow.py`), `FlowHead` learns to sample the span vector instead of predicting it. The vector is standardized with `flow.code_mean` and `flow.code_std`, which `fit_to_data` sets from 256 training windows before training and which are saved with the weights. A path `z_t = (1 - t) noise + t z` runs from Gaussian noise to the standardized vector, and a residual MLP (4 blocks of width 1,024) predicts its velocity `z - noise` from `z_t`, the planner context and sinusoidal features of `t`. `generate(prompt, num_spans, flow_steps)` samples each next span vector with Euler steps and decodes the span greedily; `decode_spans` decodes given vectors. `flow_unconditional: true` gives the head no context (no planner), the baseline for its loss.
+
+With `plan: oracle` or `flow`, a position sees the span vector of its own span, which holds the span's later tokens: that is the point of the oracle runs, so only predicted plans keep the model causal. Generation with `flow` reads only sampled vectors and earlier tokens.
 
 ## Registries
 

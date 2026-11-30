@@ -74,6 +74,18 @@ def bag_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Tenso
     return torch.tensor(scores)
 
 
+def distinct_ratio(tokens: torch.Tensor) -> torch.Tensor:
+    """Fraction of distinct tokens in each row.
+
+    Args:
+        tokens: `(B, T)` token ids.
+
+    Returns:
+        `(B,)` ratios in (0, 1].
+    """
+    return torch.tensor([len(set(row)) / len(row) for row in tokens.tolist()])
+
+
 def bigram_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
     """Fraction of reference bigrams produced, counting repeats.
 
