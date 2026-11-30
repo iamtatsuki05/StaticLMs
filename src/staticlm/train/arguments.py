@@ -13,9 +13,11 @@ from staticlm.model.backbones import Backbone
 from staticlm.model.base import StaticTableModel
 from staticlm.model.conditioning import Conditioning
 from staticlm.model.configuration_rescan import ReScanConfig
+from staticlm.model.configuration_span_lm import PlanSource, PlanTarget, SpanLMConfig
 from staticlm.model.configuration_static_lm import StaticLMConfig
 from staticlm.model.input_embeddings import InputEmbedding
 from staticlm.model.modeling_rescan import ReScanDecoder
+from staticlm.model.modeling_span_lm import SpanLM
 from staticlm.model.modeling_static_lm import StaticLM
 from staticlm.model.static_table import TableSource
 from staticlm.train.distributed import (
@@ -102,7 +104,42 @@ class StaticLMArguments(BaseModel):
         return StaticLM(StaticLMConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
 
 
-ModelArguments = Annotated[ReScanArguments | StaticLMArguments, Field(discriminator='architecture')]
+class SpanLMArguments(BaseModel):
+    """Architecture fields of `SpanLMConfig` (`architecture: span_lm`). The table sets `vocab_size` and `static_dim`.
+
+    See `SpanLMConfig` for each field. Its checks of the combinations (for example `plan_noise` only with
+    `plan: oracle`) run when the config is validated.
+    """
+
+    model_config = ConfigDict(extra='forbid')
+
+    architecture: Literal['span_lm']
+    hidden_size: int = Field(256, ge=1)
+    num_layers: int = Field(1, ge=0)
+    planner_layers: int = Field(4, ge=0)
+    num_heads: int = Field(4, ge=1)
+    max_positions: int = Field(512, ge=1)
+    span_length: int = Field(8, ge=4)
+    conditioning: Conditioning = Conditioning.RESIDUAL
+    plan: PlanSource = PlanSource.JOINT
+    target: PlanTarget = PlanTarget.CONTENT_ORDER
+    gamma: float = Field(0.7, gt=0)
+    plan_loss_weight: float = Field(1.0, ge=0)
+    plan_noise: float = Field(0.0, ge=0)
+    planner_only: bool = False
+
+    @model_validator(mode='after')
+    def _check_combination(self) -> 'SpanLMArguments':
+        SpanLMConfig(**self.model_dump(mode='json', exclude={'architecture'}))
+        return self
+
+    def build(self, table: torch.Tensor) -> StaticTableModel:
+        """The two-stage model these fields describe, holding `table`."""
+        fields = self.model_dump(mode='json', exclude={'architecture'})
+        return SpanLM(SpanLMConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
+
+
+ModelArguments = Annotated[ReScanArguments | StaticLMArguments | SpanLMArguments, Field(discriminator='architecture')]
 """The `model` section. `architecture` picks the model; each one has its own fields."""
 
 

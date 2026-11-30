@@ -1,6 +1,6 @@
 # Architecture
 
-staticlm has two kinds of model. The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The language model (`StaticLM`) predicts each token of a long window from the tokens before it, with a learned or a fixed static input embedding. This page describes the data shapes and the models. For how to train them, see [training.md](training.md).
+staticlm has three models. The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The language model (`StaticLM`) predicts each token of a long window from the tokens before it, with a learned or a fixed static input embedding. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. This page describes the data shapes and the models. For how to train them, see [training.md](training.md).
 
 ## Data shapes
 
@@ -77,6 +77,31 @@ loss      = cross_entropy(logits.float(), labels)
 
 `P` is `input_embedding.proj` (with bias) and `S` is `input_embedding.small`. For every variant except `learned`, BOS has a zero static row and a learned vector `input_embedding.bos` is added at position 0. The static rows come from the model's frozen `static_table`, so they never change in training.
 
+## Two-stage language model
+
+`SpanLM` is experiment A of the preliminary study (`sd.py --mode span` and `--mode planner`). The window is cut into spans of `K = span_length` tokens (8 in the shipped config). A planner predicts a vector for each span from the spans before it, and a realizer emits the span's tokens given that vector.
+
+| Name | Shape | Meaning |
+|---|---|---|
+| content vector `c_s` | `(B, S, D)` | `sum_k E[x_{s,k}]`, the sum of the span's static rows |
+| order vector `o_s` | `(B, S, D)` | `sum_k gamma^k E[x_{s,k}] / norm(E[x_{s,k}])`, which also carries the order |
+| span vector `z_s` | `(B, S, D)` or `(B, S, 2D)` | `c_s` (`target: content`) or `[c_s; o_s]` (`target: content_order`) |
+
+The planner (`SpanPlanner`) summarizes every span (its content and order vectors, the reversed order vector, and the small learned embeddings of its tokens, summed and of its last 4 tokens), shifts the summaries right behind a learned BOS vector, runs a `TransformerBackbone` over spans, and `plan_head` turns each output into a predicted span vector. Span `s` sees spans `0 .. s-1` only.
+
+The realizer is a causal Transformer over the whole window, like `StaticLM`, whose input at each position adds the span vector of its span, projected as in the decoder: `content_conditioning` is the decoder's `raw` or `residual` module applied within the span, the order part has its own projection (with `residual`, scaled per offset by a learned `exp(log_scale[k])`, initialized to `gamma^-k`), and `offset_embedding` marks the position inside the span.
+
+`plan` decides which span vector the realizer gets and how the planner learns:
+
+| `plan` | Realizer reads | Loss |
+|---|---|---|
+| `joint` | the prediction | cross-entropy + `plan_loss_weight` x regression, both reaching the planner |
+| `detach` | the prediction, detached | the same, but only the regression reaches the planner |
+| `free` | the prediction, a free latent | cross-entropy |
+| `oracle` | the true span vector (no planner), with `plan_noise` during training | cross-entropy |
+
+The regression loss is the squared error summed over each half of the vector and averaged over spans. `planner_only: true` drops the realizer and trains the planner on the regression loss alone (`sd.py --mode planner`). With `plan: oracle`, a position sees the span vector of its own span, which holds the span's later tokens: that is the point of the oracle runs, so only predicted plans keep the model causal.
+
 ## Registries
 
 Each choice is a name looked up in a dict, so no other code branches on it.
@@ -85,13 +110,13 @@ Each choice is a name looked up in a dict, so no other code branches on it.
 - `staticlm.model.backbones.BACKBONES: dict[Backbone, factory]`
 - `staticlm.model.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 
-`Conditioning`, `Backbone` and `InputEmbedding` are `StrEnum`s. The configs store their string values and reject unknown ones when the config is created. In training configs, `model.architecture` picks the model (`rescan` or `static_lm`), and each one has its own fields. To add an entry, see [extending.md](extending.md).
+`Conditioning`, `Backbone` and `InputEmbedding` are `StrEnum`s. The configs store their string values and reject unknown ones when the config is created. In training configs, `model.architecture` picks the model (`rescan`, `static_lm` or `span_lm`), and each one has its own fields. To add an entry, see [extending.md](extending.md).
 
 ## Hugging Face integration
 
-- `ReScanConfig` (`model_type = "rescan"`) and `StaticLMConfig` (`model_type = "static_lm"`) are `PretrainedConfig`s.
-- `ReScanDecoder` and `StaticLM` are `PreTrainedModel`s with a common base, `StaticTableModel`, which holds the frozen static table and the weight initialization. `save_pretrained` writes `config.json` and `model.safetensors` (the static table included). `from_pretrained` restores the exact logits.
-- `import staticlm` registers both pairs with `AutoConfig` and `AutoModel`, so `AutoModel.from_pretrained(path)` works after the import and returns the right class.
+- `ReScanConfig` (`model_type = "rescan"`), `StaticLMConfig` (`"static_lm"`) and `SpanLMConfig` (`"span_lm"`) are `PretrainedConfig`s.
+- `ReScanDecoder`, `StaticLM` and `SpanLM` are `PreTrainedModel`s with a common base, `StaticTableModel`, which holds the frozen static table and the weight initialization. `save_pretrained` writes `config.json` and `model.safetensors` (the static table included). `from_pretrained` restores the exact logits.
+- `import staticlm` registers every pair with `AutoConfig` and `AutoModel`, so `AutoModel.from_pretrained(path)` works after the import and returns the right class.
 - Weights use PyTorch's default initialization (`reset_parameters`), not the transformers default of normal(0, 0.02). The reference experiments were trained with PyTorch defaults; with the transformers default, every embedding would start 50 times smaller.
 
 ## Package layout
@@ -99,7 +124,8 @@ Each choice is a name looked up in a dict, so no other code branches on it.
 ```
 src/staticlm/
   model/        base.py, configuration_rescan.py, modeling_rescan.py, configuration_static_lm.py,
-                modeling_static_lm.py, backbones.py, conditioning.py, input_embeddings.py, static_table.py
+                modeling_static_lm.py, configuration_span_lm.py, modeling_span_lm.py, backbones.py,
+                conditioning.py, input_embeddings.py, static_table.py
   data/         prepare.py (tokenize, write table.npy and .bin), window_dataset.py
   train/        arguments.py, schedulers.py, trainer.py, records.py, tracking.py, run.py
   eval/         metrics.py, run.py

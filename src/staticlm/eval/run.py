@@ -7,6 +7,7 @@ from typing import Any
 
 import fire
 import torch
+import torch.nn.functional as F
 from pydantic import BaseModel, ConfigDict, Field
 from torch.utils.data import DataLoader
 from transformers import AutoModel
@@ -16,7 +17,9 @@ from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.data.window_dataset import ContiguousWindowDataset
 from staticlm.eval.metrics import bag_overlap, bigram_overlap, bootstrap_interval, quarter_means, token_cross_entropy
 from staticlm.model.base import StaticTableModel
+from staticlm.model.configuration_span_lm import REGRESSED_PLANS
 from staticlm.model.modeling_rescan import ReScanDecoder
+from staticlm.model.modeling_span_lm import SpanLM
 from staticlm.model.modeling_static_lm import StaticLM
 
 logger = logging.getLogger(__name__)
@@ -90,16 +93,34 @@ def _check_decoder_options(args: EvalArguments) -> None:
         )
 
 
-def _lm_metrics(model: StaticLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+def _lm_metrics(model: StaticLM | SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
     logits = model(batch).logits
     assert logits is not None
     yield 'ce', token_cross_entropy(logits, batch).mean(dim=1)
+
+
+def _span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+    if not model.config.planner_only:
+        yield from _lm_metrics(model, batch, args)
+    if model.plan_source not in REGRESSED_PLANS:
+        return
+    # How close the regressed plan is to the true span vector, as in the preliminary experiment.
+    spans = batch.view(batch.shape[0], -1, model.config.span_length)
+    codes = model.span_codes(spans)
+    predicted, target = model.predict_plan(spans, codes).float(), model.target_code(codes)
+    D = model.config.static_dim
+    yield 'cos_c', F.cosine_similarity(predicted[..., :D], target[..., :D], dim=-1).mean(dim=1)
+    if model.with_order:
+        yield 'cos_o', F.cosine_similarity(predicted[..., D:], target[..., D:], dim=-1).mean(dim=1)
+        first = (predicted[..., D:] @ F.normalize(model.static_table, dim=1).T).argmax(dim=-1)
+        yield 'first_tok_acc', (first == spans[:, :, 0]).float().mean(dim=1)
 
 
 # Model class -> (check of the arguments, per-window metrics). A metric function yields `(name, (B,) values)`.
 METRICS: dict[type[StaticTableModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]] = {
     ReScanDecoder: (lambda args: None, _rescan_metrics),
     StaticLM: (_check_decoder_options, _lm_metrics),
+    SpanLM: (_check_decoder_options, _span_metrics),
 }
 
 

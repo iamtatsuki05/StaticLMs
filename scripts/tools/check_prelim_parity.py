@@ -4,6 +4,9 @@ With the same weights and inputs, in float32:
 
 - `ReScanDecoder` against `Span` (mode span, plan true, target c), for every backbone and conditioning.
 - `StaticLM` against `Direct`, for every `--in_table` and for 0 and 2 layers.
+- `SpanLM` against `Span` (mode span and planner), for every `--plan`, `--cond`, `--target`, with training noise on
+  the true plan, and with other `--lam`, `--gamma` and realizer depths. Training-noise cases seed both models the
+  same way and run them in training mode.
 
 Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `lm_output` set, the
 inputs, weights and reference outputs are written to `.npz` files so that `tests/staticlm/model/test_prelim_parity.py`
@@ -40,6 +43,10 @@ CONDITIONING_TO_PRELIM = {'raw': ('z', False), 'show_rows': ('z', True), 'residu
 ARCH_TO_PRELIM = {'transformer': 'tf', 'gru': 'gru', 'lstm': 'lstm'}
 INPUT_EMBEDDINGS = ['learned', 'static', 'static_small', 'static_unit', 'small_only']
 LM_LAYERS = [0, 2]
+SPAN_LENGTH, SPAN_WINDOW = 4, 16  # four spans, so the planner's context spans more than one
+PLAN_TO_PRELIM = {'joint': 'joint', 'detach': 'detach', 'free': 'free', 'oracle': 'true'}
+SPAN_CONDITIONING_TO_PRELIM = {'residual': 'res', 'raw': 'z'}
+TARGET_TO_PRELIM = {'content_order': 'co', 'content': 'c'}
 
 KeyRules = list[tuple[str, str]]
 
@@ -76,6 +83,20 @@ LM_RULES: KeyRules = [
     (r'^proj\.', 'input_embedding.proj.'),
     (r'^bos$', 'input_embedding.bos'),
     *backbone_rules('stack.', 'backbone.'),
+    (r'^out\.', 'lm_head.'),
+]
+SPAN_RULES: KeyRules = [
+    (r'^small\.weight$', 'planner.small.weight'),
+    (r'^sum_in\.', 'planner.sum_in.'),
+    (r'^bos_span$', 'planner.bos'),
+    *backbone_rules('planner.', 'planner.backbone.'),
+    (r'^plan_out\.', 'plan_head.'),
+    (r'^tok\.weight$', 'token_embedding.weight'),
+    (r'^Wc\.weight$', 'content_conditioning.sentence_proj.weight'),
+    (r'^Wo\.weight$', 'order_conditioning.proj.weight'),
+    (r'^log_s$', 'order_conditioning.log_scale'),
+    (r'^offs\.weight$', 'offset_embedding.weight'),
+    *backbone_rules('real.', 'backbone.'),
     (r'^out\.', 'lm_head.'),
 ]
 
@@ -122,12 +143,12 @@ def randomize(module: torch.nn.Module) -> None:
 
 
 def load_converted(
-    config: dict[str, Any], prelim: torch.nn.Module, rules: KeyRules, table: torch.Tensor
+    config: dict[str, Any], prelim_state: dict[str, torch.Tensor], rules: KeyRules, table: torch.Tensor
 ) -> tuple[PreTrainedModel, dict[str, torch.Tensor]]:
     """Build the staticlm model described by `config` and load the renamed prelim weights and `table` into it."""
     model = AutoModel.from_config(AutoConfig.for_model(**config)).eval()
     target_keys = set(model.state_dict())
-    state = convert_state_dict(prelim.state_dict(), target_keys, rules)
+    state = convert_state_dict(prelim_state, target_keys, rules)
     state['static_table'] = table
     missing = target_keys - set(state)
     if missing:
@@ -142,9 +163,15 @@ def compare(
     state: dict[str, torch.Tensor],
     model: PreTrainedModel,
     x: torch.Tensor,
-    prelim_logits: torch.Tensor,
+    prelim_logits: torch.Tensor | None,
     prelim_loss: torch.Tensor,
+    train_seed: int | None = None,
 ) -> dict[str, Any]:
+    """Run `model` on `x` and measure the differences. With `train_seed`, run in training mode after seeding torch
+    with it, as the prelim reference was."""
+    if train_seed is not None:
+        model.train()
+        torch.manual_seed(train_seed)
     with torch.no_grad():
         out = model(x, labels=x)
     return {
@@ -154,13 +181,14 @@ def compare(
         'input_ids': x,
         'prelim_logits': prelim_logits,
         'prelim_loss': prelim_loss.item(),
-        'logits_diff': (out.logits - prelim_logits).abs().max().item(),
+        'train_seed': train_seed,
+        'logits_diff': 0.0 if prelim_logits is None else (out.logits - prelim_logits).abs().max().item(),
         'loss_diff': abs(out.loss.item() - prelim_loss.item()),
     }
 
 
-def batch(seed: int) -> torch.Tensor:
-    return torch.randint(0, VOCAB_SIZE, (BATCH, LENGTH), generator=torch.Generator().manual_seed(seed + 1))
+def batch(seed: int, length: int = LENGTH) -> torch.Tensor:
+    return torch.randint(0, VOCAB_SIZE, (BATCH, length), generator=torch.Generator().manual_seed(seed + 1))
 
 
 def build_rescan_case(
@@ -184,7 +212,7 @@ def build_rescan_case(
         'backbone': backbone,
         'conditioning': conditioning,
     }
-    model, state = load_converted(config, prelim, RESCAN_RULES, table)
+    model, state = load_converted(config, prelim.state_dict(), RESCAN_RULES, table)
     x = batch(seed)
     with torch.no_grad():
         prelim_logits = prelim.logits(x)[0]
@@ -211,12 +239,94 @@ def build_lm_case(
         'max_positions': LENGTH,
         'input_embedding': input_embedding,
     }
-    model, state = load_converted(config, prelim, LM_RULES, table)
+    model, state = load_converted(config, prelim.state_dict(), LM_RULES, table)
     x = batch(seed)
     with torch.no_grad():
         prelim_logits = prelim.logits(x)
         prelim_loss = prelim(x)[0]
     return compare(f'lm{num_layers}_{input_embedding}', config, state, model, x, prelim_logits, prelim_loss)
+
+
+def build_span_case(
+    sd: ModuleType,
+    table: torch.Tensor,
+    seed: int,
+    plan: str,
+    conditioning: str,
+    target: str,
+    num_layers: int = 1,
+    planner_only: bool = False,
+    plan_noise: float = 0.0,
+    plan_loss_weight: float = 1.0,
+    gamma: float = 0.7,
+) -> dict[str, Any]:
+    prelim_args = argparse.Namespace(
+        mode='planner' if planner_only else 'span', plan=PLAN_TO_PRELIM[plan],
+        cond=SPAN_CONDITIONING_TO_PRELIM[conditioning], target=TARGET_TO_PRELIM[target], K=SPAN_LENGTH,
+        T=SPAN_WINDOW, gamma=gamma, width=HIDDEN_SIZE, layers=num_layers, plan_layers=1, noise=plan_noise,
+        lam=plan_loss_weight, arch='tf', tok_static=False,
+    )  # fmt: skip
+    torch.manual_seed(seed)
+    prelim = sd.Span(prelim_args, VOCAB_SIZE, table, torch.nn.functional.normalize(table, dim=1))
+    randomize(prelim)
+    prelim_state = prelim.state_dict()
+    if target == 'content' and 'plan_out.weight' in prelim_state:
+        # sd.py always predicts both halves; with --target c the order half is never read or regressed.
+        prelim_state['plan_out.weight'] = prelim_state['plan_out.weight'][:STATIC_DIM]
+        prelim_state['plan_out.bias'] = prelim_state['plan_out.bias'][:STATIC_DIM]
+    config: dict[str, Any] = {
+        'model_type': 'span_lm',
+        'vocab_size': VOCAB_SIZE,
+        'static_dim': STATIC_DIM,
+        'hidden_size': HIDDEN_SIZE,
+        'num_layers': num_layers,
+        'planner_layers': 1,
+        'max_positions': SPAN_WINDOW,
+        'span_length': SPAN_LENGTH,
+        'conditioning': conditioning,
+        'plan': plan,
+        'target': target,
+        'gamma': gamma,
+        'plan_loss_weight': plan_loss_weight,
+        'plan_noise': plan_noise,
+        'planner_only': planner_only,
+    }
+    model, state = load_converted(config, prelim_state, SPAN_RULES, table)
+    x = batch(seed, SPAN_WINDOW)
+    train_seed = seed + 2 if plan_noise else None
+    if train_seed is not None:
+        prelim.train()
+        torch.manual_seed(train_seed)
+    with torch.no_grad():
+        if planner_only:
+            prelim_logits, prelim_loss = None, prelim(x)[0]
+        elif train_seed is not None:
+            # Draw the noise once: forward() would draw it again. With plan=true the loss is the cross-entropy alone.
+            prelim_logits = prelim.logits(x)[0]
+            prelim_loss = torch.nn.functional.cross_entropy(prelim_logits.reshape(-1, VOCAB_SIZE), x.reshape(-1))
+        else:
+            prelim_logits, prelim_loss = prelim.logits(x)[0], prelim(x)[0]
+    name = f'span_{plan}_{conditioning}_{target}_r{num_layers}'
+    name += '_planner_only' * planner_only + f'_noise{plan_noise}' * bool(plan_noise)
+    name += f'_lam{plan_loss_weight}_gamma{gamma}' * (plan_loss_weight != 1.0 or gamma != 0.7)
+    return compare(name, config, state, model, x, prelim_logits, prelim_loss, train_seed)
+
+
+def span_cases(sd: ModuleType, table: torch.Tensor, seed: int) -> list[dict[str, Any]]:
+    targets, conditionings = list(TARGET_TO_PRELIM), list(SPAN_CONDITIONING_TO_PRELIM)
+    cases = [
+        build_span_case(sd, table, seed, plan, conditioning, target)
+        for plan in ('joint', 'detach', 'free', 'oracle')
+        for conditioning in conditionings
+        for target in targets
+    ]
+    cases += [build_span_case(sd, table, seed, 'oracle', 'residual', target, plan_noise=0.3) for target in targets]
+    cases += [build_span_case(sd, table, seed, 'joint', 'residual', target, planner_only=True) for target in targets]
+    cases.append(build_span_case(sd, table, seed, 'joint', 'residual', 'content_order', num_layers=0))
+    cases.append(
+        build_span_case(sd, table, seed, 'joint', 'residual', 'content_order', plan_loss_weight=0.5, gamma=0.85)
+    )
+    return cases
 
 
 def save_reference(cases: list[dict[str, Any]], path: Path) -> None:
@@ -225,8 +335,11 @@ def save_reference(cases: list[dict[str, Any]], path: Path) -> None:
         name = case['name']
         arrays[f'{name}/config'] = np.array(json.dumps(case['config']))
         arrays[f'{name}/input_ids'] = case['input_ids'].numpy()
-        arrays[f'{name}/prelim_logits'] = case['prelim_logits'].numpy()
+        if case['prelim_logits'] is not None:
+            arrays[f'{name}/prelim_logits'] = case['prelim_logits'].numpy()
         arrays[f'{name}/prelim_loss'] = np.array(case['prelim_loss'])
+        if case['train_seed'] is not None:
+            arrays[f'{name}/train_seed'] = np.array(case['train_seed'])
         for key, value in case['state'].items():
             arrays[f'{name}/state/{key}'] = value.numpy()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,7 +351,7 @@ def report(cases: list[dict[str, Any]]) -> float:
     for case in cases:
         worst = max(worst, case['logits_diff'], case['loss_diff'])
         print(
-            f'{case["name"]:24s} max|dlogits|={case["logits_diff"]:.2e}  |dloss|={case["loss_diff"]:.2e}  '
+            f'{case["name"]:50s} max|dlogits|={case["logits_diff"]:.2e}  |dloss|={case["loss_diff"]:.2e}  '
             f'loss={case["prelim_loss"]:.4f}'
         )
     return worst
@@ -259,6 +372,7 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
         for input_embedding in INPUT_EMBEDDINGS
         for num_layers in LM_LAYERS
     ]
+    lm_cases += span_cases(sd, table, args.seed)
     worst = max(report(rescan_cases), report(lm_cases))
     print(f'worst={worst:.2e} tolerance={args.tolerance:.0e} -> {"PASS" if worst <= args.tolerance else "FAIL"}')
     for cases, path in ((rescan_cases, args.output), (lm_cases, args.lm_output)):

@@ -1,6 +1,6 @@
 # 構成
 
-staticlm のモデルは 2 種類です。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。言語モデル(`StaticLM`)は、長い窓の各トークンをそれより前のトークンから予測します。入力の埋め込みは、学習するものと固定した static なものから選べます。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+staticlm のモデルは 3 種類です。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。言語モデル(`StaticLM`)は、長い窓の各トークンをそれより前のトークンから予測します。入力の埋め込みは、学習するものと固定した static なものから選べます。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
 
 ## データの形
 
@@ -77,6 +77,31 @@ loss      = cross_entropy(logits.float(), labels)
 
 `P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。
 
+## 二段の言語モデル
+
+`SpanLM` は予備実験の実験 A(`sd.py --mode span` と `--mode planner`)です。窓を `K = span_length` トークン(同梱の設定では 8)ずつの区間に切ります。計画器が区間ごとのベクトルをそれより前の区間から予測し、実現器がそのベクトルを受け取って区間のトークンを出します。
+
+| 名前 | 形 | 意味 |
+|---|---|---|
+| 内容ベクトル `c_s` | `(B, S, D)` | `sum_k E[x_{s,k}]`。区間の static な行の和 |
+| 順序ベクトル `o_s` | `(B, S, D)` | `sum_k gamma^k E[x_{s,k}] / norm(E[x_{s,k}])`。順序も運ぶ |
+| 区間ベクトル `z_s` | `(B, S, D)` または `(B, S, 2D)` | `c_s`(`target: content`)または `[c_s; o_s]`(`target: content_order`) |
+
+計画器(`SpanPlanner`)は区間ごとに要約(内容ベクトル、順序ベクトル、重みを逆にした順序ベクトル、トークンの小さな学習する埋め込みの和と末尾 4 トークンの分)を作り、学習する BOS ベクトルの後ろに 1 区間ずらして並べ、区間の上で `TransformerBackbone` を回し、`plan_head` で区間ベクトルの予測にします。区間 `s` が見るのは区間 `0 .. s-1` だけです。
+
+実現器は `StaticLM` と同じく窓全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
+
+`plan` は、実現器がどの区間ベクトルを受け取り、計画器がどう学習するかを決めます。
+
+| `plan` | 実現器が読むもの | loss |
+|---|---|---|
+| `joint` | 予測 | CE + `plan_loss_weight` x 回帰。どちらも計画器に届く |
+| `detach` | 予測(勾配を止める) | 同じ。ただし計画器に届くのは回帰だけ |
+| `free` | 予測(自由な潜在) | CE |
+| `oracle` | 正解の区間ベクトル(計画器なし)。学習中は `plan_noise` を足す | CE |
+
+回帰の loss は、ベクトルの半分ずつで二乗誤差を足し、区間で平均したものです。`planner_only: true` は実現器を持たず、計画器を回帰だけで学習します(`sd.py --mode planner`)。`plan: oracle` では、各位置が自分の区間の区間ベクトル(区間の後ろのトークンを含む)を見ます。これは正解を与える実験の意図どおりで、因果性を保つのは予測した計画の場合だけです。
+
 ## registry
 
 どの選択も dict から名前で引くので、ほかのコードはこの名前で分岐しません。
@@ -85,13 +110,13 @@ loss      = cross_entropy(logits.float(), labels)
 - `staticlm.model.backbones.BACKBONES: dict[Backbone, factory]`
 - `staticlm.model.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 
-`Conditioning`、`Backbone`、`InputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習の設定では `model.architecture` でモデル(`rescan` か `static_lm`)を選び、モデルごとに項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
+`Conditioning`、`Backbone`、`InputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習の設定では `model.architecture` でモデル(`rescan`、`static_lm`、`span_lm`)を選び、モデルごとに項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
 
 ## Hugging Face との関係
 
-- `ReScanConfig`(`model_type = "rescan"`)と `StaticLMConfig`(`model_type = "static_lm"`)は `PretrainedConfig` です。
-- `ReScanDecoder` と `StaticLM` は `PreTrainedModel` で、共通の基底 `StaticTableModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻ります。
-- `import staticlm` で両方の組が `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で正しいクラスとして読めます。
+- `ReScanConfig`(`model_type = "rescan"`)、`StaticLMConfig`(`"static_lm"`)、`SpanLMConfig`(`"span_lm"`)は `PretrainedConfig` です。
+- `ReScanDecoder`、`StaticLM`、`SpanLM` は `PreTrainedModel` で、共通の基底 `StaticTableModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻ります。
+- `import staticlm` でどの組も `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で正しいクラスとして読めます。
 - 重みの初期化は PyTorch の既定(`reset_parameters`)です。transformers の既定(正規分布、標準偏差 0.02)は使いません。基準にした実験は PyTorch の既定で学習しており、transformers の既定にするとどの埋め込みも初期値が 50 分の 1 になります。
 
 ## パッケージの構成
@@ -99,7 +124,8 @@ loss      = cross_entropy(logits.float(), labels)
 ```
 src/staticlm/
   model/        base.py、configuration_rescan.py、modeling_rescan.py、configuration_static_lm.py、
-                modeling_static_lm.py、backbones.py、conditioning.py、input_embeddings.py、static_table.py
+                modeling_static_lm.py、configuration_span_lm.py、modeling_span_lm.py、backbones.py、
+                conditioning.py、input_embeddings.py、static_table.py
   data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
   train/        arguments.py、schedulers.py、trainer.py、records.py、tracking.py、run.py
   eval/         metrics.py、run.py

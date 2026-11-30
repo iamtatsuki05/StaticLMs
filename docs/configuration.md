@@ -16,7 +16,7 @@ Each command runs `cli()`, which sets up logging (INFO for staticlm, WARNING for
 
 ## Training (`staticlm-train`)
 
-Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml` for the decoder, and `config/train/lm_baseline.yaml` and `config/train/lm_static.yaml` for the language model.
+Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml` for the decoder, and `config/train/lm_baseline.yaml`, `config/train/lm_static.yaml` and `config/train/lm_span.yaml` for the language models.
 
 ### `model`
 
@@ -43,7 +43,29 @@ Six sections (`records` and `tracking` are optional). See `config/train/default.
 | `num_heads` | 4 | Attention heads |
 | `max_positions` | 512 | Window length. Training windows have exactly this many tokens |
 
-For both, `vocab_size` and `static_dim` come from the table and are not set here.
+#### `architecture: span_lm` (two-stage language model)
+
+See [architecture.md](architecture.md#two-stage-language-model). `config/train/lm_span.yaml` lists every field.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `hidden_size` | 256 | Width of the planner and the realizer |
+| `num_layers` | 1 | Realizer layers. `0` is allowed |
+| `planner_layers` | 4 | Planner layers. `0` is allowed |
+| `num_heads` | 4 | Attention heads |
+| `max_positions` | 512 | Window length, a multiple of `span_length` |
+| `span_length` | 8 | Tokens per span, at least 4 |
+| `conditioning` | `residual` | `raw` or `residual`, applied within each span |
+| `plan` | `joint` | `joint`, `detach`, `free` or `oracle` |
+| `target` | `content_order` | `content` or `content_order` |
+| `gamma` | 0.7 | Decay of the order weights |
+| `plan_loss_weight` | 1.0 | Weight of the regression loss (`joint`, `detach`) |
+| `plan_noise` | 0.0 | Relative noise on the true span vector during training (`plan: oracle` only) |
+| `planner_only` | `false` | Train the planner alone on the regression loss (`plan: joint` only) |
+
+An option that would have no effect with the chosen `plan` (`plan_noise` without `oracle`, `planner_only` without `joint`) is an error when the config is read.
+
+For every architecture, `vocab_size` and `static_dim` come from the table and are not set here.
 
 ### `table`
 

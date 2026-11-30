@@ -65,7 +65,9 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
 | `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
 
-言語モデル(`static_lm`)の指標は `ce` だけで、窓の長さはモデルの `max_positions` です。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
+言語モデルの指標は `ce` で、窓の長さはモデルの `max_positions` です。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
+
+`span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。
 
 ### 結果の JSON
 
