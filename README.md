@@ -48,6 +48,7 @@ The language models use the same token files:
 ```bash
 staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
 staticlm-train config/train/lm_static.yaml                    # input embedding fixed to the static table
+staticlm-train config/train/lm_static_tied.yaml               # static table fixed at the input and the output
 staticlm-train config/train/lm_span.yaml                      # planner + realizer
 staticlm-train config/train/lm_flow.yaml                      # flow-matching sampler + realizer
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
@@ -109,7 +110,8 @@ model = ReScanDecoder(config, table)
 |---|---|
 | `model.architecture` | `rescan` (decoder), `static_lm` (language model), `span_lm` (two-stage language model) |
 | `model.plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle`, `flow` |
-| `model.input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only` |
+| `model.input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
+| `model.output_embedding` (`static_lm`) | `learned`, `static` |
 | `model.conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
 | `model.backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |
 | `training.lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |

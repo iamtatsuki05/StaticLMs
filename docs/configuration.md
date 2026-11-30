@@ -37,7 +37,8 @@ Six sections (`records` and `tracking` are optional). See `config/train/default.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `input_embedding` | `learned` | `learned`, `static`, `static_small`, `static_unit` or `small_only` (see [architecture.md](architecture.md#language-model)) |
+| `input_embedding` | `learned` | `learned`, `static`, `static_small`, `static_unit`, `small_only` or `static_init` (see [architecture.md](architecture.md#language-model)) |
+| `output_embedding` | `learned` | `learned` or `static`, which scores against the fixed static rows |
 | `hidden_size` | 256 | Model width |
 | `num_layers` | 1 | Transformer layers. `0` is allowed |
 | `num_heads` | 4 | Attention heads |

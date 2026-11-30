@@ -2,6 +2,7 @@ from huggingface_hub.dataclasses import strict
 from transformers import PretrainedConfig
 
 from staticlm.model.input_embeddings import InputEmbedding
+from staticlm.model.output_embeddings import OutputEmbedding
 
 
 @strict
@@ -20,7 +21,9 @@ class StaticLMConfig(PretrainedConfig):
         max_positions: Longest sequence, in tokens, the model accepts.
         input_embedding: An `InputEmbedding` value: `learned` (the ordinary language model), or `static`,
             `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small learned table, or
-            both.
+            both, or `static_init`, which reads a trained copy of the static rows.
+        output_embedding: An `OutputEmbedding` value: `learned` (a learned matrix) or `static` (scores against the
+            fixed static rows through a learned map).
     """
 
     model_type = 'static_lm'
@@ -32,10 +35,12 @@ class StaticLMConfig(PretrainedConfig):
     num_heads: int = 4
     max_positions: int = 512
     input_embedding: str = InputEmbedding.LEARNED.value
+    output_embedding: str = OutputEmbedding.LEARNED.value
 
     def validate_staticlm(self) -> None:
         """Reject values the model cannot be built from."""
         InputEmbedding(self.input_embedding)
+        OutputEmbedding(self.output_embedding)
         for name in ('vocab_size', 'static_dim', 'hidden_size', 'num_heads', 'max_positions'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')

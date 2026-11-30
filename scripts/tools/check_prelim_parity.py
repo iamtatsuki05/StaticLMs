@@ -485,6 +485,7 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
     lm_cases = [
         build_lm_case(sd, input_embedding, num_layers, table, args.seed)
         for input_embedding in INPUT_EMBEDDINGS
+        if input_embedding != 'static_init'  # not in the preliminary script
         for num_layers in LM_LAYERS
     ]
     lm_cases += span_cases(sd, table, args.seed)
