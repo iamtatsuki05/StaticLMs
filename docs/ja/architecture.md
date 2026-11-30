@@ -76,7 +76,7 @@ loss      = cross_entropy(logits.float(), labels)
 | `small_only` | `P S[x]`。幅 64 の学習する行だけ(対照) | `P`、`S` |
 | `static_init` | `P E'[x]`。`E'` はモデルを作るときに取る `E` の写し | `P`、`E'` |
 
-`P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。例外は `static_init` で、自分の写し `input_embedding.rows_table` を読み、これを学習します。最初の step では `static` とまったく同じ計算になるので、2 つを比べると、表を初期値として使う効果と、固定することの影響を分けて見られます。
+`P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。例外は `static_init` で、自分の写し `input_embedding.rows_table` を読み、これを学習します。最初の step では `static` とまったく同じ計算になるので、2 つを比べると、表を初期値として使う効果と、固定することの影響を分けて見られます。写しには `learned` の表と同じく weight decay が掛かるので、`weight_decay > 0` のときは少しずつゼロに向かって縮みます。
 
 `output_embedding` は出力層を決めます。
 

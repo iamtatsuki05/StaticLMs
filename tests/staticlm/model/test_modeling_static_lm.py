@@ -223,6 +223,7 @@ def test_static_output_scores_against_the_fixed_rows() -> None:
         # proj (HD + D), bias V
         ('learned', 'static', (V + 1) * H + H * D + D + V),
         ('static', 'static', D * H + H + H + H * D + D + V),
+        ('static_init', 'static', V * D + D * H + H + H + H * D + D + V),
     ],
 )
 def test_trained_parameter_counts(input_embedding: str, output_embedding: str, trained: int) -> None:

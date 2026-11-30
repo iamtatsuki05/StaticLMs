@@ -76,7 +76,7 @@ loss      = cross_entropy(logits.float(), labels)
 | `small_only` | `P S[x]`, the learned width-64 row alone (control) | `P`, `S` |
 | `static_init` | `P E'[x]`, where `E'` is a copy of `E` made when the model is built | `P`, `E'` |
 
-`P` is `input_embedding.proj` (with bias) and `S` is `input_embedding.small`. For every variant except `learned`, BOS has a zero static row and a learned vector `input_embedding.bos` is added at position 0. The static rows come from the model's frozen `static_table`, so they never change in training. `static_init` is the exception: it reads `input_embedding.rows_table`, its own copy, which is trained. At the first step it computes exactly what `static` computes, so comparing the two separates the value of the table as an initial value from the cost of keeping it fixed.
+`P` is `input_embedding.proj` (with bias) and `S` is `input_embedding.small`. For every variant except `learned`, BOS has a zero static row and a learned vector `input_embedding.bos` is added at position 0. The static rows come from the model's frozen `static_table`, so they never change in training. `static_init` is the exception: it reads `input_embedding.rows_table`, its own copy, which is trained. At the first step it computes exactly what `static` computes, so comparing the two separates the value of the table as an initial value from the cost of keeping it fixed. The copy gets weight decay like the `learned` table does, so with `weight_decay > 0` it also shrinks slowly toward zero.
 
 `output_embedding` decides the output layer.
 
