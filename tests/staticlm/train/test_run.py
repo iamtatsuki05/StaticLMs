@@ -122,13 +122,17 @@ def test_model_type_is_required(train_config: dict[str, Any]) -> None:
         TrainConfig.model_validate(train_config)
 
 
-@pytest.mark.parametrize('input_embedding', ['learned', 'static'])
+@pytest.mark.parametrize(
+    ('input_embedding', 'output_embedding'),
+    [('learned', 'learned'), ('static', 'learned'), ('static', 'static'), ('static_init', 'static')],
+)
 def test_language_model_trains_and_reloads_with_its_table_unchanged(
-    train_config: dict[str, Any], input_embedding: str
+    train_config: dict[str, Any], input_embedding: str, output_embedding: str
 ) -> None:
     train_config['model'] = {
         'architecture': 'static_lm',
         'input_embedding': input_embedding,
+        'output_embedding': output_embedding,
         'hidden_size': 32,
         'num_layers': 1,
         'max_positions': 8,
@@ -146,6 +150,7 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     assert losses[-1] < losses[0] - 0.5
     loaded = AutoModel.from_pretrained(Path(train_config['training']['output_dir']) / 'final')
     assert isinstance(loaded, StaticLM) and loaded.config.input_embedding == input_embedding
+    assert loaded.config.output_embedding == output_embedding
     assert torch.equal(loaded.static_table, table)
 
 

@@ -59,7 +59,7 @@ The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 li
 ```
 shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS is id V
 hidden    = input_embedding(shifted, E)                  # (B, T, H)
-logits    = lm_head(backbone(hidden))                    # backbone: TransformerBackbone, as above
+logits    = lm_head(backbone(hidden))                    # backbone: TransformerBackbone, as above; see output_embedding
 loss      = cross_entropy(logits.float(), labels)
 ```
 
@@ -74,8 +74,31 @@ loss      = cross_entropy(logits.float(), labels)
 | `static_unit` | `P (E[x] / norm(E[x]))`, each row scaled to length 1 | `P` only |
 | `static_small` | `P [E[x]; S[x]]`, the static row next to a learned row of width 64 | `P`, `S` |
 | `small_only` | `P S[x]`, the learned width-64 row alone (control) | `P`, `S` |
+| `static_init` | `P E'[x]`, where `E'` is a copy of `E` made when the model is built | `P`, `E'` |
 
-`P` is `input_embedding.proj` (with bias) and `S` is `input_embedding.small`. For every variant except `learned`, BOS has a zero static row and a learned vector `input_embedding.bos` is added at position 0. The static rows come from the model's frozen `static_table`, so they never change in training.
+`P` is `input_embedding.proj` (with bias) and `S` is `input_embedding.small`. For every variant except `learned`, BOS has a zero static row and a learned vector `input_embedding.bos` is added at position 0. The static rows come from the model's frozen `static_table`, so they never change in training. `static_init` is the exception: it reads `input_embedding.rows_table`, its own copy, which is trained. At the first step it computes exactly what `static` computes, so comparing the two separates the value of the table as an initial value from the cost of keeping it fixed.
+
+`output_embedding` decides the output layer.
+
+| Name | Logits from the final state `h` | Trained |
+|---|---|---|
+| `learned` | `W h + b`, a learned `V x H` matrix | `W`, `b` |
+| `static` | `E (Q h) + b`, inner products with the fixed static rows | `Q` (`H` to `D`, with bias), `b` |
+
+`Q` is `lm_head.proj` and `b` is `lm_head.bias`, one value per token. `Q` also sets the scale of the logits, so there is no separate temperature. The rows are used as stored, with their norms.
+
+Trained and total parameter counts for `hidden_size: 256`, one layer, the 29,528 x 256 table (measured from the built models; the total includes the frozen table, 7,559,168 values):
+
+| `input_embedding` | `output_embedding` | Trained | Total |
+|---|---|---|---|
+| `learned` | `learned` | 16,069,464 | 23,628,632 |
+| `static` | `learned` | 8,576,088 | 16,135,256 |
+| `static_init` | `learned` | 16,135,256 | 23,694,424 |
+| `learned` | `static` | 8,576,088 | 16,135,256 |
+| `static` | `static` | 1,082,712 | 8,641,880 |
+| `static_init` | `static` | 8,641,880 | 16,201,048 |
+
+A `static_init` model stores the table twice, the frozen one and the trained copy.
 
 ## Two-stage language model
 

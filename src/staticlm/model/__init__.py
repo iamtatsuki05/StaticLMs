@@ -7,6 +7,7 @@ from staticlm.model.input_embeddings import INPUT_EMBEDDINGS, InputEmbedding
 from staticlm.model.modeling_rescan import ReScanDecoder, ReScanOutput
 from staticlm.model.modeling_span_lm import SpanLM, SpanLMOutput
 from staticlm.model.modeling_static_lm import StaticLM, StaticLMOutput
+from staticlm.model.output_embeddings import OutputEmbedding
 from staticlm.model.static_table import TableSource, load_static_table
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     'Backbone',
     'Conditioning',
     'InputEmbedding',
+    'OutputEmbedding',
     'PlanSource',
     'PlanTarget',
     'ReScanConfig',

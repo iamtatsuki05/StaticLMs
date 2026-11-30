@@ -13,6 +13,8 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Added
 
+- `StaticLM` options for reusing the static table: `input_embedding: static_init` trains a copy of the static rows (the same computation as `static` at the first step), and `output_embedding: static` scores against the fixed static rows through a learned map, which leaves 1,082,712 trained values for one layer of width 256. `config/train/lm_static_tied.yaml`.
+
 - Package scaffold: config loading from JSON, YAML or TOML with dotted command-line overrides (`--training.max_steps=50`), and logging that only the command-line entry points configure (#1).
 - `ReScanConfig` and `ReScanDecoder`, a Hugging Face `PretrainedConfig` / `PreTrainedModel` pair registered with `AutoConfig` and `AutoModel`. Backbones `transformer` (0 or more layers), `gru` and `lstm`; conditioning modes `raw`, `show_rows` and `residual`; static tables from a `.npy` file or a model2vec model; greedy `generate` (#2).
 - `scripts/tools/check_prelim_parity.py` and a stored reference, which check that the decoder matches the prototype's logits within 1e-5 (#2).

@@ -7,7 +7,8 @@ from transformers.utils import ModelOutput
 from staticlm.model.backbones import TransformerBackbone
 from staticlm.model.base import StaticTableModel
 from staticlm.model.configuration_static_lm import StaticLMConfig
-from staticlm.model.input_embeddings import build_input_embedding
+from staticlm.model.input_embeddings import ProjectedInput, build_input_embedding
+from staticlm.model.output_embeddings import OutputEmbedding, StaticOutput
 
 
 @dataclass
@@ -28,7 +29,9 @@ class StaticLM(StaticTableModel):
 
     It reads an implicit BOS followed by the tokens shifted right and predicts every token from the ones before it,
     the same convention as `ReScanDecoder` without a sentence vector. `config.input_embedding` decides what the
-    tokens read become: a learned table (`learned`) or the fixed static rows, alone or with a small learned table.
+    tokens read become: a learned table (`learned`), the fixed static rows, alone or with a small learned table, or
+    a trained copy of the static rows (`static_init`). `config.output_embedding` decides the output layer: a
+    learned matrix (`learned`) or scores against the fixed static rows (`static`).
 
     Args:
         config: Model configuration.
@@ -49,9 +52,15 @@ class StaticLM(StaticTableModel):
         self.backbone = TransformerBackbone(
             config.hidden_size, config.num_layers, config.num_heads, config.max_positions
         )
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size)
+        self.lm_head: nn.Linear | StaticOutput
+        if OutputEmbedding(config.output_embedding) is OutputEmbedding.STATIC:
+            self.lm_head = StaticOutput(config.vocab_size, config.static_dim, config.hidden_size)
+        else:
+            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size)
         self.loss_type = 'ForCausalLM'
         self.post_init()
+        if isinstance(self.input_embedding, ProjectedInput):
+            self.input_embedding.copy_static_rows(self.static_table)
 
     def forward(self, input_ids: torch.Tensor, labels: torch.Tensor | None = None) -> StaticLMOutput:
         """Score every token given the tokens before it.
@@ -64,7 +73,11 @@ class StaticLM(StaticTableModel):
             A `StaticLMOutput` with `logits` and, if `labels` is given, `loss`.
         """
         shifted = torch.cat([input_ids.new_full((input_ids.shape[0], 1), self.bos_token_id), input_ids[:, :-1]], dim=1)
-        logits = self.lm_head(self.backbone(self.input_embedding(shifted, self.static_table)))
+        states = self.backbone(self.input_embedding(shifted, self.static_table))
+        if isinstance(self.lm_head, StaticOutput):
+            logits = self.lm_head(states, self.static_table)
+        else:
+            logits = self.lm_head(states)
         loss = None
         if labels is not None:
             # `logits[:, t]` already predicts `labels[:, t]`; see `ReScanDecoder.forward`.

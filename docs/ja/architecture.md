@@ -59,7 +59,7 @@ Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn
 ```
 shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS は id V
 hidden    = input_embedding(shifted, E)                  # (B, T, H)
-logits    = lm_head(backbone(hidden))                    # backbone は上の TransformerBackbone
+logits    = lm_head(backbone(hidden))                    # backbone は上の TransformerBackbone。出力層は output_embedding を参照
 loss      = cross_entropy(logits.float(), labels)
 ```
 
@@ -74,8 +74,31 @@ loss      = cross_entropy(logits.float(), labels)
 | `static_unit` | `P (E[x] / norm(E[x]))`。行の長さを 1 にそろえる | `P` だけ |
 | `static_small` | `P [E[x]; S[x]]`。static な行と、幅 64 の学習する行を並べる | `P`、`S` |
 | `small_only` | `P S[x]`。幅 64 の学習する行だけ(対照) | `P`、`S` |
+| `static_init` | `P E'[x]`。`E'` はモデルを作るときに取る `E` の写し | `P`、`E'` |
 
-`P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。
+`P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。例外は `static_init` で、自分の写し `input_embedding.rows_table` を読み、これを学習します。最初の step では `static` とまったく同じ計算になるので、2 つを比べると、表を初期値として使う効果と、固定することの影響を分けて見られます。
+
+`output_embedding` は出力層を決めます。
+
+| 名前 | 最後の状態 `h` からの logits | 学習するもの |
+|---|---|---|
+| `learned` | `W h + b`。学習する `V x H` の行列 | `W`、`b` |
+| `static` | `E (Q h) + b`。固定した static な行との内積 | `Q`(`H` から `D` へ、bias あり)、`b` |
+
+`Q` は `lm_head.proj`、`b` は `lm_head.bias`(トークンごとに 1 つ)です。logits の大きさも `Q` が決めるので、温度のパラメータは別に持ちません。行は保存されているまま、長さもそのまま使います。
+
+`hidden_size: 256`、1 層、29,528 x 256 の表での、学習するパラメータ数と全体のパラメータ数です(組み立てたモデルで数えた値。全体には固定の表 7,559,168 個を含みます)。
+
+| `input_embedding` | `output_embedding` | 学習する | 全体 |
+|---|---|---|---|
+| `learned` | `learned` | 16,069,464 | 23,628,632 |
+| `static` | `learned` | 8,576,088 | 16,135,256 |
+| `static_init` | `learned` | 16,135,256 | 23,694,424 |
+| `learned` | `static` | 8,576,088 | 16,135,256 |
+| `static` | `static` | 1,082,712 | 8,641,880 |
+| `static_init` | `static` | 8,641,880 | 16,201,048 |
+
+`static_init` のモデルは、固定の表と学習する写しの 2 つを保存します。
 
 ## 二段の言語モデル
 

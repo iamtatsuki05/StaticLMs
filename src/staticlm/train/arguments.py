@@ -19,6 +19,7 @@ from staticlm.model.input_embeddings import InputEmbedding
 from staticlm.model.modeling_rescan import ReScanDecoder
 from staticlm.model.modeling_span_lm import SpanLM
 from staticlm.model.modeling_static_lm import StaticLM
+from staticlm.model.output_embeddings import OutputEmbedding
 from staticlm.model.static_table import TableSource
 from staticlm.train.distributed import (
     autotp_size,
@@ -83,6 +84,7 @@ class StaticLMArguments(BaseModel):
     Attributes:
         architecture: Selects the causal language model.
         input_embedding: What the tokens read become (see `staticlm.model.input_embeddings`).
+        output_embedding: The output layer (see `staticlm.model.output_embeddings`).
         hidden_size: Model width.
         num_layers: Transformer layers.
         num_heads: Attention heads.
@@ -93,6 +95,7 @@ class StaticLMArguments(BaseModel):
 
     architecture: Literal['static_lm']
     input_embedding: InputEmbedding = InputEmbedding.LEARNED
+    output_embedding: OutputEmbedding = OutputEmbedding.LEARNED
     hidden_size: int = Field(256, ge=1)
     num_layers: int = Field(1, ge=0)
     num_heads: int = Field(4, ge=1)

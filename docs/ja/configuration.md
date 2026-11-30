@@ -37,7 +37,8 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
-| `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`([architecture.md](architecture.md#言語モデル) を参照) |
+| `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init`([architecture.md](architecture.md#言語モデル) を参照) |
+| `output_embedding` | `learned` | `learned` か `static`。`static` は固定した static な行との内積で logits を出す |
 | `hidden_size` | 256 | モデルの幅 |
 | `num_layers` | 1 | Transformer の層数。`0` も可 |
 | `num_heads` | 4 | attention の head 数 |

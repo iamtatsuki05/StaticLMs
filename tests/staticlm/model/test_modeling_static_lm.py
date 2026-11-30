@@ -6,14 +6,20 @@ import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoConfig, AutoModel
 
-from staticlm import InputEmbedding, StaticLM, StaticLMConfig
+from staticlm import InputEmbedding, OutputEmbedding, StaticLM, StaticLMConfig
 from staticlm.model.input_embeddings import INPUT_EMBEDDINGS
+from staticlm.model.output_embeddings import StaticOutput
 
 V, D, H, T = 23, 8, 16, 6
 STATIC_INPUTS = ['static', 'static_small', 'static_unit']
 
 
-def make_model(input_embedding: str = 'learned', num_layers: int = 1, table: torch.Tensor | None = None) -> StaticLM:
+def make_model(
+    input_embedding: str = 'learned',
+    num_layers: int = 1,
+    table: torch.Tensor | None = None,
+    output_embedding: str = 'learned',
+) -> StaticLM:
     torch.manual_seed(0)
     config = StaticLMConfig(
         vocab_size=V,
@@ -22,6 +28,7 @@ def make_model(input_embedding: str = 'learned', num_layers: int = 1, table: tor
         num_layers=num_layers,
         max_positions=T,
         input_embedding=input_embedding,
+        output_embedding=output_embedding,
     )
     return StaticLM(config, torch.randn(V, D) if table is None else table).eval()
 
@@ -155,3 +162,92 @@ def test_sampling_at_a_tiny_temperature_is_greedy() -> None:
 def test_sample_rejects_bad_arguments(num_tokens: int, temperature: float) -> None:
     with pytest.raises(ValueError, match='temperature > 0'):
         make_model().sample(torch.randint(0, V, (1, 1)), num_tokens, temperature)
+
+
+def train_steps(model: StaticLM, steps: int = 3) -> None:
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=0.1, weight_decay=0.1)
+    x = torch.randint(0, V, (4, T))
+    for _ in range(steps):
+        optimizer.zero_grad()
+        loss = model.train()(x, labels=x).loss
+        assert loss is not None
+        loss.backward()
+        optimizer.step()
+    model.eval()
+
+
+def test_static_init_starts_as_static_and_then_trains_its_own_rows() -> None:
+    table = torch.randn(V, D)
+    x = torch.randint(0, V, (2, T))
+    fixed = make_model('static', table=table)
+    trained = make_model('static_init', table=table)
+    trained.load_state_dict(fixed.state_dict(), strict=False)
+
+    # Same computation before any update: the two differ only in whether the rows receive gradients.
+    torch.testing.assert_close(logits(trained, x), logits(fixed, x), rtol=0, atol=0)
+
+    train_steps(trained)
+    rows = trained.input_embedding.rows_table
+    assert isinstance(rows, torch.nn.Parameter)
+    assert rows.requires_grad and not torch.equal(rows, table)
+    assert not trained.static_table.requires_grad and torch.equal(trained.static_table, table)
+
+
+def test_static_output_scores_against_the_fixed_rows() -> None:
+    table = torch.randn(V, D)
+    x = torch.randint(0, V, (2, T))
+    model = make_model('learned', table=table, output_embedding='static')
+    head = model.lm_head
+    assert isinstance(head, StaticOutput)
+    with torch.no_grad():
+        head.bias.normal_()
+        shifted = torch.cat([x.new_full((2, 1), V), x[:, :-1]], dim=1)
+        states = model.backbone(model.input_embedding(shifted, table))
+        expected = head.proj(states) @ table.T + head.bias
+
+    torch.testing.assert_close(logits(model, x), expected)
+
+    train_steps(model)
+    assert torch.equal(model.static_table, table)
+    assert not torch.allclose(logits(model, x), expected)
+
+
+@pytest.mark.parametrize(
+    ('input_embedding', 'output_embedding', 'trained'),
+    [
+        # W_e (V+1)H, lm_head VH + V
+        ('learned', 'learned', (V + 1) * H + V * H + V),
+        # P (DH + H), bos H; lm_head
+        ('static', 'learned', D * H + H + H + V * H + V),
+        ('static_init', 'learned', V * D + D * H + H + H + V * H + V),
+        # proj (HD + D), bias V
+        ('learned', 'static', (V + 1) * H + H * D + D + V),
+        ('static', 'static', D * H + H + H + H * D + D + V),
+    ],
+)
+def test_trained_parameter_counts(input_embedding: str, output_embedding: str, trained: int) -> None:
+    model = make_model(input_embedding, num_layers=0, output_embedding=output_embedding)
+    backbone = sum(p.numel() for p in model.backbone.parameters())
+    assert sum(p.numel() for p in model.parameters() if p.requires_grad) - backbone == trained
+
+
+@pytest.mark.parametrize('input_embedding', ['static', 'static_init'])
+def test_loaded_static_output_model_keeps_logits_and_which_rows_train(tmp_path: Path, input_embedding: str) -> None:
+    model = make_model(input_embedding, output_embedding='static')
+    train_steps(model)
+    x = torch.randint(0, V, (2, T))
+    model.save_pretrained(tmp_path)
+
+    loaded = AutoModel.from_pretrained(tmp_path).eval()
+
+    torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+    assert not loaded.static_table.requires_grad
+    assert (input_embedding == 'static_init') == (loaded.input_embedding.rows_table is not None)
+    if input_embedding == 'static_init':
+        assert loaded.input_embedding.rows_table.requires_grad
+
+
+def test_config_rejects_unknown_output_embedding() -> None:
+    assert {e.value for e in OutputEmbedding} == {'learned', 'static'}
+    with pytest.raises(StrictDataclassClassValidationError):
+        StaticLMConfig(output_embedding='tied')
