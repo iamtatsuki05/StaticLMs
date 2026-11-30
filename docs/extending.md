@@ -9,15 +9,21 @@ Each extension point is a registry: write one class or function, add one dict en
 3. Add it to `CONDITIONINGS`.
 4. Add a case to `test_logits_do_not_depend_on_later_tokens` (it is parametrized over `Conditioning`, so it picks up the new member automatically) and a test of the vector your module should produce.
 
-`ReScanConfig` and `ModelArguments` accept the new name as soon as the enum has it.
+`ReScanConfig` and `ReScanArguments` accept the new name as soon as the enum has it.
 
 ## Add a backbone
 
 1. In `src/staticlm/model/backbones.py`, add a member to `Backbone`.
 2. Write an `nn.Module` whose constructor takes `(hidden_size, num_layers, num_heads, max_positions)` and whose `forward` maps `(B, T, H)` to `(B, T, H)` causally.
 3. Add it to `BACKBONES`. Use `functools.partial` if one class serves several names, as `RecurrentBackbone` does for `gru` and `lstm`.
-4. If it uses module types other than `nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.GRU` and `nn.LSTM`, extend `ReScanDecoder._init_weights` so `from_pretrained` can initialize missing weights.
+4. If it uses module types other than `nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.GRU` and `nn.LSTM`, extend `StaticTableModel._init_weights` (`src/staticlm/model/base.py`) so `from_pretrained` can initialize missing weights.
 5. To support `activation_checkpointing`, make each repeated layer a `transformers.modeling_layers.GradientCheckpointingLayer` and pass the hidden states to it positionally, as `TransformerLayer` does. A backbone without such layers rejects `activation_checkpointing`.
+
+## Add an input embedding to the language model
+
+1. In `src/staticlm/model/input_embeddings.py`, add a member to `InputEmbedding`.
+2. Write an `nn.Module` with `__init__(self, vocab_size, static_dim, hidden_size)` and `forward(self, input_ids, static_table) -> (B, T, H)`. `input_ids` are the tokens read at each position, with the BOS id `vocab_size` at position 0, so the module must handle that id.
+3. Add it to `INPUT_EMBEDDINGS`. The model tests are parametrized over `InputEmbedding` and pick it up.
 
 ## Add a learning-rate schedule
 

@@ -7,9 +7,12 @@ English / [日本語](https://github.com/iamtatsuki05/staticlm/blob/main/README_
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - Changelog: [CHANGELOG.md](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)
 
-staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. It currently provides one model, the ReScan decoder, which decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. The decoder is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
+staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. It provides these models:
 
-The model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModel`, and trains with `transformers.Trainer`. Every run is described by one YAML file.
+- **ReScan decoder** (`ReScanDecoder`, `model.architecture: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
+- **Language model** (`StaticLM`, `model.architecture: static_lm`): an ordinary causal language model over long windows. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
+
+Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModel`, and trains with `transformers.Trainer`. Every run is described by one YAML file.
 
 ## Install
 
@@ -37,6 +40,14 @@ Run these from the root of a cloned repository. The `config/` files are not part
 staticlm-prepare config/data/wikitext103_potion8m.yaml        # tokenize WikiText-103, write table.npy and *.bin
 staticlm-train config/train/default.yaml                      # train; saves outputs/default/final
 staticlm-eval config/eval/default.yaml                        # dev metrics to outputs/default/eval.json
+```
+
+The language models use the same token files:
+
+```bash
+staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
+staticlm-train config/train/lm_static.yaml                    # input embedding fixed to the static table
+staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 ```
 
 Override any field from the command line, using dots for nested fields:
@@ -92,8 +103,10 @@ model = ReScanDecoder(config, table)
 
 | Setting | Values |
 |---|---|
-| `model.conditioning` | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
-| `model.backbone` | `transformer` (0 or more layers), `gru`, `lstm` |
+| `model.architecture` | `rescan` (decoder) or `static_lm` (language model) |
+| `model.input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only` |
+| `model.conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
+| `model.backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |
 | `training.lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |
 | `training.custom_lr_scheduler` | `prelim_cosine` (used in place of `lr_scheduler_type`) |
 

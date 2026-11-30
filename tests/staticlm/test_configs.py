@@ -25,7 +25,11 @@ def test_train_configs_validate(path: Path) -> None:
 
 @pytest.mark.parametrize(
     ('model', 'path'),
-    [(PrepareArguments, 'data/wikitext103_potion8m.yaml'), (EvalArguments, 'eval/default.yaml')],
+    [
+        (PrepareArguments, 'data/wikitext103_potion8m.yaml'),
+        (EvalArguments, 'eval/default.yaml'),
+        (EvalArguments, 'eval/lm.yaml'),
+    ],
 )
 def test_other_configs_validate(model: type[PrepareArguments | EvalArguments], path: str) -> None:
     model.model_validate(load_config(CONFIG_DIR / path))

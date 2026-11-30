@@ -15,7 +15,13 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
     np.tile(np.arange(V, dtype=np.uint16), 200).tofile(tmp_path / 'train.bin')
     np.tile(np.arange(V, dtype=np.uint16), 5).tofile(tmp_path / 'valid.bin')
     return {
-        'model': {'hidden_size': 32, 'num_layers': 1, 'max_positions': 8, 'conditioning': 'residual'},
+        'model': {
+            'architecture': 'rescan',
+            'hidden_size': 32,
+            'num_layers': 1,
+            'max_positions': 8,
+            'conditioning': 'residual',
+        },
         'table': {'source': 'npy', 'path': str(tmp_path / 'table.npy')},
         'data': {'train_file': str(tmp_path / 'train.bin'), 'eval_file': str(tmp_path / 'valid.bin')},
         'training': {

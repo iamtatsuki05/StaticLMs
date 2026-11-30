@@ -1,6 +1,6 @@
 # 構成
 
-staticlm は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+staticlm のモデルは 2 種類です。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。言語モデル(`StaticLM`)は、長い窓の各トークンをそれより前のトークンから予測します。入力の埋め込みは、学習するものと固定した static なものから選べます。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
 
 ## データの形
 
@@ -52,27 +52,54 @@ loss      = cross_entropy(logits.float(), labels)
 
 Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn.TransformerEncoderLayer` や transformers のモデルを使わず、staticlm の中に約 40 行で書いています。パラメータが試作のものと 1 対 1 に対応する(`att.qkv` が `attn.qkv`、`n1` が `norm1` など。[reproduce.md](reproduce.md) を参照)ので、`check_prelim_parity.py` が試作の重みを読み込み、logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分け方と名前が違い、eval mode では fused kernel に切り替わるため、state dict のキーと数値の両方が変わります。attention の計算そのものは PyTorch の `F.scaled_dot_product_attention` を、RNN の backbone は `nn.GRU` / `nn.LSTM` を使っています。
 
+## 言語モデル
+
+`StaticLM` は通常の因果言語モデルで、予備実験の直接型にあたります。読むバッチはデコーダと同じ `{"input_ids": (B, T), "labels": (B, T)}` ですが、窓は長く(同梱の設定では 512 トークン)、文ベクトルはありません。
+
+```
+shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS は id V
+hidden    = input_embedding(shifted, E)                  # (B, T, H)
+logits    = lm_head(backbone(hidden))                    # backbone は上の TransformerBackbone
+loss      = cross_entropy(logits.float(), labels)
+```
+
+`logits[:, t]` がトークン `t` をそれより前のトークンから予測する点はデコーダと同じなので、窓のファイルとデータセットはそのまま共有します。backbone はデコーダの `TransformerBackbone` です。`num_layers: 0` のときは直前のトークンしか見ません。
+
+`input_embedding` は、ある位置で読んだトークンを何に変えるかを決めます。実験 C の軸はこれです。
+
+| 名前 | トークン `x` を読む位置の入力 | 学習するもの |
+|---|---|---|
+| `learned` | `W_e[x]`。トークンごとに学習する行(基準) | 表全体 |
+| `static` | `P E[x]` | `P` だけ |
+| `static_unit` | `P (E[x] / norm(E[x]))`。行の長さを 1 にそろえる | `P` だけ |
+| `static_small` | `P [E[x]; S[x]]`。static な行と、幅 64 の学習する行を並べる | `P`、`S` |
+| `small_only` | `P S[x]`。幅 64 の学習する行だけ(対照) | `P`、`S` |
+
+`P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。
+
 ## registry
 
-どちらの選択も dict から名前で引くので、ほかのコードはこの名前で分岐しません。
+どの選択も dict から名前で引くので、ほかのコードはこの名前で分岐しません。
 
 - `staticlm.model.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
 - `staticlm.model.backbones.BACKBONES: dict[Backbone, factory]`
+- `staticlm.model.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 
-`Conditioning` と `Backbone` は `StrEnum` です。`ReScanConfig` はその文字列を持ち、知らない名前は config を作った時点で拒否します。追加の手順は [extending.md](extending.md) にあります。
+`Conditioning`、`Backbone`、`InputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習の設定では `model.architecture` でモデル(`rescan` か `static_lm`)を選び、モデルごとに項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
 
 ## Hugging Face との関係
 
-- `ReScanConfig` は `model_type = "rescan"` の `PretrainedConfig` です。
-- `ReScanDecoder` は `PreTrainedModel` です。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻ります。
-- `import staticlm` で `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で読めます。
+- `ReScanConfig`(`model_type = "rescan"`)と `StaticLMConfig`(`model_type = "static_lm"`)は `PretrainedConfig` です。
+- `ReScanDecoder` と `StaticLM` は `PreTrainedModel` で、共通の基底 `StaticTableModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻ります。
+- `import staticlm` で両方の組が `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で正しいクラスとして読めます。
 - 重みの初期化は PyTorch の既定(`reset_parameters`)です。transformers の既定(正規分布、標準偏差 0.02)は使いません。基準にした実験は PyTorch の既定で学習しており、transformers の既定にするとどの埋め込みも初期値が 50 分の 1 になります。
 
 ## パッケージの構成
 
 ```
 src/staticlm/
-  model/        configuration_rescan.py、modeling_rescan.py、backbones.py、conditioning.py、static_table.py
+  model/        base.py、configuration_rescan.py、modeling_rescan.py、configuration_static_lm.py、
+                modeling_static_lm.py、backbones.py、conditioning.py、input_embeddings.py、static_table.py
   data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
   train/        arguments.py、schedulers.py、trainer.py、records.py、tracking.py、run.py
   eval/         metrics.py、run.py

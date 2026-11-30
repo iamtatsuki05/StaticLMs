@@ -84,6 +84,15 @@ def test_autotp_rejects_models_it_cannot_split(
         TrainConfig.model_validate(train_config)
 
 
+def test_autotp_is_refused_for_the_language_models(train_config: dict[str, Any]) -> None:
+    train_config['model'] = {'architecture': 'static_lm', 'max_positions': 8}
+    train_config['training']['deepspeed'] = AUTOTP
+    with pytest.raises(
+        ValidationError, match="only been checked with the rescan decoder, not model.architecture='static_lm'"
+    ):
+        TrainConfig.model_validate(train_config)
+
+
 @pytest.mark.parametrize('section', ['optimizer', 'scheduler'])
 def test_deepspeed_optimizer_and_scheduler_sections_are_rejected(tmp_path: Path, section: str) -> None:
     with pytest.raises(ValueError, match=section):

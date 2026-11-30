@@ -8,6 +8,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Changed
 
+- Training configs name the model in a required `model.architecture` field (`rescan` for the decoder); the shipped configs set it. `staticlm-eval` loads any registered model through `AutoModel` and picks the metrics by its class. The decoder shares its static-table and initialization code with the new model through the base class `StaticTableModel`. The parity references store the loss as `prelim_loss` and the model type in each config; the decoder's values are unchanged.
 - The project, the package and the commands are named `staticlm` (before: `rescan`). The run-record folder is `_staticlm/`, and `ReScanTrainer` / `ReScanTrainingArguments` are now `StaticLMTrainer` / `StaticLMTrainingArguments`. The decoder keeps its name (`ReScanConfig`, `ReScanDecoder`, `model_type = "rescan"`), so saved checkpoints load unchanged.
 
 ### Added
@@ -22,6 +23,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 - W&B and TensorBoard through the Trainer's `report_to`, with a run-name rule, W&B settings in the config and the optional extra `tracking` (#10).
 - Activation checkpointing for the Transformer backbone, and documentation of gradient accumulation and tokens per optimizer step (#11).
 - `training.global_batch_size`, which keeps the global batch fixed as GPUs are added. DeepSpeed ZeRO and AutoTP tensor parallelism through `TrainingArguments.deepspeed`, the optional extra `distributed`, example DeepSpeed configs, a multi-GPU Slurm script and measurements (#12).
+- `StaticLMConfig` and `StaticLM` (`model_type = "static_lm"`), a causal language model over long token windows with five input embeddings: `learned` (the baseline), and `static`, `static_unit`, `static_small`, `small_only`, which read the frozen static table, a small learned table, or both (experiment C of the preliminary study). `config/train/lm_baseline.yaml`, `config/train/lm_static.yaml` (WSD schedule) and `config/eval/lm.yaml`. `check_prelim_parity.py` also checks it against the prototype's `Direct` model (`--lm_output`).
 - Sphinx documentation site with an API reference, GitHub Pages and PyPI Trusted Publishing workflows (not yet switched on), this changelog and `CONTRIBUTING.md`.
 
 ### Fixed

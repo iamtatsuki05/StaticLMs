@@ -9,15 +9,21 @@
 3. `CONDITIONINGS` に登録する。
 4. テストを足す。`test_logits_do_not_depend_on_later_tokens` は `Conditioning` で parametrize しているので、新しい名前も自動で対象になる。これに加えて、そのモジュールが出すべきベクトルを確かめるテストを書く。
 
-enum に名前があれば、`ReScanConfig` と `ModelArguments` はその名前を受け付けます。
+enum に名前があれば、`ReScanConfig` と `ReScanArguments` はその名前を受け付けます。
 
 ## backbone を足す
 
 1. `src/staticlm/model/backbones.py` の `Backbone` に名前を足す。
 2. コンストラクタが `(hidden_size, num_layers, num_heads, max_positions)` を受け取り、`forward` が `(B, T, H)` を因果的に `(B, T, H)` へ写す `nn.Module` を書く。
 3. `BACKBONES` に登録する。1 つのクラスで複数の名前をまかなうときは、`RecurrentBackbone` が `gru` と `lstm` でしているように `functools.partial` を使う。
-4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が足りない重みを初期化できるよう `ReScanDecoder._init_weights` を広げる。
+4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が足りない重みを初期化できるよう `StaticTableModel._init_weights`(`src/staticlm/model/base.py`)を広げる。
 5. `activation_checkpointing` に対応させるには、`TransformerLayer` と同じく、繰り返す各層を `transformers.modeling_layers.GradientCheckpointingLayer` の派生にし、hidden states を位置引数で渡す。そのような層を持たない backbone では `activation_checkpointing` がエラーになる。
+
+## 言語モデルの入力の埋め込みを足す
+
+1. `src/staticlm/model/input_embeddings.py` の `InputEmbedding` に名前を足す。
+2. `__init__(self, vocab_size, static_dim, hidden_size)` と `forward(self, input_ids, static_table) -> (B, T, H)` を持つ `nn.Module` を書く。`input_ids` は各位置で読むトークンで、位置 0 には BOS の id `vocab_size` が入るので、その id も扱えるようにする。
+3. `INPUT_EMBEDDINGS` に登録する。モデルのテストは `InputEmbedding` で parametrize しているので、新しい名前も自動で対象になる。
 
 ## 学習率の scheduler を足す
 

@@ -6,8 +6,9 @@ from typing import Any
 import pytest
 import torch
 from pydantic import ValidationError
+from transformers import AutoModel
 
-from staticlm import ReScanDecoder
+from staticlm import ReScanDecoder, StaticLM
 from staticlm.train.arguments import TrainConfig
 from staticlm.train.run import build_trainer, train
 
@@ -112,3 +113,36 @@ def test_unknown_config_keys_are_rejected(train_config: dict[str, Any]) -> None:
     train_config['model']['conditioning'] = 'mean'
     with pytest.raises(ValidationError):
         TrainConfig.model_validate(train_config)
+
+
+def test_model_type_is_required(train_config: dict[str, Any]) -> None:
+    del train_config['model']['architecture']
+    with pytest.raises(ValidationError, match="Unable to extract tag using discriminator 'architecture'"):
+        TrainConfig.model_validate(train_config)
+
+
+@pytest.mark.parametrize('input_embedding', ['learned', 'static'])
+def test_language_model_trains_and_reloads_with_its_table_unchanged(
+    train_config: dict[str, Any], input_embedding: str
+) -> None:
+    train_config['model'] = {
+        'architecture': 'static_lm',
+        'input_embedding': input_embedding,
+        'hidden_size': 32,
+        'num_layers': 1,
+        'max_positions': 8,
+    }
+    # Fixed random rows of width 8 behind a projection learn the pattern more slowly than a learned table.
+    train_config['training']['max_steps'] = 100
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    assert isinstance(trainer.model, StaticLM)
+    table = trainer.model.static_table.detach().clone()
+
+    trainer.train()
+    trainer.save_model(str(Path(train_config['training']['output_dir']) / 'final'))
+
+    losses = _losses(trainer)
+    assert losses[-1] < losses[0] - 0.5
+    loaded = AutoModel.from_pretrained(Path(train_config['training']['output_dir']) / 'final')
+    assert isinstance(loaded, StaticLM) and loaded.config.input_embedding == input_embedding
+    assert torch.equal(loaded.static_table, table)

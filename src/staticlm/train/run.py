@@ -8,8 +8,6 @@ from transformers import default_data_collator, set_seed
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.data.window_dataset import ContiguousWindowDataset, RandomWindowDataset
-from staticlm.model.configuration_rescan import ReScanConfig
-from staticlm.model.modeling_rescan import ReScanDecoder
 from staticlm.model.static_table import load_static_table
 from staticlm.train.arguments import TrainConfig
 from staticlm.train.records import RunRecordsCallback
@@ -38,20 +36,14 @@ def build_trainer(config: TrainConfig) -> StaticLMTrainer:
     )
     set_seed(args.seed)
     table = load_static_table(config.table.source, config.table.path, config.table.random_seed)
-    model_config = ReScanConfig(
-        vocab_size=table.shape[0], static_dim=table.shape[1], **config.model.model_dump(mode='json')
-    )
-    model = ReScanDecoder(model_config, table)
+    model = config.model.build(table)
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    logger.info(
-        f'{model_config.backbone} x{model_config.num_layers}, {model_config.conditioning}: {num_parameters} parameters'
-    )
-    train_dataset = RandomWindowDataset(config.data.train_file, model_config.max_positions, seed=args.seed)
+    logger.info(f'{config.model.model_dump(mode="json")}: {num_parameters} trainable parameters')
+    window_length = config.model.max_positions
+    train_dataset = RandomWindowDataset(config.data.train_file, window_length, seed=args.seed)
     eval_dataset = None
     if config.data.eval_file is not None:
-        eval_dataset = ContiguousWindowDataset(
-            config.data.eval_file, model_config.max_positions, config.data.max_eval_windows
-        )
+        eval_dataset = ContiguousWindowDataset(config.data.eval_file, window_length, config.data.max_eval_windows)
     trainer = StaticLMTrainer(
         model=model,
         args=args,
@@ -85,7 +77,7 @@ def build_trainer(config: TrainConfig) -> StaticLMTrainer:
 
 
 def train(config: TrainConfig) -> Path:
-    """Train a decoder and save the final weights with `save_pretrained`.
+    """Train a model and save the final weights with `save_pretrained`.
 
     Args:
         config: Validated training configuration.

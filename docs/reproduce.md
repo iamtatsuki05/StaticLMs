@@ -4,14 +4,18 @@ staticlm was extracted from a one-file prototype (`sd.py`, kept outside this rep
 
 ## 1. Same weights, same logits
 
-`scripts/tools/check_prelim_parity.py` imports `sd.py`, builds its `Span` model (`--mode span --plan true --target c`) for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings, randomizes every weight, copies the weights into a `ReScanDecoder`, and compares logits and cross-entropy on one batch in float32.
+`scripts/tools/check_prelim_parity.py` imports `sd.py`, builds its models, randomizes every weight, copies the weights into the matching staticlm model, and compares logits and loss on one batch in float32:
+
+- the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
+- the language model: `Direct` (`--mode direct`) against `StaticLM`, for the five `--in_table` values and 0 and 2 layers.
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
-    --output tests/staticlm/model/data/prelim_parity.npz
+    --output tests/staticlm/model/data/prelim_parity.npz \
+    --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```
 
-All 15 cases agree within 4.8e-7 (tolerance 1e-5). The `.npz` file stores the inputs, weights and `sd.py` logits, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7 and all 10 language model cases agree exactly (0.0; tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 ### Option mapping
 
@@ -42,6 +46,31 @@ All 15 cases agree within 4.8e-7 (tolerance 1e-5). The `.npz` file stores the in
 | `real.rnn.*` | `backbone.rnn.*` |
 | `out.*` | `lm_head.*` |
 | `Eu`, `gk`, `Ecz`, `Wo.weight`, `log_s` | not used on this path; dropped |
+
+### Language model
+
+| `sd.py --mode direct` | staticlm (`model.architecture: static_lm`) |
+|---|---|
+| `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
+| `--layers N` | `num_layers: N` |
+| `--T 512` | `max_positions: 512` |
+| `--bs 64` | `per_device_train_batch_size: 64` |
+| `--max_eval_windows 480 --eval_bs 16` | `max_windows: 480`, `batch_size: 16` in `config/eval/lm.yaml` |
+
+| `sd.py` `Direct` | `StaticLM` |
+|---|---|
+| `emb.weight` | `input_embedding.embedding.weight` |
+| `small.weight` | `input_embedding.small.weight` |
+| `proj.*` | `input_embedding.proj.*` |
+| `bos` | `input_embedding.bos` |
+| `E` (the table with a zero BOS row) | not stored; the rows are read from `static_table`, and BOS gets a zero row |
+| `stack.pos.weight` | `backbone.position_embedding.weight` (only when `num_layers > 0`) |
+| `stack.blocks.{i}.*`, `stack.norm.*` | `backbone.layers.{i}.*`, `backbone.norm.*`, renamed as for `real.*` above |
+| `out.*` | `lm_head.*` |
+
+`static_unit` scales each row of the stored table to length 1, where `sd.py` scales the rows of the raw table. The directions are the same; in float32 the two can differ by rounding (about 1e-7).
+
+The dev cross-entropy of the language model configs (section 3) has not been reproduced yet.
 
 ## 2. Same corpus, same token files
 

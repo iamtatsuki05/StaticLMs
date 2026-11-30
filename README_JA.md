@@ -7,9 +7,12 @@
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
 
-staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。いま入っているモデルは ReScan デコーダの 1 つで、文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。デコーダは文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
+staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。入っているモデルは次のとおりです。
 
-モデルは Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
+- **ReScan デコーダ**(`ReScanDecoder`、`model.architecture: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
+- **言語モデル**(`StaticLM`、`model.architecture: static_lm`): 長い窓を読む通常の因果言語モデルです。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
+
+どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
 
 ## インストール
 
@@ -37,6 +40,14 @@ clone したリポジトリのルートで実行してください。`config/` �
 staticlm-prepare config/data/wikitext103_potion8m.yaml        # WikiText-103 をトークン化し、table.npy と *.bin を書き出す
 staticlm-train config/train/default.yaml                      # 学習。outputs/default/final に保存する
 staticlm-eval config/eval/default.yaml                        # dev の指標を outputs/default/eval.json に書く
+```
+
+言語モデルも同じトークンのファイルを使います。
+
+```bash
+staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline/final に保存する
+staticlm-train config/train/lm_static.yaml                    # 入力の埋め込みを static な表に固定する
+staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 ```
 
 設定の値はコマンドラインから上書きできます。入れ子の項目はドットでつなぎます。
@@ -92,8 +103,10 @@ model = ReScanDecoder(config, table)
 
 | 設定 | 値 |
 |---|---|
-| `model.conditioning` | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
-| `model.backbone` | `transformer`(0 層以上)、`gru`、`lstm` |
+| `model.architecture` | `rescan`(デコーダ)、`static_lm`(言語モデル) |
+| `model.input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only` |
+| `model.conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
+| `model.backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |
 | `training.lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
 | `training.custom_lr_scheduler` | `prelim_cosine`(`lr_scheduler_type` の代わりに使う) |
 

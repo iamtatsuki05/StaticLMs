@@ -16,9 +16,13 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 
 ## 学習(`staticlm-train`)
 
-セクションは 6 つです(`records` と `tracking` は省略できます)。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
+セクションは 6 つです(`records` と `tracking` は省略できます)。デコーダは `config/train/default.yaml` と `config/train/prelim_repro.yaml`、言語モデルは `config/train/lm_baseline.yaml` と `config/train/lm_static.yaml` を参照してください。
 
 ### `model`
+
+`architecture` は必須で、モデルを選びます。それぞれ自分の項目だけを受け付けます。
+
+#### `architecture: rescan`(ReScan デコーダ)
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
@@ -29,7 +33,17 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `num_heads` | 4 | attention の head 数 |
 | `max_positions` | 32 | 文の長さ。学習の窓はちょうどこのトークン数になる |
 
-`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
+#### `architecture: static_lm`(言語モデル)
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`([architecture.md](architecture.md#言語モデル) を参照) |
+| `hidden_size` | 256 | モデルの幅 |
+| `num_layers` | 1 | Transformer の層数。`0` も可 |
+| `num_heads` | 4 | attention の head 数 |
+| `max_positions` | 512 | 窓の長さ。学習の窓はちょうどこのトークン数になる |
+
+どちらでも、`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
 
 ### `table`
 
@@ -60,6 +74,8 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp 版 Megatron-LM と同じ対数間隔の step(1〜9、90 までは 10 ごと、9,900 までは 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要。`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
 | `global_batch_size` | `null` | 全プロセス合計の optimizer 1 step あたりの窓の数。`per_device_train_batch_size` の代わりに使い、`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラー([distributed.md](distributed.md) を参照) |
 
+DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 より大きい場合)は `architecture: rescan` でしか確かめていないので、ほかではエラーにします。DDP と ZeRO はモデルで制限しません。
+
 ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)の意味は transformers と同じです。`deepspeed` の設定に `optimizer` か `scheduler` の節がある場合と、DeepSpeed が入っていない場合はエラーになります([distributed.md](distributed.md) を参照)。モデルは `<output_dir>/final` に保存されます。`run_name` を指定しないと、`staticlm-train` が `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` を入れます([tracking.md](tracking.md) を参照)。
 
 ### `records`
@@ -87,7 +103,7 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 
 ## 評価(`staticlm-eval`)
 
-`config/eval/default.yaml` を参照してください。
+デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml` を参照してください。モデルの型は保存した `config.json` から読みます。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
@@ -97,8 +113,8 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `max_windows` | 4000 | `eval_file` の先頭から取る、`max_positions` トークンの窓の数 |
 | `batch_size` | 256 | 1 回の forward に入れる窓の数 |
 | `bf16` | `true` | CUDA で bf16 の autocast を使う。CPU では無視する |
-| `noise_ratios` | `[0.2, 0.5]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る |
-| `greedy` | `true` | greedy に生成し、語の重なりも測る |
+| `noise_ratios` | `[0.2, 0.5]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルでは `[]` にする |
+| `greedy` | `true` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルでは `false` にする |
 | `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
 | `seed` | 0 | ノイズと bootstrap の seed |
 
