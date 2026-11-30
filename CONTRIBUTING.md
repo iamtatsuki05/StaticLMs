@@ -1,0 +1,31 @@
+# Contributing
+
+## Set up
+
+```bash
+git clone https://github.com/iamtatsuki05/rescan.git
+cd rescan
+uv sync
+```
+
+Python 3.12 or later and [uv](https://docs.astral.sh/uv/) are required.
+
+## Check a change
+
+```bash
+uv run tox                  # ruff check, ruff format --check, mypy, pytest -n auto, docs build
+uv run ruff format .        # format
+sh scripts/build_docs.sh    # docs only, into docs/_build/html
+```
+
+The docs build fails on any Sphinx warning. A change to the model must keep the match with the preliminary prototype within 1e-5 (`tests/rescan/model/test_prelim_parity.py`, and `scripts/tools/check_prelim_parity.py` when the prototype is at hand; see `docs/reproduce.md`).
+
+The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and are skipped elsewhere.
+
+## Pull requests
+
+- One pull request per change that makes sense on its own and passes `uv run tox`.
+- Title in the form `type(scope): subject`, for example `fix(eval): keep one-window intervals`.
+- In the description, say why, what changed, how you checked it (commands and numbers), and what you did not check.
+- Update the English and Japanese docs together (`docs/` and `docs/ja/`, `README.md` and `README_JA.md`).
+- Add an entry under the next version in `CHANGELOG.md`.

@@ -1,6 +1,11 @@
 # rescan
 
-English / [日本語](README_JA.md)
+English / [日本語](https://github.com/iamtatsuki05/rescan/blob/main/README_JA.md)
+
+- Documentation: <https://iamtatsuki05.github.io/rescan/> (guides and API reference)
+- Repository: <https://github.com/iamtatsuki05/rescan>
+- Issues: <https://github.com/iamtatsuki05/rescan/issues>
+- Changelog: [CHANGELOG.md](https://github.com/iamtatsuki05/rescan/blob/main/CHANGELOG.md)
 
 rescan decodes a sentence back from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The decoder is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
 
@@ -43,7 +48,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.lr_sc
 
 Each command is also available as a script, for example `uv run python scripts/train/train.py config/train/default.yaml`.
 
-If you installed with `pip` only, write your own YAML files and pass their paths. `rescan-prepare`, `rescan-train` and `rescan-eval` each take one; start from copies of the files in [config/](config/). For training, copy [config/train/default.yaml](config/train/default.yaml) and point `table.path` and `data.train_file` at your files:
+If you installed with `pip` only, write your own YAML files and pass their paths. `rescan-prepare`, `rescan-train` and `rescan-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/rescan/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/rescan/blob/main/config/train/default.yaml) and point `table.path` and `data.train_file` at your files:
 
 ```bash
 rescan-train path/to/train.yaml
@@ -94,22 +99,26 @@ model = ReScanDecoder(config, table)
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): data shapes, forward pass, conditioning modes, registries
-- [Configuration](docs/configuration.md): every config field
-- [Training and evaluation](docs/training.md): Trainer, schedules, optimizer, metrics, result schema
-- [Run records and metrics](docs/records.md): files written to `<output_dir>/_rescan/`, logged metrics, log-spaced checkpoints
-- [Experiment tracking](docs/tracking.md): W&B and TensorBoard, run names, offline mode
-- [Distributed training](docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
-- [Reproduction](docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
-- [Extending](docs/extending.md): adding a conditioning mode, a backbone or a schedule
+- [Architecture](https://github.com/iamtatsuki05/rescan/blob/main/docs/architecture.md): data shapes, forward pass, conditioning modes, registries
+- [Configuration](https://github.com/iamtatsuki05/rescan/blob/main/docs/configuration.md): every config field
+- [Training and evaluation](https://github.com/iamtatsuki05/rescan/blob/main/docs/training.md): Trainer, schedules, optimizer, metrics, result schema
+- [Run records and metrics](https://github.com/iamtatsuki05/rescan/blob/main/docs/records.md): files written to `<output_dir>/_rescan/`, logged metrics, log-spaced checkpoints
+- [Experiment tracking](https://github.com/iamtatsuki05/rescan/blob/main/docs/tracking.md): W&B and TensorBoard, run names, offline mode
+- [Distributed training](https://github.com/iamtatsuki05/rescan/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
+- [Reproduction](https://github.com/iamtatsuki05/rescan/blob/main/docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
+- [Extending](https://github.com/iamtatsuki05/rescan/blob/main/docs/extending.md): adding a conditioning mode, a backbone or a schedule
+- [Docs site and releases](https://github.com/iamtatsuki05/rescan/blob/main/docs/release.md): building the docs, GitHub Pages, PyPI Trusted Publishing, release steps
 
-Japanese versions are in [docs/ja/](docs/ja/).
+Japanese versions are in [docs/ja/](https://github.com/iamtatsuki05/rescan/tree/main/docs/ja).
 
 ## Development
 
 ```bash
-uv run tox          # ruff check, ruff format --check, mypy, pytest -n auto
+uv run tox                  # ruff check, ruff format --check, mypy, pytest -n auto, docs build
+sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
+
+See [CONTRIBUTING.md](https://github.com/iamtatsuki05/rescan/blob/main/CONTRIBUTING.md) for the workflow and [docs/release.md](https://github.com/iamtatsuki05/rescan/blob/main/docs/release.md) for releases.
 
 ## Layout
 
@@ -123,6 +132,20 @@ src/rescan/
   eval/    metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese
+```
+
+## Citation
+
+The paper on rescan is not published yet. Until it is, cite the software with the entry below. It is a placeholder and will be replaced by the paper's entry.
+
+```bibtex
+@misc{rescan2026,
+  title  = {rescan: Decoding a Sentence from the Sum of Its Static Token Embeddings},
+  author = {{The rescan authors}},
+  year   = {2026},
+  note   = {Software. The accompanying paper is not published yet.},
+  url    = {https://github.com/iamtatsuki05/rescan}
+}
 ```
 
 ## License
