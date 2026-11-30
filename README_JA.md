@@ -2,6 +2,11 @@
 
 [English](README.md) / 日本語
 
+- ドキュメント: <https://iamtatsuki05.github.io/rescan/>(ガイドと API リファレンス。日本語のページもあります)
+- リポジトリ: <https://github.com/iamtatsuki05/rescan>
+- Issues: <https://github.com/iamtatsuki05/rescan/issues>
+- 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
+
 rescan は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から元の文を生成するデコーダです。デコーダは文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
 
 モデルは Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
@@ -102,14 +107,18 @@ model = ReScanDecoder(config, table)
 - [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
 - [拡張](docs/ja/extending.md): 条件づけ、backbone、scheduler の足し方
+- [ドキュメントのサイトとリリース](docs/ja/release.md): ドキュメントのビルド、GitHub Pages、PyPI の Trusted Publishing、リリースの手順
 
 英語版は [docs/](docs/) にあります。
 
 ## 開発
 
 ```bash
-uv run tox          # ruff check、ruff format --check、mypy、pytest -n auto
+uv run tox                  # ruff check、ruff format --check、mypy、pytest -n auto、ドキュメントのビルド
+sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html にビルド
 ```
+
+開発の流れは [CONTRIBUTING.md](CONTRIBUTING.md)(英語)、リリースの手順は [docs/ja/release.md](docs/ja/release.md) にあります。
 
 ## ディレクトリ
 
@@ -123,6 +132,20 @@ src/rescan/
   eval/    指標、evaluate()
 tests/     src/ と同じ木構造
 docs/      英語の文書。docs/ja/ に日本語版
+```
+
+## 引用
+
+rescan の論文はまだ発表していません。発表までは、下の項目でソフトウェアとして引用してください。この項目は仮のもので、論文の発表後にその項目に置き換えます。
+
+```bibtex
+@misc{rescan2026,
+  title  = {rescan: Decoding a Sentence from the Sum of Its Static Token Embeddings},
+  author = {{The rescan authors}},
+  year   = {2026},
+  note   = {Software. The accompanying paper is not published yet.},
+  url    = {https://github.com/iamtatsuki05/rescan}
+}
 ```
 
 ## ライセンス

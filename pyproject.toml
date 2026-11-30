@@ -12,11 +12,22 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Linguistic",
     "Typing :: Typed",
 ]
-keywords = ["static-embeddings", "model2vec", "sentence-embeddings", "embedding-inversion", "decoder", "transformers"]
+keywords = [
+    "static-embeddings",
+    "model2vec",
+    "sentence-embeddings",
+    "embedding-inversion",
+    "decoder",
+    "transformers",
+    "nlp",
+    "pytorch",
+]
 dependencies = [
     "torch>=2.6.0",
     "transformers>=5.24.1",
@@ -40,7 +51,7 @@ rescan-eval = "rescan.eval.run:cli"
 [project.urls]
 Homepage = "https://github.com/iamtatsuki05/rescan"
 Repository = "https://github.com/iamtatsuki05/rescan"
-Documentation = "https://github.com/iamtatsuki05/rescan/tree/main/docs"
+Documentation = "https://iamtatsuki05.github.io/rescan/"
 Issues = "https://github.com/iamtatsuki05/rescan/issues"
 
 [project.optional-dependencies]
@@ -54,6 +65,10 @@ tracking = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rescan"]
+
+[tool.hatch.build.targets.sdist]
+# CI and the lock file are for working in the repository, not for building the package.
+exclude = ["/.github", "/uv.lock"]
 
 [tool.uv]
 default-groups = ["dev"]
@@ -128,4 +143,9 @@ dev = [
     "tox>=4.21.2",
     "types-pyyaml>=6.0.12.20250402",
     "wandb>=0.31.2",
+]
+docs = [
+    "furo>=2024.8",
+    "myst-parser>=4.0",
+    "sphinx>=8.1",
 ]
