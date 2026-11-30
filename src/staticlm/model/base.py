@@ -34,6 +34,18 @@ class StaticTableModel(PreTrainedModel):
         # 0.20.x) gathers parameters only and would drop a buffer. The state dict key is the same either way.
         self.static_table = nn.Parameter(static_table.float(), requires_grad=False)
 
+    @classmethod
+    def from_pretrained(cls, *args: Any, **kwargs: Any) -> Any:
+        """`PreTrainedModel.from_pretrained`, with the static table frozen again.
+
+        transformers (5.x, `core_model_loading.set_param_for_module`) replaces every loaded parameter with a new
+        `nn.Parameter` whose `requires_grad` depends only on the dtype, so the loaded table would be trainable.
+        """
+        loaded = super().from_pretrained(*args, **kwargs)
+        model = loaded[0] if isinstance(loaded, tuple) else loaded  # (model, loading_info) with output_loading_info
+        model.static_table.requires_grad_(False)
+        return loaded
+
     def _init_weights(self, module: nn.Module) -> None:
         # PyTorch's default initialization, which the reference experiments were trained with.
         # The transformers default (normal with std 0.02) changes the scale of every embedding.

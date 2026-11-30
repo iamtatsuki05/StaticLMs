@@ -115,7 +115,7 @@ loss      = cross_entropy(logits.float(), labels)
 ## Hugging Face との関係
 
 - `ReScanConfig`(`model_type = "rescan"`)、`StaticLMConfig`(`"static_lm"`)、`SpanLMConfig`(`"span_lm"`)は `PretrainedConfig` です。
-- `ReScanDecoder`、`StaticLM`、`SpanLM` は `PreTrainedModel` で、共通の基底 `StaticTableModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻ります。
+- `ReScanDecoder`、`StaticLM`、`SpanLM` は `PreTrainedModel` で、共通の基底 `StaticTableModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`StaticTableModel.from_pretrained` が表の `requires_grad=False` を設定し直します。表を buffer ではなくパラメータにしているのは、DeepSpeed AutoTP の統合した保存(0.20.x)がパラメータしか集めないからです。
 - `import staticlm` でどの組も `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で正しいクラスとして読めます。
 - 重みの初期化は PyTorch の既定(`reset_parameters`)です。transformers の既定(正規分布、標準偏差 0.02)は使いません。基準にした実験は PyTorch の既定で学習しており、transformers の既定にするとどの埋め込みも初期値が 50 分の 1 になります。
 

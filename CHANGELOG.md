@@ -30,4 +30,5 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Fixed
 
+- A model loaded with `from_pretrained` (or `AutoModel.from_pretrained`) kept its static table frozen only in name: transformers' loader rebuilt it with `requires_grad=True`, so fine-tuning a saved model would have updated the table. `StaticTableModel.from_pretrained` freezes it again for every model.
 - Evaluation with a single window returns a zero-width interval instead of failing (#8).
