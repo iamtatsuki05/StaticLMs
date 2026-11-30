@@ -58,7 +58,7 @@ sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CO
 | DeepSpeed ZeRO-1 / 2 | batch に加えて、optimizer の状態(1)と勾配(2) | optimizer の状態が載らないとき |
 | DeepSpeed AutoTP | 各層の重み。グループ内の GPU は同じ batch を読む | GPU あたりの batch を小さくしても 1 step が遅く、モデルが分割できる幅を持つとき |
 
-rescan のデコーダでは、GPU を増やすなら DDP(または ZeRO-1)のほうが速く、`torch_compile` と組み合わせるのが最も速い構成でした(GPU 4 枚で GPU 1 枚の 3.0 倍)。AutoTP は測ったどの大きさでも遅くなりました([実測](#実測) を参照)。AutoTP が効くのは語彙方向の分割をしたときだけです。1 step の大部分を出力層が占めるためです。AutoTP を選ぶのは、モデルが GPU 1 枚に載らなくなったときです。
+rescan のデコーダでは、測ったどの比較でも、層を分けるより batch を分けるほうが速くなりました([実測](#実測) を参照)。ただし、実行エンジンと精度の設定がそろっている比較は、DeepSpeed 上の GPU 2 枚の 1 組だけです。ZeRO-1 が 0.0297 s/step、語彙方向の分割ありの AutoTP が 0.0400 s/step でした。それ以外の AutoTP の比較の相手は Trainer の DDP なので、DeepSpeed と Trainer の違いも混ざっています。測った中で最も速かったのは、DDP に `torch_compile` を組み合わせた構成です(GPU 4 枚で GPU 1 枚の 3.0 倍)。AutoTP が効くのは語彙方向の分割をしたときだけです。1 step の大部分を出力層が占めるためです。AutoTP を選ぶのは、モデルが GPU 1 枚に載らなくなったときです。
 
 ## DeepSpeed
 
@@ -103,27 +103,36 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 ## 実測
 
-すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step、bf16。ただし `dispatch_batches` は accelerate の既定の `true`)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `rescan-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `rescan-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
 
-| 構成 | GPU | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
-|---|---|---|---|---|---|---|---|
-| GPU 1 枚 | 1 | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
-| DDP | 2 | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
-| DDP | 4 | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
-| AutoTP、語彙方向の分割あり | 2 | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
-| AutoTP、語彙方向の分割あり | 4 | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
-| AutoTP、語彙方向の分割なし | 2 | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
-| AutoTP、語彙方向の分割なし | 4 | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
-| ZeRO-1 | 2 | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
-| GPU 1 枚、`torch_compile` | 1 | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
-| DDP、`torch_compile` | 2 | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
-| DDP、`torch_compile` | 4 | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
+| 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
+|---|---|---|---|---|---|---|---|---|
+| GPU 1 枚 | 1 | Trainer の `bf16` | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
+| DDP | 2 | Trainer の `bf16` | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
+| DDP | 4 | Trainer の `bf16` | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
+| AutoTP、語彙方向の分割あり | 2 | DeepSpeed の `torch_autocast` | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
+| AutoTP、語彙方向の分割あり | 4 | DeepSpeed の `torch_autocast` | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
+| AutoTP、語彙方向の分割なし | 2 | DeepSpeed の `torch_autocast` | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
+| AutoTP、語彙方向の分割なし | 4 | DeepSpeed の `torch_autocast` | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | DeepSpeed の `torch_autocast` | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
+| GPU 1 枚、`torch_compile` | 1 | Trainer の `bf16` | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
+| DDP、`torch_compile` | 2 | Trainer の `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
+| DDP、`torch_compile` | 4 | Trainer の `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
 dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、rescan の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
 
+### この実測の精度
+
+どの run も、重み、static 埋め込みの表、optimizer の状態を float32 で持ち、行列積を `torch.autocast` のもとで bfloat16 で計算しました。DeepSpeed 自身の `bf16` は使っていません。autocast を有効にする方法は 2 通りです。
+
+- **Trainer の `bf16`**(GPU 1 枚と DDP の行): `config/train/distributed.yaml` の `training.bf16: true` です。DDP は float32 の勾配を all-reduce します。
+- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--training.bf16=False` を指定し、DeepSpeed の設定は `config/deepspeed/` と同じく `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です(理由は [DeepSpeed](#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
+
+forward と backward の autocast の設定は両方の組で同じです。ただし、組をまたいだ 2 行は、分け方のほかに 2 点が違います。step を動かす実行エンジン(DeepSpeed か Trainer の DDP か)と、ZeRO-1 と DDP の比較では勾配をやりとりするときの精度です。分け方だけの効果を見るなら同じ組の中で比べてください。組をまたいだ差には、この 3 つのどれもが効いている可能性があります。
+
 ### 1 step の内訳
 
-GPU 1 枚で同じモデルと batch を使い、warm-up の 50 step の後の 200 step を CUDA event で計りました。処理を重ねずに計った、1 step あたりのミリ秒です。
+GPU 1 枚で同じモデルと batch を使い、bfloat16 の autocast のもとで、warm-up の 50 step の後の 200 step を CUDA event で計りました。処理を重ねずに計った、1 step あたりのミリ秒です。
 
 | 部分 | 1 層、hidden 256 | 8 層、hidden 256 | 8 層、hidden 1024 |
 |---|---|---|---|
@@ -139,22 +148,24 @@ GPU 1 枚で同じモデルと batch を使い、warm-up の 50 step の後の 2
 
 ### 層を深く・幅を広くした場合
 
-1,000 step で速度だけを測りました(s/step と、同じモデルの GPU 1 枚に対する速度比)。
+1,000 step で速度だけを測りました(s/step と、同じモデルの GPU 1 枚に対する速度比)。上の表と同じく、GPU 1 枚と DDP の列は Trainer の `bf16`、AutoTP の列は DeepSpeed の `torch_autocast` です。
 
 | モデル | GPU 1 枚 | DDP 2 | DDP 4 | AutoTP 2、語彙あり | AutoTP 4、語彙あり | AutoTP 2、語彙なし | AutoTP 4、語彙なし |
 |---|---|---|---|---|---|---|---|
 | 8 層、hidden 256、4 head | 0.0821 | 0.0607 (1.35) | 0.0522 (1.57) | 0.0750 (1.09) | 0.0602 (1.36) | 0.0857 (0.96) | 0.0806 (1.02) |
 | 8 層、hidden 1024、16 head | 0.2264 | 0.1300 (1.74) | 0.0797 (2.84) | 0.2006 (1.13) | 0.1435 (1.58) | 0.2130 (1.06) | 0.1769 (1.28) |
 
-DDP が最も速いままです。AutoTP は層の幅が広いほど伸びますが、hidden 1024 でも DDP には大きく届きません。
+DDP が最も速いままです。AutoTP は層の幅が広いほど伸びますが、hidden 1024 でも DDP には大きく届きません。この大きさでは DeepSpeed のデータ並列を動かしていないので、この差には実行エンジンの違いも含まれます。
 
 ### 速くならなかった構成と、その見立て
 
 - **語彙方向の分割なしの AutoTP**(実測: GPU 2 枚でも 4 枚でも 1.05 倍、最大メモリは GPU 1 枚と同じ)。どの rank も、step の大部分を占める出力層と loss を batch 全体について計算するので、Transformer の層を分けても短くなる部分がわずかです。
-- **語彙方向の分割ありの AutoTP が DDP より遅い**(1 step の内訳からの推論。AutoTP 下での profile は取っていません)。AutoTP の各 rank は、埋め込み、conditioning、LayerNorm を batch 全体について計算します。さらに、分けた層と語彙並列の loss のたびに、forward と backward で activation の all-reduce が入ります。DDP はすべての処理を分け、通信は 1 step に 1 回です。
+- **語彙方向の分割ありの AutoTP が DDP より遅い**(1 step の内訳からの推論。AutoTP 下での profile は取っていません)。AutoTP の各 rank は、埋め込み、conditioning、LayerNorm を batch 全体について計算します。さらに、分けた層と語彙並列の loss のたびに、forward と backward で activation の all-reduce が入ります。DDP はすべての処理を分け、通信は 1 step に 1 回です。同じエンジンと同じ精度の設定で動く ZeRO-1 と比べても AutoTP は遅い(GPU 2 枚で 0.0400 と 0.0297 s/step)ので、GPU 2 枚での差はエンジンの違いだけでは説明できません。GPU 4 枚と深いモデルでは、AutoTP は Trainer の DDP としか比べていません。
 - **DDP が線形に伸びない**(GPU 4 枚で 2.38 倍。原因は測っていません)。推測では、GPU あたりの batch が小さくなっても減らない費用があります。たとえば Trainer の step ごとの処理(上の内訳を計った単純なループは 46.8 ms、Trainer では 52.7 ms)と、勾配の all-reduce です。
-- **ZeRO-1 が DDP より速い**(1 回の実測で 0.0297 と 0.0329 s/step。原因は測っていません)。推測では、`torch_autocast` のとき DeepSpeed は線形層の勾配を bfloat16 で集約するので、DDP の float32 の all-reduce の半分の量で済みます。また、各 rank は optimizer の状態の半分だけを更新します。
+- **ZeRO-1 が DDP より速い**(1 回の実測で 0.0297 と 0.0329 s/step。原因は測っていません)。この比較は交絡しています。2 つの run は、optimizer の状態を分けるかどうかに加えて、実行エンジンと勾配の精度も違います。推測では、勾配を bfloat16 で集約するので DDP の float32 の all-reduce の半分の量で済むことと、各 rank が optimizer の状態の半分だけを更新することが効いていると見ています。
 - **torch.compile**(実測: 1.73 倍、最大メモリは 11.39 GiB から 5.98 GiB)。推論では、コンパイルが logits の float32 への変換と cross-entropy をまとめるので、32,768 x 29,528 の logits の float32 の複製をメモリに書かずに済みます。この部分が step の大半を占めるためです。
+
+まだ測っていないもの: GPU 4 枚と深いモデルでの、同じエンジン上での AutoTP とデータ並列の比較(たとえば同じ `torch_autocast` の設定の ZeRO-1)と、勾配の精度をそろえた DDP と ZeRO-1 の比較。
 
 ## 制約
 
