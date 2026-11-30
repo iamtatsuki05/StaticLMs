@@ -118,7 +118,7 @@ Each choice is a name looked up in a dict, so no other code branches on it.
 ## Hugging Face integration
 
 - `ReScanConfig` (`model_type = "rescan"`), `StaticLMConfig` (`"static_lm"`) and `SpanLMConfig` (`"span_lm"`) are `PretrainedConfig`s.
-- `ReScanDecoder`, `StaticLM` and `SpanLM` are `PreTrainedModel`s with a common base, `StaticTableModel`, which holds the frozen static table and the weight initialization. `save_pretrained` writes `config.json` and `model.safetensors` (the static table included). `from_pretrained` restores the exact logits.
+- `ReScanDecoder`, `StaticLM` and `SpanLM` are `PreTrainedModel`s with a common base, `StaticTableModel`, which holds the frozen static table and the weight initialization. `save_pretrained` writes `config.json` and `model.safetensors` (the static table included). `from_pretrained` restores the exact logits and keeps the table frozen: transformers' loader rebuilds every loaded parameter as trainable, so `StaticTableModel.from_pretrained` sets `requires_grad=False` on the table again. The table stays a parameter rather than a buffer because DeepSpeed AutoTP's consolidated save (0.20.x) gathers parameters only.
 - `import staticlm` registers every pair with `AutoConfig` and `AutoModel`, so `AutoModel.from_pretrained(path)` works after the import and returns the right class.
 - Weights use PyTorch's default initialization (`reset_parameters`), not the transformers default of normal(0, 0.02). The reference experiments were trained with PyTorch defaults; with the transformers default, every embedding would start 50 times smaller.
 
