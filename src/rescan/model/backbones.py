@@ -30,15 +30,17 @@ class CausalSelfAttention(nn.Module):
         super().__init__()
         if hidden_size % num_heads:
             raise ValueError(f'hidden_size ({hidden_size}) must be divisible by num_heads ({num_heads})')
-        self.num_heads = num_heads
+        self.head_dim = hidden_size // num_heads
         self.qkv = nn.Linear(hidden_size, 3 * hidden_size)
         self.out = nn.Linear(hidden_size, hidden_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        B, T, H = x.shape
-        q, k, v = self.qkv(x).view(B, T, 3, self.num_heads, H // self.num_heads).permute(2, 0, 3, 1, 4)
+        # The head count comes from the qkv output, not from the input width: DeepSpeed AutoTP gives each rank the
+        # q, k and v rows of whole heads, so a rank's qkv output holds only its own heads.
+        B, T, _ = x.shape
+        q, k, v = self.qkv(x).view(B, T, 3, -1, self.head_dim).permute(2, 0, 3, 1, 4)
         y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-        return self.out(y.transpose(1, 2).reshape(B, T, H))
+        return self.out(y.transpose(1, 2).reshape(B, T, -1))
 
 
 class TransformerLayer(GradientCheckpointingLayer):

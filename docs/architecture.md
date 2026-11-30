@@ -6,7 +6,7 @@ rescan decodes a sentence from its *sentence vector*, the sum of the static (mod
 
 | Name | Shape | Meaning |
 |---|---|---|
-| static table `E` | `(V, D)` float32 | One row per token, scaled so the median row norm is 1. Stored in the model as the `static_table` buffer and saved with the weights. |
+| static table `E` | `(V, D)` float32 | One row per token, scaled so the median row norm is 1. Stored in the model as the frozen parameter `static_table` (`requires_grad=False`, never trained) and saved with the weights. |
 | `input_ids` | `(B, T)` long | The sentence to reconstruct (the targets). |
 | `labels` | `(B, T)` long | Usually equal to `input_ids`. `-100` is ignored by the loss. |
 | sentence vector `z` | `(B, D)` float32 | `E[input_ids].sum(1)` by default. You can pass your own as `sentence_embedding`. |

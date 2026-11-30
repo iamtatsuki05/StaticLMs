@@ -11,7 +11,7 @@ from rescan.data.window_dataset import ContiguousWindowDataset, RandomWindowData
 from rescan.model.configuration_rescan import ReScanConfig
 from rescan.model.modeling_rescan import ReScanDecoder
 from rescan.model.static_table import load_static_table
-from rescan.train.arguments import ReScanTrainingArguments, TrainConfig
+from rescan.train.arguments import TrainConfig
 from rescan.train.records import RunRecordsCallback
 from rescan.train.tracking import check_trackers_installed, default_run_name, finish_wandb_run, tracking_environment
 from rescan.train.trainer import ReScanTrainer
@@ -30,7 +30,7 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
     Returns:
         A trainer ready for `train()`.
     """
-    args = ReScanTrainingArguments(**config.training)
+    args = config.training_arguments()
     assert isinstance(args.report_to, list) and args.output_dir is not None  # both resolved by __post_init__
     check_trackers_installed(args.report_to)
     environment = tracking_environment(
@@ -42,7 +42,7 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         vocab_size=table.shape[0], static_dim=table.shape[1], **config.model.model_dump(mode='json')
     )
     model = ReScanDecoder(model_config, table)
-    num_parameters = sum(p.numel() for p in model.parameters())
+    num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(
         f'{model_config.backbone} x{model_config.num_layers}, {model_config.conditioning}: {num_parameters} parameters'
     )
@@ -60,6 +60,16 @@ def build_trainer(config: TrainConfig) -> ReScanTrainer:
         data_collator=default_data_collator,
         environment=environment,
     )
+    global_batch_size = config.training.get('global_batch_size')
+    if global_batch_size is not None and trainer.get_total_train_batch_size(args) != global_batch_size:
+        # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
+        # nn.DataParallel.
+        raise ValueError(
+            f'global_batch_size ({global_batch_size}) gave per_device_train_batch_size '
+            f'{args.per_device_train_batch_size}, but the Trainer runs {trainer.get_total_train_batch_size(args)} '
+            f'windows per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
+            'accelerate launch'
+        )
     if config.records.enabled:
         trainer.add_callback(
             RunRecordsCallback(

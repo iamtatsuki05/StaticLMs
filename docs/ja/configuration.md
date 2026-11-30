@@ -51,15 +51,16 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 ### `training`
 
-`ReScanTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 3 つを足したものです。
+`ReScanTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 3 つを足したものに、`rescan-train` が自分で読むキーを 1 つ加えています。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にない scheduler(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` も指定するとエラーになる |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
 | `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp 版 Megatron-LM と同じ対数間隔の step(1〜9、90 までは 10 ごと、9,900 までは 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要。`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
+| `global_batch_size` | `null` | 全プロセス合計の optimizer 1 step あたりの窓の数。`per_device_train_batch_size` の代わりに使い、`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラー([distributed.md](distributed.md) を参照) |
 
-ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to` など)の意味は transformers と同じです。モデルは `<output_dir>/final` に保存されます。`run_name` を指定しないと、`rescan-train` が `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` を入れます([tracking.md](tracking.md) を参照)。
+ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)の意味は transformers と同じです。`deepspeed` の設定に `optimizer` か `scheduler` の節がある場合と、DeepSpeed が入っていない場合はエラーになります([distributed.md](distributed.md) を参照)。モデルは `<output_dir>/final` に保存されます。`run_name` を指定しないと、`rescan-train` が `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` を入れます([tracking.md](tracking.md) を参照)。
 
 ### `records`
 

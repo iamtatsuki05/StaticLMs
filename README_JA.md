@@ -11,6 +11,7 @@ rescan は、文ベクトル(文中のトークンの static 埋め込み、つ�
 ```bash
 pip install git+https://github.com/iamtatsuki05/rescan.git
 pip install 'rescan[tracking] @ git+https://github.com/iamtatsuki05/rescan.git'   # W&B と TensorBoard も入れる
+pip install 'rescan[distributed] @ git+https://github.com/iamtatsuki05/rescan.git'   # DeepSpeed も入れる(Linux + CUDA)
 ```
 
 開発する場合:
@@ -98,6 +99,7 @@ model = ReScanDecoder(config, table)
 - [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、指標、結果の JSON
 - [run の記録と指標](docs/ja/records.md): `<output_dir>/_rescan/` に書くファイル、log する指標、対数間隔の checkpoint
 - [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
+- [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
 - [拡張](docs/ja/extending.md): 条件づけ、backbone、scheduler の足し方
 
@@ -112,12 +114,12 @@ uv run tox          # ruff check、ruff format --check、mypy、pytest -n auto
 ## ディレクトリ
 
 ```
-config/    data/、train/、eval/ の YAML
+config/    data/、train/、eval/ の YAML、deepspeed/ の JSON
 scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
 src/rescan/
   model/   config、モデル、backbone、条件づけ、static 埋め込みの表
   data/    コーパスの前処理、窓の Dataset
-  train/   引数、scheduler、Trainer の派生、run の記録、追跡、train()
+  train/   引数、scheduler、Trainer の派生、run の記録、追跡、分散学習の検査、train()
   eval/    指標、evaluate()
 tests/     src/ と同じ木構造
 docs/      英語の文書。docs/ja/ に日本語版

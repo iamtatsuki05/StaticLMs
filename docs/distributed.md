@@ -1,0 +1,178 @@
+# Distributed training
+
+rescan trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO and AutoTP tensor parallelism from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. rescan adds no distributed code of its own. It adds the `global_batch_size` key, checks that reject settings which would silently change a run, and a decoder whose layers AutoTP can split.
+
+## Keep the batch, add GPUs
+
+Past the critical batch size, a larger batch no longer buys fewer steps. To train faster without growing the batch, fix the windows per optimizer step over all processes and let each GPU take a share:
+
+```yaml
+training:
+  global_batch_size: 1024          # in place of per_device_train_batch_size
+  gradient_accumulation_steps: 1
+```
+
+rescan sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (on the command line, add `--training.per_device_train_batch_size=None` to override a config that sets it). `config/train/distributed.yaml` is the default recipe with `global_batch_size: 1024`.
+
+The data-parallel processes are the processes that read different batches. rescan reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `rescan-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the count is 1 (`autotp_size` must equal `WORLD_SIZE`). After building the Trainer, rescan checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
+
+Tokens per optimizer step = `global_batch_size x max_positions` = 32,768 with the shipped configs, on any number of GPUs.
+
+## Launching
+
+One process per GPU:
+
+```bash
+torchrun --standalone --nproc_per_node=4 scripts/train/train.py config/train/distributed.yaml
+accelerate launch --num_processes=4 scripts/train/train.py config/train/distributed.yaml
+```
+
+On Slurm, `scripts/slurm/train_eval_multi_gpu.sbatch` starts `torchrun` with one process per GPU of the allocation and then scores the model. Request GPUs of one type on one node:
+
+```bash
+sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+    code/scripts/slurm/train_eval_multi_gpu.sbatch
+```
+
+## Data loading
+
+The training set is one endless window stream. accelerate offers two ways to hand it to several processes, chosen with `training.accelerator_config.dispatch_batches`:
+
+- `true` (accelerate's default for an iterable dataset): rank 0 reads the windows of every rank and sends each rank its slice.
+- `false`: every rank reads the whole stream through `IterableDatasetShard` and keeps only its slice.
+
+Both give every rank different windows and no window to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. `config/train/distributed.yaml` sets `dispatch_batches: false` because it was faster in every paired run (DDP, 1,000 steps, 4 repeats each, alternating):
+
+| GPUs | `true` (rank 0 reads), s/step | `false` (every rank reads), s/step |
+|---|---|---|
+| 2 | 0.0333, 0.0342, 0.0355, 0.0352 (mean 0.0346) | 0.0320, 0.0322, 0.0324, 0.0339 (mean 0.0326) |
+| 4 | 0.0215, 0.0240, 0.0231, 0.0228 (mean 0.0228) | 0.0208, 0.0216, 0.0224, 0.0224 (mean 0.0218) |
+
+Reading the windows costs little either way (0.5 ms per step on one GPU, done by the data loader workers). The likely cost of `true` (inferred, not profiled) is that every step waits for rank 0 to send the batch layout (`broadcast_object_list`) and then the batch itself. An earlier 200-step smoke run on 2 GPUs showed the opposite order (0.0332 against 0.0346 s/step, three logging intervals), so the gap is small. The 10,000-step DDP runs in [Measurements](#measurements) used `true`, accelerate's default.
+
+## DDP, ZeRO or AutoTP
+
+| | What is split | Use when |
+|---|---|---|
+| DDP | The batch. Every GPU holds the whole model and optimizer state | The model fits on one GPU. The default choice |
+| DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
+| DeepSpeed AutoTP | Each layer's weights. Every GPU of a group reads the same batch | One step is too slow even at a small per-GPU batch and the model is wide enough to split |
+
+For rescan's decoders, DDP (or ZeRO-1) is the faster way to use more GPUs, best combined with `torch_compile` (3.0 times one GPU on 4 GPUs); AutoTP is slower at every size measured (see [Measurements](#measurements)). AutoTP pays off only with the vocabulary split, because the output layer is most of the step, and it is the choice only when the model no longer fits on one GPU.
+
+## DeepSpeed
+
+Install the extra (Linux with CUDA; DeepSpeed does not install on macOS):
+
+```bash
+pip install 'rescan[distributed]'
+```
+
+Pass a config with `training.deepspeed`. The examples in `config/deepspeed/` are `zero1.json`, `zero2.json` and `autotp.json`:
+
+```bash
+torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
+    --training.deepspeed=config/deepspeed/zero1.json --training.bf16=False
+```
+
+Write `False` with a capital F: the command line reads Python literals, and `false` is a string.
+
+- **Precision.** The example configs set `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`, so `training.bf16` must be `False` (the Trainer reports a mismatch otherwise). DeepSpeed's own `bf16` mode casts the whole model to bfloat16, the static table included, and sums the sentence vector in bfloat16. Autocast keeps the weights and the table in float32 and runs the matrix products in bfloat16, as the Trainer does with `bf16: true`.
+- **Optimizer and schedule stay the Trainer's.** A config with an `optimizer` or `scheduler` section is an error: DeepSpeed would build its own and ignore `optim`, `lr_scheduler_type`, `custom_lr_scheduler` and `decay_all_parameters`. Batch sizes and clipping are `"auto"`, so the Trainer fills them in.
+- **Without DeepSpeed installed**, a `deepspeed` setting is an error that names the extra.
+- **Pass the config with `training.deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
+
+### AutoTP
+
+`config/deepspeed/autotp.json` splits each Transformer block over `tensor_parallel.autotp_size` GPUs with `partition_config`:
+
+| Parameter | Split | Effect |
+|---|---|---|
+| `backbone.layers.*.attn.qkv.weight` | column, `shape: [3, -1]` | Each rank gets the q, k and v rows of whole heads |
+| `backbone.layers.*.attn.out.weight` | row | Partial outputs are summed over the group |
+| `backbone.layers.*.mlp.0.weight` | column | Each rank gets a slice of the 4H hidden units |
+| `backbone.layers.*.mlp.2.weight` | row | Partial outputs are summed over the group |
+
+`vocab_parallel_lm_head: true` splits the output layer over the vocabulary, and the loss is computed from the vocabulary shards (DeepSpeed's distributed cross-entropy) without gathering full logits. `vocab_parallel_embedding: true` does the same for the input token embedding. Without these two flags the output layer and the embeddings stay whole on every rank. Everything else (conditioning, position embeddings, LayerNorms) stays whole.
+
+For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear` named `lm_head`, and the loss goes through the model's `loss_function` hook, which AutoTP replaces with the vocabulary-parallel loss. The attention takes the head count from the qkv output instead of the input width. The static table is a frozen parameter rather than a buffer, because AutoTP's save (DeepSpeed 0.20.2, `_replace_module_consolidated_state_dict`) gathers parameters only and would leave the table out of the saved model. None of this changes the state dict keys or the numbers: saved models from earlier versions load as before, and `scripts/tools/check_prelim_parity.py` still matches the prototype within 1e-5.
+
+## torch.compile
+
+`training.torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. On one GPU it made the default recipe 1.73 times faster and halved the peak memory (table below).
+
+## Measurements
+
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, bf16, but with accelerate's default `dispatch_batches: true`), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `rescan-eval` on the first 4,000 windows of `valid.bin`. Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+
+| Configuration | GPUs | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
+|---|---|---|---|---|---|---|---|
+| One GPU | 1 | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
+| DDP | 2 | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
+| DDP | 4 | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
+| AutoTP, vocabulary split | 2 | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
+| AutoTP, vocabulary split | 4 | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
+| AutoTP, no vocabulary split | 2 | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
+| AutoTP, no vocabulary split | 4 | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
+| One GPU, `torch_compile` | 1 | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
+| DDP, `torch_compile` | 2 | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
+| DDP, `torch_compile` | 4 | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
+
+Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the same recipe trained with the first version of rescan), so splitting the batch or the layers did not change the result.
+
+### Where one step goes
+
+One GPU, the same model and batch, timed with CUDA events over 200 steps after 50 warm-up steps, without overlap (milliseconds per step):
+
+| Part | 1 layer, hidden 256 | 8 layers, hidden 256 | 8 layers, hidden 1024 |
+|---|---|---|---|
+| Data (waiting for the next batch) | 0.5 | 0.5 | 0.5 |
+| Forward, embeddings and Transformer | 1.9 | 9.3 | 46.2 |
+| Forward, output layer and loss | 17.3 | 17.2 | 22.4 |
+| Backward, output layer and loss | 23.4 | 23.4 | 34.0 |
+| Backward, the rest | 3.5 | 23.6 | 112.5 |
+| Optimizer (clipping and AdamW) | 0.6 | 0.7 | 4.9 |
+| Total, without data | 46.8 | 74.3 | 220.0 |
+
+With one layer, the output layer (29,528 classes for 32,768 positions) and its loss take 87% of the step. Data loading is not the limit.
+
+### Deeper and wider models
+
+1,000 steps, speed only (s/step, speed-up over one GPU of the same model):
+
+| Model | One GPU | DDP 2 | DDP 4 | AutoTP 2, vocab | AutoTP 4, vocab | AutoTP 2, no vocab | AutoTP 4, no vocab |
+|---|---|---|---|---|---|---|---|
+| 8 layers, hidden 256, 4 heads | 0.0821 | 0.0607 (1.35) | 0.0522 (1.57) | 0.0750 (1.09) | 0.0602 (1.36) | 0.0857 (0.96) | 0.0806 (1.02) |
+| 8 layers, hidden 1024, 16 heads | 0.2264 | 0.1300 (1.74) | 0.0797 (2.84) | 0.2006 (1.13) | 0.1435 (1.58) | 0.2130 (1.06) | 0.1769 (1.28) |
+
+DDP stays ahead. AutoTP gains more as the layers get wider, but at hidden 1024 it is still well behind DDP.
+
+### Why some configurations did not speed up
+
+- **AutoTP without the vocabulary split** (measured: 1.05 times on both 2 and 4 GPUs, and the same peak memory as one GPU). Every rank computes the whole output layer and loss for the whole batch, which is most of the step, so splitting the Transformer layer saves little.
+- **AutoTP with the vocabulary split, behind DDP** (inferred from the step breakdown, not profiled under AutoTP). Every AutoTP rank still runs the embeddings, conditioning and LayerNorms for the whole batch, and each split layer and the vocabulary-parallel loss add an all-reduce of activations in the forward and backward passes. DDP splits all of the work and communicates once per step.
+- **DDP below linear** (2.38 times on 4 GPUs; cause not measured). A guess: costs that do not shrink with the per-GPU batch, such as the Trainer's per-step overhead (the bare loop above takes 46.8 ms against the Trainer's 52.7 ms) and the gradient all-reduce.
+- **ZeRO-1 ahead of DDP** (measured once, 0.0297 against 0.0329 s/step; cause not measured). A guess: with `torch_autocast` DeepSpeed reduces the gradients of linear layers in bfloat16, half the bytes of DDP's float32 all-reduce, and each rank updates only its half of the optimizer state.
+- **torch.compile** (measured: 1.73 times, peak memory 11.39 to 5.98 GiB). The likely reason (inferred): compilation fuses the float32 cast of the logits with the cross-entropy, so the float32 copy of the 32,768 x 29,528 logits is not written to memory, and that part dominates the step.
+
+## Constraints
+
+- AutoTP gives each rank whole attention heads: `num_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
+- AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_layers: 0` are errors.
+- AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
+- The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/deepspeed/autotp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
+- Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. rescan's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).
+- The DeepSpeed tests (`tests/rescan/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
+
+## The libraries' part and rescan's
+
+| Part | Where |
+|---|---|
+| Process launch, DDP, gradient all-reduce | `torchrun` / `accelerate launch`, the Trainer |
+| Splitting the window stream over ranks | accelerate (`DataLoaderDispatcher`, `IterableDatasetShard`) |
+| ZeRO, AutoTP, vocabulary-parallel loss, gathering weights on save | DeepSpeed through `TrainingArguments.deepspeed` |
+| Compilation | the Trainer's `torch_compile` |
+| `global_batch_size` | rescan: the Trainer has no global batch setting |
+| Rejecting DeepSpeed `optimizer` / `scheduler` sections, AutoTP on models it cannot split, missing DeepSpeed | rescan: these would otherwise be silently ignored or fail late |
+| Throughput metrics that count AutoTP ranks once | rescan: the Trainer's token count adds every rank |

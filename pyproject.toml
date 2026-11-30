@@ -44,6 +44,9 @@ Documentation = "https://github.com/iamtatsuki05/rescan/tree/main/docs"
 Issues = "https://github.com/iamtatsuki05/rescan/issues"
 
 [project.optional-dependencies]
+distributed = [
+    "deepspeed>=0.20.1",
+]
 tracking = [
     "tensorboard>=2.21.0",
     "wandb>=0.31.2",
