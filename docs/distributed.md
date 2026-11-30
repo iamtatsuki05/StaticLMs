@@ -58,7 +58,7 @@ Reading the windows costs little either way (0.5 ms per step on one GPU, done by
 | DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
 | DeepSpeed AutoTP | Each layer's weights. Every GPU of a group reads the same batch | One step is too slow even at a small per-GPU batch and the model is wide enough to split |
 
-For rescan's decoders, DDP (or ZeRO-1) is the faster way to use more GPUs, best combined with `torch_compile` (3.0 times one GPU on 4 GPUs); AutoTP is slower at every size measured (see [Measurements](#measurements)). AutoTP pays off only with the vocabulary split, because the output layer is most of the step, and it is the choice only when the model no longer fits on one GPU.
+For rescan's decoders, splitting the batch was faster than splitting the layers in every comparison measured (see [Measurements](#measurements)). The one comparison with the same engine and precision settings is on 2 GPUs under DeepSpeed: ZeRO-1 took 0.0297 s/step and AutoTP with the vocabulary split 0.0400. The other AutoTP comparisons are against the Trainer's DDP, so they also compare DeepSpeed with the Trainer. The fastest configuration measured was DDP with `torch_compile` (3.0 times one GPU on 4 GPUs). AutoTP pays off only with the vocabulary split, because the output layer is most of the step, and it is the choice only when the model no longer fits on one GPU.
 
 ## DeepSpeed
 
@@ -103,27 +103,36 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 
 ## Measurements
 
-All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, bf16, but with accelerate's default `dispatch_batches: true`), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `rescan-eval` on the first 4,000 windows of `valid.bin`. Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `rescan-eval` on the first 4,000 windows of `valid.bin`. Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
 
-| Configuration | GPUs | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
-|---|---|---|---|---|---|---|---|
-| One GPU | 1 | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
-| DDP | 2 | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
-| DDP | 4 | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
-| AutoTP, vocabulary split | 2 | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
-| AutoTP, vocabulary split | 4 | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
-| AutoTP, no vocabulary split | 2 | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
-| AutoTP, no vocabulary split | 4 | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
-| ZeRO-1 | 2 | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
-| One GPU, `torch_compile` | 1 | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
-| DDP, `torch_compile` | 2 | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
-| DDP, `torch_compile` | 4 | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
+| Configuration | GPUs | Mixed precision | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
+|---|---|---|---|---|---|---|---|---|
+| One GPU | 1 | Trainer `bf16` | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
+| DDP | 2 | Trainer `bf16` | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
+| DDP | 4 | Trainer `bf16` | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
+| AutoTP, vocabulary split | 2 | DeepSpeed `torch_autocast` | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
+| AutoTP, vocabulary split | 4 | DeepSpeed `torch_autocast` | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
+| AutoTP, no vocabulary split | 2 | DeepSpeed `torch_autocast` | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
+| AutoTP, no vocabulary split | 4 | DeepSpeed `torch_autocast` | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | DeepSpeed `torch_autocast` | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
+| One GPU, `torch_compile` | 1 | Trainer `bf16` | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
+| DDP, `torch_compile` | 2 | Trainer `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
+| DDP, `torch_compile` | 4 | Trainer `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
 Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the same recipe trained with the first version of rescan), so splitting the batch or the layers did not change the result.
 
+### Precision of these runs
+
+Every run kept the weights, the static table and the optimizer state in float32 and ran the matrix products in bfloat16 under `torch.autocast`. None used DeepSpeed's own `bf16` mode. The runs reached autocast by two switches:
+
+- **Trainer `bf16`** (one GPU and DDP rows): `training.bf16: true` from `config/train/distributed.yaml`. DDP all-reduces float32 gradients.
+- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--training.bf16=False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, as in `config/deepspeed/` (see [DeepSpeed](#deepspeed) for why). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
+
+So both groups run the forward and backward passes under the same autocast setting, but a row of one group differs from a row of the other in two more ways than the split: the engine that runs the step (DeepSpeed or the Trainer's DDP) and, for ZeRO-1 against DDP, the precision of the gradient exchange. Compare within a group to see the effect of the split alone; a gap between groups may come from any of the three.
+
 ### Where one step goes
 
-One GPU, the same model and batch, timed with CUDA events over 200 steps after 50 warm-up steps, without overlap (milliseconds per step):
+One GPU, the same model and batch under bfloat16 autocast, timed with CUDA events over 200 steps after 50 warm-up steps, without overlap (milliseconds per step):
 
 | Part | 1 layer, hidden 256 | 8 layers, hidden 256 | 8 layers, hidden 1024 |
 |---|---|---|---|
@@ -139,22 +148,24 @@ With one layer, the output layer (29,528 classes for 32,768 positions) and its l
 
 ### Deeper and wider models
 
-1,000 steps, speed only (s/step, speed-up over one GPU of the same model):
+1,000 steps, speed only (s/step, speed-up over one GPU of the same model). The one-GPU and DDP columns use the Trainer's `bf16`, the AutoTP columns DeepSpeed's `torch_autocast`, as in the table above:
 
 | Model | One GPU | DDP 2 | DDP 4 | AutoTP 2, vocab | AutoTP 4, vocab | AutoTP 2, no vocab | AutoTP 4, no vocab |
 |---|---|---|---|---|---|---|---|
 | 8 layers, hidden 256, 4 heads | 0.0821 | 0.0607 (1.35) | 0.0522 (1.57) | 0.0750 (1.09) | 0.0602 (1.36) | 0.0857 (0.96) | 0.0806 (1.02) |
 | 8 layers, hidden 1024, 16 heads | 0.2264 | 0.1300 (1.74) | 0.0797 (2.84) | 0.2006 (1.13) | 0.1435 (1.58) | 0.2130 (1.06) | 0.1769 (1.28) |
 
-DDP stays ahead. AutoTP gains more as the layers get wider, but at hidden 1024 it is still well behind DDP.
+DDP stays ahead. AutoTP gains more as the layers get wider, but at hidden 1024 it is still well behind DDP. No DeepSpeed data-parallel run was made at these sizes, so these gaps also include the engine difference.
 
 ### Why some configurations did not speed up
 
 - **AutoTP without the vocabulary split** (measured: 1.05 times on both 2 and 4 GPUs, and the same peak memory as one GPU). Every rank computes the whole output layer and loss for the whole batch, which is most of the step, so splitting the Transformer layer saves little.
-- **AutoTP with the vocabulary split, behind DDP** (inferred from the step breakdown, not profiled under AutoTP). Every AutoTP rank still runs the embeddings, conditioning and LayerNorms for the whole batch, and each split layer and the vocabulary-parallel loss add an all-reduce of activations in the forward and backward passes. DDP splits all of the work and communicates once per step.
+- **AutoTP with the vocabulary split, behind DDP** (inferred from the step breakdown, not profiled under AutoTP). Every AutoTP rank still runs the embeddings, conditioning and LayerNorms for the whole batch, and each split layer and the vocabulary-parallel loss add an all-reduce of activations in the forward and backward passes. DDP splits all of the work and communicates once per step. AutoTP is also behind ZeRO-1, which runs on the same engine with the same precision settings (2 GPUs: 0.0400 against 0.0297 s/step), so on 2 GPUs the engine alone does not explain the gap. On 4 GPUs and for the deeper models, AutoTP was compared only with the Trainer's DDP.
 - **DDP below linear** (2.38 times on 4 GPUs; cause not measured). A guess: costs that do not shrink with the per-GPU batch, such as the Trainer's per-step overhead (the bare loop above takes 46.8 ms against the Trainer's 52.7 ms) and the gradient all-reduce.
-- **ZeRO-1 ahead of DDP** (measured once, 0.0297 against 0.0329 s/step; cause not measured). A guess: with `torch_autocast` DeepSpeed reduces the gradients of linear layers in bfloat16, half the bytes of DDP's float32 all-reduce, and each rank updates only its half of the optimizer state.
+- **ZeRO-1 ahead of DDP** (measured once, 0.0297 against 0.0329 s/step; cause not measured). This comparison is confounded: the two runs differ in the engine and in the gradient precision as well as in sharding the optimizer state. A guess: the bfloat16 gradient reduction (half the bytes of DDP's float32 all-reduce) and each rank updating only its half of the optimizer state.
 - **torch.compile** (measured: 1.73 times, peak memory 11.39 to 5.98 GiB). The likely reason (inferred): compilation fuses the float32 cast of the logits with the cross-entropy, so the float32 copy of the 32,768 x 29,528 logits is not written to memory, and that part dominates the step.
+
+Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and with the deeper models (for example ZeRO-1 with the same `torch_autocast` config), and DDP against ZeRO-1 with the same gradient precision.
 
 ## Constraints
 
