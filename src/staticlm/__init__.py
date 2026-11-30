@@ -6,9 +6,14 @@ from staticlm.model import (
     Backbone,
     Conditioning,
     InputEmbedding,
+    PlanSource,
+    PlanTarget,
     ReScanConfig,
     ReScanDecoder,
     ReScanOutput,
+    SpanLM,
+    SpanLMConfig,
+    SpanLMOutput,
     StaticLM,
     StaticLMConfig,
     StaticLMOutput,
@@ -18,7 +23,7 @@ from staticlm.model import (
 
 __version__ = version('staticlm')
 
-for _config, _model in ((ReScanConfig, ReScanDecoder), (StaticLMConfig, StaticLM)):
+for _config, _model in ((ReScanConfig, ReScanDecoder), (StaticLMConfig, StaticLM), (SpanLMConfig, SpanLM)):
     AutoConfig.register(_config.model_type, _config)
     AutoModel.register(_config, _model)
 
@@ -26,9 +31,14 @@ __all__ = [
     'Backbone',
     'Conditioning',
     'InputEmbedding',
+    'PlanSource',
+    'PlanTarget',
     'ReScanConfig',
     'ReScanDecoder',
     'ReScanOutput',
+    'SpanLM',
+    'SpanLMConfig',
+    'SpanLMOutput',
     'StaticLM',
     'StaticLMConfig',
     'StaticLMOutput',

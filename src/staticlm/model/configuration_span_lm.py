@@ -1,0 +1,105 @@
+from enum import StrEnum
+
+from huggingface_hub.dataclasses import strict
+from transformers import PretrainedConfig
+
+from staticlm.model.conditioning import Conditioning
+
+
+class PlanSource(StrEnum):
+    """Where the realizer's span vector comes from.
+
+    `joint`: the planner's prediction, regressed onto the true span vector, with gradients from both losses.
+    `detach`: the same prediction, but the realizer's loss does not reach the planner (it learns by regression alone).
+    `free`: the planner's output is a free latent with no regression loss.
+    `oracle`: the true span vector of the tokens to emit (optionally with noise during training); no planner.
+    """
+
+    JOINT = 'joint'
+    DETACH = 'detach'
+    FREE = 'free'
+    ORACLE = 'oracle'
+
+
+class PlanTarget(StrEnum):
+    """What a span vector holds.
+
+    `content`: the sum of the span's static rows. `content_order`: that sum followed by the order-weighted sum
+    `sum_k gamma**k * E[x_k] / norm(E[x_k])`, which also carries the order of the tokens.
+    """
+
+    CONTENT = 'content'
+    CONTENT_ORDER = 'content_order'
+
+
+SPAN_CONDITIONINGS = (Conditioning.RAW, Conditioning.RESIDUAL)
+REGRESSED_PLANS = (PlanSource.JOINT, PlanSource.DETACH)
+
+
+@strict
+class SpanLMConfig(PretrainedConfig):
+    """Configuration of a `SpanLM`.
+
+    Defaults match the preliminary experiment's base two-stage model (`sd.py --mode span`, `s_res_p4_r1`): spans of 8
+    tokens in 512-token windows, a 4-layer planner, a 1-layer realizer, residual conditioning, content and order
+    targets.
+
+    Attributes:
+        vocab_size: Number of rows in the static table and of output classes.
+        static_dim: Width of the static table.
+        hidden_size: Width of the planner and the realizer.
+        num_layers: Transformer layers of the realizer. Zero is allowed.
+        planner_layers: Transformer layers of the planner. Zero is allowed.
+        num_heads: Attention heads.
+        max_positions: Window length in tokens. A multiple of `span_length`.
+        span_length: Tokens per span (`K`). At least 4: the planner reads the last 4 tokens of each span.
+        conditioning: `raw` gives every position of a span the span vector; `residual` subtracts the rows of the
+            span's tokens emitted so far.
+        plan: A `PlanSource` value.
+        target: A `PlanTarget` value.
+        gamma: Decay of the order weights `gamma**k`.
+        plan_loss_weight: Weight of the planner's regression loss (`joint`, `detach`).
+        plan_noise: During training, add a random direction of this relative length to each true span vector
+            (`oracle` only).
+        planner_only: Train the planner alone on the regression loss, with no realizer (`joint` only).
+    """
+
+    model_type = 'span_lm'
+
+    vocab_size: int = 29528
+    static_dim: int = 256
+    hidden_size: int = 256
+    num_layers: int = 1
+    planner_layers: int = 4
+    num_heads: int = 4
+    max_positions: int = 512
+    span_length: int = 8
+    conditioning: str = Conditioning.RESIDUAL.value
+    plan: str = PlanSource.JOINT.value
+    target: str = PlanTarget.CONTENT_ORDER.value
+    gamma: float = 0.7
+    plan_loss_weight: float = 1.0
+    plan_noise: float = 0.0
+    planner_only: bool = False
+
+    def validate_staticlm(self) -> None:
+        """Reject values the model cannot be built from, and options that would have no effect."""
+        plan = PlanSource(self.plan)
+        PlanTarget(self.target)
+        if Conditioning(self.conditioning) not in SPAN_CONDITIONINGS:
+            raise ValueError(f'conditioning must be raw or residual, got {self.conditioning!r}')
+        for name in ('vocab_size', 'static_dim', 'hidden_size', 'num_heads', 'max_positions'):
+            if getattr(self, name) < 1:
+                raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
+        for name in ('num_layers', 'planner_layers'):
+            if getattr(self, name) < 0:
+                raise ValueError(f'{name} must be >= 0, got {getattr(self, name)}')
+        if self.span_length < 4 or self.max_positions % self.span_length:
+            raise ValueError(
+                f'span_length must be at least 4 and divide max_positions, got {self.span_length} and '
+                f'{self.max_positions}'
+            )
+        if self.plan_noise < 0 or (self.plan_noise and plan != PlanSource.ORACLE):
+            raise ValueError(f'plan_noise applies to plan=oracle only and must be >= 0, got {self.plan_noise}')
+        if self.planner_only and plan != PlanSource.JOINT:
+            raise ValueError(f'planner_only trains the planner by regression and needs plan=joint, got {plan.value!r}')

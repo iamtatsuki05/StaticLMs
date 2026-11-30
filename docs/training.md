@@ -65,7 +65,9 @@ With `bf16: true` the forward pass runs under bf16 autocast; weights and optimiz
 | `gen_bag_overlap` | Greedy decoding from the true sentence vector: fraction of reference tokens produced, counting repeats |
 | `gen_bigram_overlap` | Same for adjacent token pairs |
 
-A language model (`static_lm`) gets `ce` only, from its own windows of `max_positions` tokens. `config/eval/lm.yaml` scores the first 480 windows of 512 tokens of `valid.bin` in batches of 16, as the preliminary experiment did, with `noise_ratios: []` and `greedy: false` (both are decoder options and an error for a language model).
+A language model gets `ce`, from its own windows of `max_positions` tokens. A two-stage model (`span_lm`) whose planner is regressed (`plan: joint` or `detach`, and `planner_only`) also gets the preliminary experiment's plan metrics: `cos_c` and `cos_o`, the cosine between the predicted and the true content and order vectors (mean over spans), and `first_tok_acc`, how often the token whose unit row is closest to the predicted order vector is the span's first token. With `planner_only` there is no `ce`. `config/eval/lm.yaml` scores the first 480 windows of 512 tokens of `valid.bin` in batches of 16, as the preliminary experiment did, with `noise_ratios: []` and `greedy: false` (both are decoder options and an error for a language model).
+
+For `span_lm` with `plan: joint` or `detach`, the training `loss` (and the logged `perplexity`, which is `exp(loss)`) includes the weighted regression loss, so it is not a cross-entropy; use `staticlm-eval` for `ce`.
 
 ### Result schema
 

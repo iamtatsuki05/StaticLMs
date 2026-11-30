@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 import torch
+from huggingface_hub.errors import StrictDataclassClassValidationError
 from pydantic import ValidationError
 from transformers import AutoModel
 
-from staticlm import ReScanDecoder, StaticLM
+from staticlm import ReScanDecoder, SpanLM, StaticLM
 from staticlm.train.arguments import TrainConfig
 from staticlm.train.run import build_trainer, train
 
@@ -146,3 +147,31 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     loaded = AutoModel.from_pretrained(Path(train_config['training']['output_dir']) / 'final')
     assert isinstance(loaded, StaticLM) and loaded.config.input_embedding == input_embedding
     assert torch.equal(loaded.static_table, table)
+
+
+@pytest.mark.parametrize('extra', [{}, {'planner_only': True}, {'plan': 'oracle', 'plan_noise': 0.3}])
+def test_span_model_trains_evaluates_and_reloads(train_config: dict[str, Any], extra: dict[str, Any]) -> None:
+    train_config['model'] = {
+        'architecture': 'span_lm',
+        'hidden_size': 32,
+        'planner_layers': 1,
+        'max_positions': 8,
+        'span_length': 4,
+    } | extra
+    train_config['training'].update(max_steps=100, eval_strategy='steps', eval_steps=50)
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.train()
+    final_dir = Path(train_config['training']['output_dir']) / 'final'
+    trainer.save_model(str(final_dir))
+
+    losses = _losses(trainer)
+    assert losses[-1] < losses[0] - 0.5
+    assert [entry['step'] for entry in trainer.state.log_history if 'eval_loss' in entry] == [50, 100]
+    loaded = AutoModel.from_pretrained(final_dir)
+    assert isinstance(loaded, SpanLM) and loaded.config.planner_only == extra.get('planner_only', False)
+
+
+def test_span_option_combinations_are_checked_with_the_config(train_config: dict[str, Any]) -> None:
+    train_config['model'] = {'architecture': 'span_lm', 'max_positions': 8, 'span_length': 4, 'plan_noise': 0.3}
+    with pytest.raises(StrictDataclassClassValidationError, match='plan_noise applies to plan=oracle only'):
+        TrainConfig.model_validate(train_config)

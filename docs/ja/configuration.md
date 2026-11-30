@@ -16,7 +16,7 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 
 ## 学習(`staticlm-train`)
 
-セクションは 6 つです(`records` と `tracking` は省略できます)。デコーダは `config/train/default.yaml` と `config/train/prelim_repro.yaml`、言語モデルは `config/train/lm_baseline.yaml` と `config/train/lm_static.yaml` を参照してください。
+セクションは 6 つです(`records` と `tracking` は省略できます)。デコーダは `config/train/default.yaml` と `config/train/prelim_repro.yaml`、言語モデルは `config/train/lm_baseline.yaml`、`config/train/lm_static.yaml`、`config/train/lm_span.yaml` を参照してください。
 
 ### `model`
 
@@ -43,7 +43,29 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `num_heads` | 4 | attention の head 数 |
 | `max_positions` | 512 | 窓の長さ。学習の窓はちょうどこのトークン数になる |
 
-どちらでも、`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
+#### `architecture: span_lm`(二段の言語モデル)
+
+[architecture.md](architecture.md#二段の言語モデル) を参照してください。`config/train/lm_span.yaml` に全項目を書いてあります。
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `hidden_size` | 256 | 計画器と実現器の幅 |
+| `num_layers` | 1 | 実現器の層数。`0` も可 |
+| `planner_layers` | 4 | 計画器の層数。`0` も可 |
+| `num_heads` | 4 | attention の head 数 |
+| `max_positions` | 512 | 窓の長さ。`span_length` の倍数 |
+| `span_length` | 8 | 区間のトークン数。4 以上 |
+| `conditioning` | `residual` | `raw` か `residual`。区間の中で使う |
+| `plan` | `joint` | `joint`、`detach`、`free`、`oracle` |
+| `target` | `content_order` | `content` か `content_order` |
+| `gamma` | 0.7 | 順序の重みの減衰 |
+| `plan_loss_weight` | 1.0 | 回帰の loss の重み(`joint`、`detach`) |
+| `plan_noise` | 0.0 | 学習中に正解の区間ベクトルに足すノイズの相対的な長さ(`plan: oracle` だけ) |
+| `planner_only` | `false` | 計画器だけを回帰で学習する(`plan: joint` だけ) |
+
+選んだ `plan` では効果のない項目(`oracle` 以外での `plan_noise`、`joint` 以外での `planner_only`)は、設定を読んだ時点でエラーにします。
+
+どのモデルでも、`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
 
 ### `table`
 

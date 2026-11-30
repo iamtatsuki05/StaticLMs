@@ -7,7 +7,8 @@ staticlm was extracted from a one-file prototype (`sd.py`, kept outside this rep
 `scripts/tools/check_prelim_parity.py` imports `sd.py`, builds its models, randomizes every weight, copies the weights into the matching staticlm model, and compares logits and loss on one batch in float32:
 
 - the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
-- the language model: `Direct` (`--mode direct`) against `StaticLM`, for the five `--in_table` values and 0 and 2 layers.
+- the language model: `Direct` (`--mode direct`) against `StaticLM`, for the five `--in_table` values and 0 and 2 layers;
+- the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM` (see below).
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
@@ -15,7 +16,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
     --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7 and all 10 language model cases agree exactly (0.0; tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exactly (0.0), and all 22 two-stage cases agree within 3.6e-7 (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 ### Option mapping
 
@@ -69,6 +70,34 @@ All 15 decoder cases agree within 4.8e-7 and all 10 language model cases agree e
 | `out.*` | `lm_head.*` |
 
 `static_unit` scales each row of the stored table to length 1, where `sd.py` scales the rows of the raw table. The directions are the same; in float32 the two can differ by rounding (about 1e-7).
+
+### Two-stage language model
+
+The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for every `--plan` (`joint`, `detach`, `free`, `true`), `--cond` and `--target` with one realizer layer, plus `--plan true --noise 0.3` (both targets), `--mode planner` (both targets), a realizer with 0 layers, and `--lam 0.5 --gamma 0.85`: 22 cases, all within 3.6e-7 (most exactly 0.0). The noise cases run both models in training mode right after the same `torch.manual_seed`, so they draw the same noise.
+
+| `sd.py --mode span` / `--mode planner` | staticlm (`model.architecture: span_lm`) |
+|---|---|
+| `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
+| `--mode planner` | `planner_only: true` (with `plan: joint`) |
+| `--cond res/z` | `conditioning: residual/raw` |
+| `--target co/c` | `target: content_order/content` |
+| `--K`, `--gamma`, `--lam`, `--noise` | `span_length`, `gamma`, `plan_loss_weight`, `plan_noise` |
+| `--plan_layers`, `--layers` | `planner_layers`, `num_layers` |
+| `--table random` | `table.random_seed` |
+
+| `sd.py` `Span` | `SpanLM` |
+|---|---|
+| `Ec` | `static_table` |
+| `small.weight`, `sum_in.*`, `bos_span` | `planner.small.weight`, `planner.sum_in.*`, `planner.bos` |
+| `planner.*` (a `Stack`) | `planner.backbone.*` |
+| `plan_out.*` | `plan_head.*` (first `D` rows only with `--target c`) |
+| `tok.weight`, `offs.weight` | `token_embedding.weight`, `offset_embedding.weight` |
+| `Wc.weight` | `content_conditioning.sentence_proj.weight` |
+| `Wo.weight`, `log_s` | `order_conditioning.proj.weight`, `order_conditioning.log_scale` |
+| `real.*`, `out.*` | `backbone.*`, `lm_head.*` |
+| `Eu`, `gk` | not stored; computed from `static_table` and `gamma` |
+
+Differences that do not change the outputs: `sd.py` always predicts both halves of the span vector, while `SpanLM` with `target: content` predicts only the content half (the order half is never read or regressed in `sd.py`), and `SpanLM` creates `order_conditioning` only for `content_order` and `log_scale` only with `residual`, where `sd.py` keeps unused `Wo` and `log_s`. `--plan true_unit`, `--tok_static` and `--arch gru/lstm` belong to the sentence-vector runs and are not part of `SpanLM`.
 
 The dev cross-entropy of the language model configs (section 3) has not been reproduced yet.
 

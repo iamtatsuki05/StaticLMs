@@ -37,7 +37,6 @@ transformers にある scheduler は `lr_scheduler_type` でそのまま選べ�
 
 予備実験では、このパッケージより多くの構成を試しました。次のものは意図して入れていません。必要になったら上の registry から足してください。
 
-- 順序つきの和を 2 本目の目標にする構成(`sd.py` の `target co`): もう 1 本のベクトルを受け取る条件づけとして足せる。
-- 文ベクトルを先に予測してから復号する二段の構成(`plan joint/detach/free`): 出力を `sentence_embedding` に渡す別のモデルとして作れる。
+- デコーダで順序つきの和を 2 本目の目標にする構成(`sd.py` の `target co`): もう 1 本のベクトルを受け取る条件づけとして足せる。`SpanLM` には入っている(`target: content_order`)。`plan: oracle` で `max_positions` を `span_length` と同じにすると、試作の `--target co` の文ベクトルの実験になる。
 - seq2seq のデコーダや、平均・L2 正規化など別の形式の文ベクトル: 条件づけ、または `z` の作り方を変える前処理として足せる。
-- 学習中に文ベクトルへノイズを加えること: `forward` はすでに `noise_std` を受け取るので、学習の設定からそれを渡せばよい。
+- 学習中にデコーダの文ベクトルへノイズを加えること: `forward` はすでに `noise_std` を受け取るので、学習の設定からそれを渡せばよい。`SpanLM` では正解の区間ベクトルに対して使える(`plan_noise`)。

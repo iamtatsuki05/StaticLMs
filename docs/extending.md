@@ -37,7 +37,6 @@ Schedules that `transformers` ships are already available through `lr_scheduler_
 
 The preliminary experiment explored more than this package implements. These pieces were left out on purpose; add them through the registries above when a study needs them.
 
-- Order-weighted sums as a second target (`target co` in `sd.py`): a conditioning mode that takes an extra vector.
-- Two-stage models that predict the sentence vector before decoding it (`plan joint/detach/free`): a separate model whose output feeds `sentence_embedding`.
+- Order-weighted sums as a second target for the decoder (`target co` in `sd.py`): a conditioning mode that takes an extra vector. `SpanLM` has them (`target: content_order`); with `plan: oracle` and `max_positions` equal to `span_length` it is the prototype's sentence-vector run with `--target co`.
 - Sequence-to-sequence decoders and other sentence-vector formats (mean, L2-normalized): a conditioning mode or a preprocessing step that changes how `z` is built.
-- Training-time noise on the sentence vector: `forward` already takes `noise_std`; a training option would pass it.
+- Training-time noise on the decoder's sentence vector: `forward` already takes `noise_std`; a training option would pass it. `SpanLM` has it for true span vectors (`plan_noise`).

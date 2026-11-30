@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import ReScanConfig, ReScanDecoder, StaticLM, StaticLMConfig
+from staticlm import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig, StaticLM, StaticLMConfig
 from staticlm.eval.run import EvalArguments, evaluate
 
 
@@ -74,3 +74,38 @@ def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
 def test_decoder_options_are_refused_for_a_language_model(tmp_path: Path, overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match='Set noise_ratios: \\[\\] and greedy: false'):
         evaluate(_lm_arguments(tmp_path, **overrides))
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'expected'),
+    [
+        ({}, {'ce', 'cos_c', 'cos_o', 'first_tok_acc'}),
+        ({'target': 'content'}, {'ce', 'cos_c'}),
+        ({'planner_only': True}, {'cos_c', 'cos_o', 'first_tok_acc'}),
+        ({'plan': 'free'}, {'ce'}),
+        ({'plan': 'oracle'}, {'ce'}),
+    ],
+)
+def test_evaluate_scores_a_span_model(tmp_path: Path, overrides: dict[str, Any], expected: set[str]) -> None:
+    torch.manual_seed(0)
+    fields: dict[str, Any] = {'vocab_size': 20, 'static_dim': 4, 'hidden_size': 16, 'planner_layers': 1}
+    fields |= {'max_positions': 16, 'span_length': 4}
+    SpanLM(SpanLMConfig(**fields | overrides), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
+    np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
+
+    result = evaluate(
+        EvalArguments(
+            model_path=str(tmp_path / 'model'),
+            eval_file=tmp_path / 'valid.bin',
+            output_file=tmp_path / 'eval.json',
+            max_windows=10,
+            batch_size=4,
+            bootstrap_samples=50,
+            noise_ratios=[],
+            greedy=False,
+        )
+    )
+
+    assert set(result['metrics']) == expected
+    for name in expected - {'ce'}:
+        assert -1.0 <= result['metrics'][name]['mean'] <= 1.0

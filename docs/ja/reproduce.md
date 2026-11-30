@@ -8,6 +8,7 @@ staticlm は、1 ファイルの試作コード(`sd.py`。このリポジトリ�
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
 - 言語モデル: `Direct`(`--mode direct`)と `StaticLM`。`--in_table` の 5 通りと、0 層・2 層の組み合わせ
+- 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`(下を参照)
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
@@ -15,7 +16,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
     --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```
 
-デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致しました(差 0.0。許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致(差 0.0)、二段の 22 通りはすべて 3.6e-7 以内でした(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
 
 ### オプションの対応
 
@@ -69,6 +70,34 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
 | `out.*` | `lm_head.*` |
 
 `static_unit` は保存した表の各行を長さ 1 にします。`sd.py` は元の表の行を長さ 1 にします。向きは同じですが、float32 では丸めの分(1e-7 程度)だけ違うことがあります。
+
+### 二段の言語モデル
+
+`Span` を `--K 4 --T 16 --plan_layers 1`(区間 4 つ)で作り、`--plan`(`joint`、`detach`、`free`、`true`)、`--cond`、`--target` のすべての組み合わせ(実現器 1 層)に加えて、`--plan true --noise 0.3`(目標 2 通り)、`--mode planner`(目標 2 通り)、実現器 0 層、`--lam 0.5 --gamma 0.85` を比べます。22 通りすべてで差は 3.6e-7 以内(多くは 0.0)でした。ノイズのある場合は、同じ `torch.manual_seed` の直後に両方を学習 mode で動かすので、同じノイズを引きます。
+
+| `sd.py --mode span` / `--mode planner` | staticlm(`model.architecture: span_lm`) |
+|---|---|
+| `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
+| `--mode planner` | `planner_only: true`(`plan: joint` と組み合わせる) |
+| `--cond res/z` | `conditioning: residual/raw` |
+| `--target co/c` | `target: content_order/content` |
+| `--K`、`--gamma`、`--lam`、`--noise` | `span_length`、`gamma`、`plan_loss_weight`、`plan_noise` |
+| `--plan_layers`、`--layers` | `planner_layers`、`num_layers` |
+| `--table random` | `table.random_seed` |
+
+| `sd.py` の `Span` | `SpanLM` |
+|---|---|
+| `Ec` | `static_table` |
+| `small.weight`、`sum_in.*`、`bos_span` | `planner.small.weight`、`planner.sum_in.*`、`planner.bos` |
+| `planner.*`(`Stack`) | `planner.backbone.*` |
+| `plan_out.*` | `plan_head.*`(`--target c` では先頭の `D` 行だけ) |
+| `tok.weight`、`offs.weight` | `token_embedding.weight`、`offset_embedding.weight` |
+| `Wc.weight` | `content_conditioning.sentence_proj.weight` |
+| `Wo.weight`、`log_s` | `order_conditioning.proj.weight`、`order_conditioning.log_scale` |
+| `real.*`、`out.*` | `backbone.*`、`lm_head.*` |
+| `Eu`、`gk` | 持たない。`static_table` と `gamma` から計算する |
+
+出力を変えない違いがあります。`sd.py` は区間ベクトルの両方の半分を常に予測しますが、`SpanLM` は `target: content` では内容の半分だけを予測します(`sd.py` でも順序の半分は読まれず、回帰もされません)。また `SpanLM` は `order_conditioning` を `content_order` のときだけ、`log_scale` を `residual` のときだけ作ります。`sd.py` は使わない `Wo` と `log_s` も持っています。`--plan true_unit`、`--tok_static`、`--arch gru/lstm` は文ベクトルからの復号の実験のもので、`SpanLM` には入れていません。
 
 言語モデルの設定での dev の CE(3 節)は、まだ再現していません。
 
