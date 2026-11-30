@@ -3,11 +3,11 @@
 Builds `Span` (mode span, plan true, target c) for every backbone and conditioning, copies its
 weights into a `ReScanDecoder`, and compares logits and cross-entropy on one random batch.
 With `output` set, it also writes the inputs, weights and reference logits to an `.npz` file so
-that `tests/rescan/model/test_prelim_parity.py` can repeat the comparison without `sd.py`.
+that `tests/staticlm/model/test_prelim_parity.py` can repeat the comparison without `sd.py`.
 
 Usage:
     uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
-        --output tests/rescan/model/data/prelim_parity.npz
+        --output tests/staticlm/model/data/prelim_parity.npz
 """
 
 import argparse
@@ -23,9 +23,9 @@ import numpy as np
 import torch
 from pydantic import BaseModel, ConfigDict
 
-from rescan import ReScanConfig, ReScanDecoder
-from rescan.common.utils.cli_utils import load_cli_config
-from rescan.common.utils.logging_utils import configure_cli_logging
+from staticlm import ReScanConfig, ReScanDecoder
+from staticlm.common.utils.cli_utils import load_cli_config
+from staticlm.common.utils.logging_utils import configure_cli_logging
 
 VOCAB_SIZE, STATIC_DIM, HIDDEN_SIZE, LENGTH, BATCH = 37, 12, 16, 8, 4
 

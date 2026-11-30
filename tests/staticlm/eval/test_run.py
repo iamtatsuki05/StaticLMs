@@ -1,0 +1,44 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from staticlm import ReScanConfig, ReScanDecoder
+from staticlm.eval.run import EvalArguments, evaluate
+
+
+def test_evaluate_writes_every_metric_with_intervals(tmp_path: Path) -> None:
+    torch.manual_seed(0)
+    config = ReScanConfig(vocab_size=20, static_dim=4, hidden_size=16, num_layers=1, max_positions=8)
+    ReScanDecoder(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
+    np.random.default_rng(0).integers(0, 20, 100).astype(np.uint16).tofile(tmp_path / 'valid.bin')
+
+    result = evaluate(
+        EvalArguments(
+            model_path=str(tmp_path / 'model'),
+            eval_file=tmp_path / 'valid.bin',
+            output_file=tmp_path / 'eval.json',
+            max_windows=10,
+            batch_size=4,
+            bootstrap_samples=50,
+        )
+    )
+
+    assert json.loads((tmp_path / 'eval.json').read_text()) == result
+    assert result['num_windows'] == 10 and result['window_length'] == 8
+    assert set(result['metrics']) == {
+        'ce',
+        'ce_q0',
+        'ce_q1',
+        'ce_q2',
+        'ce_q3',
+        'ce_noise0.2',
+        'ce_noise0.5',
+        'gen_bag_overlap',
+        'gen_bigram_overlap',
+    }
+    ce = result['metrics']['ce']
+    assert ce['ci_low'] <= ce['mean'] <= ce['ci_high']
+    assert np.mean([result['metrics'][f'ce_q{i}']['mean'] for i in range(4)]) == pytest.approx(ce['mean'])

@@ -1,6 +1,6 @@
-"""Train a ReScan decoder. Same as the `rescan-train` command."""
+"""Train a ReScan decoder. Same as the `staticlm-train` command."""
 
-from rescan.train.run import cli
+from staticlm.train.run import cli
 
 if __name__ == '__main__':
     cli()

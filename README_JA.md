@@ -1,29 +1,29 @@
-# rescan
+# staticlm
 
 [English](README.md) / 日本語
 
-- ドキュメント: <https://iamtatsuki05.github.io/rescan/>(ガイドと API リファレンス。日本語のページもあります)
-- リポジトリ: <https://github.com/iamtatsuki05/rescan>
-- Issues: <https://github.com/iamtatsuki05/rescan/issues>
+- ドキュメント: <https://iamtatsuki05.github.io/staticlm/>(ガイドと API リファレンス。日本語のページもあります)
+- リポジトリ: <https://github.com/iamtatsuki05/staticlm>
+- Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
 
-rescan は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から元の文を生成するデコーダです。デコーダは文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
+staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。いま入っているモデルは ReScan デコーダの 1 つで、文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。デコーダは文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
 
 モデルは Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
 
 ## インストール
 
 ```bash
-pip install git+https://github.com/iamtatsuki05/rescan.git
-pip install 'rescan[tracking] @ git+https://github.com/iamtatsuki05/rescan.git'   # W&B と TensorBoard も入れる
-pip install 'rescan[distributed] @ git+https://github.com/iamtatsuki05/rescan.git'   # DeepSpeed も入れる(Linux + CUDA)
+pip install git+https://github.com/iamtatsuki05/staticlm.git
+pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # W&B と TensorBoard も入れる
+pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # DeepSpeed も入れる(Linux + CUDA)
 ```
 
 開発する場合:
 
 ```bash
-git clone https://github.com/iamtatsuki05/rescan.git
-cd rescan
+git clone https://github.com/iamtatsuki05/staticlm.git
+cd staticlm
 uv sync
 ```
 
@@ -34,24 +34,24 @@ Python 3.12 以上が必要です。
 clone したリポジトリのルートで実行してください。`config/` は wheel に含まれません。
 
 ```bash
-rescan-prepare config/data/wikitext103_potion8m.yaml        # WikiText-103 をトークン化し、table.npy と *.bin を書き出す
-rescan-train config/train/default.yaml                      # 学習。outputs/default/final に保存する
-rescan-eval config/eval/default.yaml                        # dev の指標を outputs/default/eval.json に書く
+staticlm-prepare config/data/wikitext103_potion8m.yaml        # WikiText-103 をトークン化し、table.npy と *.bin を書き出す
+staticlm-train config/train/default.yaml                      # 学習。outputs/default/final に保存する
+staticlm-eval config/eval/default.yaml                        # dev の指標を outputs/default/eval.json に書く
 ```
 
 設定の値はコマンドラインから上書きできます。入れ子の項目はドットでつなぎます。
 
 ```bash
-rescan-train config/train/default.yaml --model.conditioning=raw --training.lr_scheduler_type=cosine \
+staticlm-train config/train/default.yaml --model.conditioning=raw --training.lr_scheduler_type=cosine \
     --training.lr_scheduler_kwargs='{}' --training.output_dir=outputs/raw_cosine
 ```
 
 どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
 
-`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`rescan-prepare`、`rescan-train`、`rescan-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`table.path` と `data.train_file` を手元のファイルに書き換えます。
+`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-prepare`、`staticlm-train`、`staticlm-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`table.path` と `data.train_file` を手元のファイルに書き換えます。
 
 ```bash
-rescan-train path/to/train.yaml
+staticlm-train path/to/train.yaml
 ```
 
 YAML を使わずに、下の Python API から使うこともできます。
@@ -64,7 +64,7 @@ from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
 from transformers import AutoModel
 
-import rescan  # AutoConfig / AutoModel に登録される
+import staticlm  # AutoConfig / AutoModel に登録される
 
 tokenizer = Tokenizer.from_file(hf_hub_download('minishlab/potion-base-8M', 'tokenizer.json'))
 model = AutoModel.from_pretrained('outputs/default/final').eval()
@@ -79,7 +79,7 @@ print(tokenizer.decode(decoded[0].tolist()))
 モデルを新しく作る場合:
 
 ```python
-from rescan import ReScanConfig, ReScanDecoder, load_static_table
+from staticlm import ReScanConfig, ReScanDecoder, load_static_table
 
 table = load_static_table('model2vec', 'minishlab/potion-base-8M')
 config = ReScanConfig(
@@ -102,7 +102,7 @@ model = ReScanDecoder(config, table)
 - [構成](docs/ja/architecture.md): データの形、forward、条件づけ、registry
 - [設定](docs/ja/configuration.md): 設定項目の一覧
 - [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、指標、結果の JSON
-- [run の記録と指標](docs/ja/records.md): `<output_dir>/_rescan/` に書くファイル、log する指標、対数間隔の checkpoint
+- [run の記録と指標](docs/ja/records.md): `<output_dir>/_staticlm/` に書くファイル、log する指標、対数間隔の checkpoint
 - [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
@@ -125,7 +125,7 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 ```
 config/    data/、train/、eval/ の YAML、deepspeed/ の JSON
 scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
-src/rescan/
+src/staticlm/
   model/   config、モデル、backbone、条件づけ、static 埋め込みの表
   data/    コーパスの前処理、窓の Dataset
   train/   引数、scheduler、Trainer の派生、run の記録、追跡、分散学習の検査、train()
@@ -136,15 +136,15 @@ docs/      英語の文書。docs/ja/ に日本語版
 
 ## 引用
 
-rescan の論文はまだ発表していません。発表までは、下の項目でソフトウェアとして引用してください。この項目は仮のもので、論文の発表後にその項目に置き換えます。
+staticlm の論文はまだ発表していません。発表までは、下の項目でソフトウェアとして引用してください。この項目は仮のもので、論文の発表後にその項目に置き換えます。
 
 ```bibtex
-@misc{rescan2026,
-  title  = {rescan: Decoding a Sentence from the Sum of Its Static Token Embeddings},
-  author = {{The rescan authors}},
+@misc{staticlm2026,
+  title  = {staticlm: Decoding a Sentence from the Sum of Its Static Token Embeddings},
+  author = {{The staticlm authors}},
   year   = {2026},
   note   = {Software. The accompanying paper is not published yet.},
-  url    = {https://github.com/iamtatsuki05/rescan}
+  url    = {https://github.com/iamtatsuki05/staticlm}
 }
 ```
 

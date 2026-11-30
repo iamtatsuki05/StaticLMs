@@ -4,17 +4,17 @@ Every command reads one config file and validates it with pydantic before doing 
 
 ## File formats and overrides
 
-Config files can be YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`). The shipped files are YAML, under `config/`, in the same tree as `scripts/` and `src/rescan/`.
+Config files can be YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`). The shipped files are YAML, under `config/`, in the same tree as `scripts/` and `src/staticlm/`.
 
 Any value can be overridden on the command line. A dot addresses a field inside a section:
 
 ```bash
-rescan-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
+staticlm-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
 ```
 
-Each command runs `cli()`, which sets up logging (INFO for rescan, WARNING for other libraries) and runs `main(config_file_path, **kwargs)` through `fire`. The scripts under `scripts/` call the same `cli()`, so the same overrides work with `python scripts/train/train.py ...`. Importing rescan as a library does not change your logging configuration.
+Each command runs `cli()`, which sets up logging (INFO for staticlm, WARNING for other libraries) and runs `main(config_file_path, **kwargs)` through `fire`. The scripts under `scripts/` call the same `cli()`, so the same overrides work with `python scripts/train/train.py ...`. Importing staticlm as a library does not change your logging configuration.
 
-## Training (`rescan-train`)
+## Training (`staticlm-train`)
 
 Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml`.
 
@@ -45,13 +45,13 @@ The table is always scaled so that its median row norm is 1.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `train_file` | required | uint16 `.bin` file from `rescan-prepare` |
+| `train_file` | required | uint16 `.bin` file from `staticlm-prepare` |
 | `eval_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
 | `max_eval_windows` | `null` | Windows taken from the start of `eval_file` |
 
 ### `training`
 
-Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingArguments` plus the three fields below, and one key `rescan-train` reads itself:
+Keyword arguments of `StaticLMTrainingArguments`, which is `transformers.TrainingArguments` plus the three fields below, and one key `staticlm-train` reads itself:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -60,11 +60,11 @@ Keyword arguments of `ReScanTrainingArguments`, which is `transformers.TrainingA
 | `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
 | `global_batch_size` | `null` | Windows per optimizer step over all processes, in place of `per_device_train_batch_size`, which becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, or set together with `per_device_train_batch_size`, is an error (see [distributed.md](distributed.md)) |
 
-All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and so is one when DeepSpeed is not installed (see [distributed.md](distributed.md)). The model is saved to `<output_dir>/final`. `rescan-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
+All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and so is one when DeepSpeed is not installed (see [distributed.md](distributed.md)). The model is saved to `<output_dir>/final`. `staticlm-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
 
 ### `records`
 
-Run records written to `<output_dir>/_rescan/` (see [records.md](records.md)).
+Run records written to `<output_dir>/_staticlm/` (see [records.md](records.md)).
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -85,7 +85,7 @@ W&B settings for `report_to: wandb`, exported as the environment variables `wand
 | `wandb_tags` | `[]` | `WANDB_TAGS`. A tag with a comma is an error |
 | `extra_run_meta` | `[]` | `run_meta.json` items to send to W&B and TensorBoard on top of the default: `command`, `environment`, `hostname`, `git_untracked` |
 
-## Evaluation (`rescan-eval`)
+## Evaluation (`staticlm-eval`)
 
 See `config/eval/default.yaml`.
 
@@ -102,7 +102,7 @@ See `config/eval/default.yaml`.
 | `bootstrap_samples` | 1000 | Resamples for the 95% intervals |
 | `seed` | 0 | Seed for noise and bootstrap |
 
-## Data preparation (`rescan-prepare`)
+## Data preparation (`staticlm-prepare`)
 
 See `config/data/wikitext103_potion8m.yaml`.
 

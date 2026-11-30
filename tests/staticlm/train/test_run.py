@@ -1,0 +1,114 @@
+import math
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+from pydantic import ValidationError
+
+from staticlm import ReScanDecoder
+from staticlm.train.arguments import TrainConfig
+from staticlm.train.run import build_trainer, train
+
+
+def test_train_saves_a_loadable_model(train_config: dict[str, Any]) -> None:
+    final_dir = train(TrainConfig.model_validate(train_config))
+
+    model = ReScanDecoder.from_pretrained(final_dir)
+    assert final_dir == Path(train_config['training']['output_dir']) / 'final'
+    assert model.config.vocab_size == 40 and model.config.conditioning == 'residual'
+
+
+def _losses(trainer: Any) -> list[float]:
+    return [entry['loss'] for entry in trainer.state.log_history if 'loss' in entry]
+
+
+def test_tiny_training_loss_goes_down(train_config: dict[str, Any]) -> None:
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.train()
+    losses = _losses(trainer)
+    assert len(losses) == 8
+    assert losses[-1] < losses[0] - 0.5
+
+
+def _lr_factors(train_config: dict[str, Any], **training: Any) -> list[float]:
+    train_config['training'].update(training)
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.create_optimizer_and_scheduler(num_training_steps=100)
+    scheduler = trainer.lr_scheduler
+    assert isinstance(scheduler, torch.optim.lr_scheduler.LambdaLR)
+    return [scheduler.lr_lambdas[0](step) for step in range(100)]
+
+
+def test_wsd_schedule_warms_up_holds_then_decays(train_config: dict[str, Any]) -> None:
+    f = _lr_factors(
+        train_config,
+        custom_lr_scheduler=None,
+        lr_scheduler_type='warmup_stable_decay',
+        warmup_steps=0.1,
+        lr_scheduler_kwargs={'num_decay_steps': 30, 'decay_type': 'cosine', 'min_lr_ratio': 0.0},
+    )
+    assert f[0] == pytest.approx(0.0) and f[5] == pytest.approx(0.5)
+    assert all(v == pytest.approx(1.0) for v in f[10:70])
+    assert f[85] == pytest.approx(0.5)
+    assert all(a > b for a, b in pairwise(f[70:]))
+
+
+def test_cosine_schedule_is_selected_by_name(train_config: dict[str, Any]) -> None:
+    f = _lr_factors(train_config, custom_lr_scheduler=None, lr_scheduler_type='cosine', warmup_steps=10)
+    assert f[5] == pytest.approx(0.5)
+    assert f[10] == pytest.approx(1.0)
+    assert f[55] == pytest.approx(0.5)
+
+
+def test_prelim_cosine_matches_the_prelim_formula(train_config: dict[str, Any]) -> None:
+    f = _lr_factors(train_config, custom_lr_scheduler='prelim_cosine', warmup_steps=10)
+    for step in (0, 4, 9, 10, 50, 99):
+        expected = min(1.0, (step + 1) / 10) * 0.5 * (1 + math.cos(math.pi * step / 100))
+        assert f[step] == pytest.approx(expected)
+
+
+def test_prelim_cosine_run_writes_a_model_card(train_config: dict[str, Any]) -> None:
+    train_config['training']['max_steps'] = 2
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer.train()
+    trainer.create_model_card()
+
+    card = (Path(train_config['training']['output_dir']) / 'README.md').read_text()
+    assert 'lr_scheduler_warmup_steps: 4' in card
+
+
+@pytest.mark.parametrize(
+    'conflict',
+    [
+        {'custom_lr_scheduler': 'no_such_schedule'},
+        {'lr_scheduler_type': 'cosine'},
+        {'lr_scheduler_kwargs': {'num_decay_steps': 30}},
+    ],
+    ids=['unknown name', 'with lr_scheduler_type', 'with lr_scheduler_kwargs'],
+)
+def test_custom_scheduler_rejects_conflicting_settings(train_config: dict[str, Any], conflict: dict[str, Any]) -> None:
+    train_config['training'].update(conflict)
+    with pytest.raises(ValueError):
+        build_trainer(TrainConfig.model_validate(train_config))
+
+
+@pytest.mark.parametrize('decay_all', [True, False])
+def test_weight_decay_groups(train_config: dict[str, Any], decay_all: bool) -> None:
+    train_config['training'].update(decay_all_parameters=decay_all, weight_decay=0.01)
+    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    optimizer = trainer.create_optimizer()
+    decay, no_decay = optimizer.param_groups[0], optimizer.param_groups[1]
+    assert decay['weight_decay'] == 0.01 and no_decay['weight_decay'] == 0.0
+
+    assert trainer.model is not None
+    vectors = {id(p) for p in trainer.model.parameters() if p.dim() == 1}  # biases and LayerNorm parameters
+    skipped = {id(p) for p in no_decay['params']}
+    assert skipped == (set() if decay_all else vectors)
+
+
+def test_unknown_config_keys_are_rejected(train_config: dict[str, Any]) -> None:
+    train_config['model']['conditioning'] = 'mean'
+    with pytest.raises(ValidationError):
+        TrainConfig.model_validate(train_config)

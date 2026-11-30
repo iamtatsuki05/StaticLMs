@@ -1,10 +1,10 @@
-# Extending rescan
+# Extending staticlm
 
 Each extension point is a registry: write one class or function, add one dict entry, and the name becomes valid in configs. No other file needs a new branch.
 
 ## Add a conditioning mode
 
-1. In `src/rescan/model/conditioning.py`, add a member to `Conditioning`, for example `GATED = 'gated'`.
+1. In `src/staticlm/model/conditioning.py`, add a member to `Conditioning`, for example `GATED = 'gated'`.
 2. Write an `nn.Module` with `__init__(self, static_dim, hidden_size)` and `forward(self, sentence_embedding, target_rows) -> (B, T, H)`. Position `t` may only use `target_rows[:, :t]`.
 3. Add it to `CONDITIONINGS`.
 4. Add a case to `test_logits_do_not_depend_on_later_tokens` (it is parametrized over `Conditioning`, so it picks up the new member automatically) and a test of the vector your module should produce.
@@ -13,7 +13,7 @@ Each extension point is a registry: write one class or function, add one dict en
 
 ## Add a backbone
 
-1. In `src/rescan/model/backbones.py`, add a member to `Backbone`.
+1. In `src/staticlm/model/backbones.py`, add a member to `Backbone`.
 2. Write an `nn.Module` whose constructor takes `(hidden_size, num_layers, num_heads, max_positions)` and whose `forward` maps `(B, T, H)` to `(B, T, H)` causally.
 3. Add it to `BACKBONES`. Use `functools.partial` if one class serves several names, as `RecurrentBackbone` does for `gru` and `lstm`.
 4. If it uses module types other than `nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.GRU` and `nn.LSTM`, extend `ReScanDecoder._init_weights` so `from_pretrained` can initialize missing weights.
@@ -23,7 +23,7 @@ Each extension point is a registry: write one class or function, add one dict en
 
 Schedules that `transformers` ships are already available through `lr_scheduler_type`. For a new one:
 
-1. In `src/rescan/train/schedulers.py`, write `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR`.
+1. In `src/staticlm/train/schedulers.py`, write `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR`.
 2. Add it to `CUSTOM_SCHEDULERS`.
 3. Select it with `custom_lr_scheduler: <name>`. Custom schedules take no `lr_scheduler_kwargs`; register a separate name for each variant.
 

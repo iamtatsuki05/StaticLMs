@@ -4,17 +4,17 @@
 
 ## 形式と上書き
 
-設定ファイルは YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のどれでも書けます。同梱のファイルは YAML で、`config/` の下に `scripts/` や `src/rescan/` と同じ木構造で置いてあります。
+設定ファイルは YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のどれでも書けます。同梱のファイルは YAML で、`config/` の下に `scripts/` や `src/staticlm/` と同じ木構造で置いてあります。
 
 どの値もコマンドラインから上書きできます。セクションの中の項目はドットで指定します。
 
 ```bash
-rescan-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
+staticlm-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
 ```
 
-どのコマンドも `cli()` を実行します。`cli()` は logging を設定し(rescan は INFO、ほかのライブラリは WARNING)、`main(config_file_path, **kwargs)` を `fire` で呼びます。`scripts/` の script も同じ `cli()` を呼ぶので、`python scripts/train/train.py ...` でも同じ上書きが使えます。ライブラリとして import したときは、利用者の logging の設定を変えません。
+どのコマンドも `cli()` を実行します。`cli()` は logging を設定し(staticlm は INFO、ほかのライブラリは WARNING)、`main(config_file_path, **kwargs)` を `fire` で呼びます。`scripts/` の script も同じ `cli()` を呼ぶので、`python scripts/train/train.py ...` でも同じ上書きが使えます。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
-## 学習(`rescan-train`)
+## 学習(`staticlm-train`)
 
 セクションは 6 つです(`records` と `tracking` は省略できます)。`config/train/default.yaml` と `config/train/prelim_repro.yaml` を参照してください。
 
@@ -45,13 +45,13 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
-| `train_file` | 必須 | `rescan-prepare` が書いた uint16 の `.bin` |
+| `train_file` | 必須 | `staticlm-prepare` が書いた uint16 の `.bin` |
 | `eval_file` | `null` | 学習中の評価(`eval_strategy`)に使う `.bin`。省略可 |
 | `max_eval_windows` | `null` | `eval_file` の先頭から取る窓の数 |
 
 ### `training`
 
-`ReScanTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 3 つを足したものに、`rescan-train` が自分で読むキーを 1 つ加えています。
+`StaticLMTrainingArguments` のキーワード引数です。`transformers.TrainingArguments` に次の 3 つを足したものに、`staticlm-train` が自分で読むキーを 1 つ加えています。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
@@ -60,11 +60,11 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 | `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp 版 Megatron-LM と同じ対数間隔の step(1〜9、90 までは 10 ごと、9,900 までは 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要。`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
 | `global_batch_size` | `null` | 全プロセス合計の optimizer 1 step あたりの窓の数。`per_device_train_batch_size` の代わりに使い、`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラー([distributed.md](distributed.md) を参照) |
 
-ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)の意味は transformers と同じです。`deepspeed` の設定に `optimizer` か `scheduler` の節がある場合と、DeepSpeed が入っていない場合はエラーになります([distributed.md](distributed.md) を参照)。モデルは `<output_dir>/final` に保存されます。`run_name` を指定しないと、`rescan-train` が `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` を入れます([tracking.md](tracking.md) を参照)。
+ほかの項目(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)の意味は transformers と同じです。`deepspeed` の設定に `optimizer` か `scheduler` の節がある場合と、DeepSpeed が入っていない場合はエラーになります([distributed.md](distributed.md) を参照)。モデルは `<output_dir>/final` に保存されます。`run_name` を指定しないと、`staticlm-train` が `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` を入れます([tracking.md](tracking.md) を参照)。
 
 ### `records`
 
-`<output_dir>/_rescan/` に書く run の記録です([records.md](records.md) を参照)。
+`<output_dir>/_staticlm/` に書く run の記録です([records.md](records.md) を参照)。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
@@ -85,7 +85,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 | `wandb_tags` | `[]` | `WANDB_TAGS`。カンマを含むタグはエラー |
 | `extra_run_meta` | `[]` | 既定に加えて W&B と TensorBoard に送る `run_meta.json` の項目。`command`、`environment`、`hostname`、`git_untracked` |
 
-## 評価(`rescan-eval`)
+## 評価(`staticlm-eval`)
 
 `config/eval/default.yaml` を参照してください。
 
@@ -102,7 +102,7 @@ rescan-train config/train/default.yaml --model.conditioning=raw --training.max_s
 | `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
 | `seed` | 0 | ノイズと bootstrap の seed |
 
-## データの準備(`rescan-prepare`)
+## データの準備(`staticlm-prepare`)
 
 `config/data/wikitext103_potion8m.yaml` を参照してください。
 

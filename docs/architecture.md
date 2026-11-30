@@ -1,6 +1,6 @@
 # Architecture
 
-rescan decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. This page describes the data shapes and the model. For how to train it, see [training.md](training.md).
+staticlm decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. This page describes the data shapes and the model. For how to train it, see [training.md](training.md).
 
 ## Data shapes
 
@@ -25,7 +25,7 @@ logits    = lm_head(backbone(hidden))
 loss      = cross_entropy(logits.float(), labels)
 ```
 
-Position `t` sees `z`, the tokens before `t`, and nothing after. `tests/rescan/model/test_modeling_rescan.py` checks this for every backbone and conditioning.
+Position `t` sees `z`, the tokens before `t`, and nothing after. `tests/staticlm/model/test_modeling_rescan.py` checks this for every backbone and conditioning.
 
 `generate(sentence_embedding, num_tokens)` decodes greedily. It runs one full forward pass per token, which is cheap at the sentence lengths used here (32 tokens). It is not `transformers`' `GenerationMixin.generate`: `forward` scores token `t` at position `t` with an implicit BOS, while `GenerationMixin` reads the next token from the last position, needs a prompt, and gets its speed from a KV cache this model does not have.
 
@@ -50,14 +50,14 @@ The conditioning module decides how `z` enters the decoder. It receives `z` and 
 
 ### Why the blocks are written here
 
-The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 lines of rescan code instead of `nn.TransformerEncoderLayer` or a transformers model. Its parameters map one to one onto the prototype's (`att.qkv` to `attn.qkv`, `n1` to `norm1`, and so on; see [reproduce.md](reproduce.md)), which is what lets `check_prelim_parity.py` load prototype weights and match its logits within 1e-5. `nn.TransformerEncoderLayer` names and splits the projections differently and switches to a fused kernel in eval mode, which would change both the state dict keys and the numerics. The attention itself is PyTorch's `F.scaled_dot_product_attention`, and the recurrent backbones are `nn.GRU` / `nn.LSTM`.
+The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 lines of staticlm code instead of `nn.TransformerEncoderLayer` or a transformers model. Its parameters map one to one onto the prototype's (`att.qkv` to `attn.qkv`, `n1` to `norm1`, and so on; see [reproduce.md](reproduce.md)), which is what lets `check_prelim_parity.py` load prototype weights and match its logits within 1e-5. `nn.TransformerEncoderLayer` names and splits the projections differently and switches to a fused kernel in eval mode, which would change both the state dict keys and the numerics. The attention itself is PyTorch's `F.scaled_dot_product_attention`, and the recurrent backbones are `nn.GRU` / `nn.LSTM`.
 
 ## Registries
 
 Both choices are names looked up in a dict, so no other code branches on them.
 
-- `rescan.model.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
-- `rescan.model.backbones.BACKBONES: dict[Backbone, factory]`
+- `staticlm.model.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `staticlm.model.backbones.BACKBONES: dict[Backbone, factory]`
 
 `Conditioning` and `Backbone` are `StrEnum`s. `ReScanConfig` stores their string values and rejects unknown ones when the config is created. To add an entry, see [extending.md](extending.md).
 
@@ -65,13 +65,13 @@ Both choices are names looked up in a dict, so no other code branches on them.
 
 - `ReScanConfig` is a `PretrainedConfig` with `model_type = "rescan"`.
 - `ReScanDecoder` is a `PreTrainedModel`. `save_pretrained` writes `config.json` and `model.safetensors` (the static table included). `from_pretrained` restores the exact logits.
-- `import rescan` registers both with `AutoConfig` and `AutoModel`, so `AutoModel.from_pretrained(path)` works after the import.
+- `import staticlm` registers both with `AutoConfig` and `AutoModel`, so `AutoModel.from_pretrained(path)` works after the import.
 - Weights use PyTorch's default initialization (`reset_parameters`), not the transformers default of normal(0, 0.02). The reference experiments were trained with PyTorch defaults; with the transformers default, every embedding would start 50 times smaller.
 
 ## Package layout
 
 ```
-src/rescan/
+src/staticlm/
   model/        configuration_rescan.py, modeling_rescan.py, backbones.py, conditioning.py, static_table.py
   data/         prepare.py (tokenize, write table.npy and .bin), window_dataset.py
   train/        arguments.py, schedulers.py, trainer.py, records.py, tracking.py, run.py

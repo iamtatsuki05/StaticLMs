@@ -3,8 +3,8 @@
 ## Set up
 
 ```bash
-git clone https://github.com/iamtatsuki05/rescan.git
-cd rescan
+git clone https://github.com/iamtatsuki05/staticlm.git
+cd staticlm
 uv sync
 ```
 
@@ -18,7 +18,7 @@ uv run ruff format .        # format
 sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
 
-The docs build fails on any Sphinx warning. A change to the model must keep the match with the preliminary prototype within 1e-5 (`tests/rescan/model/test_prelim_parity.py`, and `scripts/tools/check_prelim_parity.py` when the prototype is at hand; see `docs/reproduce.md`).
+The docs build fails on any Sphinx warning. A change to the model must keep the match with the preliminary prototype within 1e-5 (`tests/staticlm/model/test_prelim_parity.py`, and `scripts/tools/check_prelim_parity.py` when the prototype is at hand; see `docs/reproduce.md`).
 
 The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and are skipped elsewhere.
 

@@ -2,11 +2,11 @@
 
 ## 学習のループ
 
-学習には `transformers.Trainer` を使い、rescan 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、extra の `tracking` を入れてください(`pip install 'rescan[tracking]'`)。[tracking.md](tracking.md) を参照。`ReScanTrainer` が変えるのは次の点です。
+学習には `transformers.Trainer` を使い、staticlm 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、extra の `tracking` を入れてください(`pip install 'staticlm[tracking]'`)。[tracking.md](tracking.md) を参照。`StaticLMTrainer` が変えるのは次の点です。
 
-- `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `rescan.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
+- `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `staticlm.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
-- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `rescan-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `<output_dir>/_rescan/` に書く。[records.md](records.md) を参照。
+- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `staticlm-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `<output_dir>/_staticlm/` に書く。[records.md](records.md) を参照。
 
 学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `max_positions` トークンの窓の、終わりのない列です。開始位置は、`[training.seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。列に終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_positions` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスが別々の列を引くのではなく、1 本の列を分け合います。[distributed.md](distributed.md) を参照。
 
@@ -40,14 +40,14 @@ lr_scheduler_kwargs: {}
 
 ## batch size とメモリ
 
-最初の 2 つは Trainer の機能で、rescan はモデルが checkpointing に対応するようにしただけです。3 つ目は rescan の設定です。
+最初の 2 つは Trainer の機能で、staticlm はモデルが checkpointing に対応するようにしただけです。3 つ目は staticlm の設定です。
 
 - `gradient_accumulation_steps: k` は、`per_device_train_batch_size` 個の窓の micro-batch を `k` 回流してから optimizer の step を 1 回進めます。モデルの loss は同じ長さの窓の平均で、Trainer は micro-batch ごとの loss を `k` で割るので、`B/4` の micro-batch 4 回の蓄積は、`B` の batch 1 回と同じ勾配になります。同じ窓を SGD で学習してこれを確かめるテストがあります(重みの差は 1e-7 以内)。`max_steps`、`logging_steps`、`save_steps`、scheduler が数えるのは optimizer の step で、micro-batch ではありません。
 - `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。Transformer の層が 1 つ以上必要で、`gru` と `lstm` の backbone や `num_layers: 0` ではエラーになります。
 
-- `global_batch_size: N`(`training` の下に書く rescan のキー。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです。[distributed.md](distributed.md) を参照。
+- `global_batch_size: N`(`training` の下に書く staticlm のキー。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです。[distributed.md](distributed.md) を参照。
 
-optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_positions` で、`global_batch_size` を指定したときは `global_batch_size x max_positions` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `rescan-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
+optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_positions` で、`global_batch_size` を指定したときは `global_batch_size x max_positions` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
 
 ## 精度
 
@@ -55,7 +55,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ## 評価
 
-`rescan-eval` は `eval_file` の先頭から重ならない窓を `max_windows` 個取って採点します(同梱の設定では `valid.bin` の 32 トークンの窓 4,000 個)。どの指標も窓ごとに計算し、窓の平均と、窓を単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
+`staticlm-eval` は `eval_file` の先頭から重ならない窓を `max_windows` 個取って採点します(同梱の設定では `valid.bin` の 32 トークンの窓 4,000 個)。どの指標も窓ごとに計算し、窓の平均と、窓を単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
 
 | 指標 | 意味 |
 |---|---|
@@ -85,4 +85,4 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ## Slurm
 
-`scripts/slurm/setup.sbatch` は pip で venv を作り(計算ノードに uv がなくても動く)、`scripts/slurm/train_eval.sbatch` は 1 つの設定で学習して評価します。どちらも作業ディレクトリ `$RESCAN_ROOT` から投入します。`$RESCAN_ROOT` には `code/`(このリポジトリ)、`venv/`、`outputs/`、`logs/` を置きます。具体的なコマンドは [reproduce.md](reproduce.md) にあります。
+`scripts/slurm/setup.sbatch` は pip で venv を作り(計算ノードに uv がなくても動く)、`scripts/slurm/train_eval.sbatch` は 1 つの設定で学習して評価します。どちらも作業ディレクトリ `$STATICLM_ROOT` から投入します。`$STATICLM_ROOT` には `code/`(このリポジトリ)、`venv/`、`outputs/`、`logs/` を置きます。具体的なコマンドは [reproduce.md](reproduce.md) にあります。

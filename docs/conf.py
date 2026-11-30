@@ -1,12 +1,12 @@
-"""Sphinx configuration for the rescan documentation site.
+"""Sphinx configuration for the staticlm documentation site.
 
-scripts/build_docs.sh regenerates docs/api/ from src/rescan with sphinx-apidoc and then builds this
+scripts/build_docs.sh regenerates docs/api/ from src/staticlm with sphinx-apidoc and then builds this
 directory; the Markdown guides here and in docs/ja/ are read by myst-parser as they are.
 """
 
-project = 'rescan'
-author = 'The rescan authors'
-copyright = '2026, The rescan authors'
+project = 'staticlm'
+author = 'The staticlm authors'
+copyright = '2026, The staticlm authors'
 
 # No intersphinx: it downloads inventories at build time, and with --fail-on-warning a network
 # failure would fail an otherwise good build.
@@ -34,9 +34,9 @@ myst_heading_anchors = 3
 exclude_patterns = ['_build']
 
 html_theme = 'furo'
-html_title = 'rescan'
+html_title = 'staticlm'
 html_theme_options = {
-    'source_repository': 'https://github.com/iamtatsuki05/rescan',
+    'source_repository': 'https://github.com/iamtatsuki05/staticlm',
     'source_branch': 'main',
     'source_directory': 'docs/',
 }
