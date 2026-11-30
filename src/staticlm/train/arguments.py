@@ -1,15 +1,22 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
+import torch
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from transformers import TrainingArguments
 from transformers.trainer_utils import SaveStrategy, SchedulerType
 from transformers.utils import strtobool
 
 from staticlm.model.backbones import Backbone
+from staticlm.model.base import StaticTableModel
 from staticlm.model.conditioning import Conditioning
+from staticlm.model.configuration_rescan import ReScanConfig
+from staticlm.model.configuration_static_lm import StaticLMConfig
+from staticlm.model.input_embeddings import InputEmbedding
+from staticlm.model.modeling_rescan import ReScanDecoder
+from staticlm.model.modeling_static_lm import StaticLM
 from staticlm.model.static_table import TableSource
 from staticlm.train.distributed import (
     autotp_size,
@@ -39,10 +46,11 @@ DEFAULT_RECORDED_ENVIRONMENT = [
 SECRET_NAME_PARTS = ('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH')
 
 
-class ModelArguments(BaseModel):
-    """Architecture fields of `ReScanConfig`. The table sets `vocab_size` and `static_dim`.
+class ReScanArguments(BaseModel):
+    """Architecture fields of `ReScanConfig` (`architecture: rescan`). The table sets `vocab_size` and `static_dim`.
 
     Attributes:
+        architecture: Selects the ReScan decoder.
         backbone: Sequence model.
         conditioning: How the sentence vector enters the decoder.
         hidden_size: Decoder width.
@@ -53,12 +61,49 @@ class ModelArguments(BaseModel):
 
     model_config = ConfigDict(extra='forbid')
 
+    architecture: Literal['rescan']
     backbone: Backbone = Backbone.TRANSFORMER
     conditioning: Conditioning = Conditioning.RESIDUAL
     hidden_size: int = Field(256, ge=1)
     num_layers: int = Field(1, ge=0)
     num_heads: int = Field(4, ge=1)
     max_positions: int = Field(32, ge=1)
+
+    def build(self, table: torch.Tensor) -> StaticTableModel:
+        """The decoder these fields describe, holding `table`."""
+        fields = self.model_dump(mode='json', exclude={'architecture'})
+        return ReScanDecoder(ReScanConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
+
+
+class StaticLMArguments(BaseModel):
+    """Architecture fields of `StaticLMConfig` (`architecture: static_lm`). The table sets `vocab_size` and `static_dim`.
+
+    Attributes:
+        architecture: Selects the causal language model.
+        input_embedding: What the tokens read become (see `staticlm.model.input_embeddings`).
+        hidden_size: Model width.
+        num_layers: Transformer layers.
+        num_heads: Attention heads.
+        max_positions: Window length in tokens. Training windows have this length.
+    """
+
+    model_config = ConfigDict(extra='forbid')
+
+    architecture: Literal['static_lm']
+    input_embedding: InputEmbedding = InputEmbedding.LEARNED
+    hidden_size: int = Field(256, ge=1)
+    num_layers: int = Field(1, ge=0)
+    num_heads: int = Field(4, ge=1)
+    max_positions: int = Field(512, ge=1)
+
+    def build(self, table: torch.Tensor) -> StaticTableModel:
+        """The language model these fields describe, holding `table`."""
+        fields = self.model_dump(mode='json', exclude={'architecture'})
+        return StaticLM(StaticLMConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
+
+
+ModelArguments = Annotated[ReScanArguments | StaticLMArguments, Field(discriminator='architecture')]
+"""The `model` section. `architecture` picks the model; each one has its own fields."""
 
 
 class TableArguments(BaseModel):
@@ -165,7 +210,7 @@ class TrainConfig(BaseModel):
     """Everything `staticlm.train.run.train` needs.
 
     Attributes:
-        model: Architecture.
+        model: Architecture, chosen by `model.architecture`.
         table: Static table.
         data: Token files.
         training: Keyword arguments of `StaticLMTrainingArguments`, plus `global_batch_size` (windows per optimizer
@@ -204,6 +249,11 @@ class TrainConfig(BaseModel):
             # DeepSpeed reads 0 as off, but the Trainer divides the world size by it.
             raise ValueError(f'tensor_parallel.autotp_size must be at least 1, got {tensor_parallel}')
         if tensor_parallel > 1:
+            if not isinstance(self.model, ReScanArguments):
+                raise ValueError(
+                    f'DeepSpeed AutoTP has only been checked with the rescan decoder, not model.architecture='
+                    f'{self.model.architecture!r}; use DDP or ZeRO'
+                )
             if self.model.backbone != Backbone.TRANSFORMER or self.model.num_layers == 0:
                 raise ValueError(
                     'DeepSpeed AutoTP splits the attention and MLP layers of Transformer blocks, but backbone='

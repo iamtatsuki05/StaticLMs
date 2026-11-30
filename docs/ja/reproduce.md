@@ -4,14 +4,18 @@ staticlm は、1 ファイルの試作コード(`sd.py`。このリポジトリ�
 
 ## 1. 同じ重みで同じ logits
 
-`scripts/tools/check_prelim_parity.py` は `sd.py` を import して `Span` モデル(`--mode span --plan true --target c`)を作ります。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせごとに、重みをすべて乱数にしてから `ReScanDecoder` に写し、1 バッチの logits と CE を float32 で比べます。
+`scripts/tools/check_prelim_parity.py` は `sd.py` を import してモデルを作り、重みをすべて乱数にしてから staticlm の対応するモデルに写し、1 バッチの logits と loss を float32 で比べます。
+
+- デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
+- 言語モデル: `Direct`(`--mode direct`)と `StaticLM`。`--in_table` の 5 通りと、0 層・2 層の組み合わせ
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
-    --output tests/staticlm/model/data/prelim_parity.npz
+    --output tests/staticlm/model/data/prelim_parity.npz \
+    --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 ```
 
-15 通りすべてで差は 4.8e-7 以内でした(許容 1e-5)。`.npz` には入力、重み、`sd.py` の logits を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致しました(差 0.0。許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
 
 ### オプションの対応
 
@@ -42,6 +46,31 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.
 | `real.rnn.*` | `backbone.rnn.*` |
 | `out.*` | `lm_head.*` |
 | `Eu`、`gk`、`Ecz`、`Wo.weight`、`log_s` | この経路では使わないので捨てる |
+
+### 言語モデル
+
+| `sd.py --mode direct` | staticlm(`model.architecture: static_lm`) |
+|---|---|
+| `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
+| `--layers N` | `num_layers: N` |
+| `--T 512` | `max_positions: 512` |
+| `--bs 64` | `per_device_train_batch_size: 64` |
+| `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_windows: 480`、`batch_size: 16` |
+
+| `sd.py` の `Direct` | `StaticLM` |
+|---|---|
+| `emb.weight` | `input_embedding.embedding.weight` |
+| `small.weight` | `input_embedding.small.weight` |
+| `proj.*` | `input_embedding.proj.*` |
+| `bos` | `input_embedding.bos` |
+| `E`(BOS のゼロ行を足した表) | 持たない。行は `static_table` から読み、BOS にはゼロ行を使う |
+| `stack.pos.weight` | `backbone.position_embedding.weight`(`num_layers > 0` のときだけ) |
+| `stack.blocks.{i}.*`、`stack.norm.*` | `backbone.layers.{i}.*`、`backbone.norm.*`。名前の変え方は上の `real.*` と同じ |
+| `out.*` | `lm_head.*` |
+
+`static_unit` は保存した表の各行を長さ 1 にします。`sd.py` は元の表の行を長さ 1 にします。向きは同じですが、float32 では丸めの分(1e-7 程度)だけ違うことがあります。
+
+言語モデルの設定での dev の CE(3 節)は、まだ再現していません。
 
 ## 2. 同じコーパスから同じトークンのファイル
 

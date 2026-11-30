@@ -65,6 +65,8 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
 | `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
 
+言語モデル(`static_lm`)の指標は `ce` だけで、窓の長さはモデルの `max_positions` です。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
+
 ### 結果の JSON
 
 ```json

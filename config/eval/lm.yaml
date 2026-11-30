@@ -1,0 +1,12 @@
+# Dev-set scoring of a language model (static_lm), as in the preliminary experiment: the first 480 windows of
+# 512 tokens of valid.bin. noise_ratios and greedy belong to the ReScan decoder and must stay off here.
+model_path: outputs/lm_baseline/final
+eval_file: data/wikitext103_potion8m/valid.bin
+output_file: outputs/lm_baseline/eval.json
+max_windows: 480
+batch_size: 16
+bf16: true
+noise_ratios: []
+greedy: false
+bootstrap_samples: 1000
+seed: 0

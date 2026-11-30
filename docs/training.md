@@ -65,6 +65,8 @@ With `bf16: true` the forward pass runs under bf16 autocast; weights and optimiz
 | `gen_bag_overlap` | Greedy decoding from the true sentence vector: fraction of reference tokens produced, counting repeats |
 | `gen_bigram_overlap` | Same for adjacent token pairs |
 
+A language model (`static_lm`) gets `ce` only, from its own windows of `max_positions` tokens. `config/eval/lm.yaml` scores the first 480 windows of 512 tokens of `valid.bin` in batches of 16, as the preliminary experiment did, with `noise_ratios: []` and `greedy: false` (both are decoder options and an error for a language model).
+
 ### Result schema
 
 ```json

@@ -1,5 +1,6 @@
 # Default recipe: 32-token sentences, one Transformer layer, residual conditioning, WSD schedule.
 model:
+  architecture: rescan
   backbone: transformer
   conditioning: residual
   hidden_size: 256

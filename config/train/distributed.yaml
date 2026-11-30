@@ -2,6 +2,7 @@
 # GPU or on many, so adding GPUs shortens each step instead of growing the batch (see docs/distributed.md).
 # One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> scripts/train/train.py config/train/distributed.yaml
 model:
+  architecture: rescan
   backbone: transformer
   conditioning: residual
   hidden_size: 256

@@ -1,6 +1,6 @@
 # staticlm
 
-staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. It currently provides the ReScan decoder, which decodes a sentence back from its sentence vector, the sum of the static embeddings of its tokens. The decoder is a Hugging Face `PreTrainedModel` that trains with `transformers.Trainer`.
+staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. It provides the ReScan decoder, which decodes a sentence back from its sentence vector, the sum of the static embeddings of its tokens, and a causal language model whose input embedding is learned or fixed to the static table. Both are Hugging Face `PreTrainedModel`s that train with `transformers.Trainer`.
 
 - Source: <https://github.com/iamtatsuki05/staticlm>
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>

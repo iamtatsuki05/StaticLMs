@@ -1,14 +1,12 @@
 from dataclasses import dataclass
-from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import PreTrainedModel
-from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput
 
 from staticlm.model.backbones import build_backbone
+from staticlm.model.base import StaticTableModel
 from staticlm.model.conditioning import build_conditioning
 from staticlm.model.configuration_rescan import ReScanConfig
 
@@ -40,7 +38,7 @@ def add_relative_noise(vectors: torch.Tensor, ratio: float) -> torch.Tensor:
     return vectors + direction * vectors.norm(dim=-1, keepdim=True) * ratio
 
 
-class ReScanDecoder(PreTrainedModel):
+class ReScanDecoder(StaticTableModel):
     """Decodes a sentence from the sum of its static token embeddings.
 
     The decoder reads an implicit BOS followed by the target tokens shifted right, adds a
@@ -57,21 +55,11 @@ class ReScanDecoder(PreTrainedModel):
 
     config_class = ReScanConfig
     base_model_prefix = 'rescan'
-    main_input_name = 'input_ids'
-    supports_gradient_checkpointing = True
     _input_embed_layer = 'token_embedding'
-    static_table: torch.Tensor
 
     def __init__(self, config: ReScanConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
-        expected = (config.vocab_size, config.static_dim)
-        if static_table is None:
-            static_table = torch.zeros(expected)
-        elif tuple(static_table.shape) != expected:
-            raise ValueError(f'static_table has shape {tuple(static_table.shape)}, config expects {expected}')
-        # A frozen parameter rather than a buffer: DeepSpeed AutoTP's save (`_replace_module_consolidated_state_dict`,
-        # 0.20.x) gathers parameters only and would drop a buffer. The state dict key is the same either way.
-        self.static_table = nn.Parameter(static_table.float(), requires_grad=False)
+        self._register_static_table(config, static_table)
         self.bos_token_id = config.vocab_size
         self.token_embedding = nn.Embedding(config.vocab_size + 1, config.hidden_size)
         self.offset_embedding = nn.Embedding(config.max_positions, config.hidden_size)
@@ -83,24 +71,8 @@ class ReScanDecoder(PreTrainedModel):
         self.loss_type = 'ForCausalLM'
         self.post_init()
 
-    def activation_checkpointing_enable(
-        self,
-        activation_checkpointing_kwargs: dict[str, Any] | None = None,
-        every_n_layers: int = 1,
-        offload: bool = False,
-    ) -> None:
-        """Recompute each Transformer layer in the backward pass instead of keeping its activations.
-
-        Raises:
-            ValueError: For the `gru` and `lstm` backbones and for zero layers, which have no layer to recompute.
-        """
-        if not any(isinstance(module, GradientCheckpointingLayer) for module in self.modules()):
-            raise ValueError(
-                'activation checkpointing recomputes Transformer layers, but backbone='
-                f'{self.config.backbone!r} with num_layers={self.config.num_layers} has none; '
-                'turn activation_checkpointing off'
-            )
-        super().activation_checkpointing_enable(activation_checkpointing_kwargs, every_n_layers, offload)
+    def layer_summary(self) -> str:
+        return f'backbone={self.config.backbone!r} with num_layers={self.config.num_layers}'
 
     def resize_token_embeddings(
         self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
@@ -112,12 +84,6 @@ class ReScanDecoder(PreTrainedModel):
             'ReScanDecoder cannot resize its vocabulary: the static table and lm_head are sized by it too; '
             'build a new static table and model instead'
         )
-
-    def _init_weights(self, module: nn.Module) -> None:
-        # PyTorch's default initialization, which the reference experiments were trained with.
-        # The transformers default (normal with std 0.02) changes the scale of every embedding.
-        if isinstance(module, (nn.Linear, nn.Embedding, nn.LayerNorm, nn.GRU, nn.LSTM)):
-            module.reset_parameters()
 
     def sentence_embedding(self, input_ids: torch.Tensor) -> torch.Tensor:
         """Sum the static rows of a batch of sentences.

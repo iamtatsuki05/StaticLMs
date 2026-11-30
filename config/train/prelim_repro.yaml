@@ -1,6 +1,7 @@
 # Same settings as the preliminary experiment (prelim/sd.py, runs4 g32_res_r1 / g32_z_r1):
 # warmup x cosine from step 0, AdamW(0.9, 0.95) with weight decay 0.01 on every parameter.
 model:
+  architecture: rescan
   backbone: transformer
   conditioning: residual
   hidden_size: 256

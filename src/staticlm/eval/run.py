@@ -1,7 +1,7 @@
 import contextlib
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -9,12 +9,15 @@ import fire
 import torch
 from pydantic import BaseModel, ConfigDict, Field
 from torch.utils.data import DataLoader
+from transformers import AutoModel
 
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.data.window_dataset import ContiguousWindowDataset
 from staticlm.eval.metrics import bag_overlap, bigram_overlap, bootstrap_interval, quarter_means, token_cross_entropy
+from staticlm.model.base import StaticTableModel
 from staticlm.model.modeling_rescan import ReScanDecoder
+from staticlm.model.modeling_static_lm import StaticLM
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +32,10 @@ class EvalArguments(BaseModel):
         max_windows: Number of windows to score.
         batch_size: Windows per forward pass.
         bf16: Run under bfloat16 autocast on CUDA. Ignored on CPU.
-        noise_ratios: For each ratio, also score with noise of that relative length on the sentence vector.
-        greedy: Also decode greedily from the true sentence vector and score word overlap.
+        noise_ratios: For each ratio, also score with noise of that relative length on the sentence vector. ReScan
+            decoder only; must be empty for the language models.
+        greedy: Also decode greedily from the true sentence vector and score word overlap. ReScan decoder only;
+            must be false for the language models.
         bootstrap_samples: Resamples for the confidence intervals.
         seed: Seed for the noise and the bootstrap.
     """
@@ -61,25 +66,46 @@ def _token_ce(model: ReScanDecoder, batch: torch.Tensor, noise_std: float = 0.0)
     return token_cross_entropy(logits, batch)
 
 
-def _per_window_metrics(
-    model: ReScanDecoder, batch: torch.Tensor, args: EvalArguments
-) -> Iterator[tuple[str, torch.Tensor]]:
-    with _autocast(batch.device, args.bf16):
-        ce = _token_ce(model, batch)
-        yield 'ce', ce.mean(dim=1)
-        for i, quarter in enumerate(quarter_means(ce)):
-            yield f'ce_q{i}', quarter
-        for ratio in args.noise_ratios:
-            yield f'ce_noise{ratio}', _token_ce(model, batch, ratio).mean(dim=1)
-        if args.greedy:
-            generated = model.generate(model.sentence_embedding(batch), batch.shape[1])
-            yield 'gen_bag_overlap', bag_overlap(generated, batch)
-            yield 'gen_bigram_overlap', bigram_overlap(generated, batch)
+PerWindowMetrics = Iterator[tuple[str, torch.Tensor]]
+
+
+def _rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+    ce = _token_ce(model, batch)
+    yield 'ce', ce.mean(dim=1)
+    for i, quarter in enumerate(quarter_means(ce)):
+        yield f'ce_q{i}', quarter
+    for ratio in args.noise_ratios:
+        yield f'ce_noise{ratio}', _token_ce(model, batch, ratio).mean(dim=1)
+    if args.greedy:
+        generated = model.generate(model.sentence_embedding(batch), batch.shape[1])
+        yield 'gen_bag_overlap', bag_overlap(generated, batch)
+        yield 'gen_bigram_overlap', bigram_overlap(generated, batch)
+
+
+def _check_decoder_options(args: EvalArguments) -> None:
+    if args.noise_ratios or args.greedy:
+        raise ValueError(
+            'noise_ratios and greedy score the ReScan decoder from its sentence vector; a language model has none. '
+            'Set noise_ratios: [] and greedy: false'
+        )
+
+
+def _lm_metrics(model: StaticLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+    logits = model(batch).logits
+    assert logits is not None
+    yield 'ce', token_cross_entropy(logits, batch).mean(dim=1)
+
+
+# Model class -> (check of the arguments, per-window metrics). A metric function yields `(name, (B,) values)`.
+METRICS: dict[type[StaticTableModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]] = {
+    ReScanDecoder: (lambda args: None, _rescan_metrics),
+    StaticLM: (_check_decoder_options, _lm_metrics),
+}
 
 
 @torch.no_grad()
 def evaluate(args: EvalArguments) -> dict[str, Any]:
-    """Score a trained decoder on contiguous windows and write the result as JSON.
+    """Score a trained model on contiguous windows and write the result as JSON.
 
     Every metric is computed per window and reported as the mean over windows with a 95%
     bootstrap interval. See `docs/training.md` for the schema.
@@ -92,13 +118,16 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     torch.manual_seed(args.seed)
-    model = ReScanDecoder.from_pretrained(args.model_path, device_map=device).eval()
+    model = AutoModel.from_pretrained(args.model_path, device_map=device).eval()
+    check_arguments, per_window_metrics = METRICS[type(model)]
+    check_arguments(args)
     length = model.config.max_positions
     dataset = ContiguousWindowDataset(args.eval_file, length, args.max_windows)
     per_window: dict[str, list[torch.Tensor]] = {}
     for batch in DataLoader(dataset, batch_size=args.batch_size):
-        for name, values in _per_window_metrics(model, batch['input_ids'].to(device), args):
-            per_window.setdefault(name, []).append(values.float().cpu())
+        with _autocast(device, args.bf16):
+            for name, values in per_window_metrics(model, batch['input_ids'].to(device), args):
+                per_window.setdefault(name, []).append(values.float().cpu())
     metrics = {
         name: bootstrap_interval(torch.cat(chunks).numpy(), args.bootstrap_samples, args.seed)
         for name, chunks in per_window.items()
