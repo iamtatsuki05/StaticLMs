@@ -18,7 +18,7 @@ inputs, weights and reference outputs are written to `.npz` files so that `tests
 can repeat the comparison without `sd.py`.
 
 Usage:
-    uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
+    uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
         --output tests/staticlm/model/data/prelim_parity.npz \
         --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
 """

@@ -152,6 +152,7 @@ src/staticlm/
   eval/    metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese
+prelim/    the preliminary prototype (sd.py, flow.py), the reference of the parity check
 ```
 
 ## Citation

@@ -13,6 +13,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Added
 
+- `prelim/`: the preliminary prototype (`sd.py`, `flow.py` and its helper scripts), so that `scripts/tools/check_prelim_parity.py` runs from a clone. Before, the prototype was kept outside the repository.
 - `StaticLM` options for reusing the static table: `input_embedding: static_init` trains a copy of the static rows (the same computation as `static` at the first step), and `output_embedding: static` scores against the fixed static rows through a learned map, which leaves 1,082,712 trained values for one layer of width 256. `config/train/lm_static_tied.yaml`.
 
 - Package scaffold: config loading from JSON, YAML or TOML with dotted command-line overrides (`--training.max_steps=50`), and logging that only the command-line entry points configure (#1).
