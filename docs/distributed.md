@@ -1,6 +1,6 @@
 # Distributed training
 
-rescan trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO and AutoTP tensor parallelism from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. rescan adds no distributed code of its own. It adds the `global_batch_size` key, checks that reject settings which would silently change a run, and a decoder whose layers AutoTP can split.
+staticlm trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO and AutoTP tensor parallelism from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. staticlm adds no distributed code of its own. It adds the `global_batch_size` key, checks that reject settings which would silently change a run, and a decoder whose layers AutoTP can split.
 
 ## Keep the batch, add GPUs
 
@@ -12,9 +12,9 @@ training:
   gradient_accumulation_steps: 1
 ```
 
-rescan sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (on the command line, add `--training.per_device_train_batch_size=None` to override a config that sets it). `config/train/distributed.yaml` is the default recipe with `global_batch_size: 1024`.
+staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (on the command line, add `--training.per_device_train_batch_size=None` to override a config that sets it). `config/train/distributed.yaml` is the default recipe with `global_batch_size: 1024`.
 
-The data-parallel processes are the processes that read different batches. rescan reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `rescan-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the count is 1 (`autotp_size` must equal `WORLD_SIZE`). After building the Trainer, rescan checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
+The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the count is 1 (`autotp_size` must equal `WORLD_SIZE`). After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
 Tokens per optimizer step = `global_batch_size x max_positions` = 32,768 with the shipped configs, on any number of GPUs.
 
@@ -30,7 +30,7 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 On Slurm, `scripts/slurm/train_eval_multi_gpu.sbatch` starts `torchrun` with one process per GPU of the allocation and then scores the model. Request GPUs of one type on one node:
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
     code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 
@@ -58,14 +58,14 @@ Reading the windows costs little either way (0.5 ms per step on one GPU, done by
 | DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
 | DeepSpeed AutoTP | Each layer's weights. Every GPU of a group reads the same batch | One step is too slow even at a small per-GPU batch and the model is wide enough to split |
 
-For rescan's decoders, splitting the batch was faster than splitting the layers in every comparison measured (see [Measurements](#measurements)). The one comparison with the same engine and precision settings is on 2 GPUs under DeepSpeed: ZeRO-1 took 0.0297 s/step and AutoTP with the vocabulary split 0.0400. The other AutoTP comparisons are against the Trainer's DDP, so they also compare DeepSpeed with the Trainer. The fastest configuration measured was DDP with `torch_compile` (3.0 times one GPU on 4 GPUs). AutoTP pays off only with the vocabulary split, because the output layer is most of the step, and it is the choice only when the model no longer fits on one GPU.
+For staticlm's decoders, splitting the batch was faster than splitting the layers in every comparison measured (see [Measurements](#measurements)). The one comparison with the same engine and precision settings is on 2 GPUs under DeepSpeed: ZeRO-1 took 0.0297 s/step and AutoTP with the vocabulary split 0.0400. The other AutoTP comparisons are against the Trainer's DDP, so they also compare DeepSpeed with the Trainer. The fastest configuration measured was DDP with `torch_compile` (3.0 times one GPU on 4 GPUs). AutoTP pays off only with the vocabulary split, because the output layer is most of the step, and it is the choice only when the model no longer fits on one GPU.
 
 ## DeepSpeed
 
 Install the extra (Linux with CUDA; DeepSpeed does not install on macOS):
 
 ```bash
-pip install 'rescan[distributed]'
+pip install 'staticlm[distributed]'
 ```
 
 Pass a config with `training.deepspeed`. The examples in `config/deepspeed/` are `zero1.json`, `zero2.json` and `autotp.json`:
@@ -103,7 +103,7 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 
 ## Measurements
 
-All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `rescan-eval` on the first 4,000 windows of `valid.bin`. Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm-eval` on the first 4,000 windows of `valid.bin`. Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
 
 | Configuration | GPUs | Mixed precision | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -119,7 +119,7 @@ All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/d
 | DDP, `torch_compile` | 2 | Trainer `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
 | DDP, `torch_compile` | 4 | Trainer `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
-Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the same recipe trained with the first version of rescan), so splitting the batch or the layers did not change the result.
+Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the same recipe trained with the first version of staticlm), so splitting the batch or the layers did not change the result.
 
 ### Precision of these runs
 
@@ -173,10 +173,10 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
 - The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/deepspeed/autotp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
-- Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. rescan's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).
-- The DeepSpeed tests (`tests/rescan/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
+- Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. staticlm's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).
+- The DeepSpeed tests (`tests/staticlm/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 
-## The libraries' part and rescan's
+## The libraries' part and staticlm's
 
 | Part | Where |
 |---|---|
@@ -184,6 +184,6 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 | Splitting the window stream over ranks | accelerate (`DataLoaderDispatcher`, `IterableDatasetShard`) |
 | ZeRO, AutoTP, vocabulary-parallel loss, gathering weights on save | DeepSpeed through `TrainingArguments.deepspeed` |
 | Compilation | the Trainer's `torch_compile` |
-| `global_batch_size` | rescan: the Trainer has no global batch setting |
-| Rejecting DeepSpeed `optimizer` / `scheduler` sections, AutoTP on models it cannot split, missing DeepSpeed | rescan: these would otherwise be silently ignored or fail late |
-| Throughput metrics that count AutoTP ranks once | rescan: the Trainer's token count adds every rank |
+| `global_batch_size` | staticlm: the Trainer has no global batch setting |
+| Rejecting DeepSpeed `optimizer` / `scheduler` sections, AutoTP on models it cannot split, missing DeepSpeed | staticlm: these would otherwise be silently ignored or fail late |
+| Throughput metrics that count AutoTP ranks once | staticlm: the Trainer's token count adds every rank |

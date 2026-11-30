@@ -1,6 +1,6 @@
 # Reproducing the preliminary experiment
 
-rescan was extracted from a one-file prototype (`sd.py`, kept outside this repository). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
+staticlm was extracted from a one-file prototype (`sd.py`, kept outside this repository). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
 
 ## 1. Same weights, same logits
 
@@ -8,14 +8,14 @@ rescan was extracted from a one-file prototype (`sd.py`, kept outside this repos
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path /path/to/prelim/sd.py \
-    --output tests/rescan/model/data/prelim_parity.npz
+    --output tests/staticlm/model/data/prelim_parity.npz
 ```
 
-All 15 cases agree within 4.8e-7 (tolerance 1e-5). The `.npz` file stores the inputs, weights and `sd.py` logits, and `tests/rescan/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 cases agree within 4.8e-7 (tolerance 1e-5). The `.npz` file stores the inputs, weights and `sd.py` logits, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 ### Option mapping
 
-| `sd.py` | rescan |
+| `sd.py` | staticlm |
 |---|---|
 | `--cond z` | `conditioning: raw` |
 | `--cond z --tok_static` | `conditioning: show_rows` |
@@ -45,7 +45,7 @@ All 15 cases agree within 4.8e-7 (tolerance 1e-5). The `.npz` file stores the in
 
 ## 2. Same corpus, same token files
 
-`rescan-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `rescan-prepare` either: their jobs pass `--data.train_file` pointing at `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
+`staticlm-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs pass `--data.train_file` pointing at `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
 
 ## 3. Same settings, same dev cross-entropy
 
@@ -57,7 +57,7 @@ On a Slurm cluster, with this repository checked out in `$R/code` and the token 
 
 ```bash
 cd $R
-export RESCAN_ROOT=$R DATA_DIR=$DATA
+export STATICLM_ROOT=$R DATA_DIR=$DATA
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # after the setup job has finished:
 for c in residual raw; do
@@ -70,7 +70,7 @@ done
 
 ### Results
 
-Run on one RTX 3090 per job (Slurm jobs 73784 to 73787, about 16 minutes each). These runs used the first version of rescan, before the repository was rebuilt as a stack of pull requests, at a commit that predates the change to dataloader worker seeding. The model, data and training code are the same as here, but with `dataloader_num_workers: 4` the current code draws a different batch sequence, so a rerun will not repeat these numbers exactly. Dev cross-entropy is the mean over 4,000 windows of 32 tokens; the bracket is the 95% bootstrap interval over windows.
+Run on one RTX 3090 per job (Slurm jobs 73784 to 73787, about 16 minutes each). These runs used the first version of staticlm, before the repository was rebuilt as a stack of pull requests, at a commit that predates the change to dataloader worker seeding. The model, data and training code are the same as here, but with `dataloader_num_workers: 4` the current code draws a different batch sequence, so a rerun will not repeat these numbers exactly. Dev cross-entropy is the mean over 4,000 windows of 32 tokens; the bracket is the 95% bootstrap interval over windows.
 
 | Config | Conditioning | Dev CE | Prototype | Difference |
 |---|---|---|---|---|
@@ -79,4 +79,4 @@ Run on one RTX 3090 per job (Slurm jobs 73784 to 73787, about 16 minutes each). 
 | `default.yaml` (WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
 | `default.yaml` (WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
 
-Both `prelim_repro` runs are within 0.03 nats of the prototype. The `residual` value 2.3338 also equals, to four decimals, a rerun of the prototype on an A100 (2.3338), but the two are separate runs: the unrounded means are 2.33381 (rescan) and 2.33379 (prototype rerun), and the intervals are [2.3172, 2.3510] and [2.3176, 2.3508]. The greedy overlaps also match the prototype closely: bag 0.578 / bigram 0.198 for `residual` (prototype 0.575 / 0.194) and 0.445 / 0.165 for `raw` (0.438 / 0.164). Each number comes from one seed, so the differences include seed-to-seed variation, which these runs do not measure. The WSD rows only record the default recipe; they were not tuned.
+Both `prelim_repro` runs are within 0.03 nats of the prototype. The `residual` value 2.3338 also equals, to four decimals, a rerun of the prototype on an A100 (2.3338), but the two are separate runs: the unrounded means are 2.33381 (staticlm) and 2.33379 (prototype rerun), and the intervals are [2.3172, 2.3510] and [2.3176, 2.3508]. The greedy overlaps also match the prototype closely: bag 0.578 / bigram 0.198 for `residual` (prototype 0.575 / 0.194) and 0.445 / 0.165 for `raw` (0.438 / 0.164). Each number comes from one seed, so the differences include seed-to-seed variation, which these runs do not measure. The WSD rows only record the default recipe; they were not tuned.

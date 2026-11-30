@@ -1,22 +1,22 @@
 # Run records and metrics
 
-`rescan-train` writes files that say which code, software, hardware and config produced a run, and when it started, resumed and saved. They sit in `<output_dir>/_rescan/`, next to the Trainer's checkpoints. Only the world process zero writes them. The directory name starts with `_` because the Trainer's `push_to_hub` leaves `_*` out of the upload, so the records stay on your machine.
+`staticlm-train` writes files that say which code, software, hardware and config produced a run, and when it started, resumed and saved. They sit in `<output_dir>/_staticlm/`, next to the Trainer's checkpoints. Only the world process zero writes them. The directory name starts with `_` because the Trainer's `push_to_hub` leaves `_*` out of the upload, so the records stay on your machine.
 
 ## What the Trainer already records
 
-The Trainer keeps these, so rescan does not duplicate them:
+The Trainer keeps these, so staticlm does not duplicate them:
 
 - `checkpoint-<step>/trainer_state.json`: `log_history` (every logged value), the global step and `num_input_tokens_seen`.
 - `checkpoint-<step>/training_args.bin`: the full `TrainingArguments`.
 - With `include_num_input_tokens_seen: true` (set in the shipped configs), every log gets `num_input_tokens_seen` and `train_tokens_per_second`, the average since this launch started.
 
-## Files rescan adds
+## Files staticlm adds
 
-All in `<output_dir>/_rescan/`:
+All in `<output_dir>/_staticlm/`:
 
 | File | Written | Content |
 |---|---|---|
-| `config.yaml` | at train begin | The config after command-line overrides and validation, with the value of every key ending in `_token` (such as `training.hub_token`) replaced by `<KEY>`, as `TrainingArguments.to_dict` does. `rescan-train config.yaml` reruns it; pass the token again if the run used one |
+| `config.yaml` | at train begin | The config after command-line overrides and validation, with the value of every key ending in `_token` (such as `training.hub_token`) replaced by `<KEY>`, as `TrainingArguments.to_dict` does. `staticlm-train config.yaml` reruns it; pass the token again if the run used one |
 | `run_meta.json` | at train begin | Code, software, hardware and launch (below) |
 | `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary`, byte for byte, cut at `records.max_patch_bytes` (default 1,000,000) |
 | `progress.jsonl` | appended at start, resume, every checkpoint save and end | One JSON object per line |
@@ -30,16 +30,16 @@ A second launch into the same `output_dir`, usually a resume, writes `config.1.y
 | `launch` | 0 for the first launch into `output_dir`, then 1, 2, ... | no |
 | `time` | Local time with UTC offset | no |
 | `world_size` | Number of training processes | no |
-| `git` | `commit`, `dirty`, `untracked` (paths of untracked files) and, when there are tracked changes, `patch` (file name), `patch_bytes` (size of the whole diff) and `patch_truncated`. `null` if the code is not in a git checkout of rescan | `git` |
-| `versions` | `python`, `torch`, `cuda` (the CUDA version torch was built with), `transformers`, `rescan` | `versions` |
+| `git` | `commit`, `dirty`, `untracked` (paths of untracked files) and, when there are tracked changes, `patch` (file name), `patch_bytes` (size of the whole diff) and `patch_truncated`. `null` if the code is not in a git checkout of staticlm | `git` |
+| `versions` | `python`, `torch`, `cuda` (the CUDA version torch was built with), `transformers`, `staticlm` | `versions` |
 | `gpus` | `count` and `names` of the visible CUDA devices | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | The variables listed in `records.environment` that are set | `environment` |
 | `command` | `sys.argv` with the value of every option whose name contains `token`, `key`, `secret` or `password` replaced by `<MASKED>`, in both `--name=value` and `--name value` form (paths can include your home directory) | `command` |
 
-The git state is read from the checkout that holds the imported `rescan` package, which is the repository itself with `pip install -e` or `uv sync`. It is recorded only when that checkout is rescan's repository: its top level holds `pyproject.toml` with the project name `rescan` and the package at `src/rescan`. Installed as a wheel (`pip install git+https://github.com/iamtatsuki05/rescan.git`, `pip install rescan`, with or without `[tracking]`), the package sits in `site-packages`, so no git information is kept and `git` is `null`, even when the virtualenv or your home directory is inside another git repository.
+The git state is read from the checkout that holds the imported `staticlm` package, which is the repository itself with `pip install -e` or `uv sync`. It is recorded only when that checkout is staticlm's repository: its top level holds `pyproject.toml` with the project name `staticlm` and the package at `src/staticlm`. Installed as a wheel (`pip install git+https://github.com/iamtatsuki05/staticlm.git`, `pip install staticlm`, with or without `[tracking]`), the package sits in `site-packages`, so no git information is kept and `git` is `null`, even when the virtualenv or your home directory is inside another git repository.
 
-If a section cannot be collected (git is missing or fails inside rescan's checkout, a GPU query raises, ...), it is written as `null` and one warning names it. Training goes on.
+If a section cannot be collected (git is missing or fails inside staticlm's checkout, a GPU query raises, ...), it is written as `null` and one warning names it. Training goes on.
 
 `environment` is an allowlist. No other variable is read. The default list is `SLURM_JOB_ID`, `SLURM_JOB_NAME`, `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_JOB_PARTITION`, `SLURM_JOB_NUM_NODES`, `SLURM_NTASKS`, `SLURM_GPUS_ON_NODE`, `SLURM_CPUS_PER_TASK`, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE` and `LOCAL_WORLD_SIZE`. A name containing `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` is rejected when the config is loaded.
 
@@ -65,7 +65,7 @@ records:
 
 ## Logged metrics
 
-At every `logging_steps`, `ReScanTrainer.log` adds these to the Trainer's `loss`, `grad_norm` and `learning_rate`. They are added before the Trainer copies the values into `log_history` and passes them to the `report_to` integrations, so every destination gets the same names.
+At every `logging_steps`, `StaticLMTrainer.log` adds these to the Trainer's `loss`, `grad_norm` and `learning_rate`. They are added before the Trainer copies the values into `log_history` and passes them to the `report_to` integrations, so every destination gets the same names.
 
 | Name | Meaning |
 |---|---|
@@ -79,7 +79,7 @@ At every `logging_steps`, `ReScanTrainer.log` adds these to the Trainer's `loss`
 
 `samples_per_second` and `tokens_per_second` are per interval, unlike the Trainer's `train_tokens_per_second`, which averages from the start of the launch.
 
-Under DeepSpeed AutoTP, the Trainer's own `num_input_tokens_seen` (in the logs, `trainer_state.json` and `progress.jsonl`) and `train_tokens_per_second` add up the batch of every rank, so they are `autotp_size` times the tokens trained on. rescan's `tokens_per_second` divides that out.
+Under DeepSpeed AutoTP, the Trainer's own `num_input_tokens_seen` (in the logs, `trainer_state.json` and `progress.jsonl`) and `train_tokens_per_second` add up the batch of every rank, so they are `autotp_size` times the tokens trained on. staticlm's `tokens_per_second` divides that out.
 
 ## Log-spaced checkpoints
 

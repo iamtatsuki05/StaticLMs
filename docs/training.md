@@ -2,11 +2,11 @@
 
 ## Training loop
 
-Training runs on `transformers.Trainer`. rescan adds no loop of its own: checkpoints, resuming, logging (`report_to`), seeding, evaluation intervals and bf16 mixed precision are the Trainer's. `report_to: wandb` or `report_to: tensorboard` needs the `tracking` extra (`pip install 'rescan[tracking]'`); see [tracking.md](tracking.md). `ReScanTrainer` changes these things:
+Training runs on `transformers.Trainer`. staticlm adds no loop of its own: checkpoints, resuming, logging (`report_to`), seeding, evaluation intervals and bf16 mixed precision are the Trainer's. `report_to: wandb` or `report_to: tensorboard` needs the `tracking` extra (`pip install 'staticlm[tracking]'`); see [tracking.md](tracking.md). `StaticLMTrainer` changes these things:
 
-- `create_scheduler` builds the schedule named by `custom_lr_scheduler` from `rescan.train.schedulers.CUSTOM_SCHEDULERS` (currently `prelim_cosine`).
+- `create_scheduler` builds the schedule named by `custom_lr_scheduler` from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (currently `prelim_cosine`).
 - `get_decay_parameter_names` returns every parameter when `decay_all_parameters: true`.
-- `log` adds throughput, parameter norm, perplexity and GPU memory to every log, and `log_spaced_saves: true` saves checkpoints at log-spaced steps. `rescan-train` also writes the resolved config, `run_meta.json` and `progress.jsonl` into `<output_dir>/_rescan/`. See [records.md](records.md).
+- `log` adds throughput, parameter norm, perplexity and GPU memory to every log, and `log_spaced_saves: true` saves checkpoints at log-spaced steps. `staticlm-train` also writes the resolved config, `run_meta.json` and `progress.jsonl` into `<output_dir>/_staticlm/`. See [records.md](records.md).
 
 The training set is an endless stream of windows of `max_positions` tokens, each starting at a uniformly random offset of `train_file` (with replacement). The offsets come from a NumPy generator seeded by `[training.seed, worker id]`, so runs with different seeds never share a worker's stream. Because the stream is endless, `max_steps` must be set. One optimizer step sees `per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps x max_positions` tokens (32,768 with the shipped configs on one GPU; see [Batch size and memory](#batch-size-and-memory)). With several GPUs, the processes split one stream instead of each drawing its own; see [distributed.md](distributed.md).
 
@@ -40,14 +40,14 @@ The default is the Trainer's AdamW, which skips weight decay on biases and Layer
 
 ## Batch size and memory
 
-The first two settings are the Trainer's own; rescan only makes the model support checkpointing. The third is rescan's.
+The first two settings are the Trainer's own; staticlm only makes the model support checkpointing. The third is staticlm's.
 
 - `gradient_accumulation_steps: k` runs `k` micro-batches of `per_device_train_batch_size` windows before each optimizer step. The model's loss is a mean over equally long windows, and the Trainer divides each micro-batch loss by `k`, so accumulating 4 micro-batches of `B/4` gives the same gradient as one batch of `B`. A test checks this on the same windows with SGD (weights within 1e-7). `max_steps`, `logging_steps`, `save_steps` and the schedule count optimizer steps, not micro-batches.
 - `activation_checkpointing: true` (the transformers 5 name; `gradient_checkpointing` is its deprecated alias) recomputes each Transformer layer in the backward pass instead of keeping its activations. The loss and the gradients are the same as without it (a test checks both). It needs at least one Transformer layer: the `gru` and `lstm` backbones and `num_layers: 0` raise an error.
 
-- `global_batch_size: N` (a rescan key under `training`, in place of `per_device_train_batch_size`) fixes the windows per optimizer step over all processes and sets `per_device_train_batch_size = N / (data-parallel processes x gradient_accumulation_steps)`. It is an error when that does not divide, and when `per_device_train_batch_size` is also set. See [distributed.md](distributed.md).
+- `global_batch_size: N` (a staticlm key under `training`, in place of `per_device_train_batch_size`) fixes the windows per optimizer step over all processes and sets `per_device_train_batch_size = N / (data-parallel processes x gradient_accumulation_steps)`. It is an error when that does not divide, and when `per_device_train_batch_size` is also set. See [distributed.md](distributed.md).
 
-Tokens per optimizer step = `per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps x max_positions`, which is `global_batch_size x max_positions` when `global_batch_size` is set. The data-parallel processes are the processes that read different batches: the world size (1 for a plain `rescan-train` run, the process count under `torchrun` or `accelerate launch`), divided by `tensor_parallel.autotp_size` under DeepSpeed AutoTP, whose ranks share a batch (AutoTP spans all processes, so that is 1). To keep the shipped 32,768 tokens with less memory on one GPU, use `per_device_train_batch_size: 256` with `gradient_accumulation_steps: 4`, or `global_batch_size: 1024` with `gradient_accumulation_steps: 4`.
+Tokens per optimizer step = `per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps x max_positions`, which is `global_batch_size x max_positions` when `global_batch_size` is set. The data-parallel processes are the processes that read different batches: the world size (1 for a plain `staticlm-train` run, the process count under `torchrun` or `accelerate launch`), divided by `tensor_parallel.autotp_size` under DeepSpeed AutoTP, whose ranks share a batch (AutoTP spans all processes, so that is 1). To keep the shipped 32,768 tokens with less memory on one GPU, use `per_device_train_batch_size: 256` with `gradient_accumulation_steps: 4`, or `global_batch_size: 1024` with `gradient_accumulation_steps: 4`.
 
 ## Precision
 
@@ -55,7 +55,7 @@ With `bf16: true` the forward pass runs under bf16 autocast; weights and optimiz
 
 ## Evaluation
 
-`rescan-eval` scores the first `max_windows` non-overlapping windows of `eval_file` (4,000 windows of 32 tokens from `valid.bin` in the shipped config). Every metric is computed per window, and the reported value is the mean over windows with a 95% bootstrap interval that resamples windows. The interval comes from `scipy.stats.bootstrap` (percentile method, `bootstrap_samples` resamples, a NumPy generator seeded with `seed`). It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
+`staticlm-eval` scores the first `max_windows` non-overlapping windows of `eval_file` (4,000 windows of 32 tokens from `valid.bin` in the shipped config). Every metric is computed per window, and the reported value is the mean over windows with a 95% bootstrap interval that resamples windows. The interval comes from `scipy.stats.bootstrap` (percentile method, `bootstrap_samples` resamples, a NumPy generator seeded with `seed`). It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
 
 | Metric | Meaning |
 |---|---|
@@ -85,4 +85,4 @@ Every entry in `metrics` has the same three fields. The numbers above only show 
 
 ## Slurm
 
-`scripts/slurm/setup.sbatch` builds a venv with pip (no uv needed on compute nodes), and `scripts/slurm/train_eval.sbatch` trains one config and evaluates it. Both are submitted from the work directory `$RESCAN_ROOT`, which holds `code/` (this repository), `venv/`, `outputs/` and `logs/`. See [reproduce.md](reproduce.md) for the exact commands.
+`scripts/slurm/setup.sbatch` builds a venv with pip (no uv needed on compute nodes), and `scripts/slurm/train_eval.sbatch` trains one config and evaluates it. Both are submitted from the work directory `$STATICLM_ROOT`, which holds `code/` (this repository), `venv/`, `outputs/` and `logs/`. See [reproduce.md](reproduce.md) for the exact commands.

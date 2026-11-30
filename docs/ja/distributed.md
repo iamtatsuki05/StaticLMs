@@ -1,6 +1,6 @@
 # 複数 GPU での学習
 
-rescan は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO と AutoTP(Tensor Parallel)は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。rescan 独自の分散処理のコードはありません。rescan が足すのは、`global_batch_size` のキー、run を黙って変えてしまう設定を止める検査、AutoTP が層を分割できるデコーダの 3 つです。
+staticlm は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO と AutoTP(Tensor Parallel)は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。staticlm 独自の分散処理のコードはありません。staticlm が足すのは、`global_batch_size` のキー、run を黙って変えてしまう設定を止める検査、AutoTP が層を分割できるデコーダの 3 つです。
 
 ## 全体の batch を固定して GPU を増やす
 
@@ -12,9 +12,9 @@ training:
   gradient_accumulation_steps: 1
 ```
 
-rescan は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(それを指定している設定をコマンドラインで上書きするときは `--training.per_device_train_batch_size=None` を足します)。`config/train/distributed.yaml` は、既定の設定を `global_batch_size: 1024` にしたものです。
+staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(それを指定している設定をコマンドラインで上書きするときは `--training.per_device_train_batch_size=None` を足します)。`config/train/distributed.yaml` は、既定の設定を `global_batch_size: 1024` にしたものです。
 
-データ並列のプロセス数とは、別々の batch を読むプロセスの数で、rescan は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `rescan-train` を動かせば 1 プロセスです。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、データ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
+データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm-train` を動かせば 1 プロセスです。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、データ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
 optimizer の 1 step あたりのトークン数 = `global_batch_size x max_positions` で、同梱の設定では GPU の枚数によらず 32,768 です。
 
@@ -30,7 +30,7 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 Slurm では、`scripts/slurm/train_eval_multi_gpu.sbatch` が、割り当てられた GPU の数だけプロセスを `torchrun` で起動して学習し、その後に評価します。同じ種類の GPU を 1 ノードで確保してください。
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
     code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 
@@ -58,14 +58,14 @@ sbatch --gres=gpu:a100:4 --export=ALL,RESCAN_ROOT=$PWD,DATA_DIR=/path/to/data,CO
 | DeepSpeed ZeRO-1 / 2 | batch に加えて、optimizer の状態(1)と勾配(2) | optimizer の状態が載らないとき |
 | DeepSpeed AutoTP | 各層の重み。グループ内の GPU は同じ batch を読む | GPU あたりの batch を小さくしても 1 step が遅く、モデルが分割できる幅を持つとき |
 
-rescan のデコーダでは、測ったどの比較でも、層を分けるより batch を分けるほうが速くなりました([実測](#実測) を参照)。ただし、実行エンジンと精度の設定がそろっている比較は、DeepSpeed 上の GPU 2 枚の 1 組だけです。ZeRO-1 が 0.0297 s/step、語彙方向の分割ありの AutoTP が 0.0400 s/step でした。それ以外の AutoTP の比較の相手は Trainer の DDP なので、DeepSpeed と Trainer の違いも混ざっています。測った中で最も速かったのは、DDP に `torch_compile` を組み合わせた構成です(GPU 4 枚で GPU 1 枚の 3.0 倍)。AutoTP が効くのは語彙方向の分割をしたときだけです。1 step の大部分を出力層が占めるためです。AutoTP を選ぶのは、モデルが GPU 1 枚に載らなくなったときです。
+staticlm のデコーダでは、測ったどの比較でも、層を分けるより batch を分けるほうが速くなりました([実測](#実測) を参照)。ただし、実行エンジンと精度の設定がそろっている比較は、DeepSpeed 上の GPU 2 枚の 1 組だけです。ZeRO-1 が 0.0297 s/step、語彙方向の分割ありの AutoTP が 0.0400 s/step でした。それ以外の AutoTP の比較の相手は Trainer の DDP なので、DeepSpeed と Trainer の違いも混ざっています。測った中で最も速かったのは、DDP に `torch_compile` を組み合わせた構成です(GPU 4 枚で GPU 1 枚の 3.0 倍)。AutoTP が効くのは語彙方向の分割をしたときだけです。1 step の大部分を出力層が占めるためです。AutoTP を選ぶのは、モデルが GPU 1 枚に載らなくなったときです。
 
 ## DeepSpeed
 
 extra を入れます(Linux と CUDA が必要です。DeepSpeed は macOS には入りません)。
 
 ```bash
-pip install 'rescan[distributed]'
+pip install 'staticlm[distributed]'
 ```
 
 設定は `training.deepspeed` で渡します。`config/deepspeed/` に `zero1.json`、`zero2.json`、`autotp.json` の例があります。
@@ -103,7 +103,7 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 ## 実測
 
-すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `rescan-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、WSD、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
 
 | 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -119,7 +119,7 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 | DDP、`torch_compile` | 2 | Trainer の `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
 | DDP、`torch_compile` | 4 | Trainer の `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
-dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、rescan の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
+dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、staticlm の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
 
 ### この実測の精度
 
@@ -173,10 +173,10 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`config/deepspeed/autotp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
-- AutoTP では、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` が各 rank の batch を足すので、`autotp_size` 倍の値になります。rescan の `tokens_per_second` と `samples_per_second` は 1 回だけ数えます([records.md](records.md) を参照)。
-- DeepSpeed のテスト(`tests/rescan/train/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
+- AutoTP では、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` が各 rank の batch を足すので、`autotp_size` 倍の値になります。staticlm の `tokens_per_second` と `samples_per_second` は 1 回だけ数えます([records.md](records.md) を参照)。
+- DeepSpeed のテスト(`tests/staticlm/train/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
 
-## ライブラリに任せたものと rescan が持つもの
+## ライブラリに任せたものと staticlm が持つもの
 
 | 部分 | 担当 |
 |---|---|
@@ -184,6 +184,6 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 | 窓の列を rank に配る | accelerate(`DataLoaderDispatcher`、`IterableDatasetShard`) |
 | ZeRO、AutoTP、語彙並列の loss、保存時の重みの集約 | `TrainingArguments.deepspeed` 経由の DeepSpeed |
 | コンパイル | Trainer の `torch_compile` |
-| `global_batch_size` | rescan: Trainer に全体の batch の設定がないため |
-| DeepSpeed の `optimizer` / `scheduler` の節、分割できないモデルでの AutoTP、DeepSpeed の未導入を止める | rescan: 止めないと黙って無視されるか、遅れて失敗するため |
-| AutoTP の rank を 1 回だけ数える throughput の指標 | rescan: Trainer のトークン数は全 rank を足すため |
+| `global_batch_size` | staticlm: Trainer に全体の batch の設定がないため |
+| DeepSpeed の `optimizer` / `scheduler` の節、分割できないモデルでの AutoTP、DeepSpeed の未導入を止める | staticlm: 止めないと黙って無視されるか、遅れて失敗するため |
+| AutoTP の rank を 1 回だけ数える throughput の指標 | staticlm: Trainer のトークン数は全 rank を足すため |

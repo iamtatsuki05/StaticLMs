@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build-deploy:
-    # arm64 Linux matches the torch-cpu marker in [tool.uv.sources]; autodoc imports rescan, and with it torch.
+    # arm64 Linux matches the torch-cpu marker in [tool.uv.sources]; autodoc imports staticlm, and with it torch.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     environment:

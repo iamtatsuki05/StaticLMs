@@ -1,9 +1,9 @@
 [project]
-name = "rescan"
+name = "staticlm"
 version = "0.1.0"
-description = "Decode a sentence back from the sum of its static token embeddings."
+description = "Small text generation models built on static embeddings, for fast CPU inference."
 readme = "README.md"
-authors = [{ name = "The rescan authors" }]
+authors = [{ name = "The staticlm authors" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
@@ -44,15 +44,15 @@ dependencies = [
 ]
 
 [project.scripts]
-rescan-prepare = "rescan.data.prepare:cli"
-rescan-train = "rescan.train.run:cli"
-rescan-eval = "rescan.eval.run:cli"
+staticlm-prepare = "staticlm.data.prepare:cli"
+staticlm-train = "staticlm.train.run:cli"
+staticlm-eval = "staticlm.eval.run:cli"
 
 [project.urls]
-Homepage = "https://github.com/iamtatsuki05/rescan"
-Repository = "https://github.com/iamtatsuki05/rescan"
-Documentation = "https://iamtatsuki05.github.io/rescan/"
-Issues = "https://github.com/iamtatsuki05/rescan/issues"
+Homepage = "https://github.com/iamtatsuki05/staticlm"
+Repository = "https://github.com/iamtatsuki05/staticlm"
+Documentation = "https://iamtatsuki05.github.io/staticlm/"
+Issues = "https://github.com/iamtatsuki05/staticlm/issues"
 
 [project.optional-dependencies]
 distributed = [
@@ -64,7 +64,7 @@ tracking = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/rescan"]
+packages = ["src/staticlm"]
 
 [tool.hatch.build.targets.sdist]
 # CI and the lock file are for working in the repository, not for building the package.
@@ -107,7 +107,7 @@ extend-select = [
 ignore = ["E501", "E741"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["rescan"]
+known-first-party = ["staticlm"]
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 split-on-trailing-comma = true
 

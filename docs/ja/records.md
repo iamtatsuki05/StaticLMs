@@ -1,22 +1,22 @@
 # run の記録と指標
 
-`rescan-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `<output_dir>/_rescan/` で、Trainer の checkpoint と並びます。書くのは world process zero だけです。ディレクトリ名を `_` で始めているのは、Trainer の `push_to_hub` が `_*` をアップロードから外すためで、記録は手元にだけ残ります。
+`staticlm-train` は、run をどのコード、ソフトウェア、ハードウェア、設定で動かしたか、いつ開始・再開・保存したかを、ファイルに残します。置き場所は `<output_dir>/_staticlm/` で、Trainer の checkpoint と並びます。書くのは world process zero だけです。ディレクトリ名を `_` で始めているのは、Trainer の `push_to_hub` が `_*` をアップロードから外すためで、記録は手元にだけ残ります。
 
 ## Trainer がすでに記録しているもの
 
-次のものは Trainer が残すので、rescan では重ねて記録しません。
+次のものは Trainer が残すので、staticlm では重ねて記録しません。
 
 - `checkpoint-<step>/trainer_state.json`: `log_history`(log したすべての値)、global step、`num_input_tokens_seen`。
 - `checkpoint-<step>/training_args.bin`: `TrainingArguments` 全体。
 - `include_num_input_tokens_seen: true`(同梱の設定で指定済み)のとき、各 log に `num_input_tokens_seen` と `train_tokens_per_second`(この起動の開始からの平均)が付く。
 
-## rescan が足すファイル
+## staticlm が足すファイル
 
-すべて `<output_dir>/_rescan/` に置きます。
+すべて `<output_dir>/_staticlm/` に置きます。
 
 | ファイル | 書く時点 | 内容 |
 |---|---|---|
-| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`_token` で終わるキー(`training.hub_token` など)の値は、`TrainingArguments.to_dict` と同じく `<KEY>` に置き換える。`rescan-train config.yaml` で同じ設定を再実行できる(token を使った run では token を渡し直す) |
+| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`_token` で終わるキー(`training.hub_token` など)の値は、`TrainingArguments.to_dict` と同じく `<KEY>` に置き換える。`staticlm-train config.yaml` で同じ設定を再実行できる(token を使った run では token を渡し直す) |
 | `run_meta.json` | 学習の開始時 | コード、ソフトウェア、ハードウェア、起動の情報(下表) |
 | `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` をバイト列のまま書く。`records.max_patch_bytes`(既定 1,000,000)で切り詰める |
 | `progress.jsonl` | 開始、再開、checkpoint の保存、終了のたびに追記 | 1 行に 1 つの JSON |
@@ -30,16 +30,16 @@
 | `launch` | `output_dir` への初回の起動は 0、以降 1、2、... | 外せない |
 | `time` | UTC との差を付けたローカル時刻 | 外せない |
 | `world_size` | 学習のプロセス数 | 外せない |
-| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)。追跡中のファイルに変更があるときは、さらに `patch`(ファイル名)、`patch_bytes`(差分全体の大きさ)、`patch_truncated`。コードが rescan の git の checkout にないときは `null` | `git` |
-| `versions` | `python`、`torch`、`cuda`(torch のビルドに使った CUDA の版)、`transformers`、`rescan` | `versions` |
+| `git` | `commit`、`dirty`、`untracked`(追跡していないファイルのパス)。追跡中のファイルに変更があるときは、さらに `patch`(ファイル名)、`patch_bytes`(差分全体の大きさ)、`patch_truncated`。コードが staticlm の git の checkout にないときは `null` | `git` |
+| `versions` | `python`、`torch`、`cuda`(torch のビルドに使った CUDA の版)、`transformers`、`staticlm` | `versions` |
 | `gpus` | 見えている CUDA デバイスの `count` と `names` | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
 | `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
 | `command` | `sys.argv`。名前に `token`、`key`、`secret`、`password` を含むオプションの値は、`--name=value` と `--name value` のどちらの形でも `<MASKED>` に置き換える(パスにホームディレクトリが含まれることがある) | `command` |
 
-git の状態は、import した `rescan` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が rescan のリポジトリであるとき(最上位に project 名が `rescan` の `pyproject.toml` があり、パッケージが `src/rescan` にあるとき)だけです。wheel として入れた場合(`pip install git+https://github.com/iamtatsuki05/rescan.git` や `pip install rescan`。`[tracking]` の有無は問わない)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
+git の状態は、import した `staticlm` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が staticlm のリポジトリであるとき(最上位に project 名が `staticlm` の `pyproject.toml` があり、パッケージが `src/staticlm` にあるとき)だけです。wheel として入れた場合(`pip install git+https://github.com/iamtatsuki05/staticlm.git` や `pip install staticlm`。`[tracking]` の有無は問わない)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
 
-集められなかった項目(rescan の checkout の中で git が無い・失敗する、GPU の問い合わせが例外を出すなど)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
+集められなかった項目(staticlm の checkout の中で git が無い・失敗する、GPU の問い合わせが例外を出すなど)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
 
 `environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、設定を読み込む時点でエラーにします。
 
@@ -65,7 +65,7 @@ records:
 
 ## log する指標
 
-`logging_steps` ごとに、`ReScanTrainer.log` が Trainer の `loss`、`grad_norm`、`learning_rate` に次の値を足します。Trainer が値を `log_history` に写し、`report_to` の integration に渡す前に足すので、どの記録先にも同じ名前で載ります。
+`logging_steps` ごとに、`StaticLMTrainer.log` が Trainer の `loss`、`grad_norm`、`learning_rate` に次の値を足します。Trainer が値を `log_history` に写し、`report_to` の integration に渡す前に足すので、どの記録先にも同じ名前で載ります。
 
 | 名前 | 意味 |
 |---|---|
@@ -79,7 +79,7 @@ records:
 
 `samples_per_second` と `tokens_per_second` は log の間隔ごとの値です。Trainer の `train_tokens_per_second` は起動の開始からの平均なので、意味が違います。
 
-DeepSpeed AutoTP では、Trainer 自身の `num_input_tokens_seen`(log、`trainer_state.json`、`progress.jsonl`)と `train_tokens_per_second` は全 rank の batch を足すので、学習したトークン数の `autotp_size` 倍になります。rescan の `tokens_per_second` はその分を割っています。
+DeepSpeed AutoTP では、Trainer 自身の `num_input_tokens_seen`(log、`trainer_state.json`、`progress.jsonl`)と `train_tokens_per_second` は全 rank の batch を足すので、学習したトークン数の `autotp_size` 倍になります。staticlm の `tokens_per_second` はその分を割っています。
 
 ## 対数間隔の checkpoint
 
