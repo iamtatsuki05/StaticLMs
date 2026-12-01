@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -33,15 +33,44 @@ class StaticTablePreTrainedModel(PreTrainedModel):
         self.register_parameter(f'{prefix}static_table', nn.Parameter(static_table.float(), requires_grad=False))
 
     @classmethod
-    def from_pretrained(cls, *args: Any, **kwargs: Any) -> Any:
+    def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
         """`PreTrainedModel.from_pretrained`, with the static tables frozen again.
 
         transformers (5.x, `core_model_loading.set_param_for_module`) replaces every loaded parameter with a new
         `nn.Parameter` whose `requires_grad` depends only on the dtype, so the loaded table would be trainable.
+
+        Raises:
+            ValueError: The checkpoint lacks a static table the model holds, or holds it in another shape (loaded
+                with `ignore_mismatched_sizes=True`). transformers would report it as newly initialized, but a static
+                table is read, not trained, so it would stay all zero.
         """
-        loaded = super().from_pretrained(*args, **kwargs)
-        model = loaded[0] if isinstance(loaded, tuple) else loaded  # (model, loading_info) with output_loading_info
+        # transformers annotates the return as the model alone, also with output_loading_info.
+        model, loading_info = cast(
+            tuple[PreTrainedModel, dict[str, Any]],
+            super().from_pretrained(*args, output_loading_info=True, **kwargs),
+        )
+        missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
+        # With ignore_mismatched_sizes, a table of another shape is left out like a missing one.
+        mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
+        if missing or mismatched:
+            lacking = []
+            if missing:
+                lacking.append(f'{missing}')
+            if mismatched:
+                lacking.append(f'{mismatched} of the shape the config states')
+            message = (
+                f'the checkpoint has no {" and no ".join(lacking)}: these frozen static tables of {cls.__name__} '
+                'would stay all zero.'
+            )
+            if 'output_static_table' in missing:
+                message += (
+                    ' A checkpoint saved from the body alone (`model.model.save_pretrained`) has no separate output '
+                    'table: load one saved with save_pretrained of the whole model, or build the model with its '
+                    f'tables ({cls.__name__}(config, static_table, output_static_table=...)) and load the body weights '
+                    'into `model.model`.'
+                )
+            raise ValueError(message)
         for name, parameter in model.named_parameters():
             if name.endswith('static_table'):
                 parameter.requires_grad_(False)
-        return loaded
+        return (model, loading_info) if output_loading_info else model
