@@ -29,9 +29,9 @@ Six sections (`records` and `tracking` are optional). See `config/train/default.
 | `backbone` | `transformer` | `transformer`, `gru` or `lstm` |
 | `conditioning` | `residual` | `raw`, `show_rows` or `residual` (see [architecture.md](architecture.md)) |
 | `hidden_size` | 256 | Decoder width |
-| `num_layers` | 1 | Backbone depth. `0` is allowed for `transformer` |
-| `num_heads` | 4 | Attention heads |
-| `max_positions` | 32 | Sentence length. Training windows have exactly this many tokens |
+| `num_hidden_layers` | 1 | Backbone depth. `0` is allowed for `transformer` |
+| `num_attention_heads` | 4 | Attention heads |
+| `max_position_embeddings` | 32 | Sentence length. Training windows have exactly this many tokens |
 
 #### `architecture: static_lm` (language model)
 
@@ -40,9 +40,9 @@ Six sections (`records` and `tracking` are optional). See `config/train/default.
 | `input_embedding` | `learned` | `learned`, `static`, `static_small`, `static_unit`, `small_only` or `static_init` (see [architecture.md](architecture.md#language-model)) |
 | `output_embedding` | `learned` | `learned` or `static`, which scores against the fixed static rows |
 | `hidden_size` | 256 | Model width |
-| `num_layers` | 1 | Transformer layers. `0` is allowed |
-| `num_heads` | 4 | Attention heads |
-| `max_positions` | 512 | Window length. Training windows have exactly this many tokens |
+| `num_hidden_layers` | 1 | Transformer layers. `0` is allowed |
+| `num_attention_heads` | 4 | Attention heads |
+| `max_position_embeddings` | 512 | Window length. Training windows have exactly this many tokens |
 
 #### `architecture: span_lm` (two-stage language model)
 
@@ -51,10 +51,10 @@ See [architecture.md](architecture.md#two-stage-language-model). `config/train/l
 | Field | Default | Meaning |
 |---|---|---|
 | `hidden_size` | 256 | Width of the planner and the realizer |
-| `num_layers` | 1 | Realizer layers. `0` is allowed |
+| `num_hidden_layers` | 1 | Realizer layers. `0` is allowed |
 | `planner_layers` | 4 | Planner layers. `0` is allowed |
-| `num_heads` | 4 | Attention heads |
-| `max_positions` | 512 | Window length, a multiple of `span_length` |
+| `num_attention_heads` | 4 | Attention heads |
+| `max_position_embeddings` | 512 | Window length, a multiple of `span_length` |
 | `span_length` | 8 | Tokens per span, at least 4 |
 | `conditioning` | `residual` | `raw` or `residual`, applied within each span |
 | `plan` | `joint` | `joint`, `detach`, `free`, `oracle` or `flow` |
@@ -67,7 +67,7 @@ See [architecture.md](architecture.md#two-stage-language-model). `config/train/l
 
 An option that would have no effect with the chosen `plan` (`plan_noise` without `oracle` or `flow`, `planner_only` without `joint`, `flow_unconditional` without `flow`) is an error when the config is read.
 
-For every architecture, `vocab_size` and `static_dim` come from the table and are not set here.
+For every architecture, `vocab_size` and `embedding_size` come from the table and are not set here.
 
 ### `table`
 
@@ -138,7 +138,7 @@ See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the la
 | `model_path` | required | Directory from `save_pretrained`, or a Hub id |
 | `eval_file` | required | uint16 `.bin` file |
 | `output_file` | required | JSON result |
-| `max_windows` | 4000 | Windows of `max_positions` tokens from the start of `eval_file` |
+| `max_windows` | 4000 | Windows of `max_position_embeddings` tokens from the start of `eval_file` |
 | `batch_size` | 256 | Windows per forward pass |
 | `bf16` | `true` | bf16 autocast on CUDA. Ignored on CPU |
 | `noise_ratios` | `[0.2, 0.5]` | Extra cross-entropy with noise of this relative length on the sentence vector. Decoder only: must be `[]` for a language model |

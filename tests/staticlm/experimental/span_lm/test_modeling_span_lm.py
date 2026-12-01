@@ -7,8 +7,8 @@ import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoModel
 
-from staticlm import SpanLM, SpanLMConfig
-from staticlm.model.conditioning import ResidualConditioning
+from staticlm.experimental import SpanLM, SpanLMConfig
+from staticlm.experimental.rescan.conditioning import ResidualConditioning
 
 V, D, H, K, T = 23, 8, 16, 4, 16
 PREDICTED_PLANS = ['joint', 'detach', 'free']
@@ -16,8 +16,8 @@ PREDICTED_PLANS = ['joint', 'detach', 'free']
 
 def make_model(**overrides: Any) -> SpanLM:
     torch.manual_seed(0)
-    fields: dict[str, Any] = {'vocab_size': V, 'static_dim': D, 'hidden_size': H, 'planner_layers': 1}
-    fields |= {'num_layers': 1, 'max_positions': T, 'span_length': K}
+    fields: dict[str, Any] = {'vocab_size': V, 'embedding_size': D, 'hidden_size': H, 'planner_layers': 1}
+    fields |= {'num_hidden_layers': 1, 'max_position_embeddings': T, 'span_length': K}
     return SpanLM(SpanLMConfig(**fields | overrides), torch.randn(V, D)).eval()
 
 
@@ -178,8 +178,8 @@ def test_save_and_load_keep_outputs(tmp_path: Path, overrides: dict[str, Any]) -
     [
         {'plan_noise': 0.3},
         {'planner_only': True, 'plan': 'free'},
-        {'span_length': 3, 'max_positions': 12},
-        {'max_positions': 18},
+        {'span_length': 3, 'max_position_embeddings': 12},
+        {'max_position_embeddings': 18},
         {'conditioning': 'show_rows'},
         {'plan': 'mystery'},
         {'flow_unconditional': True},

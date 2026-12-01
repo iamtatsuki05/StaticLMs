@@ -1,8 +1,8 @@
 from huggingface_hub.dataclasses import strict
 from transformers import PretrainedConfig
 
-from staticlm.model.backbones import Backbone
-from staticlm.model.conditioning import Conditioning
+from staticlm.experimental.rescan.conditioning import Conditioning
+from staticlm.models.backbones import Backbone
 
 
 @strict
@@ -14,11 +14,11 @@ class ReScanConfig(PretrainedConfig):
 
     Attributes:
         vocab_size: Number of rows in the static table and of output classes.
-        static_dim: Width of the static table.
+        embedding_size: Width of the static table.
         hidden_size: Width of the decoder.
-        num_layers: Backbone depth. Zero is allowed for `transformer`.
-        num_heads: Attention heads of the `transformer` backbone.
-        max_positions: Longest sentence, in tokens, the decoder accepts.
+        num_hidden_layers: Backbone depth. Zero is allowed for `transformer`.
+        num_attention_heads: Attention heads of the `transformer` backbone.
+        max_position_embeddings: Longest sentence, in tokens, the decoder accepts.
         backbone: A `Backbone` value (`transformer`, `gru`, `lstm`).
         conditioning: A `Conditioning` value (`raw`, `show_rows`, `residual`).
     """
@@ -26,11 +26,11 @@ class ReScanConfig(PretrainedConfig):
     model_type = 'rescan'
 
     vocab_size: int = 29528
-    static_dim: int = 256
+    embedding_size: int = 256
     hidden_size: int = 256
-    num_layers: int = 1
-    num_heads: int = 4
-    max_positions: int = 32
+    num_hidden_layers: int = 1
+    num_attention_heads: int = 4
+    max_position_embeddings: int = 32
     backbone: str = Backbone.TRANSFORMER.value
     conditioning: str = Conditioning.RESIDUAL.value
 
@@ -38,8 +38,8 @@ class ReScanConfig(PretrainedConfig):
         """Reject values the decoder cannot be built from."""
         Backbone(self.backbone)
         Conditioning(self.conditioning)
-        for name in ('vocab_size', 'static_dim', 'hidden_size', 'num_heads', 'max_positions'):
+        for name in ('vocab_size', 'embedding_size', 'hidden_size', 'num_attention_heads', 'max_position_embeddings'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
-        if self.num_layers < 0:
-            raise ValueError(f'num_layers must be >= 0, got {self.num_layers}')
+        if self.num_hidden_layers < 0:
+            raise ValueError(f'num_hidden_layers must be >= 0, got {self.num_hidden_layers}')

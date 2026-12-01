@@ -6,21 +6,23 @@ import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoConfig, AutoModel
 
-from staticlm import ReScanConfig, ReScanDecoder
-from staticlm.model.backbones import BACKBONES, Backbone, TransformerLayer
-from staticlm.model.conditioning import CONDITIONINGS, Conditioning, ResidualConditioning
+from staticlm.experimental import ReScanConfig, ReScanDecoder
+from staticlm.experimental.rescan.conditioning import CONDITIONINGS, Conditioning, ResidualConditioning
+from staticlm.models.backbones import BACKBONES, Backbone, TransformerLayer
 
 V, D, H, T = 23, 8, 16, 6
 
 
-def make_model(backbone: str = 'transformer', num_layers: int = 1, conditioning: str = 'residual') -> ReScanDecoder:
+def make_model(
+    backbone: str = 'transformer', num_hidden_layers: int = 1, conditioning: str = 'residual'
+) -> ReScanDecoder:
     torch.manual_seed(0)
     config = ReScanConfig(
         vocab_size=V,
-        static_dim=D,
+        embedding_size=D,
         hidden_size=H,
-        num_layers=num_layers,
-        max_positions=T,
+        num_hidden_layers=num_hidden_layers,
+        max_position_embeddings=T,
         backbone=backbone,
         conditioning=conditioning,
     )
@@ -45,9 +47,11 @@ def test_residual_input_is_sentence_minus_earlier_rows() -> None:
 
 
 @pytest.mark.parametrize('conditioning', [c.value for c in Conditioning])
-@pytest.mark.parametrize(('backbone', 'num_layers'), [('transformer', 0), ('transformer', 2), ('gru', 1), ('lstm', 1)])
-def test_logits_do_not_depend_on_later_tokens(backbone: str, num_layers: int, conditioning: str) -> None:
-    model = make_model(backbone, num_layers, conditioning)
+@pytest.mark.parametrize(
+    ('backbone', 'num_hidden_layers'), [('transformer', 0), ('transformer', 2), ('gru', 1), ('lstm', 1)]
+)
+def test_logits_do_not_depend_on_later_tokens(backbone: str, num_hidden_layers: int, conditioning: str) -> None:
+    model = make_model(backbone, num_hidden_layers, conditioning)
     x = torch.randint(0, V, (2, T))
     sentence = model.sentence_embedding(x)
     changed = x.clone()
@@ -97,7 +101,7 @@ def test_generate_matches_teacher_forced_argmax_on_its_own_output() -> None:
 
 @pytest.mark.parametrize(
     'overrides',
-    [{'backbone': 'mamba'}, {'conditioning': 'mean'}, {'num_layers': -1}, {'hidden_size': 0}],
+    [{'backbone': 'mamba'}, {'conditioning': 'mean'}, {'num_hidden_layers': -1}, {'hidden_size': 0}],
 )
 def test_config_rejects_invalid_values(overrides: dict[str, Any]) -> None:
     with pytest.raises(StrictDataclassClassValidationError):
@@ -105,18 +109,18 @@ def test_config_rejects_invalid_values(overrides: dict[str, Any]) -> None:
 
 
 def test_recurrent_backbone_needs_a_layer() -> None:
-    with pytest.raises(ValueError, match='num_layers >= 1'):
+    with pytest.raises(ValueError, match='num_hidden_layers >= 1'):
         make_model('gru', 0)
 
 
 def test_static_table_shape_is_checked() -> None:
     with pytest.raises(ValueError, match='static_table has shape'):
-        ReScanDecoder(ReScanConfig(vocab_size=V, static_dim=D), torch.zeros(V + 1, D))
+        ReScanDecoder(ReScanConfig(vocab_size=V, embedding_size=D), torch.zeros(V + 1, D))
 
 
-@pytest.mark.parametrize(('backbone', 'num_layers'), [('transformer', 1), ('gru', 1)])
-def test_save_and_load_keep_logits(tmp_path: Path, backbone: str, num_layers: int) -> None:
-    model = make_model(backbone, num_layers)
+@pytest.mark.parametrize(('backbone', 'num_hidden_layers'), [('transformer', 1), ('gru', 1)])
+def test_save_and_load_keep_logits(tmp_path: Path, backbone: str, num_hidden_layers: int) -> None:
+    model = make_model(backbone, num_hidden_layers)
     x = torch.randint(0, V, (2, T))
     model.save_pretrained(tmp_path)
 
@@ -142,8 +146,8 @@ def _loss_and_grads(model: ReScanDecoder, ids: torch.Tensor) -> tuple[torch.Tens
 
 def test_activation_checkpointing_recomputes_layers_and_keeps_loss_and_gradients() -> None:
     ids = torch.randint(0, V, (4, T), generator=torch.Generator().manual_seed(1))
-    plain = make_model(num_layers=2)
-    checkpointed = make_model(num_layers=2)
+    plain = make_model(num_hidden_layers=2)
+    checkpointed = make_model(num_hidden_layers=2)
     checkpointed.activation_checkpointing_enable()
     attention_calls = [0]
     for layer in checkpointed.modules():
@@ -160,10 +164,10 @@ def test_activation_checkpointing_recomputes_layers_and_keeps_loss_and_gradients
         torch.testing.assert_close(grads_ckpt[name], grads[name], rtol=0, atol=1e-6)
 
 
-@pytest.mark.parametrize(('backbone', 'num_layers'), [('gru', 1), ('lstm', 2), ('transformer', 0)])
-def test_activation_checkpointing_needs_transformer_layers(backbone: str, num_layers: int) -> None:
-    model = make_model(backbone=backbone, num_layers=num_layers)
-    with pytest.raises(ValueError, match=f"backbone='{backbone}' with num_layers={num_layers} has none"):
+@pytest.mark.parametrize(('backbone', 'num_hidden_layers'), [('gru', 1), ('lstm', 2), ('transformer', 0)])
+def test_activation_checkpointing_needs_transformer_layers(backbone: str, num_hidden_layers: int) -> None:
+    model = make_model(backbone=backbone, num_hidden_layers=num_hidden_layers)
+    with pytest.raises(ValueError, match=f"backbone='{backbone}' with num_hidden_layers={num_hidden_layers} has none"):
         model.activation_checkpointing_enable()
 
 

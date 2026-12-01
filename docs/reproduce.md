@@ -7,16 +7,16 @@ staticlm was extracted from a one-file prototype (`prelim/sd.py`, kept in this r
 `scripts/tools/check_prelim_parity.py` imports `sd.py`, builds its models, randomizes every weight, copies the weights into the matching staticlm model, and compares logits and loss on one batch in float32:
 
 - the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
-- the language model: `Direct` (`--mode direct`) against `StaticLM`, for the five `--in_table` values and 0 and 2 layers;
+- the language model: `Direct` (`--mode direct`) against `StaticLMForCausalLM`, for the five `--in_table` values and 0 and 2 layers;
 - the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM`, and `flow.py` against `SpanLM` with `plan: flow` (see below).
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-    --output tests/staticlm/model/data/prelim_parity.npz \
-    --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
+    --output tests/staticlm/models/data/prelim_parity.npz \
+    --lm_output tests/staticlm/models/data/prelim_lm_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exactly (0.0), all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/model/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exactly (0.0), all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/models/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 ### Option mapping
 
@@ -25,8 +25,8 @@ All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exac
 | `--cond z` | `conditioning: raw` |
 | `--cond z --tok_static` | `conditioning: show_rows` |
 | `--cond res` | `conditioning: residual` |
-| `--arch tf/gru/lstm --layers N` | `backbone: transformer/gru/lstm`, `num_layers: N` |
-| `--T 32 --K 32` | `max_positions: 32` |
+| `--arch tf/gru/lstm --layers N` | `backbone: transformer/gru/lstm`, `num_hidden_layers: N` |
+| `--T 32 --K 32` | `max_position_embeddings: 32` |
 | `--width 256` | `hidden_size: 256` |
 | `--bs 1024` | `per_device_train_batch_size: 1024` |
 
@@ -39,7 +39,7 @@ All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exac
 | `offs.weight` | `offset_embedding.weight` |
 | `Wc.weight` | `conditioning.sentence_proj.weight` |
 | `tok_s.weight` | `conditioning.row_proj.weight` |
-| `real.pos.weight` | `backbone.position_embedding.weight` (only when `num_layers > 0`) |
+| `real.pos.weight` | `backbone.position_embedding.weight` (only when `num_hidden_layers > 0`) |
 | `real.blocks.{i}.n1.*` / `n2.*` | `backbone.layers.{i}.norm1.*` / `norm2.*` |
 | `real.blocks.{i}.att.qkv.*` / `att.o.*` | `backbone.layers.{i}.attn.qkv.*` / `attn.out.*` |
 | `real.blocks.{i}.ff.0.*` / `ff.2.*` | `backbone.layers.{i}.mlp.0.*` / `mlp.2.*` |
@@ -53,20 +53,20 @@ All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exac
 | `sd.py --mode direct` | staticlm (`model.architecture: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
-| `--layers N` | `num_layers: N` |
-| `--T 512` | `max_positions: 512` |
+| `--layers N` | `num_hidden_layers: N` |
+| `--T 512` | `max_position_embeddings: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `max_windows: 480`, `batch_size: 16` in `config/eval/lm.yaml` |
 
-| `sd.py` `Direct` | `StaticLM` |
+| `sd.py` `Direct` | `StaticLMForCausalLM` |
 |---|---|
-| `emb.weight` | `input_embedding.embedding.weight` |
-| `small.weight` | `input_embedding.small.weight` |
-| `proj.*` | `input_embedding.proj.*` |
-| `bos` | `input_embedding.bos` |
-| `E` (the table with a zero BOS row) | not stored; the rows are read from `static_table`, and BOS gets a zero row |
-| `stack.pos.weight` | `backbone.position_embedding.weight` (only when `num_layers > 0`) |
-| `stack.blocks.{i}.*`, `stack.norm.*` | `backbone.layers.{i}.*`, `backbone.norm.*`, renamed as for `real.*` above |
+| `emb.weight` | `static_lm.input_embedding.embedding.weight` |
+| `small.weight` | `static_lm.input_embedding.small.weight` |
+| `proj.*` | `static_lm.input_embedding.proj.*` |
+| `bos` | `static_lm.input_embedding.bos` |
+| `E` (the table with a zero BOS row) | not stored; the rows are read from `static_lm.static_table`, and BOS gets a zero row |
+| `stack.pos.weight` | `static_lm.backbone.position_embedding.weight` (only when `num_hidden_layers > 0`) |
+| `stack.blocks.{i}.*`, `stack.norm.*` | `static_lm.backbone.layers.{i}.*`, `static_lm.backbone.norm.*`, renamed as for `real.*` above |
 | `out.*` | `lm_head.*` |
 
 `static_unit` scales each row of the stored table to length 1, where `sd.py` scales the rows of the raw table. The directions are the same; in float32 the two can differ by rounding (about 1e-7).
@@ -82,7 +82,7 @@ The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for eve
 | `--cond res/z` | `conditioning: residual/raw` |
 | `--target co/c` | `target: content_order/content` |
 | `--K`, `--gamma`, `--lam`, `--noise` | `span_length`, `gamma`, `plan_loss_weight`, `plan_noise` |
-| `--plan_layers`, `--layers` | `planner_layers`, `num_layers` |
+| `--plan_layers`, `--layers` | `planner_layers`, `num_hidden_layers` |
 | `--table random` | `table.random_seed` |
 
 | `sd.py` `Span` | `SpanLM` |
@@ -110,7 +110,7 @@ These cases are not stored in `prelim_lm_parity.npz`: the 1,024-wide MLP would a
 | `--code co/c` | `target: content_order/content` |
 | `--uncond` | `flow_unconditional: true` |
 | `--noise 0.3` | `plan_noise: 0.3` |
-| `--plan_layers`, `--layers`, `--K`, `--gamma` | `planner_layers`, `num_layers`, `span_length`, `gamma` |
+| `--plan_layers`, `--layers`, `--K`, `--gamma` | `planner_layers`, `num_hidden_layers`, `span_length`, `gamma` |
 | loss `ce + fl` | `plan_loss_weight: 1.0` |
 | `--flow_steps 32` and the fixed 8 | `generation.flow_steps: [32, 8]` in `config/eval/lm_generation.yaml` |
 | `--prefix 256 --gen_spans 8 --eval_windows 256` | `generation.prefix_length: 256`, `num_tokens: 64`, `max_windows: 256` |

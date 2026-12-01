@@ -1,6 +1,6 @@
 # 構成
 
-staticlm のモデルは 3 種類です。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。言語モデル(`StaticLM`)は、長い窓の各トークンをそれより前のトークンから予測します。入力の埋め込みは、学習するものと固定した static なものから選べます。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+staticlm には、主となるモデルが 1 つと、研究用のモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は、長い窓の各トークンをそれより前のトークンから予測します。入力の埋め込みは、学習するものと固定した static なものから選べます。研究用のモデルは `staticlm.experimental` にあります。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
 
 ## データの形
 
@@ -25,7 +25,7 @@ logits    = lm_head(backbone(hidden))
 loss      = cross_entropy(logits.float(), labels)
 ```
 
-位置 `t` が見るのは `z` と `t` より前のトークンだけです。`tests/staticlm/model/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
+位置 `t` が見るのは `z` と `t` より前のトークンだけです。`tests/staticlm/experimental/rescan/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
 
 `generate(sentence_embedding, num_tokens)` は greedy に生成します。1 トークンごとに forward を 1 回まるごと回しますが、ここで使う文の長さ(32 トークン)なら軽い処理です。transformers の `GenerationMixin.generate` は使いません。`forward` は位置 `t` でトークン `t` を採点し、BOS を暗黙に置きます。一方 `GenerationMixin` は最後の位置から次のトークンを読み、prompt を必要とし、速さは KV cache から得ます。このモデルには KV cache がありません。
 
@@ -45,8 +45,8 @@ loss      = cross_entropy(logits.float(), labels)
 
 | 名前 | モジュール | 補足 |
 |---|---|---|
-| `transformer` | `TransformerBackbone` | Pre-LayerNorm のブロック(4 head、4 倍の GELU MLP)、学習する位置埋め込み、最後の LayerNorm。`num_layers: 0` のときは最後の LayerNorm だけで、位置埋め込みも持たない |
-| `gru`、`lstm` | `RecurrentBackbone` | 一方向、`num_layers >= 1`、最後に LayerNorm。cuDNN に bf16 の RNN kernel がないため、bf16 の autocast の中でも float32 で計算する |
+| `transformer` | `TransformerBackbone` | Pre-LayerNorm のブロック(4 head、4 倍の GELU MLP)、学習する位置埋め込み、最後の LayerNorm。`num_hidden_layers: 0` のときは最後の LayerNorm だけで、位置埋め込みも持たない |
+| `gru`、`lstm` | `RecurrentBackbone` | 一方向、`num_hidden_layers >= 1`、最後に LayerNorm。cuDNN に bf16 の RNN kernel がないため、bf16 の autocast の中でも float32 で計算する |
 
 ### ブロックを staticlm の中に書く理由
 
@@ -54,7 +54,7 @@ Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn
 
 ## 言語モデル
 
-`StaticLM` は通常の因果言語モデルで、予備実験の直接型にあたります。読むバッチはデコーダと同じ `{"input_ids": (B, T), "labels": (B, T)}` ですが、窓は長く(同梱の設定では 512 トークン)、文ベクトルはありません。
+`StaticLMForCausalLM` は通常の因果言語モデルで、予備実験の直接型にあたります。読むバッチはデコーダと同じ `{"input_ids": (B, T), "labels": (B, T)}` ですが、窓は長く(同梱の設定では 512 トークン)、文ベクトルはありません。
 
 ```
 shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS は id V
@@ -63,7 +63,11 @@ logits    = lm_head(backbone(hidden))                    # backbone は上の Tr
 loss      = cross_entropy(logits.float(), labels)
 ```
 
-`logits[:, t]` がトークン `t` をそれより前のトークンから予測する点はデコーダと同じなので、窓のファイルとデータセットはそのまま共有します。backbone はデコーダの `TransformerBackbone` です。`num_layers: 0` のときは直前のトークンしか見ません。
+`logits[:, t]` がトークン `t` をそれより前のトークンから予測する点はデコーダと同じなので、窓のファイルとデータセットはそのまま共有します。backbone はデコーダの `TransformerBackbone` です。`num_hidden_layers: 0` のときは直前のトークンしか見ません。`forward` は transformers の `CausalLMOutput`(`loss`、`logits`)を返します。
+
+モデルは 2 つのクラスに分かれていて、名前は transformers にならっています。`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、`input_embedding`、`backbone` を持ち、渡されたトークンを hidden states `(B, T, H)` にします。`StaticLMForCausalLM` はこれを `static_lm` として持ち、トークンをずらして `lm_head` を足します。そのため、前者のパラメータは後者では `static_lm.*` という名前になります。別の head も同じ形で `StaticLMModel` の上に作れます([extending.md](extending.md))。
+
+`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。`generate` は最後の位置から次のトークンを読みますが、このモデルでは位置 `t` がトークン `t` を予測します。そこで、各ステップでそれまでのトークンの後ろに仮の位置を 1 つ足しています。KV キャッシュはなく、ステップごとに全体を forward します。プロンプトと新しいトークンの合計は `max_position_embeddings` に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm-eval` は `top_k=0` を渡すので、試作の `flow.py` と同じく、各トークンをその温度の softmax 全体からサンプルします。
 
 `input_embedding` は、ある位置で読んだトークンを何に変えるかを決めます。実験 C の軸はこれです。
 
@@ -76,7 +80,7 @@ loss      = cross_entropy(logits.float(), labels)
 | `small_only` | `P S[x]`。幅 64 の学習する行だけ(対照) | `P`、`S` |
 | `static_init` | `P E'[x]`。`E'` はモデルを作るときに取る `E` の写し | `P`、`E'` |
 
-`P` は `input_embedding.proj`(bias あり)、`S` は `input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。例外は `static_init` で、自分の写し `input_embedding.rows_table` を読み、これを学習します。最初の step では `static` とまったく同じ計算になるので、2 つを比べると、表を初期値として使う効果と、固定することの影響を分けて見られます。写しには `learned` の表と同じく weight decay が掛かるので、`weight_decay > 0` のときは少しずつゼロに向かって縮みます。
+`P` は `static_lm.input_embedding.proj`(bias あり)、`S` は `static_lm.input_embedding.small` です。`learned` 以外では、BOS の static な行はゼロで、位置 0 に学習するベクトル `static_lm.input_embedding.bos` を足します。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。例外は `static_init` で、自分の写し `static_lm.input_embedding.rows_table` を読み、これを学習します。最初の step では `static` とまったく同じ計算になるので、2 つを比べると、表を初期値として使う効果と、固定することの影響を分けて見られます。写しには `learned` の表と同じく weight decay が掛かるので、`weight_decay > 0` のときは少しずつゼロに向かって縮みます。
 
 `output_embedding` は出力層を決めます。
 
@@ -112,7 +116,7 @@ loss      = cross_entropy(logits.float(), labels)
 
 計画器(`SpanPlanner`)は区間ごとに要約(内容ベクトル、順序ベクトル、重みを逆にした順序ベクトル、トークンの小さな学習する埋め込みの和と末尾 4 トークンの分)を作り、学習する BOS ベクトルの後ろに 1 区間ずらして並べ、区間の上で `TransformerBackbone` を回し、`plan_head` で区間ベクトルの予測にします。区間 `s` が見るのは区間 `0 .. s-1` だけです。
 
-実現器は `StaticLM` と同じく窓全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
+実現器は `StaticLMForCausalLM` と同じく窓全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
 
 `plan` は、実現器がどの区間ベクトルを受け取り、計画器がどう学習するかを決めます。
 
@@ -132,26 +136,30 @@ loss      = cross_entropy(logits.float(), labels)
 
 どの選択も dict から名前で引くので、ほかのコードはこの名前で分岐しません。
 
-- `staticlm.model.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
-- `staticlm.model.backbones.BACKBONES: dict[Backbone, factory]`
-- `staticlm.model.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
+- `staticlm.experimental.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `staticlm.models.backbones.BACKBONES: dict[Backbone, factory]`
+- `staticlm.models.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 
 `Conditioning`、`Backbone`、`InputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習の設定では `model.architecture` でモデル(`rescan`、`static_lm`、`span_lm`)を選び、モデルごとに項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
 
 ## Hugging Face との関係
 
 - `ReScanConfig`(`model_type = "rescan"`)、`StaticLMConfig`(`"static_lm"`)、`SpanLMConfig`(`"span_lm"`)は `PretrainedConfig` です。
-- `ReScanDecoder`、`StaticLM`、`SpanLM` は `PreTrainedModel` で、共通の基底 `StaticTableModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`StaticTableModel.from_pretrained` が表の `requires_grad=False` を設定し直します。表を buffer ではなくパラメータにしているのは、DeepSpeed AutoTP の統合した保存(0.20.x)がパラメータしか集めないからです。
-- `import staticlm` でどの組も `AutoConfig` と `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で正しいクラスとして読めます。
+- `StaticLMModel`、`StaticLMForCausalLM`、`ReScanDecoder`、`SpanLM` は `PreTrainedModel` で、共通の基底 `StaticLMPreTrainedModel` が固定した static 埋め込みの表と重みの初期化を受け持ちます。`save_pretrained` は `config.json` と `model.safetensors`(表も含む)を書き、`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`StaticLMPreTrainedModel.from_pretrained` が表の `requires_grad=False` を設定し直します。表を buffer ではなくパラメータにしているのは、DeepSpeed AutoTP の統合した保存(0.20.x)がパラメータしか集めないからです。
+- `import staticlm` で、どの設定も `AutoConfig` に、どのモデルも `AutoModel` に登録されるので、import のあとは `AutoModel.from_pretrained(path)` で正しいクラスとして読めます。`StaticLMForCausalLM` は `AutoModelForCausalLM` にも登録されます。`static_lm` に対して `AutoModel` が返すのは `StaticLMForCausalLM` で、出力層のない `StaticLMModel` ではありません。`staticlm-eval` がどのモデルも `AutoModel` で読み、logits を使うためです。
+- 設定の項目のうち transformers に名前があるものは、その名前を使います。`vocab_size`、`hidden_size`、`num_hidden_layers`、`num_attention_heads`、`max_position_embeddings` と、static 埋め込みの表の幅を表す `embedding_size` です(`hidden_size` と違う埋め込みの幅に ALBERT が使う名前)。
 - 重みの初期化は PyTorch の既定(`reset_parameters`)です。transformers の既定(正規分布、標準偏差 0.02)は使いません。基準にした実験は PyTorch の既定で学習しており、transformers の既定にするとどの埋め込みも初期値が 50 分の 1 になります。
 
 ## パッケージの構成
 
 ```
 src/staticlm/
-  model/        base.py、configuration_rescan.py、modeling_rescan.py、configuration_static_lm.py、
-                modeling_static_lm.py、configuration_span_lm.py、modeling_span_lm.py、backbones.py、
-                conditioning.py、input_embeddings.py、static_table.py
+  models/       backbones.py、input_embeddings.py、output_embeddings.py、static_table.py(共通の部品)
+    static_lm/  configuration_static_lm.py、modeling_static_lm.py(StaticLMPreTrainedModel、StaticLMModel、
+                StaticLMForCausalLM)
+  experimental/ 研究用のモデル。`import staticlm` で登録されるが、`staticlm` からは export しない
+    rescan/     configuration_rescan.py、modeling_rescan.py、conditioning.py
+    span_lm/    configuration_span_lm.py、modeling_span_lm.py
   data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
   train/        arguments.py、schedulers.py、trainer.py、records.py、tracking.py、run.py
   eval/         metrics.py、run.py

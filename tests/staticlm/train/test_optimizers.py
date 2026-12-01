@@ -15,9 +15,9 @@ def _lm_config(train_config: dict[str, Any], **training: Any) -> TrainConfig:
     train_config['model'] = {
         'architecture': 'static_lm',
         'hidden_size': 32,
-        'num_layers': 1,
-        'num_heads': 2,
-        'max_positions': 8,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'max_position_embeddings': 8,
         'input_embedding': 'static_small',
     }
     train_config['training'].update(use_muon=True, weight_decay=0.01, **training)
@@ -29,8 +29,8 @@ def test_muon_takes_linear_weights_but_not_the_vocabulary_projection(train_confi
     model = trainer.model
     assert isinstance(model, nn.Module)
     names = muon_parameter_names(model)
-    assert 'backbone.layers.0.attn.qkv.weight' in names and 'input_embedding.proj.weight' in names
-    assert 'lm_head.weight' not in names and 'input_embedding.small.weight' not in names
+    assert 'static_lm.backbone.layers.0.attn.qkv.weight' in names and 'static_lm.input_embedding.proj.weight' in names
+    assert 'lm_head.weight' not in names and 'static_lm.input_embedding.small.weight' not in names
 
     optimizer = trainer.create_optimizer()
     assert isinstance(optimizer, ChainedOptimizer)

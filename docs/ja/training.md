@@ -8,7 +8,7 @@
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
 - `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `staticlm-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `<output_dir>/_staticlm/` に書く。[records.md](records.md) を参照。
 
-学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `max_positions` トークンの窓の、終わりのない列です。開始位置は、`[training.seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。`data.train_windows: epoch` にすると、代わりに `train_file` の重なりのない窓を、1 周ごとに新しいランダムな順で読みます。transformers の `run_clm.py` が block を読むのと同じです。dataloader の worker が 0 か 1 のときは、すべての窓を 1 回読み終えるまで同じトークンを 2 回読みません。worker が `W` 個のときは、worker ごとの周の境目が最大で `batch の大きさ x (W - 1)` 窓ほどずれます。1 周は `train_file のトークン数 / max_positions`(切り捨て)個の窓で、log される `consumed_samples` をそれで割ると epoch 数になります。どちらの列にも終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_positions` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスが別々の列を引くのではなく、1 本の列を分け合います。[distributed.md](distributed.md) を参照。
+学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `max_position_embeddings` トークンの窓の、終わりのない列です。開始位置は、`[training.seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。`data.train_windows: epoch` にすると、代わりに `train_file` の重なりのない窓を、1 周ごとに新しいランダムな順で読みます。transformers の `run_clm.py` が block を読むのと同じです。dataloader の worker が 0 か 1 のときは、すべての窓を 1 回読み終えるまで同じトークンを 2 回読みません。worker が `W` 個のときは、worker ごとの周の境目が最大で `batch の大きさ x (W - 1)` 窓ほどずれます。1 周は `train_file のトークン数 / max_position_embeddings`(切り捨て)個の窓で、log される `consumed_samples` をそれで割ると epoch 数になります。どちらの列にも終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_position_embeddings` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスが別々の列を引くのではなく、1 本の列を分け合います。[distributed.md](distributed.md) を参照。
 
 ## 学習率の scheduler
 
@@ -45,11 +45,11 @@ lr_scheduler_kwargs: {}
 最初の 2 つは Trainer の機能で、staticlm はモデルが checkpointing に対応するようにしただけです。3 つ目は staticlm の設定です。
 
 - `gradient_accumulation_steps: k` は、`per_device_train_batch_size` 個の窓の micro-batch を `k` 回流してから optimizer の step を 1 回進めます。モデルの loss は同じ長さの窓の平均で、Trainer は micro-batch ごとの loss を `k` で割るので、`B/4` の micro-batch 4 回の蓄積は、`B` の batch 1 回と同じ勾配になります。同じ窓を SGD で学習してこれを確かめるテストがあります(重みの差は 1e-7 以内)。`max_steps`、`logging_steps`、`save_steps`、scheduler が数えるのは optimizer の step で、micro-batch ではありません。
-- `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。Transformer の層が 1 つ以上必要で、`gru` と `lstm` の backbone や `num_layers: 0` ではエラーになります。
+- `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。Transformer の層が 1 つ以上必要で、`gru` と `lstm` の backbone や `num_hidden_layers: 0` ではエラーになります。
 
 - `global_batch_size: N`(`training` の下に書く staticlm のキー。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです。[distributed.md](distributed.md) を参照。
 
-optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_positions` で、`global_batch_size` を指定したときは `global_batch_size x max_positions` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
+optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_position_embeddings` で、`global_batch_size` を指定したときは `global_batch_size x max_position_embeddings` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
 
 ## 精度
 
@@ -67,7 +67,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
 | `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
 
-言語モデルの指標は `ce` で、窓の長さはモデルの `max_positions` です。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
+言語モデルの指標は `ce` で、窓の長さはモデルの `max_position_embeddings` です。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
 
 `span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。`plan: flow` では CE と重みつきの flow matching の loss の和で、`staticlm-eval` の `ce` は正解の区間ベクトルを与えたときの CE です。
 

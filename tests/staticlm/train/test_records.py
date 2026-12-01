@@ -48,7 +48,7 @@ def test_run_records_survive_a_resume(train_config: dict[str, Any]) -> None:
         ('save', 20, 1),
         ('end', 20, 1),
     ]
-    tokens_per_step = 16 * 8  # per_device_train_batch_size x max_positions
+    tokens_per_step = 16 * 8  # per_device_train_batch_size x max_position_embeddings
     assert [e['num_input_tokens_seen'] for e in _events(records)][:3] == [
         0,
         10 * tokens_per_step,

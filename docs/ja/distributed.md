@@ -16,7 +16,7 @@ staticlm は `per_device_train_batch_size = global_batch_size / (データ並列
 
 データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm-train` を動かせば 1 プロセスです。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、データ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
-optimizer の 1 step あたりのトークン数 = `global_batch_size x max_positions` で、同梱の設定では GPU の枚数によらず 32,768 です。
+optimizer の 1 step あたりのトークン数 = `global_batch_size x max_position_embeddings` で、同梱の設定では GPU の枚数によらず 32,768 です。
 
 ## 起動
 
@@ -167,8 +167,8 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 
 ## 制約
 
-- AutoTP は各 rank にまとまった attention の head を渡すので、`num_heads` が `autotp_size` で割り切れる必要があります(割り切れないとエラー)。4 head なら 4 分割までです。
-- AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_layers: 0` はエラーです。
+- AutoTP は各 rank にまとまった attention の head を渡すので、`num_attention_heads` が `autotp_size` で割り切れる必要があります(割り切れないとエラー)。4 head なら 4 分割までです。
+- AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
 - AutoTP では、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` が各 rank の batch を足すので、`autotp_size` 倍の値になります。staticlm の `tokens_per_second` と `samples_per_second` は 1 回だけ数えます([records.md](records.md) を参照)。

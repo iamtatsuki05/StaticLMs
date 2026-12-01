@@ -3,7 +3,7 @@
 With the same weights and inputs, in float32:
 
 - `ReScanDecoder` against `Span` (mode span, plan true, target c), for every backbone and conditioning.
-- `StaticLM` against `Direct`, for every `--in_table` and for 0 and 2 layers.
+- `StaticLMForCausalLM` against `Direct`, for every `--in_table` and for 0 and 2 layers.
 - `SpanLM` against `Span` (mode span and planner), for every `--plan`, `--cond`, `--target`, with training noise on
   the true plan, and with other `--lam`, `--gamma` and realizer depths. Training-noise cases seed both models the
   same way and run them in training mode.
@@ -14,13 +14,13 @@ With the same weights and inputs, in float32:
   1,024-wide MLP would add about 30 MB per case to the reference file.
 
 Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `lm_output` set, the
-inputs, weights and reference outputs are written to `.npz` files so that `tests/staticlm/model/test_prelim_parity.py`
+inputs, weights and reference outputs are written to `.npz` files so that `tests/staticlm/models/test_prelim_parity.py`
 can repeat the comparison without `sd.py`.
 
 Usage:
     uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-        --output tests/staticlm/model/data/prelim_parity.npz \
-        --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
+        --output tests/staticlm/models/data/prelim_parity.npz \
+        --lm_output tests/staticlm/models/data/prelim_lm_parity.npz
 """
 
 import argparse
@@ -84,11 +84,11 @@ RESCAN_RULES: KeyRules = [
     (r'^out\.', 'lm_head.'),
 ]
 LM_RULES: KeyRules = [
-    (r'^emb\.weight$', 'input_embedding.embedding.weight'),
-    (r'^small\.weight$', 'input_embedding.small.weight'),
-    (r'^proj\.', 'input_embedding.proj.'),
-    (r'^bos$', 'input_embedding.bos'),
-    *backbone_rules('stack.', 'backbone.'),
+    (r'^emb\.weight$', 'static_lm.input_embedding.embedding.weight'),
+    (r'^small\.weight$', 'static_lm.input_embedding.small.weight'),
+    (r'^proj\.', 'static_lm.input_embedding.proj.'),
+    (r'^bos$', 'static_lm.input_embedding.bos'),
+    *backbone_rules('stack.', 'static_lm.backbone.'),
     (r'^out\.', 'lm_head.'),
 ]
 SPAN_RULES: KeyRules = [
@@ -170,13 +170,18 @@ def randomize(module: torch.nn.Module, by_fan_in: bool = False) -> None:
 
 
 def load_converted(
-    config: dict[str, Any], prelim_state: dict[str, torch.Tensor], rules: KeyRules, table: torch.Tensor
+    config: dict[str, Any],
+    prelim_state: dict[str, torch.Tensor],
+    rules: KeyRules,
+    table: torch.Tensor,
+    table_key: str = 'static_table',
 ) -> tuple[PreTrainedModel, dict[str, torch.Tensor]]:
-    """Build the staticlm model described by `config` and load the renamed prelim weights and `table` into it."""
+    """Build the staticlm model described by `config` and load the renamed prelim weights and `table` into it under
+    `table_key`."""
     model = AutoModel.from_config(AutoConfig.for_model(**config)).eval()
     target_keys = set(model.state_dict())
     state = convert_state_dict(prelim_state, target_keys, rules)
-    state['static_table'] = table
+    state[table_key] = table
     missing = target_keys - set(state)
     if missing:
         raise KeyError(f'No prelim weights for {sorted(missing)}')
@@ -219,12 +224,12 @@ def batch(seed: int, length: int = LENGTH) -> torch.Tensor:
 
 
 def build_rescan_case(
-    sd: ModuleType, backbone: str, num_layers: int, conditioning: str, table: torch.Tensor, seed: int
+    sd: ModuleType, backbone: str, num_hidden_layers: int, conditioning: str, table: torch.Tensor, seed: int
 ) -> dict[str, Any]:
     cond, tok_static = CONDITIONING_TO_PRELIM[conditioning]
     prelim_args = argparse.Namespace(
         mode='span', plan='true', target='c', cond=cond, tok_static=tok_static, arch=ARCH_TO_PRELIM[backbone],
-        layers=num_layers, width=HIDDEN_SIZE, K=LENGTH, T=LENGTH, gamma=0.7, noise=0.0, plan_layers=1, lam=1.0,
+        layers=num_hidden_layers, width=HIDDEN_SIZE, K=LENGTH, T=LENGTH, gamma=0.7, noise=0.0, plan_layers=1, lam=1.0,
     )  # fmt: skip
     torch.manual_seed(seed)
     prelim = sd.Span(prelim_args, VOCAB_SIZE, table, torch.nn.functional.normalize(table, dim=1))
@@ -232,10 +237,10 @@ def build_rescan_case(
     config: dict[str, Any] = {
         'model_type': 'rescan',
         'vocab_size': VOCAB_SIZE,
-        'static_dim': STATIC_DIM,
+        'embedding_size': STATIC_DIM,
         'hidden_size': HIDDEN_SIZE,
-        'num_layers': num_layers,
-        'max_positions': LENGTH,
+        'num_hidden_layers': num_hidden_layers,
+        'max_position_embeddings': LENGTH,
         'backbone': backbone,
         'conditioning': conditioning,
     }
@@ -244,34 +249,36 @@ def build_rescan_case(
     with torch.no_grad():
         prelim_logits = prelim.logits(x)[0]
         prelim_loss = torch.nn.functional.cross_entropy(prelim_logits.reshape(-1, VOCAB_SIZE), x.reshape(-1))
-    return compare(f'{backbone}{num_layers}_{conditioning}', config, state, model, x, prelim_logits, prelim_loss)
+    return compare(
+        f'{backbone}{num_hidden_layers}_{conditioning}', config, state, model, x, prelim_logits, prelim_loss
+    )
 
 
 def build_lm_case(
-    sd: ModuleType, input_embedding: str, num_layers: int, table: torch.Tensor, seed: int
+    sd: ModuleType, input_embedding: str, num_hidden_layers: int, table: torch.Tensor, seed: int
 ) -> dict[str, Any]:
     # The same choice of table and small width as `sd.py` main() for each --in_table.
     unit = torch.nn.functional.normalize(table, dim=1)
     prelim_table = {'learned': None, 'small_only': None, 'static_unit': unit}.get(input_embedding, table)
     small = 64 if input_embedding in ('static_small', 'small_only') else 0
     torch.manual_seed(seed)
-    prelim = sd.Direct(VOCAB_SIZE, HIDDEN_SIZE, num_layers, LENGTH, prelim_table, small)
+    prelim = sd.Direct(VOCAB_SIZE, HIDDEN_SIZE, num_hidden_layers, LENGTH, prelim_table, small)
     randomize(prelim)
     config: dict[str, Any] = {
         'model_type': 'static_lm',
         'vocab_size': VOCAB_SIZE,
-        'static_dim': STATIC_DIM,
+        'embedding_size': STATIC_DIM,
         'hidden_size': HIDDEN_SIZE,
-        'num_layers': num_layers,
-        'max_positions': LENGTH,
+        'num_hidden_layers': num_hidden_layers,
+        'max_position_embeddings': LENGTH,
         'input_embedding': input_embedding,
     }
-    model, state = load_converted(config, prelim.state_dict(), LM_RULES, table)
+    model, state = load_converted(config, prelim.state_dict(), LM_RULES, table, 'static_lm.static_table')
     x = batch(seed)
     with torch.no_grad():
         prelim_logits = prelim.logits(x)
         prelim_loss = prelim(x)[0]
-    return compare(f'lm{num_layers}_{input_embedding}', config, state, model, x, prelim_logits, prelim_loss)
+    return compare(f'lm{num_hidden_layers}_{input_embedding}', config, state, model, x, prelim_logits, prelim_loss)
 
 
 def build_span_case(
@@ -281,7 +288,7 @@ def build_span_case(
     plan: str,
     conditioning: str,
     target: str,
-    num_layers: int = 1,
+    num_hidden_layers: int = 1,
     planner_only: bool = False,
     plan_noise: float = 0.0,
     plan_loss_weight: float = 1.0,
@@ -290,7 +297,7 @@ def build_span_case(
     prelim_args = argparse.Namespace(
         mode='planner' if planner_only else 'span', plan=PLAN_TO_PRELIM[plan],
         cond=SPAN_CONDITIONING_TO_PRELIM[conditioning], target=TARGET_TO_PRELIM[target], K=SPAN_LENGTH,
-        T=SPAN_WINDOW, gamma=gamma, width=HIDDEN_SIZE, layers=num_layers, plan_layers=1, noise=plan_noise,
+        T=SPAN_WINDOW, gamma=gamma, width=HIDDEN_SIZE, layers=num_hidden_layers, plan_layers=1, noise=plan_noise,
         lam=plan_loss_weight, arch='tf', tok_static=False,
     )  # fmt: skip
     torch.manual_seed(seed)
@@ -304,11 +311,11 @@ def build_span_case(
     config: dict[str, Any] = {
         'model_type': 'span_lm',
         'vocab_size': VOCAB_SIZE,
-        'static_dim': STATIC_DIM,
+        'embedding_size': STATIC_DIM,
         'hidden_size': HIDDEN_SIZE,
-        'num_layers': num_layers,
+        'num_hidden_layers': num_hidden_layers,
         'planner_layers': 1,
-        'max_positions': SPAN_WINDOW,
+        'max_position_embeddings': SPAN_WINDOW,
         'span_length': SPAN_LENGTH,
         'conditioning': conditioning,
         'plan': plan,
@@ -333,7 +340,7 @@ def build_span_case(
             prelim_loss = torch.nn.functional.cross_entropy(prelim_logits.reshape(-1, VOCAB_SIZE), x.reshape(-1))
         else:
             prelim_logits, prelim_loss = prelim.logits(x)[0], prelim(x)[0]
-    name = f'span_{plan}_{conditioning}_{target}_r{num_layers}'
+    name = f'span_{plan}_{conditioning}_{target}_r{num_hidden_layers}'
     name += '_planner_only' * planner_only + f'_noise{plan_noise}' * bool(plan_noise)
     name += f'_lam{plan_loss_weight}_gamma{gamma}' * (plan_loss_weight != 1.0 or gamma != 0.7)
     return compare(name, config, state, model, x, prelim_logits, prelim_loss, train_seed)
@@ -349,7 +356,7 @@ def span_cases(sd: ModuleType, table: torch.Tensor, seed: int) -> list[dict[str,
     ]
     cases += [build_span_case(sd, table, seed, 'oracle', 'residual', target, plan_noise=0.3) for target in targets]
     cases += [build_span_case(sd, table, seed, 'joint', 'residual', target, planner_only=True) for target in targets]
-    cases.append(build_span_case(sd, table, seed, 'joint', 'residual', 'content_order', num_layers=0))
+    cases.append(build_span_case(sd, table, seed, 'joint', 'residual', 'content_order', num_hidden_layers=0))
     cases.append(
         build_span_case(sd, table, seed, 'joint', 'residual', 'content_order', plan_loss_weight=0.5, gamma=0.85)
     )
@@ -384,11 +391,11 @@ def build_flow_case(
     config: dict[str, Any] = {
         'model_type': 'span_lm',
         'vocab_size': VOCAB_SIZE,
-        'static_dim': STATIC_DIM,
+        'embedding_size': STATIC_DIM,
         'hidden_size': HIDDEN_SIZE,
-        'num_layers': 1,
+        'num_hidden_layers': 1,
         'planner_layers': 1,
-        'max_positions': SPAN_WINDOW,
+        'max_position_embeddings': SPAN_WINDOW,
         'span_length': SPAN_LENGTH,
         'conditioning': 'residual',
         'plan': 'flow',
@@ -478,15 +485,15 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
     raw = torch.randn(VOCAB_SIZE, STATIC_DIM, generator=torch.Generator().manual_seed(args.seed))
     table = raw / raw.norm(dim=1).median()
     rescan_cases = [
-        build_rescan_case(sd, backbone, num_layers, conditioning, table, args.seed)
-        for backbone, num_layers in BACKBONE_CASES
+        build_rescan_case(sd, backbone, num_hidden_layers, conditioning, table, args.seed)
+        for backbone, num_hidden_layers in BACKBONE_CASES
         for conditioning in CONDITIONING_TO_PRELIM
     ]
     lm_cases = [
-        build_lm_case(sd, input_embedding, num_layers, table, args.seed)
+        build_lm_case(sd, input_embedding, num_hidden_layers, table, args.seed)
         for input_embedding in INPUT_EMBEDDINGS
         if input_embedding != 'static_init'  # not in the preliminary script
-        for num_layers in LM_LAYERS
+        for num_hidden_layers in LM_LAYERS
     ]
     lm_cases += span_cases(sd, table, args.seed)
     flow = load_flow(args.sd_path)

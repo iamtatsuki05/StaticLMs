@@ -16,7 +16,7 @@ staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel 
 
 The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the count is 1 (`autotp_size` must equal `WORLD_SIZE`). After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
-Tokens per optimizer step = `global_batch_size x max_positions` = 32,768 with the shipped configs, on any number of GPUs.
+Tokens per optimizer step = `global_batch_size x max_position_embeddings` = 32,768 with the shipped configs, on any number of GPUs.
 
 ## Launching
 
@@ -167,8 +167,8 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 
 ## Constraints
 
-- AutoTP gives each rank whole attention heads: `num_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
-- AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_layers: 0` are errors.
+- AutoTP gives each rank whole attention heads: `num_attention_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
+- AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_hidden_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
 - The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
 - Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. staticlm's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).

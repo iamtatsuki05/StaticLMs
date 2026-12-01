@@ -4,16 +4,16 @@ import pytest
 
 from staticlm.common.utils.file.config import load_config
 
-EXPECTED = {'model': {'num_layers': 1, 'conditioning': 'residual'}, 'name': 'run'}
+EXPECTED = {'model': {'num_hidden_layers': 1, 'conditioning': 'residual'}, 'name': 'run'}
 
 
 @pytest.mark.parametrize(
     ('filename', 'text'),
     [
-        ('c.json', '{"model": {"num_layers": 1, "conditioning": "residual"}, "name": "run"}'),
-        ('c.yaml', 'model:\n  num_layers: 1\n  conditioning: residual\nname: run\n'),
-        ('c.yml', 'model: {num_layers: 1, conditioning: residual}\nname: run\n'),
-        ('c.toml', 'name = "run"\n[model]\nnum_layers = 1\nconditioning = "residual"\n'),
+        ('c.json', '{"model": {"num_hidden_layers": 1, "conditioning": "residual"}, "name": "run"}'),
+        ('c.yaml', 'model:\n  num_hidden_layers: 1\n  conditioning: residual\nname: run\n'),
+        ('c.yml', 'model: {num_hidden_layers: 1, conditioning: residual}\nname: run\n'),
+        ('c.toml', 'name = "run"\n[model]\nnum_hidden_layers = 1\nconditioning = "residual"\n'),
     ],
 )
 def test_load_config_reads_every_format(tmp_path: Path, filename: str, text: str) -> None:

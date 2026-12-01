@@ -33,7 +33,7 @@ def _configs(cases: dict[str, dict[str, np.ndarray]]) -> list[dict[str, Any]]:
 
 def test_rescan_reference_covers_all_backbones_and_conditionings() -> None:
     configs = _configs(RESCAN_CASES)
-    assert {(c['backbone'], c['num_layers']) for c in configs} == {
+    assert {(c['backbone'], c['num_hidden_layers']) for c in configs} == {
         ('transformer', 0),
         ('transformer', 1),
         ('transformer', 4),
@@ -45,7 +45,7 @@ def test_rescan_reference_covers_all_backbones_and_conditionings() -> None:
 
 def test_lm_reference_covers_every_input_embedding() -> None:
     configs = [c for c in _configs(LM_CASES) if c['model_type'] == 'static_lm']
-    assert {(c['input_embedding'], c['num_layers']) for c in configs} == {
+    assert {(c['input_embedding'], c['num_hidden_layers']) for c in configs} == {
         (name, layers)
         for name in ('learned', 'static', 'static_small', 'static_unit', 'small_only')
         for layers in (0, 2)
@@ -61,7 +61,7 @@ def test_lm_reference_covers_every_span_option() -> None:
         for target in ('content', 'content_order')
     }
     assert {c['planner_only'] for c in configs} == {False, True}
-    assert any(c['plan_noise'] > 0 for c in configs) and any(c['num_layers'] == 0 for c in configs)
+    assert any(c['plan_noise'] > 0 for c in configs) and any(c['num_hidden_layers'] == 0 for c in configs)
 
 
 @pytest.mark.parametrize('case', [*RESCAN_CASES.values(), *LM_CASES.values()], ids=[*RESCAN_CASES, *LM_CASES])

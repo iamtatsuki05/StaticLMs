@@ -29,9 +29,9 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `backbone` | `transformer` | `transformer`、`gru`、`lstm` |
 | `conditioning` | `residual` | `raw`、`show_rows`、`residual`([architecture.md](architecture.md) を参照) |
 | `hidden_size` | 256 | デコーダの幅 |
-| `num_layers` | 1 | backbone の層数。`transformer` は `0` も可 |
-| `num_heads` | 4 | attention の head 数 |
-| `max_positions` | 32 | 文の長さ。学習の窓はちょうどこのトークン数になる |
+| `num_hidden_layers` | 1 | backbone の層数。`transformer` は `0` も可 |
+| `num_attention_heads` | 4 | attention の head 数 |
+| `max_position_embeddings` | 32 | 文の長さ。学習の窓はちょうどこのトークン数になる |
 
 #### `architecture: static_lm`(言語モデル)
 
@@ -40,9 +40,9 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init`([architecture.md](architecture.md#言語モデル) を参照) |
 | `output_embedding` | `learned` | `learned` か `static`。`static` は固定した static な行との内積で logits を出す |
 | `hidden_size` | 256 | モデルの幅 |
-| `num_layers` | 1 | Transformer の層数。`0` も可 |
-| `num_heads` | 4 | attention の head 数 |
-| `max_positions` | 512 | 窓の長さ。学習の窓はちょうどこのトークン数になる |
+| `num_hidden_layers` | 1 | Transformer の層数。`0` も可 |
+| `num_attention_heads` | 4 | attention の head 数 |
+| `max_position_embeddings` | 512 | 窓の長さ。学習の窓はちょうどこのトークン数になる |
 
 #### `architecture: span_lm`(二段の言語モデル)
 
@@ -51,10 +51,10 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | 項目 | 既定値 | 意味 |
 |---|---|---|
 | `hidden_size` | 256 | 計画器と実現器の幅 |
-| `num_layers` | 1 | 実現器の層数。`0` も可 |
+| `num_hidden_layers` | 1 | 実現器の層数。`0` も可 |
 | `planner_layers` | 4 | 計画器の層数。`0` も可 |
-| `num_heads` | 4 | attention の head 数 |
-| `max_positions` | 512 | 窓の長さ。`span_length` の倍数 |
+| `num_attention_heads` | 4 | attention の head 数 |
+| `max_position_embeddings` | 512 | 窓の長さ。`span_length` の倍数 |
 | `span_length` | 8 | 区間のトークン数。4 以上 |
 | `conditioning` | `residual` | `raw` か `residual`。区間の中で使う |
 | `plan` | `joint` | `joint`、`detach`、`free`、`oracle`、`flow` |
@@ -67,7 +67,7 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 
 選んだ `plan` では効果のない項目(`oracle` と `flow` 以外での `plan_noise`、`joint` 以外での `planner_only`、`flow` 以外での `flow_unconditional`)は、設定を読んだ時点でエラーにします。
 
-どのモデルでも、`vocab_size` と `static_dim` は表から決まるので、ここには書きません。
+どのモデルでも、`vocab_size` と `embedding_size` は表から決まるので、ここには書きません。
 
 ### `table`
 
@@ -138,7 +138,7 @@ DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 より大きい場合)は `
 | `model_path` | 必須 | `save_pretrained` で保存したディレクトリ、または Hub の id |
 | `eval_file` | 必須 | uint16 の `.bin` |
 | `output_file` | 必須 | 結果の JSON |
-| `max_windows` | 4000 | `eval_file` の先頭から取る、`max_positions` トークンの窓の数 |
+| `max_windows` | 4000 | `eval_file` の先頭から取る、`max_position_embeddings` トークンの窓の数 |
 | `batch_size` | 256 | 1 回の forward に入れる窓の数 |
 | `bf16` | `true` | CUDA で bf16 の autocast を使う。CPU では無視する |
 | `noise_ratios` | `[0.2, 0.5]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルでは `[]` にする |

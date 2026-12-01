@@ -26,11 +26,13 @@ class Backbone(StrEnum):
 
 
 class CausalSelfAttention(nn.Module):
-    def __init__(self, hidden_size: int, num_heads: int) -> None:
+    def __init__(self, hidden_size: int, num_attention_heads: int) -> None:
         super().__init__()
-        if hidden_size % num_heads:
-            raise ValueError(f'hidden_size ({hidden_size}) must be divisible by num_heads ({num_heads})')
-        self.head_dim = hidden_size // num_heads
+        if hidden_size % num_attention_heads:
+            raise ValueError(
+                f'hidden_size ({hidden_size}) must be divisible by num_attention_heads ({num_attention_heads})'
+            )
+        self.head_dim = hidden_size // num_attention_heads
         self.qkv = nn.Linear(hidden_size, 3 * hidden_size)
         self.out = nn.Linear(hidden_size, hidden_size)
 
@@ -50,10 +52,10 @@ class TransformerLayer(GradientCheckpointingLayer):
     no parameters, so the state dict is unchanged.
     """
 
-    def __init__(self, hidden_size: int, num_heads: int) -> None:
+    def __init__(self, hidden_size: int, num_attention_heads: int) -> None:
         super().__init__()
         self.norm1 = nn.LayerNorm(hidden_size)
-        self.attn = CausalSelfAttention(hidden_size, num_heads)
+        self.attn = CausalSelfAttention(hidden_size, num_attention_heads)
         self.norm2 = nn.LayerNorm(hidden_size)
         self.mlp = nn.Sequential(
             nn.Linear(hidden_size, 4 * hidden_size), nn.GELU(), nn.Linear(4 * hidden_size, hidden_size)
@@ -67,11 +69,15 @@ class TransformerLayer(GradientCheckpointingLayer):
 class TransformerBackbone(nn.Module):
     """Causal Transformer. With zero layers it is only a final LayerNorm."""
 
-    def __init__(self, hidden_size: int, num_layers: int, num_heads: int, max_positions: int) -> None:
+    def __init__(
+        self, hidden_size: int, num_hidden_layers: int, num_attention_heads: int, max_position_embeddings: int
+    ) -> None:
         super().__init__()
         # With no attention layer, the decoder's offset embedding already carries the position.
-        self.position_embedding = nn.Embedding(max_positions, hidden_size) if num_layers else None
-        self.layers = nn.ModuleList(TransformerLayer(hidden_size, num_heads) for _ in range(num_layers))
+        self.position_embedding = nn.Embedding(max_position_embeddings, hidden_size) if num_hidden_layers else None
+        self.layers = nn.ModuleList(
+            TransformerLayer(hidden_size, num_attention_heads) for _ in range(num_hidden_layers)
+        )
         self.norm = nn.LayerNorm(hidden_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -86,12 +92,17 @@ class RecurrentBackbone(nn.Module):
     """Unidirectional GRU or LSTM followed by a LayerNorm."""
 
     def __init__(
-        self, hidden_size: int, num_layers: int, num_heads: int, max_positions: int, cell: type[nn.GRU | nn.LSTM]
+        self,
+        hidden_size: int,
+        num_hidden_layers: int,
+        num_attention_heads: int,
+        max_position_embeddings: int,
+        cell: type[nn.GRU | nn.LSTM],
     ) -> None:
         super().__init__()
-        if num_layers < 1:
-            raise ValueError(f'{cell.__name__} backbone needs num_layers >= 1, got {num_layers}')
-        self.rnn = cell(hidden_size, hidden_size, num_layers=num_layers, batch_first=True)
+        if num_hidden_layers < 1:
+            raise ValueError(f'{cell.__name__} backbone needs num_hidden_layers >= 1, got {num_hidden_layers}')
+        self.rnn = cell(hidden_size, hidden_size, num_layers=num_hidden_layers, batch_first=True)
         self.norm = nn.LayerNorm(hidden_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -109,17 +120,19 @@ BACKBONES: dict[Backbone, BackboneFactory] = {
 }
 
 
-def build_backbone(name: str, hidden_size: int, num_layers: int, num_heads: int, max_positions: int) -> nn.Module:
+def build_backbone(
+    name: str, hidden_size: int, num_hidden_layers: int, num_attention_heads: int, max_position_embeddings: int
+) -> nn.Module:
     """Instantiate a registered backbone.
 
     Args:
         name: A `Backbone` value.
         hidden_size: Width `H` of the decoder.
-        num_layers: Number of layers. Zero is allowed only for `transformer`.
-        num_heads: Attention heads (ignored by recurrent backbones).
-        max_positions: Longest sequence the backbone must accept.
+        num_hidden_layers: Number of layers. Zero is allowed only for `transformer`.
+        num_attention_heads: Attention heads (ignored by recurrent backbones).
+        max_position_embeddings: Longest sequence the backbone must accept.
 
     Returns:
         The backbone module.
     """
-    return BACKBONES[Backbone(name)](hidden_size, num_layers, num_heads, max_positions)
+    return BACKBONES[Backbone(name)](hidden_size, num_hidden_layers, num_attention_heads, max_position_embeddings)

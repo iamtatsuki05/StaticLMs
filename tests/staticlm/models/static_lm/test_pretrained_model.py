@@ -1,4 +1,4 @@
-"""Behaviour every staticlm model shares through `StaticTableModel`."""
+"""Behaviour every staticlm model shares through `StaticLMPreTrainedModel`."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -7,23 +7,26 @@ import pytest
 import torch
 from transformers import AutoModel
 
-from staticlm import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig, StaticLM, StaticLMConfig
-from staticlm.model.base import StaticTableModel
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 
 V, D = 11, 4
 
-MODELS: dict[str, Callable[[], StaticTableModel]] = {
-    'rescan': lambda: ReScanDecoder(ReScanConfig(vocab_size=V, static_dim=D, hidden_size=8), torch.randn(V, D)),
-    'static_lm': lambda: StaticLM(
-        StaticLMConfig(vocab_size=V, static_dim=D, hidden_size=8, input_embedding='static'), torch.randn(V, D)
+Model = ReScanDecoder | SpanLM | StaticLMForCausalLM
+
+MODELS: dict[str, Callable[[], Model]] = {
+    'rescan': lambda: ReScanDecoder(ReScanConfig(vocab_size=V, embedding_size=D, hidden_size=8), torch.randn(V, D)),
+    'static_lm': lambda: StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=V, embedding_size=D, hidden_size=8, input_embedding='static'), torch.randn(V, D)
     ),
     'span_lm': lambda: SpanLM(
-        SpanLMConfig(vocab_size=V, static_dim=D, hidden_size=8, max_positions=16, span_length=4), torch.randn(V, D)
+        SpanLMConfig(vocab_size=V, embedding_size=D, hidden_size=8, max_position_embeddings=16, span_length=4),
+        torch.randn(V, D),
     ),
 }
 
 
-def _loaders(path: Path, model_class: type[StaticTableModel]) -> list[StaticTableModel]:
+def _loaders(path: Path, model_class: type[Model]) -> list[Model]:
     with_info, _ = model_class.from_pretrained(path, output_loading_info=True)
     return [model_class.from_pretrained(path), AutoModel.from_pretrained(path), with_info]
 

@@ -22,9 +22,9 @@ class Conditioning(StrEnum):
 class RawConditioning(nn.Module):
     """Gives every position the same projected sentence vector."""
 
-    def __init__(self, static_dim: int, hidden_size: int) -> None:
+    def __init__(self, embedding_size: int, hidden_size: int) -> None:
         super().__init__()
-        self.sentence_proj = nn.Linear(static_dim, hidden_size, bias=False)
+        self.sentence_proj = nn.Linear(embedding_size, hidden_size, bias=False)
 
     def forward(self, sentence_embedding: torch.Tensor, target_rows: torch.Tensor) -> torch.Tensor:
         """Project the sentence vector and repeat it over positions.
@@ -47,9 +47,9 @@ class ShowRowsConditioning(RawConditioning):
     This is the control for `residual`.
     """
 
-    def __init__(self, static_dim: int, hidden_size: int) -> None:
-        super().__init__(static_dim, hidden_size)
-        self.row_proj = nn.Linear(static_dim, hidden_size, bias=False)
+    def __init__(self, embedding_size: int, hidden_size: int) -> None:
+        super().__init__(embedding_size, hidden_size)
+        self.row_proj = nn.Linear(embedding_size, hidden_size, bias=False)
 
     def forward(self, sentence_embedding: torch.Tensor, target_rows: torch.Tensor) -> torch.Tensor:
         """Add the previous token's projected row to the raw conditioning.
@@ -68,9 +68,9 @@ class ShowRowsConditioning(RawConditioning):
 class ResidualConditioning(nn.Module):
     """Gives position `t` the part of the sentence vector not yet explained by tokens before `t`."""
 
-    def __init__(self, static_dim: int, hidden_size: int) -> None:
+    def __init__(self, embedding_size: int, hidden_size: int) -> None:
         super().__init__()
-        self.sentence_proj = nn.Linear(static_dim, hidden_size, bias=False)
+        self.sentence_proj = nn.Linear(embedding_size, hidden_size, bias=False)
 
     def forward(self, sentence_embedding: torch.Tensor, target_rows: torch.Tensor) -> torch.Tensor:
         """Project `sentence_embedding - sum(target_rows[:, :t])` for every position `t`.
@@ -93,15 +93,15 @@ CONDITIONINGS: dict[Conditioning, type[nn.Module]] = {
 }
 
 
-def build_conditioning(name: str, static_dim: int, hidden_size: int) -> nn.Module:
+def build_conditioning(name: str, embedding_size: int, hidden_size: int) -> nn.Module:
     """Instantiate a registered conditioning module.
 
     Args:
         name: A `Conditioning` value.
-        static_dim: Width `D` of the static table.
+        embedding_size: Width `D` of the static table.
         hidden_size: Width `H` of the decoder.
 
     Returns:
         The conditioning module.
     """
-    return CONDITIONINGS[Conditioning(name)](static_dim, hidden_size)
+    return CONDITIONINGS[Conditioning(name)](embedding_size, hidden_size)

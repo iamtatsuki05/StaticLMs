@@ -7,13 +7,16 @@ English / [日本語](https://github.com/iamtatsuki05/staticlm/blob/main/README_
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - Changelog: [CHANGELOG.md](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)
 
-staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. It provides these models:
+staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. Its main model is a causal language model:
+
+- **Language model** (`StaticLMForCausalLM`, `model.architecture: static_lm`): an ordinary causal language model over long windows. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
+
+Two research models are in `staticlm.experimental`:
 
 - **ReScan decoder** (`ReScanDecoder`, `model.architecture: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
-- **Language model** (`StaticLM`, `model.architecture: static_lm`): an ordinary causal language model over long windows. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
 - **Two-stage language model** (`SpanLM`, `model.architecture: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
 
-Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModel`, and trains with `transformers.Trainer`. Every run is described by one YAML file.
+Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModel` (the language model also with `AutoModelForCausalLM`), and trains with `transformers.Trainer`. Every run is described by one YAML file.
 
 ## Install
 
@@ -78,30 +81,42 @@ Or skip the YAML files and use the Python API below.
 import torch
 from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
-from transformers import AutoModel
+from transformers import AutoModelForCausalLM
 
-import staticlm  # registers the model with AutoConfig / AutoModel
+import staticlm  # registers the models with AutoConfig / AutoModel / AutoModelForCausalLM
 
 tokenizer = Tokenizer.from_file(hf_hub_download('minishlab/potion-base-8M', 'tokenizer.json'))
-model = AutoModel.from_pretrained('outputs/default/final').eval()
-ids = torch.tensor([tokenizer.encode('the cat sat on the mat', add_special_tokens=False).ids])
+model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline/final').eval()
+ids = torch.tensor([tokenizer.encode('the cat sat on', add_special_tokens=False).ids])
 
 out = model(ids, labels=ids)  # out.loss; out.logits[:, t] predicts ids[:, t]
-z = model.sentence_embedding(ids)  # (1, 256): sum of the static rows
-decoded = model.generate(z, num_tokens=ids.shape[1])  # greedy decoding from the vector alone
-print(tokenizer.decode(decoded[0].tolist()))
+generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0.7)  # transformers' generate
+print(tokenizer.decode(generated[0].tolist()))
 ```
 
 To build a model from scratch:
 
 ```python
-from staticlm import ReScanConfig, ReScanDecoder, load_static_table
+from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
 
 table = load_static_table('model2vec', 'minishlab/potion-base-8M')
-config = ReScanConfig(
-    vocab_size=table.shape[0], static_dim=table.shape[1], backbone='transformer', num_layers=1, conditioning='residual'
+config = StaticLMConfig(
+    vocab_size=table.shape[0], embedding_size=table.shape[1], input_embedding='static', num_hidden_layers=1
 )
-model = ReScanDecoder(config, table)
+model = StaticLMForCausalLM(config, table)
+```
+
+The research models are used the same way. The decoder trained by `config/train/default.yaml`:
+
+```python
+from transformers import AutoModel
+
+model = AutoModel.from_pretrained('outputs/default/final').eval()  # a staticlm.experimental.ReScanDecoder
+ids = torch.tensor([tokenizer.encode('the cat sat on the mat', add_special_tokens=False).ids])
+
+z = model.sentence_embedding(ids)  # (1, 256): sum of the static rows
+decoded = model.generate(z, num_tokens=ids.shape[1])  # greedy decoding from the vector alone
+print(tokenizer.decode(decoded[0].tolist()))
 ```
 
 ## Choices
@@ -146,10 +161,11 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 config/    data/, train/, eval/ YAML files, train/ds_config/ DeepSpeed JSON files
 scripts/   data/, train/, eval/ entry points, tools/check_prelim_parity.py, slurm/*.sbatch
 src/staticlm/
-  model/   configuration, model, backbones, conditioning, static table
-  data/    corpus preparation, window datasets
-  train/   arguments, schedules, Trainer subclass, run records, tracking, distributed checks, train()
-  eval/    metrics, evaluate()
+  models/        the language model (static_lm/), backbones, input and output embeddings, static table
+  experimental/  research models: rescan/ (decoder, conditioning), span_lm/ (two-stage language model)
+  data/          corpus preparation, window datasets
+  train/         arguments, schedules, Trainer subclass, run records, tracking, distributed checks, train()
+  eval/          metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese
 prelim/    the preliminary prototype (sd.py, flow.py), the reference of the parity check

@@ -18,7 +18,7 @@ from tokenizers import Tokenizer
 
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
-from staticlm.model.static_table import load_model2vec_table, resolve_model_file
+from staticlm.models.static_table import load_model2vec_table, resolve_model_file
 
 logger = logging.getLogger(__name__)
 

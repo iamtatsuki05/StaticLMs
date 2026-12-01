@@ -31,7 +31,7 @@ class InputEmbedding(StrEnum):
 class LearnedInput(nn.Module):
     """A learned table with one row per token and one for BOS: the ordinary language model input."""
 
-    def __init__(self, vocab_size: int, static_dim: int, hidden_size: int) -> None:
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int) -> None:
         super().__init__()
         self.embedding = nn.Embedding(vocab_size + 1, hidden_size)
 
@@ -57,7 +57,7 @@ class ProjectedInput(nn.Module):
 
     Args:
         vocab_size: Rows of the static table.
-        static_dim: Width of the static table.
+        embedding_size: Width of the static table.
         hidden_size: Model width.
         rows: `scaled` uses the static rows as stored (median row norm 1), `unit` scales each row to length 1,
             `None` uses no static rows.
@@ -68,7 +68,7 @@ class ProjectedInput(nn.Module):
     def __init__(
         self,
         vocab_size: int,
-        static_dim: int,
+        embedding_size: int,
         hidden_size: int,
         rows: Literal['scaled', 'unit'] | None,
         small: bool,
@@ -76,10 +76,10 @@ class ProjectedInput(nn.Module):
     ) -> None:
         super().__init__()
         self.rows = rows
-        self.rows_table = nn.Parameter(torch.zeros(vocab_size, static_dim)) if trainable_rows else None
+        self.rows_table = nn.Parameter(torch.zeros(vocab_size, embedding_size)) if trainable_rows else None
         self.bos_token_id = vocab_size
         self.small = nn.Embedding(vocab_size + 1, SMALL_EMBEDDING_DIM) if small else None
-        width = (static_dim if rows is not None else 0) + (SMALL_EMBEDDING_DIM if small else 0)
+        width = (embedding_size if rows is not None else 0) + (SMALL_EMBEDDING_DIM if small else 0)
         self.proj = nn.Linear(width, hidden_size)
         self.bos = nn.Parameter(torch.zeros(hidden_size))
 
@@ -121,16 +121,16 @@ INPUT_EMBEDDINGS: dict[InputEmbedding, Callable[[int, int, int], nn.Module]] = {
 }
 
 
-def build_input_embedding(name: str, vocab_size: int, static_dim: int, hidden_size: int) -> nn.Module:
+def build_input_embedding(name: str, vocab_size: int, embedding_size: int, hidden_size: int) -> nn.Module:
     """Instantiate a registered input embedding.
 
     Args:
         name: An `InputEmbedding` value.
         vocab_size: Rows of the static table.
-        static_dim: Width of the static table.
+        embedding_size: Width of the static table.
         hidden_size: Model width.
 
     Returns:
         The input module.
     """
-    return INPUT_EMBEDDINGS[InputEmbedding(name)](vocab_size, static_dim, hidden_size)
+    return INPUT_EMBEDDINGS[InputEmbedding(name)](vocab_size, embedding_size, hidden_size)
