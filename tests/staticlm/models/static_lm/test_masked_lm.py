@@ -13,6 +13,7 @@ from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFI
 from staticlm.train.optimizers import ADAM, MUON, build_muon_optimizer
 
 V, D, H, T = 23, 8, 16, 6
+S, D_OUT = 5, 4
 MASK = 4
 BERT = {
     'model_type': 'bert',
@@ -43,18 +44,32 @@ MODERNBERT = {
 BODIES = {'bert': BERT, 'modernbert': MODERNBERT}
 
 
+OUTPUTS: dict[str, dict[str, Any]] = {
+    'learned': {},
+    'static': {},
+    'static_small': {'output_small_size': S},
+    'static_init': {},
+    'small_only': {'output_small_size': S},
+    'static_small_2nd_table': {'output_small_size': S, 'output_embedding_size': D_OUT},
+}
+"""Output layers by test id, with the config fields they need; `_2nd_table` reads a separate output table."""
+
+
 def make_model(
     body: str = 'bert', input_embedding: str = 'static', output_embedding: str = 'learned'
 ) -> StaticLMForMaskedLM:
     torch.manual_seed(0)
+    output = OUTPUTS[output_embedding]
     config = StaticLMConfig(
         vocab_size=V,
         embedding_size=D,
         input_embedding=input_embedding,
-        output_embedding=output_embedding,
+        output_embedding=output_embedding.removesuffix('_2nd_table'),
         text_config=BODIES[body],
+        **output,
     )
-    return StaticLMForMaskedLM(config, torch.randn(V, D)).eval()
+    tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in output else {}
+    return StaticLMForMaskedLM(config, torch.randn(V, D), **tables).eval()
 
 
 def masked(x: torch.Tensor, positions: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -71,9 +86,10 @@ def logits(model: StaticLMForMaskedLM, x: torch.Tensor, **kwargs: Any) -> torch.
     return out
 
 
+@pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
 @pytest.mark.parametrize('body', sorted(BODIES))
-def test_loss_is_cross_entropy_over_the_masked_positions(body: str) -> None:
-    model = make_model(body)
+def test_loss_is_cross_entropy_over_the_masked_positions(body: str, output_embedding: str) -> None:
+    model = make_model(body, output_embedding=output_embedding)
     inputs, labels = masked(torch.randint(5, V, (3, T)), [1, 4])
 
     with torch.no_grad():
@@ -120,7 +136,7 @@ def test_every_trained_parameter_gets_a_gradient(body: str, input_embedding: str
     assert not any('pooler' in name for name, _ in model.named_parameters())
 
 
-@pytest.mark.parametrize('output_embedding', ['learned', 'static'])
+@pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
 def test_muon_split_covers_every_trained_parameter_once(output_embedding: str) -> None:
     model = make_model(output_embedding=output_embedding)
 
@@ -134,14 +150,25 @@ def test_muon_split_covers_every_trained_parameter_once(output_embedding: str) -
     assert len(together) == len(set(together))
     assert set(together) == {id(p) for p in model.parameters() if p.requires_grad}
     assert id(model.model.static_table) not in together
-    # A matrix over the vocabulary stays with AdamW; the static output's map to the table width goes to Muon.
-    output_matrix = model.lm_head.weight if output_embedding == 'learned' else model.lm_head.proj.weight
-    assert (id(output_matrix) in members[ADAM]) == (output_embedding == 'learned')
+    assert all(id(p) not in together for name, p in model.named_parameters() if name.endswith('static_table'))
+    # A matrix over the vocabulary stays with AdamW; the map of the other output layers to the width of their rows
+    # goes to Muon.
+    head = dict(model.lm_head.named_parameters())
+    vocabulary_sized = [p for p in head.values() if p.shape[0] == V]
+    assert vocabulary_sized and all(id(p) in members[ADAM] for p in vocabulary_sized)
+    assert all(name in ('weight', 'bias', 'small', 'rows_table', 'proj.weight', 'proj.bias') for name in head)
+    if output_embedding != 'learned':
+        assert id(model.lm_head.proj.weight) in members[MUON]
 
 
-@pytest.mark.parametrize('input_embedding', ['static', 'static_init', 'learned'])
-def test_save_and_load_keep_logits_and_auto_classes_give_the_models(tmp_path: Path, input_embedding: str) -> None:
-    model = make_model('bert', input_embedding)
+@pytest.mark.parametrize(
+    ('input_embedding', 'output_embedding'),
+    [('static', 'learned'), ('static_init', 'learned'), ('learned', 'learned'), ('static', 'static_small_2nd_table')],
+)
+def test_save_and_load_keep_logits_and_auto_classes_give_the_models(
+    tmp_path: Path, input_embedding: str, output_embedding: str
+) -> None:
+    model = make_model('bert', input_embedding, output_embedding)
     x = torch.randint(0, V, (2, T))
     model.save_pretrained(tmp_path)
 
@@ -152,6 +179,7 @@ def test_save_and_load_keep_logits_and_auto_classes_give_the_models(tmp_path: Pa
     for other in (loaded, body):
         assert not other.static_table.requires_grad and torch.equal(other.static_table, model.static_table)
     torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+    assert not loaded.output_table.requires_grad and torch.equal(loaded.output_table, model.output_table)
     with torch.no_grad():
         torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
 
@@ -162,8 +190,9 @@ def test_token_type_ids_are_not_read() -> None:
     torch.testing.assert_close(logits(model, x, token_type_ids=torch.ones_like(x)), logits(model, x), rtol=0, atol=0)
 
 
-def test_a_seeded_masked_lm_lowers_the_loss() -> None:
-    model = make_model('bert', 'static_small').train()
+@pytest.mark.parametrize('output_embedding', ['learned', 'small_only', 'static_small_2nd_table'])
+def test_a_seeded_masked_lm_lowers_the_loss(output_embedding: str) -> None:
+    model = make_model('bert', 'static_small', output_embedding).train()
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2)
     # A repeating pattern: every masked token follows from its neighbours.
     x = torch.arange(T).repeat(8, 1) + 5
