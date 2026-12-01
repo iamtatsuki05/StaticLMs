@@ -604,7 +604,9 @@ def test_a_separate_output_table_serves_the_output_and_not_the_input(output_embe
     with torch.no_grad():
         states = model.model(x).last_hidden_state
         model.output_static_table.copy_(model.output_static_table.flip(0))
-        model.lm_head.copy_static_rows(model.output_static_table)  # the trained copy of static_init starts again
+        head = model.lm_head
+        if isinstance(head, ProjectedOutput) and head.rows_table is not None:  # static_init reads a copy made at init
+            head.rows_table.copy_(model.output_static_table)
 
     assert model.output_table is model.output_static_table and model.output_table.shape == (V, D_OUT)
     with torch.no_grad():
@@ -680,8 +682,8 @@ def test_logits_at_initialization_have_the_scale_of_the_learned_output(output_em
     with torch.no_grad():
         for table in (p for name, p in model.named_parameters() if name.endswith('static_table')):
             table.copy_(table / table.norm(dim=1).median())
-        if isinstance(model.lm_head, ProjectedOutput):
-            model.lm_head.copy_static_rows(model.output_table)
+        if isinstance(model.lm_head, ProjectedOutput) and model.lm_head.rows_table is not None:
+            model.lm_head.rows_table.copy_(model.output_table)
     learned = make_output_model('learned')
     hidden = torch.randn(256, H, generator=torch.Generator().manual_seed(1))
 
@@ -722,6 +724,7 @@ def test_output_layers_run_under_bf16_autocast_and_torch_compile(output_embeddin
         ({'output_embedding': 'small_only', 'output_small_size': 4, 'output_embedding_size': 4}, 'reads no static'),
         ({'output_embedding': 'static', 'output_embedding_size': 0}, 'output_embedding_size must be positive'),
         ({'output_embedding': 'static', 'output_static_model_name_or_path': 'm'}, 'output_embedding_size is None'),
+        ({'output_embedding': 'static', 'output_static_model_revision': 'v1'}, 'output_embedding_size is None'),
     ],
 )
 def test_config_rejects_inconsistent_output_fields(fields: dict[str, Any], message: str) -> None:
@@ -744,3 +747,21 @@ def test_an_output_table_must_have_the_width_the_config_states() -> None:
         StaticLMForCausalLM(config, torch.randn(V, D), output_static_table=torch.randn(V, 3))
     with pytest.raises(ValueError, match='output_embedding_size is None'):
         StaticLMForCausalLM(make_config(output_embedding='static'), torch.randn(V, D), torch.randn(V, D_OUT))
+
+
+@pytest.mark.parametrize('output_embedding', ['static_small', 'static_init', 'small_only'])
+def test_an_output_layer_put_on_a_saved_body_starts_from_its_own_initialization(
+    tmp_path: Path, output_embedding: str
+) -> None:
+    model = make_output_model(output_embedding)
+    model.model.save_pretrained(tmp_path)
+
+    loaded = StaticLMForCausalLM.from_pretrained(tmp_path)
+
+    head = loaded.lm_head
+    assert isinstance(head, ProjectedOutput)
+    assert torch.equal(head.bias, torch.zeros(V))
+    if head.rows_table is not None:
+        assert torch.equal(head.rows_table, loaded.output_table)
+    if head.small is not None:
+        assert 0.5 < head.small.norm(dim=1).mean().item() < 1.5

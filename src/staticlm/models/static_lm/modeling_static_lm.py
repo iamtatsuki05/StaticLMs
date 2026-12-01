@@ -5,6 +5,7 @@ from typing import Any
 import torch
 from torch import nn
 from transformers import AutoModel, GenerationMixin
+from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
@@ -145,7 +146,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     def _add_lm_head(self, config: StaticLMConfig, output_static_table: torch.Tensor | None, hidden_size: int) -> None:
         """Build the output layer `lm_head` of a head model, and hold its separate output table if the config has one.
 
-        Call before `post_init`, and `_copy_output_rows` after it.
+        Call before `post_init`, whose `_init_weights` starts the trained rows of `lm_head`.
         """
         if config.output_embedding_size is not None:
             self._register_static_table(config, output_static_table, prefix='output_')
@@ -155,9 +156,15 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             config.vocab_size, self.output_table.shape[1], hidden_size, config.output_small_size
         )
 
-    def _copy_output_rows(self) -> None:
-        if isinstance(self.lm_head, ProjectedOutput):
-            self.lm_head.copy_static_rows(self.output_table)
+    def _init_weights(self, module: nn.Module) -> None:
+        super()._init_weights(module)
+        # Also runs on the weights a checkpoint lacks, such as an output layer put on a saved body.
+        if isinstance(module, ProjectedOutput):
+            init.zeros_(module.bias)
+            if module.small is not None:
+                init.normal_(module.small, std=module.small.shape[1] ** -0.5)
+            if module.rows_table is not None:
+                init.copy_(module.rows_table, self.output_table)
 
     @property
     def output_table(self) -> torch.Tensor:
@@ -202,7 +209,6 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
         self.model = StaticLMModel(config, static_table)
         self._add_lm_head(config, output_static_table, config.get_text_config().hidden_size)
         self.post_init()
-        self._copy_output_rows()
         # A warning, not an error: transformers has no config field that says whether a Transformer is causal
         # (`is_decoder` is False for the causal GPT-NeoX and absent from the bidirectional ModernBERT). The
         # attention modules' `is_causal`, which transformers' attention functions read, is a module attribute that
@@ -297,7 +303,6 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         self.transform = nn.Sequential(nn.Linear(hidden_size, hidden_size), nn.GELU(), nn.LayerNorm(hidden_size))
         self._add_lm_head(config, output_static_table, hidden_size)
         self.post_init()
-        self._copy_output_rows()
 
     def forward(
         self,

@@ -136,10 +136,8 @@ class StaticLMConfig(PreTrainedConfig):
                 )
             if self.output_embedding_size < 1:
                 raise ValueError(f'output_embedding_size must be positive, got {self.output_embedding_size}')
-        elif self.output_static_model_name_or_path is not None:
-            raise ValueError(
-                'output_static_model_name_or_path records a separate output table, but output_embedding_size is None'
-            )
+        elif self.output_static_model_name_or_path is not None or self.output_static_model_revision is not None:
+            raise ValueError('output_static_model_* record a separate output table, but output_embedding_size is None')
         # transformers keeps unknown fields as attributes, so these would be ignored without a word.
         misplaced = [name for name in TEXT_CONFIG_FIELDS if name in self.__dict__]
         if misplaced:

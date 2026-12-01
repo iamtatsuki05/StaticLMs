@@ -72,8 +72,9 @@ class ProjectedOutput(nn.Module):
     width of the rows, `D + small_size`, and `b` is a per-token bias. `[E | S] z` is computed as `E z_E + S z_S`, so no
     `(V, D + small_size)` table is built at every step.
 
-    The rows of `S` start with expected length 1 (standard deviation `small_size ** -0.5`), the median row length of
-    the static table, so the logits at initialization have the same scale whichever rows a mode reads.
+    The model's `_init_weights` (`StaticLMHeadModel`) starts `S` with rows of expected length 1 (standard deviation
+    `small_size ** -0.5`), the median row length of the static table, so the logits at initialization have the same
+    scale whichever rows a mode reads, and starts the trained copy of the rows from the output table.
 
     Args:
         vocab_size: Rows of the output table.
@@ -81,7 +82,7 @@ class ProjectedOutput(nn.Module):
         hidden_size: Model width.
         small_size: Width of the learned table `S`; 0 for none.
         rows: Score against the static rows.
-        trainable_rows: Read a trained copy of the static rows. `copy_static_rows` fills it.
+        trainable_rows: Read a trained copy of the static rows.
     """
 
     def __init__(
@@ -97,15 +98,8 @@ class ProjectedOutput(nn.Module):
         self.rows = rows
         self.proj = nn.Linear(hidden_size, (embedding_size if rows else 0) + small_size)
         self.bias = nn.Parameter(torch.zeros(vocab_size))
-        self.rows_table = nn.Parameter(torch.zeros(vocab_size, embedding_size)) if trainable_rows else None
-        # A plain parameter rather than an nn.Embedding, which `_init_weights` would draw again with std 0.02.
-        self.small = nn.Parameter(torch.randn(vocab_size, small_size) * small_size**-0.5) if small_size else None
-
-    def copy_static_rows(self, static_table: torch.Tensor) -> None:
-        """Start the trained copy of the rows, if this module has one, from `static_table`."""
-        if self.rows_table is not None:
-            with torch.no_grad():
-                self.rows_table.copy_(static_table)
+        self.rows_table = nn.Parameter(torch.empty(vocab_size, embedding_size)) if trainable_rows else None
+        self.small = nn.Parameter(torch.empty(vocab_size, small_size)) if small_size else None
 
     def forward(self, hidden: torch.Tensor, static_table: torch.Tensor) -> torch.Tensor:
         """Project the states to the width of the rows and take inner products with every row.
