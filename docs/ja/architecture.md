@@ -25,7 +25,7 @@ logits    = lm_head(backbone(hidden))
 loss      = cross_entropy(logits.float(), labels)
 ```
 
-位置 `t` が見るのは `z` と `t` より前のトークンだけです。`tests/staticlm/models/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
+位置 `t` が見るのは `z` と `t` より前のトークンだけです。`tests/staticlm/experimental/rescan/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
 
 `generate(sentence_embedding, num_tokens)` は greedy に生成します。1 トークンごとに forward を 1 回まるごと回しますが、ここで使う文の長さ(32 トークン)なら軽い処理です。transformers の `GenerationMixin.generate` は使いません。`forward` は位置 `t` でトークン `t` を採点し、BOS を暗黙に置きます。一方 `GenerationMixin` は最後の位置から次のトークンを読み、prompt を必要とし、速さは KV cache から得ます。このモデルには KV cache がありません。
 
@@ -67,7 +67,7 @@ loss      = cross_entropy(logits.float(), labels)
 
 モデルは 2 つのクラスに分かれていて、名前は transformers にならっています。`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、`input_embedding`、`backbone` を持ち、渡されたトークンを hidden states `(B, T, H)` にします。`StaticLMForCausalLM` はこれを `static_lm` として持ち、トークンをずらして `lm_head` を足します。そのため、前者のパラメータは後者では `static_lm.*` という名前になります。別の head も同じ形で `StaticLMModel` の上に作れます([extending.md](extending.md))。
 
-`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。`generate` は最後の位置から次のトークンを読みますが、このモデルでは位置 `t` がトークン `t` を予測します。そこで、各ステップでそれまでのトークンの後ろに仮の位置を 1 つ足しています。KV キャッシュはなく、ステップごとに全体を forward します。プロンプトと新しいトークンの合計は `max_position_embeddings` に収まる必要があります。
+`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。`generate` は最後の位置から次のトークンを読みますが、このモデルでは位置 `t` がトークン `t` を予測します。そこで、各ステップでそれまでのトークンの後ろに仮の位置を 1 つ足しています。KV キャッシュはなく、ステップごとに全体を forward します。プロンプトと新しいトークンの合計は `max_position_embeddings` に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm-eval` は `top_k=0` を渡すので、試作の `flow.py` と同じく、各トークンをその温度の softmax 全体からサンプルします。
 
 `input_embedding` は、ある位置で読んだトークンを何に変えるかを決めます。実験 C の軸はこれです。
 

@@ -8,7 +8,7 @@ import torch
 from pydantic import ValidationError
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.eval.run import EvalArguments, GenerationArguments, evaluate
+from staticlm.eval.run import EvalArguments, GenerationArguments, _continuation_metrics, _lm_generation, evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 
 
@@ -155,6 +155,29 @@ def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
     expected = {'ce'} | {f'{label}/{m}' for label in labels for m in ('nll', 'distinct', 'match_gold')}
     assert set(result['metrics']) == expected - {'gold/match_gold'}
     assert all(0 < result['metrics'][f'{label}/distinct']['mean'] <= 1 for label in labels)
+
+
+def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
+    # More tokens than transformers' default top_k=50, so a truncated distribution would draw other tokens.
+    vocab_size, prefix, new = 97, 8, 8
+    config = StaticLMConfig(vocab_size=vocab_size, embedding_size=4, hidden_size=16, max_position_embeddings=16)
+    torch.manual_seed(0)
+    model, evaluator = (StaticLMForCausalLM(config, torch.randn(vocab_size, 4)).eval() for _ in range(2))
+    batch = torch.randint(0, vocab_size, (4, prefix + new))
+    gen = GenerationArguments(evaluator_path='unused', prefix_length=prefix, num_tokens=new)
+
+    torch.manual_seed(0)
+    metrics = dict(_lm_generation(model, evaluator, batch, gen))
+
+    torch.manual_seed(0)
+    for temperature in gen.temperatures:
+        tokens = batch[:, :prefix]
+        for _ in range(new):
+            with torch.no_grad():
+                scores = model(torch.cat([tokens, tokens.new_zeros(4, 1)], dim=1)).logits[:, -1]
+            tokens = torch.cat([tokens, torch.multinomial(torch.softmax(scores / temperature, dim=-1), 1)], dim=1)
+        for name, value in _continuation_metrics(f'sample_t{temperature}', tokens, batch, evaluator, gen):
+            torch.testing.assert_close(metrics[name], value, rtol=0, atol=0)
 
 
 def test_generation_scores_flow_samples_and_the_oracle(tmp_path: Path) -> None:

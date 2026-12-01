@@ -25,7 +25,7 @@ logits    = lm_head(backbone(hidden))
 loss      = cross_entropy(logits.float(), labels)
 ```
 
-Position `t` sees `z`, the tokens before `t`, and nothing after. `tests/staticlm/models/test_modeling_rescan.py` checks this for every backbone and conditioning.
+Position `t` sees `z`, the tokens before `t`, and nothing after. `tests/staticlm/experimental/rescan/test_modeling_rescan.py` checks this for every backbone and conditioning.
 
 `generate(sentence_embedding, num_tokens)` decodes greedily. It runs one full forward pass per token, which is cheap at the sentence lengths used here (32 tokens). It is not `transformers`' `GenerationMixin.generate`: `forward` scores token `t` at position `t` with an implicit BOS, while `GenerationMixin` reads the next token from the last position, needs a prompt, and gets its speed from a KV cache this model does not have.
 
@@ -67,7 +67,7 @@ loss      = cross_entropy(logits.float(), labels)
 
 The model is two classes, named as in transformers. `StaticLMModel` is the model without the output layer: the static table, `input_embedding` and `backbone`. It maps the tokens it is given to hidden states `(B, T, H)`. `StaticLMForCausalLM` holds it as `static_lm`, shifts the tokens and adds `lm_head`, so the parameters of the first are named `static_lm.*` in the second. Another head can be built on `StaticLMModel` in the same way (see [extending.md](extending.md)).
 
-`StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt. `generate` reads the next token from the last position, while position `t` of this model scores token `t`, so each step appends one placeholder position to the tokens so far. There is no KV cache: each step is a full forward pass. A prompt plus the new tokens must fit in `max_position_embeddings`.
+`StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt. `generate` reads the next token from the last position, while position `t` of this model scores token `t`, so each step appends one placeholder position to the tokens so far. There is no KV cache: each step is a full forward pass. A prompt plus the new tokens must fit in `max_position_embeddings`. With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm-eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature, as in the prototype's `flow.py`.
 
 `input_embedding` decides what a token read at a position becomes. This is the axis of experiment C.
 
