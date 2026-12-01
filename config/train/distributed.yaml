@@ -31,7 +31,7 @@ bf16: true
 logging_steps: 250
 save_strategy: steps
 save_steps: 2000
-save_total_limit: 1  # remove to use log_spaced_saves
+save_total_limit: 1
 dataloader_num_workers: 4
 # With streaming, every rank reads the block stream and keeps its share, instead of rank 0 reading and sending all
 # shares: about 5% faster on 2 and 4 GPUs (docs/distributed.md). Without streaming every rank reads its own blocks

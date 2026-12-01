@@ -38,6 +38,6 @@ bf16: true
 logging_steps: 250
 save_strategy: steps
 save_steps: 2000
-save_total_limit: 1  # remove to use log_spaced_saves
+save_total_limit: 1
 dataloader_num_workers: 4
 report_to: none

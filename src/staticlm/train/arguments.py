@@ -17,7 +17,7 @@ from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
 import yaml
 from transformers import HfArgumentParser, TrainingArguments
 from transformers.hf_argparser import DataClassType
-from transformers.trainer_utils import SaveStrategy, SchedulerType
+from transformers.trainer_utils import SchedulerType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
@@ -158,14 +158,13 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with staticlm's batch, optimizer, schedule and checkpoint options.
+    """`TrainingArguments` with staticlm's batch, optimizer and schedule options.
 
     `custom_lr_scheduler` selects a schedule from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (for example
-    `prelim_cosine`) in place of `lr_scheduler_type`, `decay_all_parameters` applies weight decay to every
-    parameter instead of skipping biases and LayerNorm weights, and `log_spaced_saves` saves checkpoints at
-    llm-jp Megatron-LM's log-spaced steps instead of every `save_steps`. `use_muon` trains the weight matrices
-    with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`. `logging_nan_inf_filter` defaults to
-    false, so that no step waits for the GPU to check its loss.
+    `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
+    parameter instead of skipping biases and LayerNorm weights. `use_muon` trains the weight matrices with Muon
+    (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`. `logging_nan_inf_filter` defaults to false, so
+    that no step waits for the GPU to check its loss.
     """
 
     global_batch_size: int | None = field(
@@ -186,14 +185,6 @@ class StaticLMTrainingArguments(TrainingArguments):
     decay_all_parameters: bool = field(
         default=False, metadata={'help': 'Apply weight decay to biases and LayerNorm weights too.'}
     )
-    log_spaced_saves: bool = field(
-        default=False,
-        metadata={
-            'help': 'Save at steps 1-9, every 10 to 90, every 100 to 9,900, then every 1,000, and at the last step, '
-            'in place of every save_steps. Needs save_strategy=steps.'
-        },
-    )
-
     logging_nan_inf_filter: bool = field(
         default=False,
         metadata={
@@ -240,21 +231,6 @@ class StaticLMTrainingArguments(TrainingArguments):
             raise ValueError(
                 f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
                 f'{OptimizerNames(self.optim).value!r}'
-            )
-        if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
-            raise ValueError(
-                f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'
-            )
-        # load_best_model_at_end sets metric_for_best_model in super().__post_init__().
-        if self.log_spaced_saves and self.metric_for_best_model is not None:
-            raise ValueError(
-                'log_spaced_saves cannot be combined with load_best_model_at_end or metric_for_best_model: the best '
-                'evaluation step is usually not a saved step, so the Trainer would keep or load another checkpoint'
-            )
-        if self.log_spaced_saves and self.save_total_limit is not None:
-            raise ValueError(
-                'log_spaced_saves cannot be combined with save_total_limit, which deletes the early checkpoints '
-                'that log-spaced saving is for'
             )
         if self.custom_lr_scheduler is None:
             return

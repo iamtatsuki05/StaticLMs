@@ -180,7 +180,7 @@ print(tokenizer.decode(decoded[0]))
 
 - [構成](docs/ja/architecture.md): データの形、forward、条件づけ、registry
 - [設定](docs/ja/configuration.md): 設定項目の一覧
-- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、log する指標、対数間隔の checkpoint、結果の JSON
+- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、log する指標、結果の JSON
 - [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値

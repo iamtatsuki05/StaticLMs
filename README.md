@@ -180,7 +180,7 @@ print(tokenizer.decode(decoded[0]))
 
 - [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/architecture.md): data shapes, forward pass, conditioning modes, registries
 - [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md): every config field
-- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, log-spaced checkpoints, result schema
+- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, result schema
 - [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/tracking.md): W&B and TensorBoard, run names, offline mode
 - [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
 - [Reproduction](https://github.com/iamtatsuki05/staticlm/blob/main/docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers

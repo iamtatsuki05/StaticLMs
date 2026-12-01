@@ -6,7 +6,7 @@ Training runs on `transformers.Trainer`. staticlm adds no loop of its own: check
 
 - `create_scheduler` builds the schedule named by `custom_lr_scheduler` from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (currently `prelim_cosine`).
 - `get_decay_parameter_names` returns every parameter when `decay_all_parameters: true`.
-- `log` adds throughput, the input token count, parameter norm, perplexity and GPU memory to every log, and raises when the logged training loss is NaN or infinite. See [Logged metrics](#logged-metrics). `log_spaced_saves: true` saves checkpoints at log-spaced steps (see [Log-spaced checkpoints](#log-spaced-checkpoints)).
+- `log` adds throughput, the input token count, parameter norm, perplexity and GPU memory to every log, and raises when the logged training loss is NaN or infinite. See [Logged metrics](#logged-metrics).
 
 One optimizer step sees `per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps x block_size` tokens (32,768 with the shipped configs on one GPU; see [Batch size and memory](#batch-size-and-memory)). With several GPUs, each process reads its own share of every batch; see [distributed.md](distributed.md).
 
@@ -215,20 +215,35 @@ staticlm does not use the Trainer's own count because it calls `.item()` after e
 
 ### A NaN or infinite loss stops training
 
-staticlm sets `logging_nan_inf_filter: false` (the Trainer's default is `true`). A NaN or infinite loss at any step then makes the logged `loss` of that interval NaN or infinite. `StaticLMTrainer.log` passes that log to `log_history` and the trackers, and then raises `RuntimeError`. When checkpoints are saved at logging steps, as in the shipped configs, the run stops before the checkpoint of that step is saved, so `save_total_limit` does not delete the last good checkpoint. A checkpoint saved between two logs can hold NaN weights: with a `save_steps` that is not a multiple of `logging_steps`, with `log_spaced_saves`, or at the last step when `max_steps` is not a multiple of `logging_steps`. A NaN after the last log makes the final `train_loss` NaN, and training stops at that log, before `staticlm-train` saves `final/`. Without fp16's loss scaler, one such step makes the weights NaN, and training could not recover. Resume from the last checkpoint, for example with a lower `learning_rate`.
+staticlm sets `logging_nan_inf_filter: false` (the Trainer's default is `true`). A NaN or infinite loss at any step then makes the logged `loss` of that interval NaN or infinite. `StaticLMTrainer.log` passes that log to `log_history` and the trackers, and then raises `RuntimeError`. When checkpoints are saved at logging steps, as in the shipped configs, the run stops before the checkpoint of that step is saved, so `save_total_limit` does not delete the last good checkpoint. A checkpoint saved between two logs can hold NaN weights: with a `save_steps` that is not a multiple of `logging_steps`, or at the last step when `max_steps` is not a multiple of `logging_steps`. A NaN after the last log makes the final `train_loss` NaN, and training stops at that log, before `staticlm-train` saves `final/`. Without fp16's loss scaler, one such step makes the weights NaN, and training could not recover. Resume from the last checkpoint, for example with a lower `learning_rate`.
 
 The check reads the loss that the Trainer already averages at each `logging_steps`, so it adds no wait. It does not catch a loss that grows but stays finite. Watch `loss`, `grad_norm` and the `optimizer/*` norms for that.
 
 With `logging_nan_inf_filter: true`, the Trainer replaces a NaN or infinite step loss with the mean of the earlier steps of the interval, training goes on until `max_steps`, and evaluation leaves NaN or infinite blocks out of `eval_loss`. Once the weights are NaN, every step is NaN, and the logged `loss` is `0.0` (`perplexity` 1.0) while `grad_norm` is NaN. Set it to `true` with fp16 if you want the loss scaler to skip such steps and keep training.
 
-## Log-spaced checkpoints
+## Saving at chosen steps
 
-`log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`.
+With `save_strategy: steps`, the Trainer saves every `save_steps` steps. To save at other steps, such as log-spaced ones early in training, set `control.should_save` in a `TrainerCallback` of your own. Callbacks you add run after the Trainer's rule, so yours decides. The shipped configs keep one checkpoint (`save_total_limit: 1`), so raise the limit to keep the early ones:
 
-These options are errors together with `log_spaced_saves`:
+```python
+from transformers import TrainerCallback
 
-- `save_total_limit`: it deletes the early, densely spaced checkpoints that log-spaced saving is for. The shipped configs set `save_total_limit: 1`, so remove that line. A flag cannot set it back to `null`.
-- `load_best_model_at_end` and `metric_for_best_model`: the best evaluation step is usually not a saved step, so the Trainer would keep or load a checkpoint that is not the best.
+from staticlm.train.arguments import parse_arguments
+from staticlm.train.run import build_trainer
+
+
+class SaveAtSteps(TrainerCallback):
+    def __init__(self, steps):
+        self.steps = set(steps)
+
+    def on_step_end(self, args, state, control, **kwargs):
+        control.should_save = state.global_step in self.steps or state.global_step == state.max_steps
+
+
+trainer = build_trainer(parse_arguments(['config/train/default.yaml', '--save_total_limit', '100']))
+trainer.add_callback(SaveAtSteps([1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]))
+trainer.train()
+```
 
 ## Evaluation
 

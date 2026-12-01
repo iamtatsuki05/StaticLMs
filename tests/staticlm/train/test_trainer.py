@@ -10,7 +10,7 @@ import torch
 from datasets import Dataset
 
 from staticlm.train.run import build_trainer
-from staticlm.train.trainer import is_log_spaced_save_step, optimizer_state_metrics
+from staticlm.train.trainer import optimizer_state_metrics
 from tests.staticlm.train.conftest import Parse
 
 
@@ -250,43 +250,3 @@ def test_throughput_after_a_resume_leaves_out_the_skipped_data(
     intervals = [e['seconds_per_step'] for e in resumed.state.log_history if 'loss' in e and e['step'] > 10]
     assert len(intervals) == 2
     assert max(intervals) < SLOW / 5 / 2
-
-
-def test_log_spaced_steps_follow_megatron_llmjp() -> None:
-    saved = [step for step in range(12001) if is_log_spaced_save_step(step)]
-    assert saved[:12] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 30]
-    assert saved[17:20] == [90, 100, 200]
-    assert saved[-4:] == [9900, 10000, 11000, 12000]
-
-
-def test_log_spaced_saves_replace_save_steps(train_config: dict[str, Any], parse: Parse) -> None:
-    out = Path(train_config['output_dir'])
-    train_config.update(max_steps=25, save_strategy='steps', save_steps=7, log_spaced_saves=True)
-    build_trainer(parse(train_config)).train()
-
-    steps = sorted(int(p.name.removeprefix('checkpoint-')) for p in out.glob('checkpoint-*'))
-    assert steps == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 25]
-
-
-def test_log_spaced_saves_need_step_saves(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config.update(log_spaced_saves=True, save_strategy='no')
-    with pytest.raises(ValueError, match='save_strategy=steps'):
-        build_trainer(parse(train_config))
-
-
-@pytest.mark.parametrize(
-    'conflict',
-    [
-        {'load_best_model_at_end': True},  # the best step is usually not a log-spaced one
-        {'metric_for_best_model': 'eval_loss'},
-        {'save_total_limit': 2},  # would delete the early, densely spaced checkpoints
-    ],
-)
-def test_log_spaced_saves_reject_options_that_undo_them(
-    train_config: dict[str, Any], parse: Parse, conflict: dict[str, Any]
-) -> None:
-    train_config.update(
-        log_spaced_saves=True, save_strategy='steps', eval_strategy='steps', eval_steps=10, save_steps=10, **conflict
-    )
-    with pytest.raises(ValueError, match='log_spaced_saves'):
-        build_trainer(parse(train_config))
