@@ -291,9 +291,13 @@ def test_greedy_generate_equals_a_manual_argmax_loop() -> None:
 
 
 @pytest.mark.parametrize('temperature', [1.0, 0.7])
-def test_sampling_generate_draws_each_token_from_the_softmax_at_the_temperature(temperature: float) -> None:
-    model = make_model(num_hidden_layers=2)
-    prompt = torch.randint(0, V, (3, 2))
+def test_sampling_generate_draws_each_token_from_the_full_softmax_at_the_temperature(temperature: float) -> None:
+    # More tokens than transformers' default top_k=50, so a truncated distribution would draw other tokens.
+    vocab_size = 97
+    torch.manual_seed(0)
+    config = StaticLMConfig(vocab_size=vocab_size, embedding_size=D, text_config=gpt2(num_hidden_layers=2))
+    model = StaticLMForCausalLM(config, torch.randn(vocab_size, D)).eval()
+    prompt = torch.randint(0, vocab_size, (3, 2))
 
     torch.manual_seed(0)
     tokens = model.generate(prompt, max_new_tokens=T - 2, do_sample=True, temperature=temperature, top_k=0)
