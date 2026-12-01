@@ -1,0 +1,22 @@
+{
+  "model_type": "static_lm",
+  "vocab_size": 29528,
+  "embedding_size": 256,
+  "input_embedding": "static",
+  "output_embedding": "static",
+  "static_model_name_or_path": "minishlab/potion-base-8M",
+  "text_config": {
+    "model_type": "gpt2",
+    "n_embd": 256,
+    "n_layer": 1,
+    "n_head": 4,
+    "n_positions": 512,
+    "activation_function": "gelu",
+    "resid_pdrop": 0.0,
+    "embd_pdrop": 0.0,
+    "attn_pdrop": 0.0,
+    "vocab_size": 1,
+    "bos_token_id": null,
+    "eos_token_id": null
+  }
+}

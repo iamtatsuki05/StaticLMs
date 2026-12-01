@@ -1,6 +1,6 @@
 # Architecture
 
-staticlm has one main model and two research models. The language model (`StaticLMForCausalLM`) predicts each token of a long window from the tokens before it, with a learned or a fixed static input embedding. The research models are in `staticlm.experimental`. The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. This page describes the data shapes and the models. For how to train them, see [training.md](training.md).
+staticlm has one main model and two research models. The language model (`StaticLMForCausalLM`) is a Hugging Face Transformer (GPT-2 unless its config names another) fed with a learned or a fixed static input embedding, and predicts each token of a long window from the tokens before it. The research models are in `staticlm.experimental`. The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. This page describes the data shapes and the models. For how to train them, see [training.md](training.md).
 
 ## Data shapes
 
@@ -10,7 +10,7 @@ staticlm has one main model and two research models. The language model (`Static
 | `input_ids` | `(B, T)` long | The sentence to reconstruct (the targets). |
 | `labels` | `(B, T)` long | Usually equal to `input_ids`. `-100` is ignored by the loss. |
 | sentence vector `z` | `(B, D)` float32 | `E[input_ids].sum(1)` by default. You can pass your own as `sentence_embedding`. |
-| `logits` | `(B, T, V)` | `logits[:, t]` predicts token `t`. |
+| `logits` | `(B, T, V)` | `logits[:, t]` predicts token `t` (the research models; the language model predicts token `t + 1`). |
 
 A training batch is `{"input_ids": (B, T), "labels": (B, T)}`. The model builds `z` itself, so the data pipeline does not need to know about the table.
 
@@ -41,7 +41,7 @@ The conditioning module decides how `z` enters the decoder. It receives `z` and 
 
 `W_c` is `conditioning.sentence_proj` and `W_r` is `conditioning.row_proj`, both without bias. For `show_rows` the row at position 0 is zero.
 
-## Backbones
+## Backbones of the research models
 
 | Name | Module | Notes |
 |---|---|---|
@@ -50,24 +50,26 @@ The conditioning module decides how `z` enters the decoder. It receives `z` and 
 
 ### Why the blocks are written here
 
-The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 lines of staticlm code instead of `nn.TransformerEncoderLayer` or a transformers model. Its parameters map one to one onto the prototype's (`att.qkv` to `attn.qkv`, `n1` to `norm1`, and so on; see [reproduce.md](reproduce.md)), which is what lets `check_prelim_parity.py` load prototype weights and match its logits within 1e-5. `nn.TransformerEncoderLayer` names and splits the projections differently and switches to a fused kernel in eval mode, which would change both the state dict keys and the numerics. The attention itself is PyTorch's `F.scaled_dot_product_attention`, and the recurrent backbones are `nn.GRU` / `nn.LSTM`.
+The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 lines of staticlm code instead of `nn.TransformerEncoderLayer` or a transformers model. Its parameters map one to one onto the prototype's (`att.qkv` to `attn.qkv`, `n1` to `norm1`, and so on; see [reproduce.md](reproduce.md)), which is what lets `check_prelim_parity.py` load prototype weights and match its logits within 1e-5. `nn.TransformerEncoderLayer` names and splits the projections differently and switches to a fused kernel in eval mode, which would change both the state dict keys and the numerics. The attention itself is PyTorch's `F.scaled_dot_product_attention`, and the recurrent backbones are `nn.GRU` / `nn.LSTM`. The language model has no stored prototype reference and uses a transformers model instead (next section).
 
 ## Language model
 
-`StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads the same batches as the decoder, `{"input_ids": (B, T), "labels": (B, T)}`, but over long windows (512 tokens in the shipped configs) and with no sentence vector:
+`StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long windows (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
 
 ```
-shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS is id V
-hidden    = input_embedding(shifted, E)                  # (B, T, H)
-logits    = lm_head(backbone(hidden))                    # backbone: TransformerBackbone, as above; see output_embedding
-loss      = cross_entropy(logits.float(), labels)
+inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
+hidden        = AutoModel.from_config(text_config)(inputs_embeds=inputs_embeds, attention_mask=...).last_hidden_state
+logits        = lm_head(hidden, E)                       # see output_embedding
+loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # transformers' ForCausalLMLoss shifts the labels
 ```
 
-`logits[:, t]` predicts token `t` from the tokens before it, the same convention as the decoder, so the window files and datasets are shared. The backbone is the decoder's `TransformerBackbone`. With `num_hidden_layers: 0` the model sees only the previous token. `forward` returns a transformers `CausalLMOutput` (`loss`, `logits`).
+`logits[:, t]` predicts token `t + 1`, as in every transformers causal language model, so the first token of a window is read but not scored. There is no BOS position. `forward` takes `input_ids`, `attention_mask`, `cache`, `use_cache`, `labels` and further keyword arguments for the Transformer, and returns a `CausalLMOutputWithPast`.
 
-The model is two classes, named as in transformers. `StaticLMModel` is the model without the output layer: the static table, `input_embedding` and `backbone`. It maps the tokens it is given to hidden states `(B, T, H)`. `StaticLMForCausalLM` holds it as `static_lm`, shifts the tokens and adds `lm_head`, so the parameters of the first are named `static_lm.*` in the second. Another head can be built on `StaticLMModel` in the same way (see [extending.md](extending.md)).
+`text_config` is any transformers config whose model accepts `inputs_embeds`. The default is a GPT-2 with the shape of the preliminary experiment's model: one pre-LayerNorm layer of width 256 with 4 heads, an exact-GELU MLP of width 1,024, learned position embeddings for 512 positions, and no dropout (`DEFAULT_TEXT_CONFIG` in `configuration_static_lm.py`). A config that names GPT-2 but leaves out the dropout fields gets GPT-2's own default of 0.1. Whether attention is causal follows from the model type: `gpt2` or `llama` is causal, `bert` attends both ways, and staticlm has no switch for it. `StaticLMModel` removes the Transformer's own token table (`set_input_embeddings(None)`), because the input embedding replaces it.
 
-`StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt. `generate` reads the next token from the last position, while position `t` of this model scores token `t`, so each step appends one placeholder position to the tokens so far. There is no KV cache: each step is a full forward pass. A prompt plus the new tokens must fit in `max_position_embeddings`. With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm-eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature, as in the prototype's `flow.py`.
+The model is two classes, named as in transformers. `StaticLMModel` is the model without the output layer: the static table, `input_embedding` and the Transformer `text_model`. It returns a `BaseModelOutputWithPast` with `last_hidden_state` `(B, T, H)`. `StaticLMForCausalLM` holds it as `model` and adds `lm_head`, so the parameters of the first are named `model.*` in the second, and `StaticLMModel.from_pretrained` loads the body of a language model checkpoint. Another head can be built on `StaticLMModel` in the same way (see [extending.md](extending.md)).
+
+`StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt and reuses the Transformer's key and value cache between steps. The tokens with and without the cache are the same. A prompt plus the new tokens must fit in the Transformer's positions (`n_positions` for GPT-2). With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm-eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature, as in the prototype's `flow.py`. The generation config has no end-of-sequence token, so `generate` always adds `max_new_tokens` tokens. Build a prompt with `add_special_tokens=False`: with the default, the tokenizer ends it with `[SEP]`, which in the training data starts a new document.
 
 `input_embedding` decides what a token read at a position becomes. This is the axis of experiment C.
 
@@ -80,7 +82,7 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 | `small_only` | `P S[x]`, the learned width-64 row alone (control) | `P`, `S` |
 | `static_init` | `P E'[x]`, where `E'` is a copy of `E` made when the model is built | `P`, `E'` |
 
-`P` is `static_lm.input_embedding.proj` (with bias) and `S` is `static_lm.input_embedding.small`. For every variant except `learned`, BOS has a zero static row and a learned vector `static_lm.input_embedding.bos` is added at position 0. The static rows come from the model's frozen `static_table`, so they never change in training. `static_init` is the exception: it reads `static_lm.input_embedding.rows_table`, its own copy, which is trained. At the first step it computes exactly what `static` computes, so comparing the two separates the value of the table as an initial value from the cost of keeping it fixed. The copy gets weight decay like the `learned` table does, so with `weight_decay > 0` it also shrinks slowly toward zero.
+`P` is `model.input_embedding.proj` (with bias) and `S` is `model.input_embedding.small`. The static rows come from the model's frozen `static_table`, so they never change in training. `static_init` is the exception: it reads `model.input_embedding.rows_table`, its own copy, which is trained. At the first step it computes exactly what `static` computes, so comparing the two separates the value of the table as an initial value from the cost of keeping it fixed. The copy gets weight decay like the `learned` table does, so with `weight_decay > 0` it also shrinks slowly toward zero.
 
 `output_embedding` decides the output layer.
 
@@ -91,16 +93,18 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 
 `Q` is `lm_head.proj` and `b` is `lm_head.bias`, one value per token. `Q` also sets the scale of the logits, so there is no separate temperature. The rows are used as stored, with their norms.
 
-Trained and total parameter counts for `hidden_size: 256`, one layer, the 29,528 x 256 table (measured from the built models; the total includes the frozen table, 7,559,168 values):
+Trained and total parameter counts for the default Transformer (width 256, one layer) and the 29,528 x 256 table (measured from the built models; the total includes the frozen table, 7,559,168 values):
 
 | `input_embedding` | `output_embedding` | Trained | Total |
 |---|---|---|---|
-| `learned` | `learned` | 16,069,464 | 23,628,632 |
-| `static` | `learned` | 8,576,088 | 16,135,256 |
-| `static_init` | `learned` | 16,135,256 | 23,694,424 |
-| `learned` | `static` | 8,576,088 | 16,135,256 |
-| `static` | `static` | 1,082,712 | 8,641,880 |
-| `static_init` | `static` | 8,641,880 | 16,201,048 |
+| `learned` | `learned` | 16,069,208 | 23,628,376 |
+| `static` | `learned` | 8,575,832 | 16,135,000 |
+| `static_init` | `learned` | 16,135,000 | 23,694,168 |
+| `learned` | `static` | 8,575,832 | 16,135,000 |
+| `static` | `static` | 1,082,456 | 8,641,624 |
+| `static_init` | `static` | 8,641,624 | 16,200,792 |
+
+The GPT-2 layer has the same parameters as the prototype's block. Each count is 256 lower than before the Transformer was taken from transformers: there is no BOS row or vector any more (`static_small` and `small_only` also lose the 64-wide BOS row of the small table).
 
 A `static_init` model stores the table twice, the frozen one and the trained copy.
 
@@ -116,7 +120,7 @@ A `static_init` model stores the table twice, the frozen one and the trained cop
 
 The planner (`SpanPlanner`) summarizes every span (its content and order vectors, the reversed order vector, and the small learned embeddings of its tokens, summed and of its last 4 tokens), shifts the summaries right behind a learned BOS vector, runs a `TransformerBackbone` over spans, and `plan_head` turns each output into a predicted span vector. Span `s` sees spans `0 .. s-1` only.
 
-The realizer is a causal Transformer over the whole window, like `StaticLMForCausalLM`, whose input at each position adds the span vector of its span, projected as in the decoder: `content_conditioning` is the decoder's `raw` or `residual` module applied within the span, the order part has its own projection (with `residual`, scaled per offset by a learned `exp(log_scale[k])`, initialized to `gamma^-k`), and `offset_embedding` marks the position inside the span.
+The realizer is a causal Transformer over the whole window whose input at each position adds the span vector of its span, projected as in the decoder: `content_conditioning` is the decoder's `raw` or `residual` module applied within the span, the order part has its own projection (with `residual`, scaled per offset by a learned `exp(log_scale[k])`, initialized to `gamma^-k`), and `offset_embedding` marks the position inside the span.
 
 `plan` decides which span vector the realizer gets and how the planner learns:
 
@@ -136,28 +140,32 @@ With `plan: oracle` or `flow`, a position sees the span vector of its own span, 
 
 Each choice is a name looked up in a dict, so no other code branches on it.
 
-- `staticlm.experimental.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
-- `staticlm.models.backbones.BACKBONES: dict[Backbone, factory]`
 - `staticlm.models.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
+- `staticlm.models.output_embeddings.OUTPUT_EMBEDDINGS: dict[OutputEmbedding, factory]`
+- `staticlm.experimental.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `staticlm.experimental.backbones.BACKBONES: dict[Backbone, factory]`
 
-`Conditioning`, `Backbone` and `InputEmbedding` are `StrEnum`s. The configs store their string values and reject unknown ones when the config is created. In training configs, `model.architecture` picks the model (`rescan`, `static_lm` or `span_lm`), and each one has its own fields. To add an entry, see [extending.md](extending.md).
+`InputEmbedding`, `OutputEmbedding`, `Conditioning` and `Backbone` are `StrEnum`s. The configs store their string values and reject unknown ones when the config is created. In training configs, `model.architecture` picks the model (`rescan`, `static_lm` or `span_lm`), and each one has its own fields. To add an entry, see [extending.md](extending.md).
 
 ## Hugging Face integration
 
-- `ReScanConfig` (`model_type = "rescan"`), `StaticLMConfig` (`"static_lm"`) and `SpanLMConfig` (`"span_lm"`) are `PretrainedConfig`s.
-- `StaticLMModel`, `StaticLMForCausalLM`, `ReScanDecoder` and `SpanLM` are `PreTrainedModel`s with a common base, `StaticLMPreTrainedModel`, which holds the frozen static table and the weight initialization. `save_pretrained` writes `config.json` and `model.safetensors` (the static table included). `from_pretrained` restores the exact logits and keeps the table frozen: transformers' loader rebuilds every loaded parameter as trainable, so `StaticLMPreTrainedModel.from_pretrained` sets `requires_grad=False` on the table again. The table stays a parameter rather than a buffer because DeepSpeed AutoTP's consolidated save (0.20.x) gathers parameters only.
-- `import staticlm` registers every config with `AutoConfig` and every model with `AutoModel`, so `AutoModel.from_pretrained(path)` works after the import and returns the right class. `StaticLMForCausalLM` is also registered with `AutoModelForCausalLM`. For `static_lm`, `AutoModel` gives `StaticLMForCausalLM`, not the headless `StaticLMModel`: `staticlm-eval` loads every model through `AutoModel` and needs the logits.
-- The config fields that transformers has a name for use that name: `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`, `max_position_embeddings`, and `embedding_size` for the width of the static table (ALBERT's name for an embedding width that differs from `hidden_size`).
-- Weights use PyTorch's default initialization (`reset_parameters`), not the transformers default of normal(0, 0.02). The reference experiments were trained with PyTorch defaults; with the transformers default, every embedding would start 50 times smaller.
+- `StaticLMConfig` (`model_type = "static_lm"`), `ReScanConfig` (`"rescan"`) and `SpanLMConfig` (`"span_lm"`) are `PreTrainedConfig`s. `StaticLMConfig` holds `text_config` (a sub-config, as in transformers' multimodal models; `get_text_config()` returns it, and `generate` reads the Transformer's settings through it), `vocab_size` and `embedding_size` (the static table), `input_embedding`, `output_embedding`, and `static_model_name_or_path`, a record of where the table came from. Transformer fields such as `num_hidden_layers` belong in `text_config`; given at the top level, the config is rejected.
+- `import staticlm` registers the configs with `AutoConfig`. `StaticLMModel` is registered with `AutoModel` and `StaticLMForCausalLM` with `AutoModelForCausalLM`, so `AutoModel.from_pretrained` on a language model checkpoint gives the headless model, as sentence-transformers expects. `ReScanDecoder` and `SpanLM` are registered with both `AutoModel` and `AutoModelForCausalLM`. `staticlm-eval` loads every model through `AutoModelForCausalLM`.
+- Every model keeps the static table as the frozen parameter `static_table` (`StaticTablePreTrainedModel` in `models/modeling_utils.py`). `save_pretrained` writes `config.json` and `model.safetensors`, the table included, so loading never downloads the table again. `from_pretrained` restores the exact logits and keeps the table frozen: transformers' loader rebuilds every loaded parameter as trainable, so `from_pretrained` sets `requires_grad=False` on the table again. The table stays a parameter rather than a buffer because DeepSpeed AutoTP's consolidated save (0.20.x) gathers parameters only.
+- Save the tokenizer next to the model (`tokenizer.save_pretrained(path)`); `AutoTokenizer.from_pretrained(path)` reads it back with its special-token ids, `[PAD]` 0, `[CLS]` 2, `[SEP]` 3 and `[MASK]` 4 for `minishlab/potion-base-8M`.
+- The language model's Transformer keeps its own initialization (GPT-2: normal(0, 0.02), with the output projections of each layer scaled down by the depth). The layers staticlm adds get the transformers default: normal(0, 0.02) for matrices and tables, zero biases. The research models keep PyTorch's default initialization (`reset_parameters`), which their reference experiments were trained with.
+- `attn_implementation` (`sdpa`, the default, or `eager`) reaches the Transformer. Flash and flex attention are refused until they have been checked with a Transformer that supports them. Activation checkpointing is transformers' own.
 
 ## Package layout
 
 ```
 src/staticlm/
-  models/       backbones.py, input_embeddings.py, output_embeddings.py, static_table.py (shared parts)
+  models/       input_embeddings.py, output_embeddings.py, static_table.py, modeling_utils.py (shared parts)
     static_lm/  configuration_static_lm.py, modeling_static_lm.py (StaticLMPreTrainedModel, StaticLMModel,
                 StaticLMForCausalLM)
   experimental/ research models, registered on `import staticlm` but not exported from `staticlm`
+    base.py     their base class (initialization, activation checkpointing check)
+    backbones.py their own Transformer and recurrent blocks
     rescan/     configuration_rescan.py, modeling_rescan.py, conditioning.py
     span_lm/    configuration_span_lm.py, modeling_span_lm.py
   data/         prepare.py (tokenize, write table.npy and .bin), window_dataset.py

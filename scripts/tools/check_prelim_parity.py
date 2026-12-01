@@ -3,24 +3,23 @@
 With the same weights and inputs, in float32:
 
 - `ReScanDecoder` against `Span` (mode span, plan true, target c), for every backbone and conditioning.
-- `StaticLMForCausalLM` against `Direct`, for every `--in_table` and for 0 and 2 layers.
 - `SpanLM` against `Span` (mode span and planner), for every `--plan`, `--cond`, `--target`, with training noise on
   the true plan, and with other `--lam`, `--gamma` and realizer depths. Training-noise cases seed both models the
   same way and run them in training mode.
 - `SpanLM` with `plan: flow` against `flow.py` (`Span` with `--plan true` as the realizer plus `PlanFlow`): the
   training loss (realizer cross-entropy on the noisy true plan plus the flow-matching loss) in training mode under
   one seed, the standardization statistics, the planner context of every span, and a flow sample under one seed.
-  `flow.py` is read from the directory of `sd_path`. These cases are not written to `lm_output`: the flow head's
+  `flow.py` is read from the directory of `sd_path`. These cases are not written to `span_output`: the flow head's
   1,024-wide MLP would add about 30 MB per case to the reference file.
 
-Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `lm_output` set, the
-inputs, weights and reference outputs are written to `.npz` files so that `tests/staticlm/models/test_prelim_parity.py`
-can repeat the comparison without `sd.py`.
+Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `span_output` set, the
+inputs, weights and reference outputs are written to `.npz` files so that
+`tests/staticlm/experimental/test_prelim_parity.py` can repeat the comparison without `sd.py`.
 
 Usage:
     uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-        --output tests/staticlm/models/data/prelim_parity.npz \
-        --lm_output tests/staticlm/models/data/prelim_lm_parity.npz
+        --output tests/staticlm/experimental/data/prelim_rescan_parity.npz \
+        --span_output tests/staticlm/experimental/data/prelim_span_parity.npz
 """
 
 import argparse
@@ -47,8 +46,6 @@ VOCAB_SIZE, STATIC_DIM, HIDDEN_SIZE, LENGTH, BATCH = 37, 12, 16, 8, 4
 BACKBONE_CASES = [('transformer', 1), ('transformer', 4), ('transformer', 0), ('gru', 1), ('lstm', 1)]
 CONDITIONING_TO_PRELIM = {'raw': ('z', False), 'show_rows': ('z', True), 'residual': ('res', False)}
 ARCH_TO_PRELIM = {'transformer': 'tf', 'gru': 'gru', 'lstm': 'lstm'}
-INPUT_EMBEDDINGS = ['learned', 'static', 'static_small', 'static_unit', 'small_only']
-LM_LAYERS = [0, 2]
 SPAN_LENGTH, SPAN_WINDOW = 4, 16  # four spans, so the planner's context spans more than one
 PLAN_TO_PRELIM = {'joint': 'joint', 'detach': 'detach', 'free': 'free', 'oracle': 'true'}
 SPAN_CONDITIONING_TO_PRELIM = {'residual': 'res', 'raw': 'z'}
@@ -72,7 +69,7 @@ def backbone_rules(prelim: str, target: str) -> KeyRules:
     ]
 
 
-# Prelim parameter name -> staticlm name. Keys not listed (Eu, gk, Wo, log_s, Ecz in `Span`, E in `Direct`, and the
+# Prelim parameter name -> staticlm name. Keys not listed (Eu, gk, Wo, log_s, Ecz in `Span`, and the
 # unused position embedding of a zero-layer stack) have no counterpart and are dropped.
 RESCAN_RULES: KeyRules = [
     (r'^Ec$', 'static_table'),
@@ -81,14 +78,6 @@ RESCAN_RULES: KeyRules = [
     (r'^Wc\.weight$', 'conditioning.sentence_proj.weight'),
     (r'^tok_s\.weight$', 'conditioning.row_proj.weight'),
     *backbone_rules('real.', 'backbone.'),
-    (r'^out\.', 'lm_head.'),
-]
-LM_RULES: KeyRules = [
-    (r'^emb\.weight$', 'static_lm.input_embedding.embedding.weight'),
-    (r'^small\.weight$', 'static_lm.input_embedding.small.weight'),
-    (r'^proj\.', 'static_lm.input_embedding.proj.'),
-    (r'^bos$', 'static_lm.input_embedding.bos'),
-    *backbone_rules('stack.', 'static_lm.backbone.'),
     (r'^out\.', 'lm_head.'),
 ]
 SPAN_RULES: KeyRules = [
@@ -125,7 +114,7 @@ class ParityArguments(BaseModel):
 
     sd_path: Path
     output: Path | None = None
-    lm_output: Path | None = None
+    span_output: Path | None = None
     tolerance: float = 1e-5
     seed: int = 0
 
@@ -252,33 +241,6 @@ def build_rescan_case(
     return compare(
         f'{backbone}{num_hidden_layers}_{conditioning}', config, state, model, x, prelim_logits, prelim_loss
     )
-
-
-def build_lm_case(
-    sd: ModuleType, input_embedding: str, num_hidden_layers: int, table: torch.Tensor, seed: int
-) -> dict[str, Any]:
-    # The same choice of table and small width as `sd.py` main() for each --in_table.
-    unit = torch.nn.functional.normalize(table, dim=1)
-    prelim_table = {'learned': None, 'small_only': None, 'static_unit': unit}.get(input_embedding, table)
-    small = 64 if input_embedding in ('static_small', 'small_only') else 0
-    torch.manual_seed(seed)
-    prelim = sd.Direct(VOCAB_SIZE, HIDDEN_SIZE, num_hidden_layers, LENGTH, prelim_table, small)
-    randomize(prelim)
-    config: dict[str, Any] = {
-        'model_type': 'static_lm',
-        'vocab_size': VOCAB_SIZE,
-        'embedding_size': STATIC_DIM,
-        'hidden_size': HIDDEN_SIZE,
-        'num_hidden_layers': num_hidden_layers,
-        'max_position_embeddings': LENGTH,
-        'input_embedding': input_embedding,
-    }
-    model, state = load_converted(config, prelim.state_dict(), LM_RULES, table, 'static_lm.static_table')
-    x = batch(seed)
-    with torch.no_grad():
-        prelim_logits = prelim.logits(x)
-        prelim_loss = prelim(x)[0]
-    return compare(f'lm{num_hidden_layers}_{input_embedding}', config, state, model, x, prelim_logits, prelim_loss)
 
 
 def build_span_case(
@@ -489,23 +451,17 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
         for backbone, num_hidden_layers in BACKBONE_CASES
         for conditioning in CONDITIONING_TO_PRELIM
     ]
-    lm_cases = [
-        build_lm_case(sd, input_embedding, num_hidden_layers, table, args.seed)
-        for input_embedding in INPUT_EMBEDDINGS
-        if input_embedding != 'static_init'  # not in the preliminary script
-        for num_hidden_layers in LM_LAYERS
-    ]
-    lm_cases += span_cases(sd, table, args.seed)
+    span_lm_cases = span_cases(sd, table, args.seed)
     flow = load_flow(args.sd_path)
-    lm_cases += [
+    span_lm_cases += [
         build_flow_case(sd, flow, table, args.seed, target, unconditional)
         for target in TARGET_TO_PRELIM
         for unconditional in (False, True)
     ]
-    worst = max(report(rescan_cases), report(lm_cases))
+    worst = max(report(rescan_cases), report(span_lm_cases))
     print(f'worst={worst:.2e} tolerance={args.tolerance:.0e} -> {"PASS" if worst <= args.tolerance else "FAIL"}')
-    stored_lm_cases = [case for case in lm_cases if 'prelim_sample' not in case]
-    for cases, path in ((rescan_cases, args.output), (stored_lm_cases, args.lm_output)):
+    stored_span_cases = [case for case in span_lm_cases if 'prelim_sample' not in case]
+    for cases, path in ((rescan_cases, args.output), (stored_span_cases, args.span_output)):
         if path is not None:
             save_reference(cases, path)
             print(f'wrote {path}')

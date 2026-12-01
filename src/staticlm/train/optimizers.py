@@ -3,6 +3,7 @@ from typing import Any
 
 import torch
 from torch import nn
+from transformers.pytorch_utils import Conv1D
 
 ADAM = 'adam'
 MUON = 'muon'
@@ -54,14 +55,15 @@ class ChainedOptimizer(torch.optim.Optimizer):
 
 
 def muon_parameter_names(model: nn.Module) -> list[str]:
-    """Names of the trained weight matrices Muon updates: every `nn.Linear` weight except the vocabulary projection.
+    """Names of the trained weight matrices Muon updates: every `nn.Linear` weight, and every `Conv1D` weight of a
+    GPT-2 Transformer, except the vocabulary projection.
 
     Embedding tables, the projection to the vocabulary (`model.lm_head` when it is an `nn.Linear`), recurrent
     weights, biases and normalization weights stay with the Trainer's optimizer, as in the Muon reference setups.
     """
     names = []
     for module_name, module in model.named_modules():
-        if not isinstance(module, nn.Linear) or module is getattr(model, 'lm_head', None):
+        if not isinstance(module, (nn.Linear, Conv1D)) or module is getattr(model, 'lm_head', None):
             continue
         if module.weight.requires_grad:
             names.append(f'{module_name}.weight')

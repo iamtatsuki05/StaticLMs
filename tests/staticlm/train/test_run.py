@@ -7,7 +7,7 @@ import pytest
 import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from pydantic import ValidationError
-from transformers import AutoModel
+from transformers import AutoModel, AutoModelForCausalLM
 
 from staticlm import StaticLMForCausalLM
 from staticlm.experimental import ReScanDecoder, SpanLM
@@ -151,7 +151,7 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
 
     losses = _losses(trainer)
     assert losses[-1] < losses[0] - 0.5
-    loaded = AutoModel.from_pretrained(Path(train_config['training']['output_dir']) / 'final')
+    loaded = AutoModelForCausalLM.from_pretrained(Path(train_config['training']['output_dir']) / 'final')
     assert isinstance(loaded, StaticLMForCausalLM) and loaded.config.input_embedding == input_embedding
     assert loaded.config.output_embedding == output_embedding
     assert torch.equal(loaded.static_table, table)

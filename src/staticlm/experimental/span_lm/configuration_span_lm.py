@@ -1,7 +1,7 @@
 from enum import StrEnum
 
 from huggingface_hub.dataclasses import strict
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from staticlm.experimental.rescan.conditioning import Conditioning
 
@@ -42,7 +42,7 @@ TRUE_PLANS = (PlanSource.ORACLE, PlanSource.FLOW)
 
 
 @strict
-class SpanLMConfig(PretrainedConfig):
+class SpanLMConfig(PreTrainedConfig):
     """Configuration of a `SpanLM`.
 
     Defaults match the preliminary experiment's base two-stage model (`sd.py --mode span`, `s_res_p4_r1`): spans of 8

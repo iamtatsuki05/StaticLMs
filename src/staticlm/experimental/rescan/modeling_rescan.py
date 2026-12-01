@@ -5,10 +5,10 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.utils import ModelOutput
 
+from staticlm.experimental.backbones import build_backbone
+from staticlm.experimental.base import ExperimentalPreTrainedModel
 from staticlm.experimental.rescan.conditioning import build_conditioning
 from staticlm.experimental.rescan.configuration_rescan import ReScanConfig
-from staticlm.models.backbones import build_backbone
-from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
 
 
 @dataclass
@@ -38,7 +38,7 @@ def add_relative_noise(vectors: torch.Tensor, ratio: float) -> torch.Tensor:
     return vectors + direction * vectors.norm(dim=-1, keepdim=True) * ratio
 
 
-class ReScanDecoder(StaticLMPreTrainedModel):
+class ReScanDecoder(ExperimentalPreTrainedModel):
     """Decodes a sentence from the sum of its static token embeddings.
 
     The decoder reads an implicit BOS followed by the target tokens shifted right, adds a

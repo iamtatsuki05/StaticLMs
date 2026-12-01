@@ -1,5 +1,10 @@
-"""How a causal language model turns its final hidden states into scores over the vocabulary."""
+"""How `StaticLMForCausalLM` turns its final hidden states into scores over the vocabulary.
 
+Every module is built from `(vocab_size, embedding_size, hidden_size)` and maps hidden states `(B, T, H)` and the
+static table `(V, D)` to logits `(B, T, V)`. Adding a mode is one entry in `OUTPUT_EMBEDDINGS`.
+"""
+
+from collections.abc import Callable
 from enum import StrEnum
 
 import torch
@@ -8,10 +13,21 @@ from torch import nn
 
 
 class OutputEmbedding(StrEnum):
-    """Names of the output layers."""
+    """Names of the registered output layers."""
 
     LEARNED = 'learned'
     STATIC = 'static'
+
+
+class LearnedOutput(nn.Linear):
+    """A learned matrix and bias: the ordinary language model output."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int) -> None:
+        super().__init__(hidden_size, vocab_size)
+
+    def forward(self, hidden: torch.Tensor, static_table: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
+        """`(B, T, V)` logits of the hidden states `(B, T, H)`. `static_table` is unused."""
+        return super().forward(hidden)
 
 
 class StaticOutput(nn.Module):
@@ -43,3 +59,9 @@ class StaticOutput(nn.Module):
             `(B, T, V)` logits.
         """
         return F.linear(self.proj(hidden), static_table, self.bias)
+
+
+OUTPUT_EMBEDDINGS: dict[OutputEmbedding, Callable[[int, int, int], nn.Module]] = {
+    OutputEmbedding.LEARNED: LearnedOutput,
+    OutputEmbedding.STATIC: StaticOutput,
+}

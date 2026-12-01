@@ -29,8 +29,8 @@ def test_muon_takes_linear_weights_but_not_the_vocabulary_projection(train_confi
     model = trainer.model
     assert isinstance(model, nn.Module)
     names = muon_parameter_names(model)
-    assert 'static_lm.backbone.layers.0.attn.qkv.weight' in names and 'static_lm.input_embedding.proj.weight' in names
-    assert 'lm_head.weight' not in names and 'static_lm.input_embedding.small.weight' not in names
+    assert 'model.text_model.h.0.attn.c_attn.weight' in names and 'model.input_embedding.proj.weight' in names
+    assert 'lm_head.weight' not in names and 'model.input_embedding.small.weight' not in names
 
     optimizer = trainer.create_optimizer()
     assert isinstance(optimizer, ChainedOptimizer)

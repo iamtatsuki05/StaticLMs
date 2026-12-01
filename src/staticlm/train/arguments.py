@@ -5,21 +5,21 @@ from typing import Annotated, Any, Literal
 
 import torch
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from transformers import TrainingArguments
+from transformers import PreTrainedModel, TrainingArguments
 from transformers.trainer_utils import SaveStrategy, SchedulerType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
+from staticlm.experimental.backbones import Backbone
 from staticlm.experimental.rescan.conditioning import Conditioning
 from staticlm.experimental.rescan.configuration_rescan import ReScanConfig
 from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
 from staticlm.experimental.span_lm.configuration_span_lm import PlanSource, PlanTarget, SpanLMConfig
 from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
-from staticlm.models.backbones import Backbone
 from staticlm.models.input_embeddings import InputEmbedding
 from staticlm.models.output_embeddings import OutputEmbedding
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMPreTrainedModel
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG, StaticLMConfig
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm.models.static_table import TableSource
 from staticlm.train.distributed import (
     autotp_size,
@@ -72,7 +72,7 @@ class ReScanArguments(BaseModel):
     num_attention_heads: int = Field(4, ge=1)
     max_position_embeddings: int = Field(32, ge=1)
 
-    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
+    def build(self, table: torch.Tensor) -> PreTrainedModel:
         """The decoder these fields describe, holding `table`."""
         fields = self.model_dump(mode='json', exclude={'architecture'})
         return ReScanDecoder(ReScanConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table)
@@ -101,12 +101,22 @@ class StaticLMArguments(BaseModel):
     num_attention_heads: int = Field(4, ge=1)
     max_position_embeddings: int = Field(512, ge=1)
 
-    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
+    def build(self, table: torch.Tensor) -> PreTrainedModel:
         """The language model these fields describe, holding `table`."""
-        fields = self.model_dump(mode='json', exclude={'architecture'})
-        return StaticLMForCausalLM(
-            StaticLMConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table
+        text_config = DEFAULT_TEXT_CONFIG | {
+            'n_embd': self.hidden_size,
+            'n_layer': self.num_hidden_layers,
+            'n_head': self.num_attention_heads,
+            'n_positions': self.max_position_embeddings,
+        }
+        config = StaticLMConfig(
+            vocab_size=table.shape[0],
+            embedding_size=table.shape[1],
+            input_embedding=self.input_embedding.value,
+            output_embedding=self.output_embedding.value,
+            text_config=text_config,
         )
+        return StaticLMForCausalLM(config, table)
 
 
 class SpanLMArguments(BaseModel):
@@ -139,7 +149,7 @@ class SpanLMArguments(BaseModel):
         SpanLMConfig(**self.model_dump(mode='json', exclude={'architecture'}))
         return self
 
-    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
+    def build(self, table: torch.Tensor) -> PreTrainedModel:
         """The two-stage model these fields describe, holding `table`."""
         fields = self.model_dump(mode='json', exclude={'architecture'})
         return SpanLM(SpanLMConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table)

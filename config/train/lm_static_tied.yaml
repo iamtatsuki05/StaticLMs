@@ -1,8 +1,8 @@
 # The lightest language model: the static table fixed at the input and at the output.
 # The output layer scores against the fixed static rows through a learned map, so only that map, the per-token
-# bias, the input projection and the Transformer are trained (1,082,712 values for this config, against
-# 16,069,464 for lm_baseline.yaml).
-# model.input_embedding: static_init trains a copy of the rows instead (8,641,880 trained values).
+# bias, the input projection and the Transformer are trained (1,082,456 values for this config, against
+# 16,069,208 for lm_baseline.yaml).
+# model.input_embedding: static_init trains a copy of the rows instead (8,641,624 trained values).
 # model.output_embedding: learned gives back the ordinary output layer.
 # For longer training, raise training.max_steps and training.lr_scheduler_kwargs.num_decay_steps together.
 model:

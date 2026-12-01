@@ -7,16 +7,17 @@ staticlm は、1 ファイルの試作コード(`prelim/sd.py`。照合の基準
 `scripts/tools/check_prelim_parity.py` は `sd.py` を import してモデルを作り、重みをすべて乱数にしてから staticlm の対応するモデルに写し、1 バッチの logits と loss を float32 で比べます。
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
-- 言語モデル: `Direct`(`--mode direct`)と `StaticLMForCausalLM`。`--in_table` の 5 通りと、0 層・2 層の組み合わせ
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-    --output tests/staticlm/models/data/prelim_parity.npz \
-    --lm_output tests/staticlm/models/data/prelim_lm_parity.npz
+    --output tests/staticlm/experimental/data/prelim_rescan_parity.npz \
+    --span_output tests/staticlm/experimental/data/prelim_span_parity.npz
 ```
 
-デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致(差 0.0)、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/models/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+デコーダの 15 通りはすべて差が 4.8e-7 以内、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/experimental/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+
+言語モデル(`StaticLMForCausalLM`)は、もう `Direct` と照合しません。Transformer が transformers のモデル(既定は GPT-2)になり、初期化、ラベルのずらし方、BOS の位置がないことも transformers に合わせたので、同じ重みでも `Direct` の logits にはならないからです。数値は測り直します(3 節)。
 
 ### オプションの対応
 
@@ -48,7 +49,9 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `out.*` | `lm_head.*` |
 | `Eu`、`gk`、`Ecz`、`Wo.weight`、`log_s` | この経路では使わないので捨てる |
 
-### 言語モデル
+### 言語モデルの設定
+
+`sd.py --mode direct` の学習の設定は次のように対応します。モデルは同じではありません(上を参照)。
 
 | `sd.py --mode direct` | staticlm(`model.architecture: static_lm`) |
 |---|---|
@@ -57,19 +60,6 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--T 512` | `max_position_embeddings: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_windows: 480`、`batch_size: 16` |
-
-| `sd.py` の `Direct` | `StaticLMForCausalLM` |
-|---|---|
-| `emb.weight` | `static_lm.input_embedding.embedding.weight` |
-| `small.weight` | `static_lm.input_embedding.small.weight` |
-| `proj.*` | `static_lm.input_embedding.proj.*` |
-| `bos` | `static_lm.input_embedding.bos` |
-| `E`(BOS のゼロ行を足した表) | 持たない。行は `static_lm.static_table` から読み、BOS にはゼロ行を使う |
-| `stack.pos.weight` | `static_lm.backbone.position_embedding.weight`(`num_hidden_layers > 0` のときだけ) |
-| `stack.blocks.{i}.*`、`stack.norm.*` | `static_lm.backbone.layers.{i}.*`、`static_lm.backbone.norm.*`。名前の変え方は上の `real.*` と同じ |
-| `out.*` | `lm_head.*` |
-
-`static_unit` は保存した表の各行を長さ 1 にします。`sd.py` は元の表の行を長さ 1 にします。向きは同じですが、float32 では丸めの分(1e-7 程度)だけ違うことがあります。
 
 ### 二段の言語モデル
 
@@ -103,7 +93,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 
 `flow.py` は `--plan true`(ノイズ 0.3)の `Span` を実現器として、別の `PlanFlow`(自分の計画器と速度の MLP)と一緒に学習します。`plan: flow` の `SpanLM` はその両方を 1 つのモデルに持ちます。`--K 4 --T 16 --plan_layers 1 --layers 1` で、`--code co` と `c` のそれぞれについて `--uncond` あり・なしを作り、`PlanFlow` の標準化をバッチから決めて、次を比べます。学習の loss(ノイズを足した正解の計画での実現器の CE と flow の loss の和。同じ seed の直後に学習 mode で動かすので、計画のノイズ、時刻、道のノイズは同じものを引く)、`fit_to_data` が求める標準化、全区間の計画器の文脈、同じ文脈と seed からの 4 ステップのサンプル 1 回です。4 通りすべてで、どの量も完全に一致しました(差 0.0)。flow のヘッドの MLP は、出力が 1 程度に収まるよう標準偏差 0.3 / sqrt(fan-in) の乱数にし、そのうえで入力層の文脈の列を 30 倍にします。そのままの大きさでは文脈が flow の loss を 1e-3 程度しか動かさず、loss の比較だけでは文脈の配線の誤りを見逃すからです。30 倍にすると、文脈あり・なしの loss の差は 0.17〜0.53 になり、計画器のどの重みも loss を 1e-4 より大きく動かします。
 
-この 4 通りは `prelim_lm_parity.npz` に保存しません。幅 1,024 の MLP のために 1 通りあたり約 30 MB 増えるからです。CI での flow のモデルの確認は振る舞いのテストだけなので、`FlowHead` を変えたら `flow.py` に対してこの script を実行してください。
+この 4 通りは `prelim_span_parity.npz` に保存しません。幅 1,024 の MLP のために 1 通りあたり約 30 MB 増えるからです。CI での flow のモデルの確認は振る舞いのテストだけなので、`FlowHead` を変えたら `flow.py` に対してこの script を実行してください。
 
 | `flow.py` | staticlm(`plan: flow`) |
 |---|---|
