@@ -1,5 +1,5 @@
 # FineWeb (English): one file of sample/10BT for training (about 704M tokens) and 3,000 + 3,000 documents of
-# another file for scoring. [SEP] ends every document.
+# another file for scoring. [CLS] starts and [SEP] ends every document, as in transformers' run_clm.py.
 # Another language: FineWeb2 (hf://datasets/HuggingFaceFW/fineweb-2/data/<language>_<script>/...) with a static
 # model for that language.
 output_dir: data/fineweb_potion8m
@@ -15,4 +15,4 @@ splits:
   test: "validation[3000:6000]"
 text_column: text
 batch_size: 2000
-document_separator: "[SEP]"
+add_special_tokens: true

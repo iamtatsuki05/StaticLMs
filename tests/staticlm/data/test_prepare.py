@@ -1,11 +1,11 @@
 from pathlib import Path
 
 import numpy as np
-import pytest
 from safetensors.numpy import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
+from tokenizers.processors import TemplateProcessing
 
 from staticlm.data.prepare import PrepareArguments, prepare
 
@@ -44,21 +44,22 @@ def test_prepare_writes_table_and_token_files(tmp_path: Path) -> None:
     np.testing.assert_array_equal(np.fromfile(tmp_path / 'out' / 'valid.bin', dtype=np.uint16), [1, 0])
 
 
-def test_document_separator_follows_every_text(tmp_path: Path) -> None:
-    make_static_model(tmp_path / 'static')
-    (tmp_path / 'train.txt').write_text('the cat sat\n\non the mat\n')
+def test_special_tokens_surround_every_text(tmp_path: Path) -> None:
+    directory = tmp_path / 'static'
+    make_static_model(directory)
+    tokenizer = Tokenizer.from_file(str(directory / 'tokenizer.json'))
+    tokenizer.post_processor = TemplateProcessing(single='the $A mat', special_tokens=[('the', 1), ('mat', 5)])
+    tokenizer.save(str(directory / 'tokenizer.json'))
+    (tmp_path / 'train.txt').write_text('cat sat\n\non\n')
     settings = PrepareArguments(
         output_dir=tmp_path / 'out',
-        static_model=str(tmp_path / 'static'),
+        static_model=str(directory),
         dataset_name='text',
         dataset_config=None,
         data_files={'train': str(tmp_path / 'train.txt')},
         splits={'train': 'train'},
     )
 
-    assert prepare(settings.model_copy(update={'document_separator': 'mat'})) == {'train': 8}
-    np.testing.assert_array_equal(
-        np.fromfile(tmp_path / 'out' / 'train.bin', dtype=np.uint16), [1, 2, 3, 5, 4, 1, 5, 5]
-    )
-    with pytest.raises(ValueError, match='document_separator'):
-        prepare(settings.model_copy(update={'document_separator': '[SEP]'}))
+    assert prepare(settings) == {'train': 3}
+    assert prepare(settings.model_copy(update={'add_special_tokens': True})) == {'train': 7}
+    np.testing.assert_array_equal(np.fromfile(tmp_path / 'out' / 'train.bin', dtype=np.uint16), [1, 2, 3, 5, 1, 4, 5])
