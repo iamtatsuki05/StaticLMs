@@ -179,8 +179,13 @@ def _lm_generation(
 ) -> PerWindowMetrics:
     yield from _continuation_metrics('gold', batch, batch, evaluator, gen)
     for temperature in gen.temperatures:
+        # top_k=0 turns off transformers' default top_k=50, so each token is drawn from the full softmax as in flow.py.
         tokens = model.generate(
-            batch[:, : gen.prefix_length], max_new_tokens=gen.num_tokens, do_sample=True, temperature=temperature
+            batch[:, : gen.prefix_length],
+            max_new_tokens=gen.num_tokens,
+            do_sample=True,
+            temperature=temperature,
+            top_k=0,
         )
         yield from _continuation_metrics(f'sample_t{temperature}', tokens, batch, evaluator, gen)
 
