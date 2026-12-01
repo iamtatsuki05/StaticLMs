@@ -61,7 +61,7 @@ decay_type = "linear"
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
 ```
 
-`python scripts/train/train.py ...` も同じコマンドです。logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
+logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
 同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `distributed.yaml` です。
 

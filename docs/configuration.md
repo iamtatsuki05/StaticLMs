@@ -61,7 +61,7 @@ decay_type = "linear"
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
 ```
 
-`python scripts/train/train.py ...` is the same command. Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
+Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
 
 The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for packing; `distributed.yaml` for multi-GPU runs.
 

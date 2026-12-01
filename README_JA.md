@@ -73,8 +73,6 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
     --output_file outputs/raw_cosine/eval.json
 ```
 
-どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
-
 `pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm-train` と `staticlm-eval` はどちらも設定ファイルを 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash

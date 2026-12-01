@@ -1,6 +1,6 @@
 # The default recipe with the batch fixed over all GPUs: 1,024 blocks per optimizer step whether it runs on one
 # GPU or on many, so adding GPUs shortens each step instead of growing the batch (see docs/distributed.md).
-# One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> scripts/train/train.py config/train/distributed.yaml
+# One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> --no-python staticlm-train config/train/distributed.yaml
 config_name: config/model/rescan.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
