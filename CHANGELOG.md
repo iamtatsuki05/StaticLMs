@@ -50,5 +50,6 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Fixed
 
+- `from_pretrained` raises `ValueError` when the checkpoint lacks a static table the model holds. A checkpoint saved from the body alone (`model.model.save_pretrained`) of a model with a separate output table records `output_embedding_size` in its config but holds no `output_static_table`, and loading it into a head model left that table all zero, so every logit was the token bias. transformers reported the table as newly initialized, but a static table is never trained, so it stayed zero.
 - A model loaded with `from_pretrained` (or `AutoModel.from_pretrained`) kept its static table frozen only in name: transformers' loader rebuilt it with `requires_grad=True`, so fine-tuning a saved model would have updated the table. `StaticTablePreTrainedModel.from_pretrained` freezes it again for every model.
 - Evaluation with a single window returns a zero-width interval instead of failing (#8).

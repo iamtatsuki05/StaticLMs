@@ -626,6 +626,30 @@ def test_auto_model_reads_the_body_of_a_checkpoint_with_a_separate_output_table(
         torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize('output_loading_info', [False, True])
+def test_a_body_checkpoint_does_not_load_into_a_model_with_a_separate_output_table(
+    tmp_path: Path, output_loading_info: bool
+) -> None:
+    # The body's config states output_embedding_size, but its weights hold no output table to score against.
+    make_output_model('static_2nd_table').model.save_pretrained(tmp_path)
+
+    with pytest.raises(ValueError, match=r"has no \['output_static_table'\].*save_pretrained of the whole model"):
+        StaticLMForCausalLM.from_pretrained(tmp_path, output_loading_info=output_loading_info)
+
+
+@pytest.mark.parametrize('output_loading_info', [False, True])
+def test_from_pretrained_returns_what_transformers_returns(tmp_path: Path, output_loading_info: bool) -> None:
+    make_output_model('static_2nd_table').save_pretrained(tmp_path)
+
+    loaded = StaticLMForCausalLM.from_pretrained(tmp_path, output_loading_info=output_loading_info)
+
+    if output_loading_info:
+        model, info = loaded
+        assert isinstance(model, StaticLMForCausalLM) and info['missing_keys'] == set()
+    else:
+        assert isinstance(loaded, StaticLMForCausalLM)
+
+
 def test_small_only_is_the_product_of_two_learned_matrices() -> None:
     model = make_output_model('small_only')
     x = torch.randint(0, V, (2, T))
