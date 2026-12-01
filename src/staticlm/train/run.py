@@ -194,6 +194,11 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
     )
+    if len(tokenizer) != model.config.vocab_size:
+        raise ValueError(
+            f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
+            f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
+        )
     block_size = resolve_block_size(
         data_args.block_size,
         model.config.get_text_config().max_position_embeddings,

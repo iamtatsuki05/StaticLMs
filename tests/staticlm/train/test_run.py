@@ -402,6 +402,13 @@ def test_separate_output_table_settings_are_checked(
         build_trainer(parse(train_config))
 
 
+def test_tokenizer_must_have_a_token_per_row_of_the_static_table(train_config: dict[str, Any], parse: Parse) -> None:
+    static_model = Path(train_config['static_model_name_or_path'])
+    save_file({'embeddings': np.zeros((39, 8), dtype=np.float32)}, static_model / 'model.safetensors')
+    with pytest.raises(ValueError, match='has 40 tokens, but its static table has 39 rows'):
+        build_trainer(parse(train_config))
+
+
 def test_output_table_revision_needs_an_output_table(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['output_static_model_revision'] = 'v1'
     with pytest.raises(ValueError, match='output_static_model_revision needs output_static_model_name_or_path'):
