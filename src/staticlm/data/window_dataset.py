@@ -52,9 +52,11 @@ class RandomWindowDataset(IterableDataset[Sample]):
 class EpochWindowDataset(IterableDataset[Sample]):
     """Endless passes over the non-overlapping windows of the file, each pass in a new random order.
 
-    Unlike `RandomWindowDataset`, no token is read twice before every full window has been read once, so
-    `number of windows read / len(dataset.starts)` is the number of epochs. The tokens after the last full window
-    are never read.
+    Unlike `RandomWindowDataset`, a pass reads every full window once, so
+    `number of windows read / len(dataset.starts)` is the number of epochs. Without dataloader workers, or with
+    one, no window is read twice before all have been read once. With `W` workers the dataloader takes batches
+    from the workers in turn, so the passes of the workers end up to about `batch size x (W - 1)` windows apart.
+    The tokens after the last full window are never read.
 
     Args:
         path: Token file.
@@ -76,6 +78,11 @@ class EpochWindowDataset(IterableDataset[Sample]):
         while True:
             order = rng.permutation(self.starts)
             if worker is not None:
+                if len(order) < worker.num_workers:
+                    # A worker with no window would spin forever instead of yielding.
+                    raise ValueError(
+                        f'{len(order)} windows cannot be split between {worker.num_workers} dataloader workers'
+                    )
                 order = order[worker.id :: worker.num_workers]
             for start in order:
                 yield _sample(self.tokens[start : start + self.window_length])

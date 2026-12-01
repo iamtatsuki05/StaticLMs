@@ -170,6 +170,6 @@ DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 より大きい場合)は `
 | `splits` | train / valid / test | 出力ファイル名と dataset の split の対応 |
 | `text_column` | `text` | 本文の列 |
 | `batch_size` | 20000 | tokenizer に 1 回で渡す行数 |
-| `add_special_tokens` | `false` | tokenizer が各テキストの前後に付ける特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を残す。transformers の `run_clm.py` と同じ扱いで、文書の始まりと終わりに印が付く |
+| `add_special_tokens` | `false` | tokenizer が各テキストの前後に付ける特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を残す。transformers の `run_clm.py` と同じ扱いで、文書の始まりと終わりに印が付く。本文に同じ文字列が書かれていると同じトークンになる |
 
 空行は捨てます。トークン id は special token なしでコーパスの順に連結するので、窓は行の境目をまたぐことがあります。

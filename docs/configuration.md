@@ -170,6 +170,6 @@ See `config/data/wikitext103_potion8m.yaml`.
 | `splits` | train / valid / test | Output file stem to dataset split |
 | `text_column` | `text` | Column with the text |
 | `batch_size` | 20000 | Lines per tokenizer call |
-| `add_special_tokens` | `false` | Keep the special tokens the tokenizer puts around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as transformers' `run_clm.py` does, so that document starts and ends are marked |
+| `add_special_tokens` | `false` | Keep the special tokens the tokenizer puts around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as transformers' `run_clm.py` does, so that document starts and ends are marked. The same strings written in a text give the same tokens |
 
 Empty lines are dropped. Token ids are concatenated in corpus order without special tokens, so windows can cross line boundaries.

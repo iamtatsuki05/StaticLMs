@@ -106,3 +106,11 @@ def test_epoch_windows_split_one_order_between_workers(token_file: Path, monkeyp
 def test_epoch_windows_need_one_full_window(token_file: Path) -> None:
     with pytest.raises(ValueError, match='need at least'):
         EpochWindowDataset(token_file, window_length=104, seed=0)
+
+
+def test_epoch_windows_reject_more_workers_than_windows(token_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dataset = EpochWindowDataset(token_file, window_length=60, seed=0)  # one full window
+    info = SimpleNamespace(id=1, num_workers=2)
+    monkeypatch.setattr('staticlm.data.window_dataset.get_worker_info', lambda: info)
+    with pytest.raises(ValueError, match='dataloader workers'):
+        next(iter(dataset))
