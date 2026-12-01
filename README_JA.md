@@ -17,7 +17,7 @@ staticlm は、static 埋め込み(model2vec)を土台にした小さな文生�
 - **ReScan デコーダ**(`ReScanDecoder`、`model_type: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
 - **二段の言語モデル**(`SpanLM`、`model_type: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
 
-どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModelForCausalLM`(masked language model は `AutoModelForMaskedLM`)からの読み込み(どちらの本体も `AutoModel` から読めます)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
+どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModelForCausalLM`(masked language model は `AutoModelForMaskedLM`)からの読み込み(どちらの本体も `AutoModel` から読めます)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、設定ファイル(YAML、JSON、TOML)1 つにまとまっています。
 
 ## インストール
 
@@ -73,13 +73,13 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
 
 どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
 
-`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-train` と `staticlm-eval` はどちらも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
+`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm-train` と `staticlm-eval` はどちらも設定ファイルを 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm-train path/to/train.yaml
 ```
 
-YAML を使わずに、下の Python API から使うこともできます。
+設定ファイルを使わずに、下の Python API から使うこともできます。
 
 ## Python から使う
 
