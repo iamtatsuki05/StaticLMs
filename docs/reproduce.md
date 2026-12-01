@@ -112,25 +112,27 @@ These cases are not stored in `prelim_span_parity.npz`: the 1,024-wide MLP would
 | `mu`, `sd` | `flow.code_mean`, `flow.code_std` |
 | `inp.*`, `blocks.*`, `out.*` | `flow.inp.*`, `flow.blocks.*`, `flow.out.*` |
 
-The realizer's keys map as in the table above. With `flow_unconditional`, `SpanLM` has no planner, where `PlanFlow` keeps an unused one. `fit_to_data` takes the first 256 windows of the training stream; `flow.py` drew 256 random windows with its own generator.
+The realizer's keys map as in the table above. With `flow_unconditional`, `SpanLM` has no planner, where `PlanFlow` keeps an unused one. `fit_to_data` takes 256 training blocks drawn with `seed` (with `streaming`, through a shuffle buffer of 1,000 blocks from the start); `flow.py` drew 256 random windows with its own generator.
 
 The dev cross-entropy and the generation numbers of the language model configs (section 3) have not been reproduced yet.
 
 ## 2. Same corpus, same token files
 
-`staticlm-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs set `train_file` to `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
+The `staticlm-prepare` command of earlier versions wrote `valid.bin`, `test.bin` and `table.npy` that were byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs set `train_file` to `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
+
+`staticlm-prepare` is gone; the shipped WikiText-103 configs read the corpus with `datasets` (see [training.md](training.md#data)) with `add_special_tokens: false`. The tokens are the same: on wikitext-2's train split, the concatenated tokens are identical to `staticlm-prepare`'s `.bin` (2,303,695 tokens). The blocks differ from the windows after the first 1,000 lines, because each batch of 1,000 lines drops its last partial block: of the first 4,000 blocks of 32 tokens of the validation split, the first 2,813 are the windows of `valid.bin` and the rest are shifted by the dropped tokens; of the 465 blocks of 512 (466 windows before), the first 175 (measured on wikitext-2's validation split, which is WikiText-103's).
 
 ## 3. Same settings, same dev cross-entropy
 
-`config/train/prelim_repro.yaml` uses the prototype's settings: `prelim_cosine` (warmup 300), learning rate 1e-3, AdamW betas (0.9, 0.95), weight decay 0.01 on every parameter, gradient clipping 1.0, 10,000 steps of 32,768 tokens (1,024 windows of 32 on one GPU), one Transformer layer, bf16 autocast, seed 0. The dev score is the mean cross-entropy over the first 4,000 windows of `valid.bin`.
+`config/train/prelim_repro.yaml` uses the prototype's settings: `prelim_cosine` (warmup 300), learning rate 1e-3, AdamW betas (0.9, 0.95), weight decay 0.01 on every parameter, gradient clipping 1.0, 10,000 steps of 32,768 tokens (1,024 blocks of 32 on one GPU), one Transformer layer, bf16 autocast, seed 0. The dev score is the mean cross-entropy over the first 4,000 blocks of the validation split (`config/eval/default.yaml`). The results below were scored on the first 4,000 windows of `valid.bin`, before the `datasets` pipeline; a rescore of the same models with the current code shares the first 2,813 of those blocks (section 2), so its numbers differ slightly.
 
 Trainer draws its batches from a different random stream than the prototype, so the runs are not bit-identical. The target is the prototype's value within 0.03 nats.
 
-On a Slurm cluster, with this repository checked out in `$R/code` and the token files in `$DATA`:
+On a Slurm cluster, with this repository checked out in `$R/code` and the `datasets` cache on a node-local or scratch disk (see [training.md](training.md#cache-and-offline-nodes)):
 
 ```bash
 cd $R
-export STATICLM_ROOT=$R DATA_DIR=$DATA
+export STATICLM_ROOT=$R HF_DATASETS_CACHE=/path/to/scratch/hf_datasets EVAL_CONFIG=config/eval/default.yaml
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # after the setup job has finished:
 for c in residual raw; do

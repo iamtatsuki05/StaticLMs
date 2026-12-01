@@ -1,10 +1,13 @@
-# Generation quality, as in the preliminary experiment's flow.py: for the first 256 windows of valid.bin, continue
-# the first 256 tokens by 64 and score the new tokens with a separately trained 8-layer language model, e.g.
+# Generation quality, as in the preliminary experiment's flow.py: for the first 256 blocks of the WikiText-103
+# validation split, continue the first 256 tokens by 64 and score the new tokens with a separately trained 8-layer
+# language model, e.g.
 #   staticlm-train config/train/lm_baseline.yaml --text_config_overrides n_layer=8 --output_dir outputs/lm_baseline_l8
 # For a span_lm model with plan: flow, flow_steps lists the sampler's Euler steps (plus the oracle decoding of the
 # true span vectors). For a static_lm model (the direct baselines), temperatures lists the sampling temperatures.
 model_name_or_path: outputs/lm_flow/final
-validation_file: data/wikitext103_potion8m/valid.bin
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false  # as the model was trained (config/train/)
 output_file: outputs/lm_flow/generation.json
 max_eval_samples: 256
 per_device_eval_batch_size: 64

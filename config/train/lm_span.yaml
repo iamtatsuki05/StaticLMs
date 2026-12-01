@@ -11,13 +11,16 @@
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
 config_name: config/model/span_lm.json
 static_model_name_or_path: minishlab/potion-base-8M
-train_file: data/wikitext103_potion8m/train.bin
+# WikiText-103 without special tokens, as in the preliminary experiment.
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false
 
 output_dir: outputs/lm_span
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9

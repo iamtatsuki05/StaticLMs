@@ -1,16 +1,15 @@
-"""`staticlm-train` with `mlm`: a masked language model trained on masked windows."""
+"""`staticlm-train` with `mlm`: a masked language model trained on masked blocks."""
 
 import json
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import pytest
 import torch
+from datasets import Dataset
 from transformers import AutoModelForMaskedLM
 
 from staticlm import StaticLMForMaskedLM
-from staticlm.data.window_dataset import RandomWindowDataset
 from staticlm.train.run import build_trainer
 from tests.staticlm.train.conftest import Parse
 
@@ -46,23 +45,25 @@ def test_tiny_masked_lm_run_lowers_the_loss(mlm_config: dict[str, Any], parse: P
 
     losses = [entry['loss'] for entry in trainer.state.log_history if 'loss' in entry]
     assert len(losses) == 12
-    # The windows repeat 0..39, so a masked token is its left neighbour + 1 (ln 40 = 3.7 at chance).
+    # The text repeats one line, so a masked token follows from its left neighbour (ln 40 = 3.7 at chance).
     assert losses[-1] < losses[0] - 0.5
     assert isinstance(AutoModelForMaskedLM.from_pretrained(tmp_path / 'final'), StaticLMForMaskedLM)
 
 
 def test_collator_never_masks_special_tokens(mlm_config: dict[str, Any], parse: Parse) -> None:
     # At probability 1 every token the collator may choose is chosen, so what is left alone is what it excludes.
+    # An unknown word becomes [UNK], which the tokenizer's own special_tokens_mask would leave to be masked.
+    Path(mlm_config['train_file']).write_text('w0 w1 unknown w2 [MASK] w3\n' * 50)
     trainer = build_trainer(parse(mlm_config | {'mlm_probability': 1.0}))
-    # Only the collator changes: the windows come from the dataset the language model reads.
-    assert isinstance(trainer.train_dataset, RandomWindowDataset)
-    windows = list(islice(iter(trainer.train_dataset), 16))
-    original = torch.stack([window['input_ids'] for window in windows])
+    # The blocks hold input_ids alone: the collator makes the labels and finds the special tokens itself.
+    assert isinstance(trainer.train_dataset, Dataset) and trainer.train_dataset.column_names == ['input_ids']
+    blocks = [trainer.train_dataset[i] for i in range(16)]
+    original = torch.tensor([block['input_ids'] for block in blocks])
 
-    batch = trainer.data_collator(windows)
+    batch = trainer.data_collator(blocks)
 
     special = torch.isin(original, SPECIAL_IDS)
-    assert special.any() and not special.all()
+    assert set(original[special].tolist()) == {1, 2, 3, 4} and not special.all()
     assert torch.equal(batch['labels'][special], torch.full_like(original[special], -100))
     assert torch.equal(batch['input_ids'][special], original[special])
     assert torch.equal(batch['labels'][~special], original[~special])
@@ -78,16 +79,16 @@ def test_mlm_needs_a_model_with_a_masked_lm(train_config: dict[str, Any], parse:
         build_trainer(parse(train_config | {'mlm': True}))
 
 
-def test_masked_lm_run_counts_input_tokens_as_steps_times_windows(mlm_config: dict[str, Any], parse: Parse) -> None:
+def test_masked_lm_run_counts_input_tokens_as_steps_times_blocks(mlm_config: dict[str, Any], parse: Parse) -> None:
     trainer = build_trainer(parse(mlm_config | {'max_steps': 6, 'logging_steps': 2}))
     trainer.train()
 
-    window_length, windows_per_step = 8, 16  # max_position_embeddings and per_device_train_batch_size of the fixture
+    block_size, blocks_per_step = 8, 16  # max_position_embeddings and per_device_train_batch_size of the fixture
     logged = [
         (entry['step'], entry['num_input_tokens_seen']) for entry in trainer.state.log_history if 'loss' in entry
     ]
-    assert logged == [(step, step * windows_per_step * window_length) for step in (2, 4, 6)]
-    assert trainer.state.num_input_tokens_seen == 6 * windows_per_step * window_length
+    assert logged == [(step, step * blocks_per_step * block_size) for step in (2, 4, 6)]
+    assert trainer.state.num_input_tokens_seen == 6 * blocks_per_step * block_size
 
 
 def test_mlm_arguments_are_type_checked_in_the_file_and_converted_from_flags(

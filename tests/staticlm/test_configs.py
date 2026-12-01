@@ -7,7 +7,6 @@ import torch
 from transformers import SchedulerType
 
 from staticlm import StaticLMForMaskedLM
-from staticlm.data import prepare
 from staticlm.eval import arguments
 from staticlm.train.arguments import parse_arguments
 from staticlm.train.distributed import REPLACING_SECTIONS, load_deepspeed_config
@@ -20,7 +19,6 @@ CONFIG_DIR = Path(__file__).parents[2] / 'config'
 def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     arguments = parse_arguments([str(path), '--bf16', 'false', '--use_cpu', 'true'])
     assert 'output_dir' in arguments.given
-    assert arguments.training_args.max_steps > 0  # the training window stream is endless, so a step budget is required
     # Both would make every step wait for the GPU (docs/training.md).
     assert arguments.training_args.include_num_input_tokens_seen == 'no'
     assert arguments.training_args.logging_nan_inf_filter is False
@@ -49,11 +47,6 @@ def test_train_configs_with_wsd_decay_linearly(path: Path) -> None:
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)
 def test_eval_configs_parse(path: Path) -> None:
     arguments.parse_arguments([str(path)])
-
-
-@pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'data').glob('*.yaml')), ids=lambda p: p.name)
-def test_data_configs_parse(path: Path) -> None:
-    prepare.parse_arguments([str(path)])
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train' / 'ds_config').glob('*.json')), ids=lambda p: p.name)

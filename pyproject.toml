@@ -40,12 +40,10 @@ dependencies = [
     "pyyaml>=6.0",
     "huggingface-hub>=1.31.0",
     "safetensors>=0.4.0",
-    "tokenizers>=0.21.0",
-    "datasets>=3.6.0",
+    "datasets>=4.0.0",
 ]
 
 [project.scripts]
-staticlm-prepare = "staticlm.data.prepare:main"
 staticlm-train = "staticlm.train.run:main"
 staticlm-eval = "staticlm.eval.run:main"
 
@@ -96,7 +94,7 @@ torch = [
 [tool.ruff]
 line-length = 119
 target-version = "py312"
-exclude = [".git", ".venv", "__pycache__", "data", "dist", ".tox"]
+exclude = [".git", ".venv", "__pycache__", "dist", ".tox"]
 
 [tool.ruff.format]
 quote-style = "single"

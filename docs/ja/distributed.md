@@ -4,7 +4,7 @@ staticlm は、複数 GPU での学習を Trainer とその integration に任�
 
 ## 全体の batch を固定して GPU を増やす
 
-critical batch size を超えると、batch を大きくしても必要な step 数は減らなくなります。batch を大きくせずに学習を速くするには、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、各 GPU に分担させます。
+critical batch size を超えると、batch を大きくしても必要な step 数は減らなくなります。batch を大きくせずに学習を速くするには、全プロセス合計の optimizer 1 step あたりのブロックの数を固定し、各 GPU に分担させます。
 
 ```yaml
 global_batch_size: 1024          # per_device_train_batch_size の代わり
@@ -29,25 +29,26 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 Slurm では、`scripts/slurm/train_eval_multi_gpu.sbatch` が、割り当てられた GPU の数だけプロセスを `torchrun` で起動して学習し、その後に評価します。同じ種類の GPU を 1 ノードで確保してください。
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+sbatch --gres=gpu:a100:4 \
+    --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,EVAL_CONFIG=config/eval/default.yaml,NAME=ddp4 \
     code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 
 ## データの読み込み
 
-学習データは終わりのない 1 本の窓の列です。accelerate には、これを複数のプロセスに配る方法が 2 つあり、`accelerator_config.dispatch_batches` で選びます。
+まず rank 0 がテキストを `datasets` のキャッシュにトークン化し(`main_process_first`)、同じノードのほかの rank はその後でキャッシュを読むので、どの rank も同じブロックを持ちます([training.md](training.md#データ) を参照)。学習データは map-style の dataset で、accelerate がブロックを seed つきで 1 回シャッフルした列を分割し、各 rank はどの batch でも自分の取り分を読みます。`streaming: true` のときは代わりに 1 本の iterable な列になり、accelerate にはこれを複数のプロセスに配る方法が 2 つあります。`accelerator_config.dispatch_batches` で選びます。
 
-- `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分の窓を読み、各 rank にその分を送る。
+- `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分のブロックを読み、各 rank にその分を送る。
 - `false`: 各 rank が `IterableDatasetShard` を通して列の全体を読み、自分の分だけを残す。
 
-どちらでも、各 rank は別々の窓を受け取り、同じ窓を 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。`config/train/distributed.yaml` は `dispatch_batches: false` にしてあります。対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。
+どちらの場合も、各 rank は別々のブロックを受け取り、同じブロックを 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。`config/train/distributed.yaml` は `dispatch_batches: false` にしてあります。staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列(`streaming` と同じ iterable な dataset)で、対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。map-style の dataset では `false` が accelerate の既定です。
 
 | GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
 |---|---|---|
 | 2 | 0.0333、0.0342、0.0355、0.0352(平均 0.0346) | 0.0320、0.0322、0.0324、0.0339(平均 0.0326) |
 | 4 | 0.0215、0.0240、0.0231、0.0228(平均 0.0228) | 0.0208、0.0216、0.0224、0.0224(平均 0.0218) |
 
-窓の読み込みはどちらの方法でも軽い処理です(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。[実測](#実測) の 10,000 step の DDP の run は、accelerate の既定の `true` で動かしたものです。
+窓の読み込みはどちらの方法でも軽い処理でした(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。[実測](#実測) の 10,000 step の DDP の run は、accelerate の既定の `true` で動かしたものです。
 
 ## DDP、ZeRO、AutoTP の使い分け
 
@@ -100,7 +101,7 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 ## 実測
 
-すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm-eval` の値です。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm-eval` の値です。`valid.bin` は `datasets` より前のパイプラインのトークンのファイルで、この 4,000 窓は、[training.md](training.md#データ) で述べた余りを除けば、`add_special_tokens: false` での WikiText-103 の validation の split の先頭 4,000 ブロックと同じです。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
 
 | 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -178,7 +179,7 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 | 部分 | 担当 |
 |---|---|
 | プロセスの起動、DDP、勾配の all-reduce | `torchrun` / `accelerate launch`、Trainer |
-| 窓の列を rank に配る | accelerate(`DataLoaderDispatcher`、`IterableDatasetShard`) |
+| トークン化をノードごとに 1 回にする、ブロックを rank に配る | transformers(`main_process_first`)、accelerate(sampler の分割。`streaming` では `DataLoaderDispatcher` か `IterableDatasetShard`) |
 | ZeRO、AutoTP、語彙並列の loss、保存時の重みの集約 | `TrainingArguments.deepspeed` 経由の DeepSpeed |
 | コンパイル | Trainer の `torch_compile` |
 | `global_batch_size` | staticlm: Trainer に全体の batch の設定がないため |

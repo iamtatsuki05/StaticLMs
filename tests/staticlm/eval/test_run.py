@@ -7,13 +7,18 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from transformers import AutoTokenizer
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlm.data.language_modeling import DataArguments
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.metrics import continuation_metrics
 from staticlm.eval.run import _lm_generation, evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
+
+Arguments = tuple[EvalArguments, DataArguments]
 
 
 def _text_config(max_position_embeddings: int = 16) -> dict[str, Any]:
@@ -26,54 +31,69 @@ def _save_lm(path: Path, max_position_embeddings: int = 16) -> None:
         StaticLMConfig(vocab_size=20, embedding_size=4, text_config=_text_config(max_position_embeddings)),
         torch.randn(20, 4),
     ).save_pretrained(path)
+    save_tokenizer(path, 20)
 
 
-def _lm_arguments(tmp_path: Path, **overrides: Any) -> EvalArguments:
+def _lm_arguments(tmp_path: Path, max_eval_samples: int | None = 10, **overrides: Any) -> Arguments:
+    """A language model saved with its tokenizer, and 40 lines of 10 random words: 480 tokens, 30 blocks of 16."""
     _save_lm(tmp_path / 'model')
-    np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
+    write_text(tmp_path / 'valid.txt', np.random.default_rng(0).integers(FIRST_WORD_ID, 20, (40, 10)))
     fields: dict[str, Any] = {
         'model_name_or_path': str(tmp_path / 'model'),
-        'validation_file': str(tmp_path / 'valid.bin'),
         'output_file': str(tmp_path / 'eval.json'),
-        'max_eval_samples': 10,
         'per_device_eval_batch_size': 4,
         'bootstrap_samples': 50,
     }
-    return EvalArguments(**(fields | overrides))
+    data = DataArguments(validation_file=str(tmp_path / 'valid.txt'), max_eval_samples=max_eval_samples)
+    return EvalArguments(**(fields | overrides)), data
 
 
 def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
-    result = evaluate(_lm_arguments(tmp_path))
+    result = evaluate(*_lm_arguments(tmp_path))
 
     assert json.loads((tmp_path / 'eval.json').read_text()) == result
-    assert result['num_windows'] == 10 and result['window_length'] == 16
+    assert result['num_blocks'] == 10 and result['block_size'] == 16
+    assert result['validation_file'] == str(tmp_path / 'valid.txt')
     assert set(result['metrics']) == {'ce'}
     ce = result['metrics']['ce']
     assert ce['ci_low'] <= ce['mean'] <= ce['ci_high']
-    # The windows' mean cross-entropy is the model's own next-token loss on them.
-    windows = torch.from_numpy(np.fromfile(tmp_path / 'valid.bin', dtype=np.uint16)[:160].astype(np.int64)).view(
-        10, 16
-    )
+    # The blocks' mean cross-entropy is the model's own next-token loss on the first 160 tokens of the text.
+    lines = (tmp_path / 'valid.txt').read_text().splitlines()
+    tokens = [i for ids in AutoTokenizer.from_pretrained(tmp_path / 'model')(lines)['input_ids'] for i in ids]
+    blocks = torch.tensor(tokens[:160]).view(10, 16)
     with torch.no_grad():
-        loss = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')(windows, labels=windows).loss
+        loss = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')(blocks, labels=blocks).loss
     assert ce['mean'] == pytest.approx(loss.item(), rel=1e-5)
 
 
+def test_evaluate_scores_every_block_without_max_eval_samples(tmp_path: Path) -> None:
+    assert evaluate(*_lm_arguments(tmp_path, max_eval_samples=None))['num_blocks'] == 30
+
+
+def test_evaluate_reads_the_text_while_scoring_with_streaming(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path)
+    expected = evaluate(args, data)
+    data.streaming = True
+    assert evaluate(args, data) == expected
+
+
 def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path: Path) -> None:
-    args = _lm_arguments(tmp_path)
+    args, data = _lm_arguments(tmp_path)
     config = tmp_path / 'config.json'
-    config.write_text(json.dumps({key: getattr(args, key) for key in ('model_name_or_path', 'validation_file')}))
+    config.write_text(
+        json.dumps({'model_name_or_path': args.model_name_or_path, 'validation_file': data.validation_file})
+    )
     flags = ['--output_file', args.output_file, '--max_eval_samples', '5', '--bootstrap_samples', '50']
     # A separate process: the command configures the root logger, which must not leak into other tests.
     code = f'from staticlm.eval.run import main; main({[str(config), *flags]!r})'
     run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
 
-    assert json.loads((tmp_path / 'eval.json').read_text())['num_windows'] == 5
+    assert json.loads((tmp_path / 'eval.json').read_text())['num_blocks'] == 5
     assert ' - INFO - staticlm.eval.run - {"ce": ' in run.stdout
 
 
 def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> None:
-    args = _lm_arguments(tmp_path)
+    args, data = _lm_arguments(tmp_path)
     bert = {
         'model_type': 'bert',
         'hidden_size': 16,
@@ -89,17 +109,17 @@ def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> No
     StaticLMForMaskedLM(config, torch.randn(20, 4)).save_pretrained(args.model_name_or_path)
 
     with pytest.raises(ValueError, match=r"\['StaticLMForMaskedLM'\] checkpoint, but staticlm-eval scores causal"):
-        evaluate(args)
+        evaluate(args, data)
     assert not (tmp_path / 'eval.json').exists()
 
 
 @pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])
 def test_decoder_options_are_refused_for_a_language_model(tmp_path: Path, overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match='Set noise_ratios: \\[\\] and greedy: false'):
-        evaluate(_lm_arguments(tmp_path, **overrides))
+        evaluate(*_lm_arguments(tmp_path, **overrides))
 
 
-def _generation_arguments(tmp_path: Path, **overrides: Any) -> EvalArguments:
+def _generation_arguments(tmp_path: Path, **overrides: Any) -> Arguments:
     _save_lm(tmp_path / 'evaluator')
     generation = {'evaluator_name_or_path': str(tmp_path / 'evaluator'), 'prefix_length': 8, 'max_new_tokens': 8}
     return _lm_arguments(tmp_path, max_eval_samples=6, **generation | overrides)
@@ -122,7 +142,7 @@ def test_continuation_nll_is_the_evaluator_loss_on_the_new_tokens() -> None:
 
 
 def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
-    result = evaluate(_generation_arguments(tmp_path))
+    result = evaluate(*_generation_arguments(tmp_path))
 
     labels = ['gold', 'sample_t1.0', 'sample_t0.7']
     expected = {'ce'} | {f'{label}/{m}' for label in labels for m in ('nll', 'distinct', 'match_gold')}
@@ -137,7 +157,7 @@ def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
     torch.manual_seed(0)
     model, evaluator = (StaticLMForCausalLM(config, torch.randn(vocab_size, 4)).eval() for _ in range(2))
     batch = torch.randint(0, vocab_size, (4, prefix + new))
-    args = EvalArguments('unused', 'unused', 'unused', prefix_length=prefix, max_new_tokens=new)
+    args = EvalArguments('unused', 'unused', prefix_length=prefix, max_new_tokens=new)
 
     torch.manual_seed(0)
     metrics = dict(_lm_generation(model, evaluator, batch, args))
@@ -154,19 +174,19 @@ def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
 
 
 @pytest.mark.parametrize(('max_new_tokens', 'evaluator_positions'), [(9, 16), (8, 15)])
-def test_generation_longer_than_the_window_or_the_evaluator_is_refused(
+def test_generation_longer_than_the_block_or_the_evaluator_is_refused(
     tmp_path: Path, max_new_tokens: int, evaluator_positions: int
 ) -> None:
-    args = _generation_arguments(tmp_path, max_new_tokens=max_new_tokens)
+    arguments = _generation_arguments(tmp_path, max_new_tokens=max_new_tokens)
     _save_lm(tmp_path / 'evaluator', evaluator_positions)
-    with pytest.raises(ValueError, match=f'prefix_length \\+ max_new_tokens is {8 + max_new_tokens}, but the windows'):
-        evaluate(args)
+    with pytest.raises(ValueError, match=f'prefix_length \\+ max_new_tokens is {8 + max_new_tokens}, but the blocks'):
+        evaluate(*arguments)
 
 
 def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
-    args = _generation_arguments(tmp_path)
+    arguments = _generation_arguments(tmp_path)
     ReScanDecoder(
         ReScanConfig(vocab_size=20, embedding_size=4, max_position_embeddings=16), torch.randn(20, 4)
     ).save_pretrained(tmp_path / 'evaluator')
     with pytest.raises(ValueError, match='must hold a static_lm model'):
-        evaluate(args)
+        evaluate(*arguments)

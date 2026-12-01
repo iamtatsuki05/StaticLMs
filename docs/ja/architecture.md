@@ -1,6 +1,6 @@
 # 構成
 
-staticlm には、主となるモデルが 1 つと、研究用のモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は Hugging Face の Transformer(config で別のものを指定しなければ GPT-2)に、学習する入力埋め込みか固定した static な入力埋め込みを渡し、長い窓の各トークンをそれより前のトークンから予測します。masked language model(`StaticLMForMaskedLM`)は、同じ入力の埋め込みを双方向の Transformer(BERT、ModernBERT)に渡し、マスクしたトークンを予測します。学習した本体は文埋め込みモデルになります。研究用のモデルは `staticlm.experimental` にあります。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+staticlm には、主となるモデルが 1 つと、研究用のモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は Hugging Face の Transformer(config で別のものを指定しなければ GPT-2)に、学習する入力埋め込みか固定した static な入力埋め込みを渡し、テキストの長いブロックの各トークンをそれより前のトークンから予測します。masked language model(`StaticLMForMaskedLM`)は、同じ入力の埋め込みを双方向の Transformer(BERT、ModernBERT)に渡し、マスクしたトークンを予測します。学習した本体は文埋め込みモデルになります。研究用のモデルは `staticlm.experimental` にあります。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
 
 ## データの形
 
@@ -54,7 +54,7 @@ Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn
 
 ## 言語モデル
 
-`StaticLMForCausalLM` は通常の因果言語モデルで、予備実験の直接型にあたります。長い窓(同梱の設定では 512 トークン)の `{"input_ids": (B, T), "labels": (B, T)}` を読み、文ベクトルはありません。Transformer は config の `text_config` から作る transformers のモデルで、`inputs_embeds` から入力を渡します。
+`StaticLMForCausalLM` は通常の因果言語モデルで、予備実験の直接型にあたります。長いブロック(同梱の設定では 512 トークン)の `{"input_ids": (B, T), "labels": (B, T)}` を読み、文ベクトルはありません。Transformer は config の `text_config` から作る transformers のモデルで、`inputs_embeds` から入力を渡します。
 
 ```
 inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
@@ -63,7 +63,7 @@ logits        = lm_head(hidden, E)                       # 出力層は output_e
 loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # ラベルは transformers の ForCausalLMLoss がずらす
 ```
 
-transformers の因果言語モデルと同じく `logits[:, t]` はトークン `t + 1` を予測するので、窓の最初のトークンは読むだけで採点しません。BOS の位置はありません。`forward` は `input_ids`、`attention_mask`、`cache`、`use_cache`、`labels` と、Transformer に渡すそのほかのキーワード引数を受け取り、`CausalLMOutputWithPast` を返します。
+transformers の因果言語モデルと同じく `logits[:, t]` はトークン `t + 1` を予測するので、ブロックの最初のトークンは読むだけで採点しません。BOS の位置はありません。`forward` は `input_ids`、`attention_mask`、`cache`、`use_cache`、`labels` と、Transformer に渡すそのほかのキーワード引数を受け取り、`CausalLMOutputWithPast` を返します。
 
 `text_config` には、`inputs_embeds` を受け取るモデルなら transformers のどの config でも書けます。既定は予備実験のモデルと同じ形の GPT-2 で、幅 256、4 head の Pre-LayerNorm の層 1 つ、幅 1,024 の厳密な GELU の MLP、512 位置の学習する位置埋め込み、dropout なしです(`configuration_static_lm.py` の `DEFAULT_TEXT_CONFIG`)。`text_config` を dict で書くときは `model_type` が必要です。また、その種類での既定値が 0 でない dropout の項目(`*dropout*`、`*_pdrop`)はすべて書く必要があり、書かないとエラーになります。ライブラリの dropout で知らないうちに学習しないためです。GPT-2 と BERT の既定値は 0.1 なので、それぞれの率を書きます(dropout なしなら 0.0)。attention が因果かどうかはモデルの種類で決まります。`gpt2` や `llama` は因果、`bert` は双方向で、staticlm には切り替えの項目はありません。双方向の Transformer(たとえば `is_decoder: true` を付けない `bert`)は [`StaticLMForMaskedLM`](#masked-language-model) で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られるので、loss はほぼ 0 まで下がり(ランダムなトークン列で 300 step 後に 0.02。偶然の水準は ln 50 = 3.9。実測)、言語モデルになりません。`StaticLMForCausalLM` は、Transformer の attention のモジュールが `is_causal = False` を宣言していると警告を log に出しますが、モデルは拒否しません。transformers には因果か双方向かを区別する config の項目がなく(`is_decoder` は因果の GPT-NeoX では `False` で、双方向の ModernBERT には存在しない)、`is_causal` を定義しない Transformer もありうるからです。入力埋め込みが置き換えるので、`StaticLMModel` は Transformer 自身のトークンの表を外します(`set_input_embeddings(None)`)。また、クラスが `add_pooling_layer` を受け取る Transformer(BERT、RoBERTa)は pooling の層なしで作ります。pooler の出力はどこからも読まれないので、勾配の来ない学習するパラメータになり、DDP がそれを拒否するからです。
 
@@ -102,7 +102,7 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 **出力用の別の表。** static な行を読む出力層(`static`、`static_small`、`static_init`)は、入力とは別の表と照合できます。config で `output_embedding_size` を指定すると、head のモデルは 2 つ目の固定したパラメータ `output_static_table` `(V, output_embedding_size)` を持ちます。これは `static_table` と同じく保存・読み込みされ、読み込んだ後に固定し直され、`_init_weights` が値を取り直すこともありません。指定しなければ出力は入力の `model.static_table` を読み、state dict のキーも増えません。`staticlm-train` は `output_static_model_name_or_path` からこの表を読みます([configuration.md](configuration.md) を参照)。2 つの static なモデルは語彙が同じでなければなりません。表の行数が等しく、2 つの tokenizer がどのトークンにも同じ id を与えることを確かめ、違えば異なるトークンを示して `staticlm-train` が止まります。potion のモデル(potion-base-8M、4M、2M。幅は 256、128、64)は tokenizer が同じなので、`output_static_model_name_or_path: minishlab/potion-base-2M` とすると、入力は potion-base-8M の幅 256 の行のまま、出力は幅 64 の行を使います。`static_table_random_seed` で置き換わるのは入力の表だけです。
 
-**長さ 1 に揃えた行。** `output_static_unit: true` にすると、`static` と `static_small` は固定の行を長さ 1 に揃えてから照合します。入力の `static_unit` が読むのと同じ行です。`static` は `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]` を計算し、`static_small` は `[E / sqrt(2); S]` の `E` をこの行に置き換えます。揃えるのは行だけで、`Q h` は揃えず、`Q` のほかに倍率も学習しません。head のモデルは出力の表(別の表があればそちら)を、モデルを作るときと読み込むときに一度だけ揃えて、buffer `output_unit_table` に持ちます。`output_table` が返すのはこの buffer です。forward のたびに揃えても logits は同じですが、生成する 1 トークンごとに `V x D` の表をもう一度なめることになります。buffer は保存しないので、checkpoint のキーはこの指定の有無で変わらず、どちらの checkpoint もどちらの設定で読めます。`output_cost()` は変わりません。出力が入力の表を共有するときは、揃えた写しの分だけメモリが `V x D` 個増えます。行を学習する `learned`、`static_init`、`small_only` と組み合わせると、config が例外にします。効く理由の見立ては次のとおりです。logit は行の長さに比例しますが、potion の表では頻出語の行が短く(頻度上位 100 語の行の長さの中央値が 0.16〜0.22、表全体では 1.0)、固定の行のままでは、言語モデルが最もよく予測するトークンの logit が抑えられます。これは推定で、直接は測っていません。測定の条件は、GPT-2 の 4 層・幅 256、`input_embedding: static_small`、`output_embedding: static`、入力と出力で同じ potion の表、前処理した FineWeb のファイル 1 周(512 トークンの窓 128 本を 10,752 step)、AdamW の学習率 3e-3、WSD の schedule の decay は cosine です(同梱の config はいまは linear に decay します)。dev の cross-entropy は、potion-base-8M(`D` = 256、4 本)で 5.114 から 4.624〜4.629、potion-base-4M(128、1 本)で 5.465 から 4.857、potion-base-2M(64、2 本)で 5.805 から 5.128 と 5.142 になりました。比べた相手は、この指定なしの 1 本ずつです。発散した run はありません。4M と 2M の run と 8M の 2 本は、`b` を unigram の頻度の対数から始めていますが、8M では差が出ていません(あり 4.629 と 4.624、なし 4.628 と 4.624)。コサイン logits(`Q h` も長さ 1 に揃え、学習する倍率を掛ける)は 8M で同等、2M でやや悪い結果でした。`static_small` にこの指定をした学習はまだしていません。例は `config/model/lm_output_static_unit.json` です。
+**長さ 1 に揃えた行。** `output_static_unit: true` にすると、`static` と `static_small` は固定の行を長さ 1 に揃えてから照合します。入力の `static_unit` が読むのと同じ行です。`static` は `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]` を計算し、`static_small` は `[E / sqrt(2); S]` の `E` をこの行に置き換えます。揃えるのは行だけで、`Q h` は揃えず、`Q` のほかに倍率も学習しません。head のモデルは出力の表(別の表があればそちら)を、モデルを作るときと読み込むときに一度だけ揃えて、buffer `output_unit_table` に持ちます。`output_table` が返すのはこの buffer です。forward のたびに揃えても logits は同じですが、生成する 1 トークンごとに `V x D` の表をもう一度なめることになります。buffer は保存しないので、checkpoint のキーはこの指定の有無で変わらず、どちらの checkpoint もどちらの設定で読めます。`output_cost()` は変わりません。出力が入力の表を共有するときは、揃えた写しの分だけメモリが `V x D` 個増えます。行を学習する `learned`、`static_init`、`small_only` と組み合わせると、config が例外にします。効く理由の見立ては次のとおりです。logit は行の長さに比例しますが、potion の表では頻出語の行が短く(頻度上位 100 語の行の長さの中央値が 0.16〜0.22、表全体では 1.0)、固定の行のままでは、言語モデルが最もよく予測するトークンの logit が抑えられます。これは推定で、直接は測っていません。測定の条件は、GPT-2 の 4 層・幅 256、`input_embedding: static_small`、`output_embedding: static`、入力と出力で同じ potion の表、FineWeb の 1 ファイルを 512 トークンの block に切って 1 epoch(128 block を 10,752 step。トークン化は以前の `staticlm-prepare`)、AdamW の学習率 3e-3、WSD の schedule の decay は cosine です(同梱の config はいまは linear に decay します)。dev の cross-entropy は、potion-base-8M(`D` = 256、4 本)で 5.114 から 4.624〜4.629、potion-base-4M(128、1 本)で 5.465 から 4.857、potion-base-2M(64、2 本)で 5.805 から 5.128 と 5.142 になりました。比べた相手は、この指定なしの 1 本ずつです。発散した run はありません。4M と 2M の run と 8M の 2 本は、`b` を unigram の頻度の対数から始めていますが、8M では差が出ていません(あり 4.629 と 4.624、なし 4.628 と 4.624)。コサイン logits(`Q h` も長さ 1 に揃え、学習する倍率を掛ける)は 8M で同等、2M でやや悪い結果でした。`static_small` にこの指定をした学習はまだしていません。例は `config/model/lm_output_static_unit.json` です。
 
 出力層の計算量。`model.output_cost()` は、`lm_head` の学習するパラメータ数、照合する static な行の固定した値の数(別の表がなければ入力と共有)、位置ごとの積和の回数を返します。行の幅が `w` の出力層では `H x w + w x V`、`learned` では `H x V` で、bias は数えません。`staticlm-train` は学習するパラメータ数と並べてこれを log に出します。`H` = 256、`V` = 29,528、`s` = 64 では次のとおりです。
 
@@ -141,7 +141,7 @@ GPT-2 の層のパラメータは試作のブロックと同じです。Transfor
 
 ## masked language model
 
-`StaticLMForMaskedLM` は、言語モデルと同じ部品で作るエンコーダで、`text_config` に双方向の Transformer(`bert`、`modernbert` など)を書いて使います。学習では、各窓のトークンの一部をマスクし、選んだ位置ごとに元のトークンで採点します([training.md](training.md#masked-language-model))。
+`StaticLMForMaskedLM` は、言語モデルと同じ部品で作るエンコーダで、`text_config` に双方向の Transformer(`bert`、`modernbert` など)を書いて使います。学習では、各ブロックのトークンの一部をマスクし、選んだ位置ごとに元のトークンで採点します([training.md](training.md#masked-language-model))。
 
 ```
 hidden = StaticLMModel(input_ids, attention_mask).last_hidden_state   # (B, T, H)。どの位置もほかのすべての位置を読む
@@ -155,11 +155,11 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 
 学習した本体が文埋め込みモデルです。masked language model の checkpoint を `AutoModel.from_pretrained` で読むと `StaticLMModel` になり、sentence-transformers はこれを読みます([training.md](training.md#文埋め込みモデルとして使う))。
 
-入力の埋め込みは `[MASK]` をほかのトークンと同じに扱います。`learned`、`static_small`、`small_only`、`static_init` では、`[MASK]` は学習する行を持ちます(自分の行、固定の行の隣にある学習する幅 64 の行、または static な行の学習するコピー)。`static` と `static_unit` は固定の static な行を読むので、マスクした位置は `P E[mask]` として Transformer に入り、それをどう読むかは `P` だけが学びます。`minishlab/potion-base-8M` では、この行は短く(ノルム 0.14。中央値は 1)、どの普通のトークンとも離れています(コサインは最大 0.38)が、`[SEP]` の行とはほぼ同じです(コサイン 0.999、距離 0.019)。`static` の初期状態では、BERT の層が同じ位置で受け取る `[MASK]` と `[SEP]` のベクトルのコサインは 0.9999 です(`static_small` では 0.987)。これが問題になるのは窓に `[SEP]` があるときだけで、`staticlm-prepare` が `[SEP]` を書くのは `add_special_tokens: true` のときだけです。そのときマスクした位置は文書の境目とほとんど区別できません。短い学習では両者の差は出ませんでした。`[SEP]` を含む wikitext-2 の窓(トークンの 1%)で、幅 128 の BERT の層 1 つを 600 step 学習すると、マスクしたトークンの loss は potion の行で 7.27、代わりに長さ 1 のランダムな行を入れると 7.24、`[MASK]` を見せた位置ではどちらも 7.32 でした(seed 1 つ、学習の初期)。この段落の値はすべて実測です。`[SEP]` で区切った文書でエンコーダを学習するなら、マスクの行を学習する `static_small` か `static_init` を使えば、この問題を避けられます。
+入力の埋め込みは `[MASK]` をほかのトークンと同じに扱います。`learned`、`static_small`、`small_only`、`static_init` では、`[MASK]` は学習する行を持ちます(自分の行、固定の行の隣にある学習する幅 64 の行、または static な行の学習するコピー)。`static` と `static_unit` は固定の static な行を読むので、マスクした位置は `P E[mask]` として Transformer に入り、それをどう読むかは `P` だけが学びます。`minishlab/potion-base-8M` では、この行は短く(ノルム 0.14。中央値は 1)、どの普通のトークンとも離れています(コサインは最大 0.38)が、`[SEP]` の行とはほぼ同じです(コサイン 0.999、距離 0.019)。`static` の初期状態では、BERT の層が同じ位置で受け取る `[MASK]` と `[SEP]` のベクトルのコサインは 0.9999 です(`static_small` では 0.987)。これが問題になるのはブロックに `[SEP]` があるときだけで、ブロックに `[SEP]` が入るのは `add_special_tokens: true`(既定。同梱の WikiText-103 の設定では `false`)のときです。そのときマスクした位置は文書の境目とほとんど区別できません。短い学習では両者の差は出ませんでした。`[SEP]` を含む wikitext-2 の窓(トークンの 1%)で、幅 128 の BERT の層 1 つを 600 step 学習すると、マスクしたトークンの loss は potion の行で 7.27、代わりに長さ 1 のランダムな行を入れると 7.24、`[MASK]` を見せた位置ではどちらも 7.32 でした(seed 1 つ、学習の初期)。この段落の値はすべて実測です。`[SEP]` で区切った文書でエンコーダを学習するなら、マスクの行を学習する `static_small` か `static_init` を使えば、この問題を避けられます。
 
 ## 二段の言語モデル
 
-`SpanLM` は予備実験の実験 A(`sd.py --mode span` と `--mode planner`)です。窓を `K = span_length` トークン(同梱の設定では 8)ずつの区間に切ります。計画器が区間ごとのベクトルをそれより前の区間から予測し、実現器がそのベクトルを受け取って区間のトークンを出します。
+`SpanLM` は予備実験の実験 A(`sd.py --mode span` と `--mode planner`)です。ブロックを `K = span_length` トークン(同梱の設定では 8)ずつの区間に切ります。計画器が区間ごとのベクトルをそれより前の区間から予測し、実現器がそのベクトルを受け取って区間のトークンを出します。
 
 | 名前 | 形 | 意味 |
 |---|---|---|
@@ -169,7 +169,7 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 
 計画器(`SpanPlanner`)は区間ごとに要約(内容ベクトル、順序ベクトル、重みを逆にした順序ベクトル、トークンの小さな学習する埋め込みの和と末尾 4 トークンの分)を作り、学習する BOS ベクトルの後ろに 1 区間ずらして並べ、区間の上で `TransformerBackbone` を回し、`plan_head` で区間ベクトルの予測にします。区間 `s` が見るのは区間 `0 .. s-1` だけです。
 
-実現器は窓全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
+実現器はブロック全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
 
 `plan` は、実現器がどの区間ベクトルを受け取り、計画器がどう学習するかを決めます。
 
@@ -181,7 +181,7 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 | `oracle` | 正解の区間ベクトル(計画器なし)。学習中は `plan_noise` を足す | CE |
 | `flow` | 正解の区間ベクトル。学習中は `plan_noise` を足す | CE + `plan_loss_weight` x flow のヘッドの flow matching の loss |
 
-回帰の loss は、ベクトルの半分ずつで二乗誤差を足し、区間で平均したものです。`planner_only: true` は実現器を持たず、計画器を回帰だけで学習します(`sd.py --mode planner`)。`plan: flow`(実験 B。試作の `flow.py`)では、`FlowHead` が区間ベクトルを予測する代わりにサンプルできるよう学習します。ベクトルは `flow.code_mean` と `flow.code_std` で標準化します。この 2 つは学習の前に `fit_to_data` が学習データの窓 256 個から決め、重みと一緒に保存します。ガウスノイズから標準化したベクトルへの道 `z_t = (1 - t) noise + t z` を考え、残差つきの MLP(幅 1,024 のブロック 4 つ)が `z_t`、計画器の文脈、`t` の正弦波の特徴から速度 `z - noise` を予測します。`generate(prompt, num_spans, flow_steps)` は次の区間ベクトルを Euler 法でサンプルし、区間を greedy に復号します。`decode_spans` は与えたベクトルを復号します。`flow_unconditional: true` はヘッドに文脈を与えません(計画器なし)。その loss の基準です。
+回帰の loss は、ベクトルの半分ずつで二乗誤差を足し、区間で平均したものです。`planner_only: true` は実現器を持たず、計画器を回帰だけで学習します(`sd.py --mode planner`)。`plan: flow`(実験 B。試作の `flow.py`)では、`FlowHead` が区間ベクトルを予測する代わりにサンプルできるよう学習します。ベクトルは `flow.code_mean` と `flow.code_std` で標準化します。この 2 つは学習の前に `fit_to_data` が学習データのブロック 256 個(`seed` で引く)から決め、重みと一緒に保存します。ガウスノイズから標準化したベクトルへの道 `z_t = (1 - t) noise + t z` を考え、残差つきの MLP(幅 1,024 のブロック 4 つ)が `z_t`、計画器の文脈、`t` の正弦波の特徴から速度 `z - noise` を予測します。`generate(prompt, num_spans, flow_steps)` は次の区間ベクトルを Euler 法でサンプルし、区間を greedy に復号します。`decode_spans` は与えたベクトルを復号します。`flow_unconditional: true` はヘッドに文脈を与えません(計画器なし)。その loss の基準です。
 
 `plan: oracle` と `flow` では、各位置が自分の区間の区間ベクトル(区間の後ろのトークンを含む)を見ます。これは正解を与える実験の意図どおりで、因果性を保つのは予測した計画の場合だけです。`flow` での生成が読むのは、サンプルしたベクトルとそれより前のトークンだけです。
 
@@ -218,7 +218,7 @@ src/staticlm/
     rescan/     configuration_rescan.py、modeling_rescan.py、conditioning.py
     span_lm/    configuration_span_lm.py、modeling_span_lm.py
     evaluation.py それらの staticlm-eval の指標
-  data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
+  data/         language_modeling.py(datasets.load_dataset、トークン化、group_texts でブロックにまとめる)
   train/        arguments.py、schedulers.py、trainer.py、records.py、tracking.py、run.py
   eval/         arguments.py、metrics.py、run.py
 ```

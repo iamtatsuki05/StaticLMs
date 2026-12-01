@@ -9,15 +9,14 @@ from typing import Any
 
 import pytest
 
-from staticlm.data import prepare
 from staticlm.eval import arguments as eval_arguments
 from staticlm.train import arguments as train_arguments
 
 
 @pytest.mark.parametrize(
     'parse_arguments',
-    [train_arguments.parse_arguments, eval_arguments.parse_arguments, prepare.parse_arguments],
-    ids=['staticlm-train', 'staticlm-eval', 'staticlm-prepare'],
+    [train_arguments.parse_arguments, eval_arguments.parse_arguments],
+    ids=['staticlm-train', 'staticlm-eval'],
 )
 def test_help_renders(parse_arguments: Callable[[list[str]], Any], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:

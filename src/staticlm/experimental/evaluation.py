@@ -9,7 +9,7 @@ import torch.nn.functional as F
 
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.metrics import (
-    PerWindowMetrics,
+    PerBlockMetrics,
     bag_overlap,
     bigram_overlap,
     continuation_metrics,
@@ -28,8 +28,8 @@ def _token_ce(model: ReScanDecoder, batch: torch.Tensor, noise_std: float = 0.0)
     return token_cross_entropy(logits, batch)
 
 
-def rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
-    """Reconstruction cross-entropy, per quarter of the window, with noise on the sentence vector, and greedy overlap."""
+def rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
+    """Reconstruction cross-entropy, per quarter of the block, with noise on the sentence vector, and greedy overlap."""
     ce = _token_ce(model, batch)
     yield 'ce', ce.mean(dim=1)
     for i, quarter in enumerate(quarter_means(ce)):
@@ -42,7 +42,7 @@ def rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: EvalArgument
         yield 'gen_bigram_overlap', bigram_overlap(generated, batch)
 
 
-def span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+def span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
     """Cross-entropy of the realizer and, for a regressed plan, its cosine to the true span vector."""
     if not model.config.planner_only:
         logits = model(batch).logits
@@ -64,7 +64,7 @@ def span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> Per
 
 def flow_generation(
     model: SpanLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments
-) -> PerWindowMetrics:
+) -> PerBlockMetrics:
     """Text sampled with each of `flow_steps`, and decoded from the true span vectors (`oracle`)."""
     K, D = model.config.span_length, model.config.embedding_size
     prefix_length, max_new_tokens = args.prefix_length, args.max_new_tokens

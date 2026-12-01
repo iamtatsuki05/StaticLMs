@@ -9,15 +9,15 @@ from scipy.stats import bootstrap
 
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
-PerWindowMetrics = Iterator[tuple[str, torch.Tensor]]
-"""What a metric function yields: `(name, (B,) values)`, one value per window."""
+PerBlockMetrics = Iterator[tuple[str, torch.Tensor]]
+"""What a metric function yields: `(name, (B,) values)`, one value per block."""
 
 
 def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 0) -> dict[str, float]:
-    """Mean and 95% percentile bootstrap interval, resampling whole evaluation windows.
+    """Mean and 95% percentile bootstrap interval, resampling whole evaluation blocks.
 
     Args:
-        values: One value per window.
+        values: One value per block.
         num_samples: Bootstrap resamples.
         seed: Seed of the resampling generator.
 
@@ -26,7 +26,7 @@ def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 
     """
     values = np.asarray(values, dtype=np.float64)
     if len(values) == 1:
-        # scipy rejects a single observation; every resample of one window is that window, as in the prototype.
+        # scipy rejects a single observation; every resample of one block is that block, as in the prototype.
         return {'mean': float(values[0]), 'ci_low': float(values[0]), 'ci_high': float(values[0])}
     interval = bootstrap(
         (values,),
@@ -55,7 +55,7 @@ def token_cross_entropy(logits: torch.Tensor, labels: torch.Tensor) -> torch.Ten
 
 
 def quarter_means(per_token: torch.Tensor) -> list[torch.Tensor]:
-    """Split positions into four nearly equal parts and average each per window.
+    """Split positions into four nearly equal parts and average each per block.
 
     Args:
         per_token: `(B, T)` values.
@@ -116,7 +116,7 @@ def continuation_metrics(
     evaluator: StaticLMForCausalLM,
     prefix_length: int,
     max_new_tokens: int,
-) -> PerWindowMetrics:
+) -> PerBlockMetrics:
     """Score the `max_new_tokens` tokens after the first `prefix_length` of each row of `tokens`.
 
     Yields `<label>/nll` (the evaluator's cross-entropy on the new tokens), `<label>/distinct` and, unless `label` is
