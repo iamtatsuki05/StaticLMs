@@ -16,7 +16,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 `python scripts/train/train.py ...` も同じコマンドです。logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
-同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、複数 GPU は `distributed.yaml` です。
+同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `distributed.yaml` です。
 
 ### モデルの引数(`ModelArguments`)
 
@@ -97,6 +97,9 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `max_train_samples` | `null` | 先頭のこの数のブロックだけで学習する |
 | `mlm` | `false` | 因果言語モデルの代わりに、config の masked language model(`AutoModelForMaskedLM`。双方向の `text_config` 向け)を、`DataCollatorForLanguageModeling` でマスクしたブロックで学習する。`rescan` と `span_lm` ではエラー。[training.md](training.md#masked-language-model) を参照 |
 | `mlm_probability` | 0.15 | `mlm` で予測するトークンの割合。そのうち 80% を `[MASK]`、10% をランダムなトークンにし、10% は残す。特殊トークンは選ばない。`mlm: true` なしで 0.15 以外を指定するとエラー |
+| `packing` | `false` | ブロックの代わりに、テキストを丸ごと `block_size` トークン以下の行に詰め、各トークンが自分のテキストだけに attention を向けるようにする。trl(`pip install 'staticlm[packing]'`)と `static_lm` のモデルが必要。`streaming` とは併用しない。[training.md](training.md#packing) を参照 |
+| `packing_strategy` | `bfd_split` | `bfd_split` は `block_size` より長いテキストの残りを別のテキストとして詰め、`bfd` は切り捨てる。`packing` のときだけ |
+| `packing_mask_document_starts` | `true` | 各テキストの先頭のトークンを因果言語モデルの loss から外す。`packing` のときだけで、`mlm` とは併用しない |
 
 ### 学習の引数(`StaticLMTrainingArguments`)
 
@@ -145,6 +148,9 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 | `streaming` | `false` | `datasets` のキャッシュを使わず、読みながらトークン化する。validation の split がある data が必要。このとき学習はブロックをファイルの順に読み、`max_steps` が必要 |
 | `preprocessing_num_workers` | `null` | `datasets.map` のプロセス数(`streaming` とは併用しない) |
 | `overwrite_cache` | `false` | `datasets` のキャッシュを読まずにトークン化し直す(`streaming` とは併用しない) |
+| `packing` | `false` | ブロックの代わりに、テキストを丸ごと詰めた行を採点する。各トークンは自分のテキストの中だけで採点する。ブロックの `ce` とは比べられない。`streaming` と生成とは併用しない。[training.md](training.md#packing) を参照 |
+| `packing_strategy` | `bfd_split` | 学習と同じ。`packing` のときだけ |
+| `packing_mask_document_starts` | `true` | 学習と同じく、各テキストの先頭のトークンを採点しない。`packing` のときだけ |
 
 そのほかの引数:
 

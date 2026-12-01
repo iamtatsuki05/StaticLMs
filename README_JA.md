@@ -26,6 +26,7 @@ pip install git+https://github.com/iamtatsuki05/staticlm.git
 pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # W&B と TensorBoard も入れる
 pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # DeepSpeed も入れる(Linux + CUDA)
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # model2vec も入れる(to_static_model 用)
+pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # trl も入れる(packing 用)
 ```
 
 開発する場合:
@@ -59,6 +60,7 @@ staticlm-train config/train/lm_flow.yaml                      # flow matching �
 staticlm-eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 staticlm-train config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
+staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # 同じ学習を、文書を丸ごと詰めて行う(trl が必要)
 staticlm-eval config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
 ```
 

@@ -48,6 +48,29 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 以前の `staticlm-prepare` が書いた `.bin` は、もう読めません。同じデータを使うには、その元のコーパスを指定します。`wikitext103_potion8m` なら `dataset_name: Salesforce/wikitext`、`dataset_config_name: wikitext-103-raw-v1`、`add_special_tokens: false` を、`fineweb_potion8m` なら FineWeb の 2 つの parquet ファイルを `train_file` と `validation_file` に指定します(`config/train/lm_baseline_fineweb.yaml` を参照)。以前の窓と同じなのは先頭のブロックだけで、1,000 テキストの最初の batch より後ろは、上で述べた余りの分だけすべてのブロックがずれます。そのため、以前の `.bin` の窓で測った validation の値は、新しいブロックで測った値とビット単位では比べられません。比べるモデルはすべて同じパイプラインで測り直してください。`staticlm-eval` が同じ値を出すのは、同じブロックを採点したときだけです。引数で指定できるのはファイルと split で、文書の範囲は指定できません。`config/eval/lm_fineweb.yaml` の `max_eval_samples: 4033` は以前の `valid` の split(validation のファイルの先頭 3,000 文書)にあたりますが、以前の `test` の split(3,000〜6,000 番目の文書)にあたる指定はありません。
 
+### packing
+
+`packing: true` にすると、テキストの連結をブロックに切る代わりに、テキストを丸ごと行に詰め、各トークンが自分のテキストのトークンだけに attention を向けるようにします。trl(`pip install 'staticlm[packing]'`)と `static_lm` のモデルが必要で、`rescan` と `span_lm` ではエラーです。因果言語モデルと masked language model のどちらにも使えます。
+
+```bash
+staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # FineWeb の因果言語モデル
+staticlm-train config/train/mlm_static_fineweb_packed.yaml    # FineWeb の masked language model
+staticlm-train config/train/lm_baseline.yaml --packing true
+```
+
+1. テキストは上の手順 2 のとおりトークン化します。そのあと手順 3 の代わりに、`trl.data_utils.pack_dataset`(trl 1.19)が 1,000 テキストずつの batch ごとに、best fit decreasing でテキストを `block_size` トークン以下の行に詰めます。各行は `input_ids` と、行のテキストの長さを並べた `seq_lengths` を持ちます。ここでのテキストはデータの 1 行です。FineWeb なら 1 文書ですが、WikiText では 1 行(段落か見出し)です。
+2. `packing_strategy: bfd_split`(既定)は、`block_size` より長いテキストの残りを別のテキストとして詰めます。残りの部分は位置 0 から始まり、その前の部分を見ません。`bfd` は残りを切り捨てます。trl の 3 つ目の strategy の `wrapped` は `group_texts` と同じく連結を切るだけなので、`packing: false` がそれにあたります。run ごとに、切り捨てたトークン数と行の埋まり具合を log に出します。FineWeb の学習用ファイルの先頭 20,000 文書(`[CLS]` と `[SEP]` 付き)を `block_size: 512` で測ると、`bfd` はトークンの 48.1%(13.70M のうち 6.58M)を切り捨て、行は 99.2% 埋まりました。`bfd_split` はすべてのトークンを 26,821 行に詰め、行は 99.7% 埋まりました。packing なしのブロックは 26,737 個です。wikitext-2 の validation の split(`add_special_tokens: false`)では 512 トークンを超える行がないので、どちらも何も切り捨てず、行は 99.6% 埋まりました。
+3. collator は各 batch を最も長い行に合わせて padding し、テキストごとに 0 から始まる `position_ids` と、`(B, 1, T, T)` の float32 の `attention_mask` をモデルに渡します。mask の値は、attention を向けてよい位置が 0、それ以外が float32 の最小値です。向けてよいのは自分のテキストの中だけで、因果言語モデルでは前方だけです。padding はそれだけで 1 つのテキストになります。transformers は 4D の mask をそのまま attention に渡します。MIREI や trl の SFT trainer が頼る `position_ids` だけでは、ここでは足りません。transformers 5.24 が `position_ids` から packing 用の mask を作るのは、モデルに attention mask も key と value の cache もないときだけですが、GPT-2 は学習中も cache を作り(`use_cache` の既定値が true)、encoder は `position_ids` を使わずに双方向の mask を作るからです。bool の 4D mask も使えません。eager の attention がそれを score に足してしまうからです。GPT-2、BERT、ModernBERT のそれぞれについて、`sdpa` と `eager` の両方で、詰めたテキストの logits が同じ行のもう 1 つのテキストを変えても変わらないこと、そのテキストを単独で入れたときの logits と一致すること(差 1e-5 以内)をテストで確かめています。
+4. 因果言語モデルのラベルは `input_ids` で、padding と、`packing_mask_document_starts: true`(既定)のときは各テキストの先頭のトークンを -100 にします。先頭のトークンを残すと、前のテキストの最後のトークンがそれを予測するよう採点されるからです。loss は batch 内の採点するトークンの平均なので、各テキストは採点するトークンの数で重み付けされます(テキストを単独で入れた場合と一致することをテストで確かめています)。masked language model では packing なしと同じくトークンをマスクします([masked language model](#masked-language-model) を参照)。padding は特殊トークンなので選ばれません。
+
+mask は 1 batch あたり `B x T x T x 4` バイト(512 トークンの行 64 個で 64 MB)で、dataloader の worker が CPU で作って GPU に送ります。学習の dataset は collator のために `seq_lengths` 列を残すので、`staticlm-train` は `remove_unused_columns: false` にします。log のトークン数は行の平均の長さで数えます([records.md](records.md#トークン数) を参照)。`include_num_input_tokens_seen: non_padding` は、Trainer が 4D の mask を足し合わせてしまうのでエラーです。
+
+packing では、`eval_loss` と `staticlm-eval` の `ce` は、各トークンを自分のテキストの中だけで、そのテキストの位置 0 から採点します。ブロックではトークンが前のテキストも見て、テキストの境目もまたいで採点されるので、packing ありの値はブロックの値と連続しません。packing したモデルどうしで比べてください。`packing: true` の `staticlm-eval` は、各行を、ラベルが採点するトークンの交差エントロピーの平均で採点します(1 トークンのテキストだけの行は採点するトークンがないので除きます)。結果には `packing_strategy` と `packing_mask_document_starts` を書き、ブロックから 1 つのテキストを続ける生成は拒否します。streaming できないので validation のファイル全体をトークン化します。`config/eval/lm_fineweb.yaml` なら `--packing true --streaming false` を付けます。
+
+packing はデータ全体を詰めるので、`streaming` と併用するとエラーです。DeepSpeed の bf16 はモデルを bfloat16 にキャストしますが、そのとき `attn_implementation: eager` の BERT の Transformer は float32 の mask で dtype のエラーになります(CPU で確認)。既定の `sdpa` や、どちらの attention でも GPT-2 と ModernBERT は動きます。GPU での速度は測っていません。
+
+MIREI の packing(https://github.com/iamtatsuki05/MIREI 、MIT License)をもとにしています。MIREI は decoder に境界を `position_ids` だけで渡します。
+
 ## masked language model
 
 `mlm: true` にすると、因果言語モデルの代わりに、config の masked language model(`static_lm` では `StaticLMForMaskedLM`。[architecture.md](architecture.md#masked-language-model))を学習します。引数の名前は transformers の `run_mlm.py` と同じです。

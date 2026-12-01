@@ -16,7 +16,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 `python scripts/train/train.py ...` is the same command. Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
 
-The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `distributed.yaml` for multi-GPU runs.
+The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for packing; `distributed.yaml` for multi-GPU runs.
 
 ### Model arguments (`ModelArguments`)
 
@@ -97,6 +97,9 @@ The names and defaults of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0).
 | `max_train_samples` | `null` | Train only on the first this many blocks |
 | `mlm` | `false` | Train the config's masked language model (`AutoModelForMaskedLM`, for a bidirectional `text_config`) on blocks masked by `DataCollatorForLanguageModeling`, instead of the causal language model. An error for `rescan` and `span_lm`. See [training.md](training.md#masked-language-model) |
 | `mlm_probability` | 0.15 | Share of tokens to predict with `mlm`; 80% of them become `[MASK]`, 10% a random token, 10% stay. Special tokens are never chosen. A value other than 0.15 without `mlm: true` is an error |
+| `packing` | `false` | Pack whole texts into rows of at most `block_size` tokens, in which a token attends only to its own text, instead of blocks. Needs trl (`pip install 'staticlm[packing]'`) and a `static_lm` model; not with `streaming`. See [training.md](training.md#packing) |
+| `packing_strategy` | `bfd_split` | `bfd_split` packs the rest of a text longer than `block_size` as further texts; `bfd` cuts it off. Only with `packing` |
+| `packing_mask_document_starts` | `true` | Leave the first token of each text out of the causal language model loss. Only with `packing`; not with `mlm` |
 
 ### Training arguments (`StaticLMTrainingArguments`)
 
@@ -145,6 +148,9 @@ The data arguments are those of `staticlm-train` without `train_file`, `max_trai
 | `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
 | `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
 | `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
+| `packing` | `false` | Score packed rows of whole texts, each token within its own text, instead of blocks; not comparable with the `ce` of blocks. Not with `streaming` or generation. See [training.md](training.md#packing) |
+| `packing_strategy` | `bfd_split` | As in training. Only with `packing` |
+| `packing_mask_document_starts` | `true` | As in training: leave the first token of each text unscored. Only with `packing` |
 
 The other arguments:
 
