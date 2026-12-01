@@ -76,3 +76,15 @@ def test_mlm_probability_needs_mlm(train_config: dict[str, Any], parse: Parse) -
 def test_mlm_needs_a_model_with_a_masked_lm(train_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='Unrecognized configuration class .*ReScanConfig.* AutoModelForMaskedLM'):
         build_trainer(parse(train_config | {'mlm': True}))
+
+
+def test_masked_lm_run_counts_input_tokens_as_steps_times_windows(mlm_config: dict[str, Any], parse: Parse) -> None:
+    trainer = build_trainer(parse(mlm_config | {'max_steps': 6, 'logging_steps': 2}))
+    trainer.train()
+
+    window_length, windows_per_step = 8, 16  # max_position_embeddings and per_device_train_batch_size of the fixture
+    logged = [
+        (entry['step'], entry['num_input_tokens_seen']) for entry in trainer.state.log_history if 'loss' in entry
+    ]
+    assert logged == [(step, step * windows_per_step * window_length) for step in (2, 4, 6)]
+    assert trainer.state.num_input_tokens_seen == 6 * windows_per_step * window_length
