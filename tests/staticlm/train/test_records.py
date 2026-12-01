@@ -310,8 +310,11 @@ def test_token_counts_restart_from_the_checkpoint_step(train_config: dict[str, A
     out = Path(train_config['output_dir'])
     train_config.update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
     build_trainer(parse(train_config)).train()
-    saved = json.loads((out / 'checkpoint-10' / 'trainer_state.json').read_text())
+    state_file = out / 'checkpoint-10' / 'trainer_state.json'
+    saved = json.loads(state_file.read_text())
     assert saved['num_input_tokens_seen'] == 10 * TOKENS_PER_STEP
+    # A checkpoint saved without any token count, as staticlm saved them before it counted tokens itself.
+    state_file.write_text(json.dumps({**saved, 'num_input_tokens_seen': 0}))
 
     resumed = build_trainer(parse(train_config))
     resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
@@ -333,6 +336,12 @@ def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str,
     assert train_logs[-1]['num_input_tokens_seen'] == counted
     assert all(e['tokens_per_second'] * e['seconds_per_step'] < TOKENS_PER_STEP for e in train_logs)
     assert [e['num_input_tokens_seen'] for e in _events(out / '_staticlm') if e['event'] == 'end'] == [counted]
+
+
+def test_counting_window_tokens_rejects_split_batches(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config['accelerator_config'] = {'split_batches': True}
+    with pytest.raises(ValueError, match='split_batches'):
+        build_trainer(parse(train_config))
 
 
 def test_counting_window_tokens_needs_a_window_dataset(train_config: dict[str, Any], parse: Parse) -> None:
@@ -362,6 +371,20 @@ def test_a_nan_loss_stops_training_before_the_next_save(train_config: dict[str, 
 
     assert trainer.state.log_history[-1]['step'] == 10 and math.isnan(trainer.state.log_history[-1]['loss'])
     assert sorted(p.name for p in out.glob('checkpoint-*')) == ['checkpoint-5']
+
+
+def test_a_nan_loss_after_the_last_log_stops_before_the_final_model(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    # train() saves the final model only after trainer.train() returns.
+    train_config.update(max_steps=12, logging_steps=5)
+    trainer = build_trainer(parse(train_config))
+    trainer.compute_loss = _nan_from_step(12, trainer.compute_loss)  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match='up to 12 is nan'):
+        trainer.train()
+
+    assert [e['step'] for e in trainer.state.log_history if 'loss' in e] == [5, 10]
+    assert math.isnan(trainer.state.log_history[-1]['train_loss'])
 
 
 def test_the_nan_filter_logs_through_a_nan_loss(train_config: dict[str, Any], parse: Parse) -> None:

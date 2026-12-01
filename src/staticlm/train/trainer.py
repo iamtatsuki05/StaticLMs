@@ -6,6 +6,7 @@ from typing import Any
 import torch
 from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from transformers.trainer_pt_utils import AcceleratorConfig
 
 from staticlm.data.window_dataset import EpochWindowDataset, RandomWindowDataset
 from staticlm.train.arguments import StaticLMTrainingArguments
@@ -176,7 +177,7 @@ class StaticLMTrainer(Trainer):
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names. Every log also gets
     `num_input_tokens_seen`, counted by `WindowTokenCounter` unless `include_num_input_tokens_seen` turns on the
-    Trainer's own count. `log` raises once a logged training loss is NaN or infinite.
+    Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
     """
 
     args: StaticLMTrainingArguments
@@ -190,6 +191,13 @@ class StaticLMTrainer(Trainer):
                     'staticlm counts input tokens as windows x window length, which needs a RandomWindowDataset or '
                     f'EpochWindowDataset, got {type(dataset).__name__}; set include_num_input_tokens_seen to count '
                     'them from the batches'
+                )
+            assert isinstance(self.args.accelerator_config, AcceleratorConfig)  # resolved by __post_init__
+            if self.args.accelerator_config.split_batches:
+                # The Trainer's total train batch size then counts every process's share as a whole batch.
+                raise ValueError(
+                    'staticlm counts input tokens from the total train batch size, which split_batches makes too '
+                    'large; set include_num_input_tokens_seen to count them from the batches'
                 )
             window_length = dataset.window_length
             # Added before the timer and the run records, which read the count in the same events.
@@ -251,11 +259,13 @@ class StaticLMTrainer(Trainer):
         if 'eval_loss' in logs:
             logs['eval_perplexity'] = perplexity(logs['eval_loss'])
         super().log(logs, start_time)
-        if 'loss' in logs and not math.isfinite(logs['loss']):
+        # train_loss, logged after the last step, covers the steps after the last logging step.
+        loss = logs.get('loss', logs.get('train_loss'))
+        if loss is not None and not math.isfinite(loss):
             # Without fp16's loss scaler, a non-finite loss has already made the weights non-finite, and the run
             # would go on saving such checkpoints over the good ones (save_total_limit) until max_steps.
             raise RuntimeError(
-                f'the training loss averaged over the steps up to {self.state.global_step} is {logs["loss"]}; '
+                f'the training loss averaged over the steps up to {self.state.global_step} is {loss}; '
                 'resume from an earlier checkpoint, or set logging_nan_inf_filter: true to log such steps as the '
                 'average of the others and keep training'
             )
