@@ -1,0 +1,42 @@
+# lm_baseline_fineweb.yaml with packing: each FineWeb document is packed whole into rows of at most 512 tokens,
+# and a token attends only to the tokens of its own document, at positions that restart at 0 (docs/training.md,
+# "Packing"). bfd_split packs the rest of a document longer than a row as further documents; bfd would cut it off,
+# which drops 48% of the tokens of FineWeb at 512 (measured on the first 20,000 documents of the training file).
+# On that sample the rows are 99.7% full and number 0.3% more than the blocks of 512, so one epoch takes about the
+# steps, and the schedule, of lm_baseline_fineweb.yaml. Needs trl: pip install 'staticlm[packing]'.
+# Its eval_loss and staticlm-eval's ce score each token within its own document, so they do not compare with the
+# numbers of lm_baseline_fineweb.yaml; staticlm-eval scores packed rows with --packing true --streaming false.
+config_name: config/model/lm_baseline.json
+static_model_name_or_path: minishlab/potion-base-8M
+train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
+# Named so that the training file is not divided by validation_split_percentage; read only to evaluate during
+# training (eval_strategy).
+validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
+packing: true
+packing_strategy: bfd_split
+
+output_dir: outputs/lm_baseline_fineweb_packed
+seed: 0
+num_train_epochs: 1
+# Rows per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps = 64 on one GPU,
+# rows of 510.6 tokens on average on the sample: about 32,700 tokens per step, about 21,500 steps.
+per_device_train_batch_size: 64
+learning_rate: 1.0e-3
+adam_beta1: 0.9
+adam_beta2: 0.95
+weight_decay: 0.01
+max_grad_norm: 1.0
+# warmup 3%, stable 67%, decay 30% (linear to 0) of the epoch. The stable length is what is left over.
+lr_scheduler_type: warmup_stable_decay
+warmup_steps: 0.03
+lr_scheduler_kwargs:
+  num_decay_steps: 6500
+  decay_type: linear
+  min_lr_ratio: 0.0
+bf16: true
+logging_steps: 250
+save_strategy: steps
+save_steps: 2000
+save_total_limit: 1  # remove to use log_spaced_saves
+dataloader_num_workers: 4
+report_to: none
