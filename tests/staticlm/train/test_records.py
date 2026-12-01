@@ -29,7 +29,7 @@ def _events(records: Path) -> list[dict[str, Any]]:
 def test_run_records_survive_a_resume(train_config: dict[str, Any], parse: Parse) -> None:
     out = Path(train_config['output_dir'])
     records = out / '_staticlm'
-    train_config.update(max_steps=20, save_strategy='steps', save_steps=10, include_num_input_tokens_seen=True)
+    train_config.update(max_steps=20, save_strategy='steps', save_steps=10)
     train(parse(train_config))
     first_meta = (records / 'run_meta.json').read_text()
 
@@ -47,11 +47,7 @@ def test_run_records_survive_a_resume(train_config: dict[str, Any], parse: Parse
         ('end', 20, 1),
     ]
     tokens_per_step = 16 * 8  # per_device_train_batch_size x max_position_embeddings
-    assert [e['num_input_tokens_seen'] for e in _events(records)][:3] == [
-        0,
-        10 * tokens_per_step,
-        20 * tokens_per_step,
-    ]
+    assert [e['num_input_tokens_seen'] for e in _events(records)] == [step * tokens_per_step for _, step, _ in events]
     assert (records / 'run_meta.json').read_text() == first_meta
     assert json.loads(first_meta)['launch'] == 0
     assert json.loads((records / 'run_meta.1.json').read_text())['launch'] == 1
@@ -261,9 +257,7 @@ def test_optimizer_state_metrics_skip_other_optimizers() -> None:
 
 
 def test_logged_metrics(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config.update(
-        max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, include_num_input_tokens_seen=True
-    )
+    train_config.update(max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10)
     trainer = build_trainer(parse(train_config))
     trainer.train()
 
@@ -282,6 +276,102 @@ def test_logged_metrics(train_config: dict[str, Any], parse: Parse) -> None:
         assert 'max_memory_allocated_gib' not in e  # CPU run
     for e in eval_logs:
         assert e['eval_perplexity'] == pytest.approx(math.exp(e['eval_loss']))
+
+
+TOKENS_PER_STEP = 16 * 8  # windows per optimizer step x max_position_embeddings of the tiny config
+
+
+def _check_token_counts(log_history: list[dict[str, Any]], first_step: int = 0) -> None:
+    train_logs = [e for e in log_history if 'loss' in e and e['step'] > first_step]
+    assert train_logs
+    for e in log_history:
+        assert e['num_input_tokens_seen'] == e['step'] * TOKENS_PER_STEP
+    for e in train_logs:
+        assert e['tokens_per_second'] * e['seconds_per_step'] == pytest.approx(TOKENS_PER_STEP)
+        assert e['tokens_per_second'] == pytest.approx(e['samples_per_second'] * 8)
+
+
+@pytest.mark.parametrize(
+    'batch', [{}, {'per_device_train_batch_size': 4, 'gradient_accumulation_steps': 4}], ids=['plain', 'accumulated']
+)
+def test_token_counts_follow_from_steps_without_the_trainers_count(
+    train_config: dict[str, Any], parse: Parse, batch: dict[str, int]
+) -> None:
+    train_config.update(max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, **batch)
+    trainer = build_trainer(parse(train_config))
+    assert trainer.args.include_num_input_tokens_seen == 'no' and not trainer.args.logging_nan_inf_filter
+    trainer.train()
+
+    _check_token_counts(trainer.state.log_history)
+    assert trainer.state.num_input_tokens_seen == 20 * TOKENS_PER_STEP
+
+
+def test_token_counts_restart_from_the_checkpoint_step(train_config: dict[str, Any], parse: Parse) -> None:
+    out = Path(train_config['output_dir'])
+    train_config.update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
+    build_trainer(parse(train_config)).train()
+    saved = json.loads((out / 'checkpoint-10' / 'trainer_state.json').read_text())
+    assert saved['num_input_tokens_seen'] == 10 * TOKENS_PER_STEP
+
+    resumed = build_trainer(parse(train_config))
+    resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
+    _check_token_counts(resumed.state.log_history, first_step=10)
+    resume_event = [e for e in _events(out / '_staticlm') if e['event'] == 'resume']
+    assert [e['num_input_tokens_seen'] for e in resume_event] == [10 * TOKENS_PER_STEP]
+
+
+def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str, Any], parse: Parse) -> None:
+    # non_padding leaves out the [PAD] id 0 that the training file holds, so the two counts differ.
+    out = Path(train_config['output_dir'])
+    train_config.update(max_steps=20, logging_steps=5, include_num_input_tokens_seen='non_padding')
+    trainer = build_trainer(parse(train_config))
+    trainer.train()
+
+    counted = trainer.state.num_input_tokens_seen
+    assert 0 < counted < 20 * TOKENS_PER_STEP
+    train_logs = [e for e in trainer.state.log_history if 'loss' in e]
+    assert train_logs[-1]['num_input_tokens_seen'] == counted
+    assert all(e['tokens_per_second'] * e['seconds_per_step'] < TOKENS_PER_STEP for e in train_logs)
+    assert [e['num_input_tokens_seen'] for e in _events(out / '_staticlm') if e['event'] == 'end'] == [counted]
+
+
+def test_counting_window_tokens_needs_a_window_dataset(train_config: dict[str, Any], parse: Parse) -> None:
+    trainer = build_trainer(parse(train_config))
+    with pytest.raises(TypeError, match='include_num_input_tokens_seen'):
+        type(trainer)(model=trainer.model, args=trainer.args, train_dataset=trainer.eval_dataset)
+
+
+def _nan_from_step(step: int, compute_loss: Callable[..., Any]) -> Callable[..., Any]:
+    calls = [0]
+
+    def nan_loss(*args: Any, **kwargs: Any) -> Any:
+        calls[0] += 1
+        loss = compute_loss(*args, **kwargs)
+        return loss * float('nan') if calls[0] >= step else loss
+
+    return nan_loss
+
+
+def test_a_nan_loss_stops_training_before_the_next_save(train_config: dict[str, Any], parse: Parse) -> None:
+    out = Path(train_config['output_dir'])
+    train_config.update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=5)
+    trainer = build_trainer(parse(train_config))
+    trainer.compute_loss = _nan_from_step(7, trainer.compute_loss)  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match='up to 10 is nan'):
+        trainer.train()
+
+    assert trainer.state.log_history[-1]['step'] == 10 and math.isnan(trainer.state.log_history[-1]['loss'])
+    assert sorted(p.name for p in out.glob('checkpoint-*')) == ['checkpoint-5']
+
+
+def test_the_nan_filter_logs_through_a_nan_loss(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(max_steps=20, logging_steps=5, logging_nan_inf_filter=True)
+    trainer = build_trainer(parse(train_config))
+    trainer.compute_loss = _nan_from_step(7, trainer.compute_loss)  # type: ignore[method-assign]
+    trainer.train()
+
+    assert trainer.state.global_step == 20
+    assert all(math.isfinite(e['loss']) for e in trainer.state.log_history if 'loss' in e)
 
 
 SLOW = 2.0  # seconds; a CPU step of the tiny model takes a few milliseconds, tens under a loaded test run

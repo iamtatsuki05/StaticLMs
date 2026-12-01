@@ -42,7 +42,6 @@ def _tracked_config(train_config: dict[str, Any], report_to: str | list[str]) ->
         logging_steps=5,
         eval_strategy='steps',
         eval_steps=10,
-        include_num_input_tokens_seen=True,
         report_to=report_to,
         run_name='tiny_20261130-120000_local',
     )
