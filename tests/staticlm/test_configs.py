@@ -25,6 +25,8 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     assert arguments.training_args.logging_nan_inf_filter is False
     monkeypatch.chdir(CONFIG_DIR.parent)  # config_name is relative to the repository root
     monkeypatch.setattr('staticlm.train.run.load_static_table', lambda *args, **kwargs: torch.zeros(40, 8))
+    # It reads the tokenizers of both static models; tests/staticlm/train/test_run.py checks it on local ones.
+    monkeypatch.setattr('staticlm.train.run.check_same_vocabulary', lambda *args: None)
     model = build_model(arguments.model_args, arguments.data_args.mlm)
     assert model.config.vocab_size == 40
     assert isinstance(model, StaticLMForMaskedLM) == arguments.data_args.mlm
