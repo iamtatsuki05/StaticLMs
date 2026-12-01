@@ -12,9 +12,9 @@ staticlm-train [CONFIG_FILE] [--argument value ...]
 
 The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
 
-- YAML reads a number without a decimal point, such as `1e-3`, as a string: write `1.0e-3`. JSON and TOML read `1e-3` as a number.
+- YAML reads a number with an exponent as a float only with a decimal point and a signed exponent: write `1.0e-3`, since YAML reads `1e-3` and `1.0e3` as strings. JSON and TOML read `1e-3` as a number.
 - TOML has no null. Leave a key out to keep its default.
-- TOML reads an unquoted date such as `2026-12-02` as a date, which is an error for a string argument. Quote it.
+- YAML and TOML read an unquoted date such as `2026-12-02` as a date, which is an error for a string argument. Quote it.
 - A dict argument such as `lr_scheduler_kwargs` is a mapping in YAML, an object in JSON, and a table or an inline table in TOML.
 
 ```yaml
