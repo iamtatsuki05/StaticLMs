@@ -109,11 +109,15 @@ lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03            # a value below 1 is a fraction of max_steps
 lr_scheduler_kwargs:
   num_decay_steps: 3000       # 30% of 10,000 steps; the stable phase is the remainder
-  decay_type: cosine
+  decay_type: linear
   min_lr_ratio: 0.0
 ```
 
-To switch to cosine, change one line and drop the WSD-only arguments:
+The decay is linear: the rate falls in a straight line from the peak to `min_lr_ratio` times the peak at the last step. Every shipped config that uses WSD sets `decay_type: linear`. For a cosine decay, set `decay_type: cosine` (or pass `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`); `1-sqrt` is the third shape transformers offers. Do not leave `decay_type` out: transformers then decays with a cosine.
+
+Earlier versions of the shipped configs decayed with a cosine (see the [changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)). Models trained with those configs, and the measured WSD results in [distributed.md](distributed.md#measurements) and [reproduce.md](reproduce.md#results), used the cosine decay.
+
+To switch to transformers' `cosine` schedule, which has no stable phase, change one line and drop the WSD-only arguments:
 
 ```yaml
 lr_scheduler_type: cosine

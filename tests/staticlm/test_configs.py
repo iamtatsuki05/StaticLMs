@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from transformers import SchedulerType
 
 from staticlm import StaticLMForMaskedLM
 from staticlm.eval import arguments
@@ -28,6 +29,19 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     model = build_model(arguments.model_args, arguments.data_args.mlm)
     assert model.config.vocab_size == 40
     assert isinstance(model, StaticLMForMaskedLM) == arguments.data_args.mlm
+
+
+@pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train').glob('*.yaml')), ids=lambda p: p.name)
+def test_train_configs_with_wsd_decay_linearly(path: Path) -> None:
+    training_args = parse_arguments([str(path), '--bf16', 'false', '--use_cpu', 'true']).training_args
+    # A custom_lr_scheduler (prelim_cosine in prelim_repro.yaml) runs in place of lr_scheduler_type.
+    if (
+        training_args.custom_lr_scheduler is None
+        and training_args.lr_scheduler_type == SchedulerType.WARMUP_STABLE_DECAY
+    ):
+        # transformers' WSD decays with a cosine unless decay_type says otherwise.
+        kwargs = training_args.lr_scheduler_kwargs
+        assert isinstance(kwargs, dict) and kwargs.get('decay_type') == 'linear'
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)
