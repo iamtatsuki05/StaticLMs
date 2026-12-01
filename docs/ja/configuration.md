@@ -8,7 +8,56 @@
 staticlm-train [CONFIG_FILE] [--引数 値 ...]
 ```
 
-`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)か JSON(`.json`)で、引数名から値への対応を書きます。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。flag は引数の型に変換されます。ファイルの値は変換せず、型が合わなければその引数名を示すエラーになるので、数値は `1.0e-3` のように書き(YAML は `1e-3` を文字列として読むため)、`false` は引用符なしで、list は角括弧で書いてください。float の引数には int も書けますが、bool は数値として受け付けません。bool、int、float、str とその `| None`、それらの list と dict 以外の型の引数は、そのまま渡します。enum の名前や `dict | str` を受ける `TrainingArguments` の項目(`lr_scheduler_type`、`optim`、`save_strategy`、`report_to`、`lr_scheduler_kwargs`、`deepspeed` など)がこれに当たります。`staticlm-train --help` で全引数と既定値を一覧できます。
+`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のファイルで、引数名から値への対応を書きます。どの形式で読むかは拡張子で決まります。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。形式として読めないファイルも、ファイル名を示すエラーになります。flag は引数の型に変換されます。ファイルの値は変換せず、型が合わなければその引数名を示すエラーになるので、`false` は引用符なしで、list は角括弧で書いてください。float の引数には int も書けますが、bool は数値として受け付けません。bool、int、float、str とその `| None`、それらの list と dict 以外の型の引数は、そのまま渡します。enum の名前や `dict | str` を受ける `TrainingArguments` の項目(`lr_scheduler_type`、`optim`、`save_strategy`、`report_to`、`lr_scheduler_kwargs`、`deepspeed` など)がこれに当たります。`staticlm-train --help` で全引数と既定値を一覧できます。
+
+同じ内容なら、3 つの形式のどれで書いても同じ引数になります。次の 3 つのファイルも同じ引数になります。形式によって読み方が違う値は次のとおりです。
+
+- YAML が指数のある数値を float として読むのは、小数点と符号付きの指数の両方があるときだけです。`1e-3` や `1.0e3` は文字列になるので、`1.0e-3` と書いてください。JSON と TOML は `1e-3` を数値として読みます。
+- TOML には null がありません。既定値のままにするキーは書かないでください。
+- YAML と TOML は `2026-12-02` のような引用符のない日付を日付として読み、文字列の引数ではエラーになります。引用符で囲んでください。
+- `lr_scheduler_kwargs` のような dict の引数は、YAML では mapping、JSON では object、TOML では table か inline table で書きます。
+
+```yaml
+static_model_name_or_path: minishlab/potion-base-8M
+config_name: config/model/rescan.json
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+output_dir: outputs/small
+learning_rate: 1.0e-3
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 3000
+  decay_type: linear
+```
+
+```json
+{
+  "static_model_name_or_path": "minishlab/potion-base-8M",
+  "config_name": "config/model/rescan.json",
+  "dataset_name": "Salesforce/wikitext",
+  "dataset_config_name": "wikitext-103-raw-v1",
+  "output_dir": "outputs/small",
+  "learning_rate": 1e-3,
+  "lr_scheduler_type": "warmup_stable_decay",
+  "lr_scheduler_kwargs": {"num_decay_steps": 3000, "decay_type": "linear"}
+}
+```
+
+```toml
+static_model_name_or_path = "minishlab/potion-base-8M"
+config_name = "config/model/rescan.json"
+dataset_name = "Salesforce/wikitext"
+dataset_config_name = "wikitext-103-raw-v1"
+output_dir = "outputs/small"
+learning_rate = 1e-3
+lr_scheduler_type = "warmup_stable_decay"
+
+[lr_scheduler_kwargs]
+num_decay_steps = 3000
+decay_type = "linear"
+```
+
+ファイルの形式にかかわらず、与えた引数は YAML で `<output_dir>/_staticlm/config.yaml` に記録します([records.md](records.md))。
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -130,7 +179,7 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 
 ## 評価(`staticlm-eval`)
 
-`staticlm-eval` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML か JSON のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。staticlm の INFO のログは標準出力に出します。
+`staticlm-eval` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。staticlm の INFO のログは標準出力に出します。
 
 デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 

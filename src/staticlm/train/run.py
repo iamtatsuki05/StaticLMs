@@ -292,7 +292,7 @@ def train(arguments: ParsedArguments) -> Path:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """`staticlm-train [CONFIG_FILE] [--flag value ...]`: train from a flat YAML/JSON file plus flags."""
+    """`staticlm-train [CONFIG_FILE] [--flag value ...]`: train from a flat YAML, JSON or TOML file plus flags."""
     arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
     training_args = arguments.training_args
     logging.basicConfig(

@@ -208,7 +208,7 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """`staticlm-eval [CONFIG_FILE] [--flag value ...]`: evaluate from a flat YAML/JSON file plus flags."""
+    """`staticlm-eval [CONFIG_FILE] [--flag value ...]`: evaluate from a flat YAML, JSON or TOML file plus flags."""
     args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
