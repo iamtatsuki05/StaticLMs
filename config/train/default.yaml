@@ -14,12 +14,12 @@ adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (cosine to 0). The stable length is what is left over.
+# warmup 3%, stable 67%, decay 30% (linear to 0). The stable length is what is left over.
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
   num_decay_steps: 3000
-  decay_type: cosine
+  decay_type: linear
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250

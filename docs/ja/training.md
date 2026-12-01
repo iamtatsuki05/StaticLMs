@@ -71,11 +71,15 @@ lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03            # 1 未満の値は max_steps に対する比
 lr_scheduler_kwargs:
   num_decay_steps: 3000       # 10,000 step の 30%。stable は残りの step
-  decay_type: cosine
+  decay_type: linear
   min_lr_ratio: 0.0
 ```
 
-cosine に替えるには、1 行を変えて WSD 用の引数を外します。
+decay は線形で、学習率は最大値から最後の step の `min_lr_ratio` × 最大値まで直線で下がります。WSD を使う同梱の設定は、どれも `decay_type: linear` を指定しています。cosine で下げたいときは `decay_type: cosine` にします(コマンドラインなら `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`)。transformers にはもう 1 つ `1-sqrt` もあります。`decay_type` を省略すると、transformers は cosine で下げるので、省略しないでください。
+
+以前の版の同梱設定は cosine で下げていました([changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md) を参照)。その設定で学習したモデルと、[distributed.md](distributed.md#実測) と [reproduce.md](reproduce.md#結果) にある WSD の実測値は、cosine の decay を使っています。
+
+stable の区間がない transformers の `cosine` scheduler に替えるには、1 行を変えて WSD 用の引数を外します。
 
 ```yaml
 lr_scheduler_type: cosine

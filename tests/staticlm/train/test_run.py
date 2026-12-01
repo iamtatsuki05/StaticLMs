@@ -92,22 +92,36 @@ def _lr_factors(train_config: dict[str, Any], parse: Parse, **training: Any) -> 
     trainer.create_optimizer_and_scheduler(num_training_steps=100)
     scheduler = trainer.lr_scheduler
     assert isinstance(scheduler, torch.optim.lr_scheduler.LambdaLR)
-    return [scheduler.lr_lambdas[0](step) for step in range(100)]
+    return [scheduler.lr_lambdas[0](step) for step in range(101)]
 
 
-def test_wsd_schedule_warms_up_holds_then_decays(train_config: dict[str, Any], parse: Parse) -> None:
-    f = _lr_factors(
+def _wsd_factors(train_config: dict[str, Any], parse: Parse, decay_type: str) -> list[float]:
+    """100 steps: warmup 10, stable 50, decay 40 (steps 60 to 100)."""
+    return _lr_factors(
         train_config,
         parse,
         custom_lr_scheduler=None,
         lr_scheduler_type='warmup_stable_decay',
         warmup_steps=0.1,
-        lr_scheduler_kwargs={'num_decay_steps': 30, 'decay_type': 'cosine', 'min_lr_ratio': 0.0},
+        lr_scheduler_kwargs={'num_decay_steps': 40, 'decay_type': decay_type, 'min_lr_ratio': 0.0},
     )
-    assert f[0] == pytest.approx(0.0) and f[5] == pytest.approx(0.5)
-    assert all(v == pytest.approx(1.0) for v in f[10:70])
-    assert f[85] == pytest.approx(0.5)
-    assert all(a > b for a, b in pairwise(f[70:]))
+
+
+def test_wsd_schedule_warms_up_holds_then_decays_linearly(train_config: dict[str, Any], parse: Parse) -> None:
+    f = _wsd_factors(train_config, parse, 'linear')
+    assert f[:11] == pytest.approx([step / 10 for step in range(11)])
+    assert f[10:61] == pytest.approx([1.0] * 51)
+    assert [f[70], f[80], f[90], f[100]] == pytest.approx([0.75, 0.5, 0.25, 0.0])
+    assert f[60:] == pytest.approx([1 - step / 40 for step in range(41)])
+
+
+def test_wsd_schedule_can_still_decay_with_a_cosine(train_config: dict[str, Any], parse: Parse) -> None:
+    f = _wsd_factors(train_config, parse, 'cosine')
+    assert f[10:61] == pytest.approx([1.0] * 51)
+    assert [f[70], f[80], f[90], f[100]] == pytest.approx(
+        [0.5 + 0.5 * math.cos(math.pi * q) for q in (0.25, 0.5, 0.75, 1)]
+    )
+    assert all(a > b for a, b in pairwise(f[60:]))
 
 
 def test_cosine_schedule_is_selected_by_name(train_config: dict[str, Any], parse: Parse) -> None:
