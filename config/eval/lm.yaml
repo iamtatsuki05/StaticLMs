@@ -1,7 +1,10 @@
-# Dev-set scoring of a language model (static_lm), as in the preliminary experiment: the first 480 windows of
-# 512 tokens of valid.bin. noise_ratios and greedy belong to the ReScan decoder and stay off (their default) here.
+# Dev-set scoring of a language model (static_lm), as in the preliminary experiment: up to 480 blocks of 512 tokens
+# of the WikiText-103 validation split, which holds 465. noise_ratios and greedy belong to the ReScan decoder and
+# stay off (their default) here.
 model_name_or_path: outputs/lm_baseline/final
-validation_file: data/wikitext103_potion8m/valid.bin
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false  # as the model was trained (config/train/)
 output_file: outputs/lm_baseline/eval.json
 max_eval_samples: 480
 per_device_eval_batch_size: 16

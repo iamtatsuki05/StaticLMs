@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 import torch
 import yaml
+from datasets import Dataset
 from huggingface_hub.utils import filter_repo_objects
 
-from staticlm.data.window_dataset import RandomWindowDataset
 from staticlm.train import records
 from staticlm.train.arguments import parse_arguments
 from staticlm.train.records import MetaField, collect_run_meta, git_state
@@ -278,7 +278,7 @@ def test_logged_metrics(train_config: dict[str, Any], parse: Parse) -> None:
         assert e['eval_perplexity'] == pytest.approx(math.exp(e['eval_loss']))
 
 
-TOKENS_PER_STEP = 16 * 8  # windows per optimizer step x max_position_embeddings of the tiny config
+TOKENS_PER_STEP = 16 * 8  # blocks per optimizer step x max_position_embeddings of the tiny config
 
 
 def _check_token_counts(log_history: list[dict[str, Any]], first_step: int = 0) -> None:
@@ -324,7 +324,8 @@ def test_token_counts_restart_from_the_checkpoint_step(train_config: dict[str, A
 
 
 def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str, Any], parse: Parse) -> None:
-    # non_padding leaves out the [PAD] id 0 that the training file holds, so the two counts differ.
+    # non_padding leaves out the [PAD] id 0 that the training text holds, so the two counts differ.
+    Path(train_config['train_file']).write_text('w0 w1 [PAD] w2 w3\n' * 200)
     out = Path(train_config['output_dir'])
     train_config.update(max_steps=20, logging_steps=5, include_num_input_tokens_seen='non_padding')
     trainer = build_trainer(parse(train_config))
@@ -338,16 +339,19 @@ def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str,
     assert [e['num_input_tokens_seen'] for e in _events(out / '_staticlm') if e['event'] == 'end'] == [counted]
 
 
-def test_counting_window_tokens_rejects_split_batches(train_config: dict[str, Any], parse: Parse) -> None:
+def test_counting_block_tokens_rejects_split_batches(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['accelerator_config'] = {'split_batches': True}
     with pytest.raises(ValueError, match='split_batches'):
         build_trainer(parse(train_config))
 
 
-def test_counting_window_tokens_needs_a_window_dataset(train_config: dict[str, Any], parse: Parse) -> None:
+def test_counting_block_tokens_needs_blocks_of_one_length(train_config: dict[str, Any], parse: Parse) -> None:
     trainer = build_trainer(parse(train_config))
-    with pytest.raises(TypeError, match='include_num_input_tokens_seen'):
-        type(trainer)(model=trainer.model, args=trainer.args, train_dataset=trainer.eval_dataset)
+    assert isinstance(trainer.train_dataset, Dataset)
+    texts = Dataset.from_dict({'input_ids': [[5, 6], [5, 6, 7]]})
+    for dataset in (texts, trainer.train_dataset.to_list()):
+        with pytest.raises(TypeError, match='include_num_input_tokens_seen'):
+            type(trainer)(model=trainer.model, args=trainer.args, train_dataset=dataset)
 
 
 def _nan_from_step(step: int, compute_loss: Callable[..., Any]) -> Callable[..., Any]:
@@ -441,8 +445,9 @@ def test_throughput_after_a_resume_leaves_out_the_skipped_data(
     train_config['save_run_records'] = False
     build_trainer(parse(train_config)).train()
 
-    # A resume replays the window stream up to the checkpoint before the first step; make that replay slow.
-    monkeypatch.setattr(RandomWindowDataset, '__iter__', _slowed_once(RandomWindowDataset.__iter__))
+    # A resume skips the batches read before the checkpoint, then reads its first batch before the first step;
+    # make that read slow.
+    monkeypatch.setattr(Dataset, '__getitems__', _slowed_once(Dataset.__getitems__))
     resumed = build_trainer(parse(train_config))
     resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
 

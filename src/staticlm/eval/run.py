@@ -10,11 +10,17 @@ from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
-from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, default_data_collator
 
-from staticlm.data.window_dataset import ContiguousWindowDataset
+from staticlm.data.language_modeling import (
+    DataArguments,
+    first_blocks,
+    load_raw_dataset,
+    resolve_block_size,
+    tokenize_into_blocks,
+)
 from staticlm.eval.arguments import EvalArguments, parse_arguments
-from staticlm.eval.metrics import PerWindowMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
+from staticlm.eval.metrics import PerBlockMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
 from staticlm.experimental.evaluation import flow_generation, rescan_metrics, span_metrics
 from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
 from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
@@ -37,8 +43,8 @@ def _check_decoder_options(args: EvalArguments) -> None:
         )
 
 
-def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
-    # `logits[:, t]` predicts token `t + 1`, so the first token of each window is not scored.
+def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
+    # `logits[:, t]` predicts token `t + 1`, so the first token of each block is not scored.
     logits = model(batch).logits
     assert logits is not None
     yield 'ce', token_cross_entropy(logits[:, :-1], batch[:, 1:]).mean(dim=1)
@@ -46,7 +52,7 @@ def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: Ev
 
 def _lm_generation(
     model: StaticLMForCausalLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments
-) -> PerWindowMetrics:
+) -> PerBlockMetrics:
     prefix_length, max_new_tokens = args.prefix_length, args.max_new_tokens
     yield from continuation_metrics('gold', batch, batch, evaluator, prefix_length, max_new_tokens)
     for temperature in args.temperatures:
@@ -63,15 +69,15 @@ def _lm_generation(
         )
 
 
-GENERATORS: dict[type[PreTrainedModel], Callable[..., PerWindowMetrics]] = {
+GENERATORS: dict[type[PreTrainedModel], Callable[..., PerBlockMetrics]] = {
     StaticLMForCausalLM: _lm_generation,
     SpanLM: flow_generation,
 }
 """Model class -> generation metrics `(model, evaluator, batch, args)`."""
 
 
-# Model class -> (check of the arguments, per-window metrics `(model, batch, args)`).
-METRICS: dict[type[PreTrainedModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]] = {
+# Model class -> (check of the arguments, per-block metrics `(model, batch, args)`).
+METRICS: dict[type[PreTrainedModel], tuple[Callable[[EvalArguments], None], Callable[..., PerBlockMetrics]]] = {
     ReScanDecoder: (lambda args: None, rescan_metrics),
     StaticLMForCausalLM: (_check_decoder_options, _causal_lm_metrics),
     SpanLM: (_check_decoder_options, span_metrics),
@@ -79,14 +85,16 @@ METRICS: dict[type[PreTrainedModel], tuple[Callable[[EvalArguments], None], Call
 
 
 @torch.no_grad()
-def evaluate(args: EvalArguments) -> dict[str, Any]:
-    """Score a trained model on contiguous windows and write the result as JSON.
+def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
+    """Score a trained model on the first blocks of the validation data and write the result as JSON.
 
-    Every metric is computed per window and reported as the mean over windows with a 95%
-    bootstrap interval. See `docs/training.md` for the schema.
+    The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm-train` cuts
+    them. Every metric is computed per block and reported as the mean over blocks with a 95% bootstrap interval. See
+    `docs/training.md` for the schema.
 
     Args:
-        args: Settings.
+        args: Model and metric settings.
+        data_args: The validation data and its blocks.
 
     Returns:
         The result that was written to `args.output_file`.
@@ -103,9 +111,9 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
             f'language models: {scored}'
         )
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, config=config, device_map=device).eval()
-    check_arguments, per_window_metrics = METRICS[type(model)]
+    check_arguments, per_block_metrics = METRICS[type(model)]
     check_arguments(args)
-    length = model.config.get_text_config().max_position_embeddings
+    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
     generation_metrics = None
     if args.evaluator_name_or_path is not None:
         if type(model) not in GENERATORS:
@@ -115,32 +123,42 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
             raise ValueError(f'evaluator_name_or_path must hold a static_lm model, got {type(evaluator).__name__}')
         end = args.prefix_length + args.max_new_tokens
         evaluator_length = evaluator.config.get_text_config().max_position_embeddings
-        if end > min(length, evaluator_length):
-            # The reference continuation comes from the same window, and the evaluator reads the whole of it.
+        if end > min(block_size, evaluator_length):
+            # The reference continuation comes from the same block, and the evaluator reads the whole of it.
             raise ValueError(
-                f'prefix_length + max_new_tokens is {end}, but the windows hold {length} tokens and the evaluator '
+                f'prefix_length + max_new_tokens is {end}, but the blocks hold {block_size} tokens and the evaluator '
                 f'has max_position_embeddings={evaluator_length}'
             )
         generation_metrics = partial(GENERATORS[type(model)], model, evaluator, args=args)
-    dataset = ContiguousWindowDataset(args.validation_file, length, args.max_eval_samples)
-    per_window: dict[str, list[torch.Tensor]] = {}
-    for batch in DataLoader(dataset, batch_size=args.per_device_eval_batch_size):
+    tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
+    raw = load_raw_dataset(data_args, 'validation')
+    dataset = first_blocks(
+        tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
+    )
+    num_blocks = 0
+    per_block: dict[str, list[torch.Tensor]] = {}
+    for batch in DataLoader(dataset, batch_size=args.per_device_eval_batch_size, collate_fn=default_data_collator):
         input_ids = batch['input_ids'].to(device)
+        num_blocks += len(input_ids)
         with _autocast(device, args.bf16):
-            metrics_of_batch = per_window_metrics(model, input_ids, args)
+            metrics_of_batch = per_block_metrics(model, input_ids, args)
             if generation_metrics is not None:
                 metrics_of_batch = chain(metrics_of_batch, generation_metrics(input_ids))
             for name, values in metrics_of_batch:
-                per_window.setdefault(name, []).append(values.float().cpu())
+                per_block.setdefault(name, []).append(values.float().cpu())
+    if not num_blocks:
+        raise ValueError(f'the validation data holds no block of {block_size} tokens')
     metrics = {
         name: bootstrap_interval(torch.cat(chunks).numpy(), args.bootstrap_samples, args.seed)
-        for name, chunks in per_window.items()
+        for name, chunks in per_block.items()
     }
     result = {
         'model_name_or_path': args.model_name_or_path,
-        'validation_file': args.validation_file,
-        'num_windows': len(dataset),
-        'window_length': length,
+        'dataset_name': data_args.dataset_name,
+        'dataset_config_name': data_args.dataset_config_name,
+        'validation_file': data_args.validation_file,
+        'num_blocks': num_blocks,
+        'block_size': block_size,
         'device': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu',
         'metrics': metrics,
     }
@@ -153,11 +171,11 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> None:
     """`staticlm-eval [CONFIG_FILE] [--flag value ...]`: evaluate from a flat YAML/JSON file plus flags."""
-    args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
         datefmt='%m/%d/%Y %H:%M:%S',
         handlers=[logging.StreamHandler(sys.stdout)],
     )
     logging.getLogger('staticlm').setLevel(logging.INFO)
-    evaluate(args)
+    evaluate(args, data_args)

@@ -4,7 +4,7 @@ staticlm trains on several GPUs through the Trainer and its integrations. DDP co
 
 ## Keep the batch, add GPUs
 
-Past the critical batch size, a larger batch no longer buys fewer steps. To train faster without growing the batch, fix the windows per optimizer step over all processes and let each GPU take a share:
+Past the critical batch size, a larger batch no longer buys fewer steps. To train faster without growing the batch, fix the blocks per optimizer step over all processes and let each GPU take a share:
 
 ```yaml
 global_batch_size: 1024          # in place of per_device_train_batch_size
@@ -29,25 +29,25 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 On Slurm, `scripts/slurm/train_eval_multi_gpu.sbatch` starts `torchrun` with one process per GPU of the allocation and then scores the model. Request GPUs of one type on one node:
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,DATA_DIR=/path/to/data,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
     code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 
 ## Data loading
 
-The training set is one endless window stream. accelerate offers two ways to hand it to several processes, chosen with `accelerator_config.dispatch_batches`:
+Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`), and the other ranks of the node then read the cache, so every rank holds the same blocks (see [training.md](training.md#data)). The training set is a map-style dataset: accelerate shards one seeded shuffle of the blocks, so each rank reads its own share of every batch. With `streaming: true` it is one iterable stream instead, and accelerate offers two ways to hand it to several processes, chosen with `accelerator_config.dispatch_batches`:
 
-- `true` (accelerate's default for an iterable dataset): rank 0 reads the windows of every rank and sends each rank its slice.
+- `true` (accelerate's default for an iterable dataset): rank 0 reads the blocks of every rank and sends each rank its slice.
 - `false`: every rank reads the whole stream through `IterableDatasetShard` and keeps only its slice.
 
-Both give every rank different windows and no window to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. `config/train/distributed.yaml` sets `dispatch_batches: false` because it was faster in every paired run (DDP, 1,000 steps, 4 repeats each, alternating):
+Either way every rank gets different blocks and no block goes to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. `config/train/distributed.yaml` sets `dispatch_batches: false` because it was faster in every paired run with the endless window stream that staticlm read before the `datasets` pipeline, an iterable dataset like `streaming` (DDP, 1,000 steps, 4 repeats each, alternating). For a map-style dataset `false` is accelerate's default:
 
 | GPUs | `true` (rank 0 reads), s/step | `false` (every rank reads), s/step |
 |---|---|---|
 | 2 | 0.0333, 0.0342, 0.0355, 0.0352 (mean 0.0346) | 0.0320, 0.0322, 0.0324, 0.0339 (mean 0.0326) |
 | 4 | 0.0215, 0.0240, 0.0231, 0.0228 (mean 0.0228) | 0.0208, 0.0216, 0.0224, 0.0224 (mean 0.0218) |
 
-Reading the windows costs little either way (0.5 ms per step on one GPU, done by the data loader workers). The likely cost of `true` (inferred, not profiled) is that every step waits for rank 0 to send the batch layout (`broadcast_object_list`) and then the batch itself. An earlier 200-step smoke run on 2 GPUs showed the opposite order (0.0332 against 0.0346 s/step, three logging intervals), so the gap is small. The 10,000-step DDP runs in [Measurements](#measurements) used `true`, accelerate's default.
+Reading the windows cost little either way (0.5 ms per step on one GPU, done by the data loader workers). The likely cost of `true` (inferred, not profiled) is that every step waits for rank 0 to send the batch layout (`broadcast_object_list`) and then the batch itself. An earlier 200-step smoke run on 2 GPUs showed the opposite order (0.0332 against 0.0346 s/step, three logging intervals), so the gap is small. The 10,000-step DDP runs in [Measurements](#measurements) used `true`, accelerate's default.
 
 ## DDP, ZeRO or AutoTP
 
@@ -100,7 +100,7 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 
 ## Measurements
 
-All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm-eval` on the first 4,000 windows of `valid.bin`. Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD, 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm-eval` on the first 4,000 windows of `valid.bin` (the token file of the pipeline before `datasets`; the same blocks as the first 4,000 of WikiText-103's validation split with `add_special_tokens: false`, up to the remainders described in [training.md](training.md#data)). Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
 
 | Configuration | GPUs | Mixed precision | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -178,7 +178,7 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 | Part | Where |
 |---|---|
 | Process launch, DDP, gradient all-reduce | `torchrun` / `accelerate launch`, the Trainer |
-| Splitting the window stream over ranks | accelerate (`DataLoaderDispatcher`, `IterableDatasetShard`) |
+| Tokenizing once per node, splitting the blocks over ranks | transformers (`main_process_first`), accelerate (sampler sharding; `DataLoaderDispatcher` or `IterableDatasetShard` with `streaming`) |
 | ZeRO, AutoTP, vocabulary-parallel loss, gathering weights on save | DeepSpeed through `TrainingArguments.deepspeed` |
 | Compilation | the Trainer's `torch_compile` |
 | `global_batch_size` | staticlm: the Trainer has no global batch setting |

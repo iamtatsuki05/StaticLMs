@@ -1,6 +1,6 @@
 # Configuration
 
-`staticlm-train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm-eval` and `staticlm-prepare` read theirs the same way, each into one dataclass.
+`staticlm-train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm-eval` reads its own the same way, into two dataclasses, one of which is the data arguments shared with `staticlm-train`.
 
 ## Training (`staticlm-train`)
 
@@ -51,7 +51,7 @@ The model config fields:
 |---|---|---|
 | `input_embedding` | `learned` | `learned`, `static`, `static_small`, `static_unit`, `small_only` or `static_init` (see [architecture.md](architecture.md#language-model)) |
 | `output_embedding` | `learned` | `learned` or `static`, which scores against the fixed static rows |
-| `text_config` | one GPT-2 layer | The Transformer's config, with its `model_type` and its own field names (GPT-2: `n_embd`, `n_layer`, `n_head`, `n_positions`). Its `max_position_embeddings` is the window length. A dict must state each dropout field whose default is not 0 (see [architecture.md](architecture.md#language-model)). `n_layer: 0` is allowed |
+| `text_config` | one GPT-2 layer | The Transformer's config, with its `model_type` and its own field names (GPT-2: `n_embd`, `n_layer`, `n_head`, `n_positions`). Its `max_position_embeddings` is the longest input and the default `block_size`. A dict must state each dropout field whose default is not 0 (see [architecture.md](architecture.md#language-model)). `n_layer: 0` is allowed |
 
 `model_type: span_lm` (two-stage language model, see [architecture.md](architecture.md#two-stage-language-model))
 
@@ -61,7 +61,7 @@ The model config fields:
 | `num_hidden_layers` | 1 | Realizer layers. `0` is allowed |
 | `planner_layers` | 4 | Planner layers. `0` is allowed |
 | `num_attention_heads` | 4 | Attention heads |
-| `max_position_embeddings` | 512 | Window length, a multiple of `span_length` |
+| `max_position_embeddings` | 512 | Longest input and the default `block_size`; both must be multiples of `span_length` |
 | `span_length` | 8 | Tokens per span, at least 4 |
 | `conditioning` | `residual` | `raw` or `residual`, applied within each span |
 | `plan` | `joint` | `joint`, `detach`, `free`, `oracle` or `flow` |
@@ -74,13 +74,24 @@ The model config fields:
 
 ### Data arguments (`DataTrainingArguments`)
 
+The names and defaults of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0). How the text becomes blocks, and where staticlm differs from those scripts, is in [training.md](training.md#data). `dataset_name` or `train_file` is required. The validation split is read only when the Trainer evaluates (`eval_strategy`).
+
 | Argument | Default | Meaning |
 |---|---|---|
-| `train_file` | required | uint16 `.bin` file from `staticlm-prepare` |
-| `validation_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
-| `max_eval_samples` | `null` | Windows taken from the start of `validation_file` |
-| `train_windows` | `random` | `random`: windows at random offsets, with replacement. `epoch`: the non-overlapping windows, in a new random order each pass |
-| `mlm` | `false` | Train the config's masked language model (`AutoModelForMaskedLM`, for a bidirectional `text_config`) on windows masked by `DataCollatorForLanguageModeling`, instead of the causal language model. An error for `rescan` and `span_lm`. See [training.md](training.md#masked-language-model) |
+| `train_file` | `null` | Text file to train on, as `validation_file` |
+| `dataset_name` | `null` | Dataset for `datasets.load_dataset`: a Hub id such as `Salesforce/wikitext`, or a local directory. An error together with `train_file` or `validation_file` |
+| `dataset_config_name` | `null` | Its configuration, such as `wikitext-103-raw-v1` |
+| `validation_file` | `null` | Text file to score on: `.txt` (one text per line), `.csv`, `.json` or `.parquet` (the column `text`, else the first column), local or `hf://`. Same extension as `train_file` |
+| `validation_split_percentage` | 5 | Without a validation split (or `validation_file`), the first this many percent of the train split are held out for validation and not trained on (1 to 99) |
+| `keep_linebreaks` | `true` | Keep the line breaks of `.txt` files (each line is one text either way) |
+| `add_special_tokens` | `true` | Put the tokenizer's special tokens around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as `run_clm.py` does. `false` keeps the text tokens only (the shipped WikiText-103 configs, as in the preliminary experiment). Score a model with the setting it was trained with |
+| `block_size` | model's | Tokens per block. Defaults to, and must not exceed, the `max_position_embeddings` of the model's Transformer |
+| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split |
+| `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
+| `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
+| `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
+| `max_train_samples` | `null` | Train only on the first this many blocks |
+| `mlm` | `false` | Train the config's masked language model (`AutoModelForMaskedLM`, for a bidirectional `text_config`) on blocks masked by `DataCollatorForLanguageModeling`, instead of the causal language model. An error for `rescan` and `span_lm`. See [training.md](training.md#masked-language-model) |
 | `mlm_probability` | 0.15 | Share of tokens to predict with `mlm`; 80% of them become `[MASK]`, 10% a random token, 10% stay. Special tokens are never chosen. A value other than 0.15 without `mlm: true` is an error |
 
 ### Training arguments (`StaticLMTrainingArguments`)
@@ -89,7 +100,7 @@ The model config fields:
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `global_batch_size` | `null` | Windows per optimizer step over all processes. `per_device_train_batch_size` becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, a `per_device_train_batch_size` other than its default, or `auto_find_batch_size` alongside it is an error (see [distributed.md](distributed.md)) |
+| `global_batch_size` | `null` | Blocks per optimizer step over all processes. `per_device_train_batch_size` becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, a `per_device_train_batch_size` other than its default, or `auto_find_batch_size` alongside it is an error (see [distributed.md](distributed.md)) |
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
 | `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
@@ -109,47 +120,44 @@ A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and
 
 W&B and TensorBoard take their settings from their own environment variables (`WANDB_PROJECT`, `TENSORBOARD_LOGGING_DIR`, ...; see [tracking.md](tracking.md)).
 
-## Evaluation and data preparation
+## Evaluation (`staticlm-eval`)
 
-`staticlm-eval` and `staticlm-prepare` take `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML or JSON file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. Both commands log INFO from staticlm to standard output.
+`staticlm-eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML or JSON file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs INFO from staticlm to standard output.
 
-### Evaluation (`staticlm-eval`)
+See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the language models, `config/eval/lm_generation.yaml` for generation quality and `config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
-See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the language models and `config/eval/lm_generation.yaml` for generation quality. The command reads the model type from the saved `config.json`.
+The data arguments are those of `staticlm-train` without `train_file`, `max_train_samples`, `mlm` and `mlm_probability`; `dataset_name` or `validation_file` is required:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `dataset_name` | `null` | Dataset for `datasets.load_dataset`: a Hub id such as `Salesforce/wikitext`, or a local directory. An error together with `train_file` or `validation_file` |
+| `dataset_config_name` | `null` | Its configuration, such as `wikitext-103-raw-v1` |
+| `validation_file` | `null` | Text file to score on: `.txt` (one text per line), `.csv`, `.json` or `.parquet` (the column `text`, else the first column), local or `hf://`. Same extension as `train_file` |
+| `validation_split_percentage` | 5 | Without a validation split (or `validation_file`), the first this many percent of the train split are held out for validation and not trained on (1 to 99) |
+| `keep_linebreaks` | `true` | Keep the line breaks of `.txt` files (each line is one text either way) |
+| `add_special_tokens` | `true` | Put the tokenizer's special tokens around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as `run_clm.py` does. `false` keeps the text tokens only (the shipped WikiText-103 configs, as in the preliminary experiment). Score a model with the setting it was trained with |
+| `block_size` | model's | Tokens per block. Defaults to, and must not exceed, the `max_position_embeddings` of the model's Transformer |
+| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split |
+| `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
+| `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
+| `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
+
+The other arguments:
 
 | Field | Default | Meaning |
 |---|---|---|
 | `model_name_or_path` | required | Directory from `save_pretrained`, or a Hub id |
-| `validation_file` | required | uint16 `.bin` file |
 | `output_file` | required | JSON result |
-| `max_eval_samples` | 4000 | Windows of `max_position_embeddings` tokens from the start of `validation_file` |
-| `per_device_eval_batch_size` | 256 | Windows per forward pass |
+| `per_device_eval_batch_size` | 256 | Blocks per forward pass |
 | `bf16` | `true` | bf16 autocast on CUDA. Ignored on CPU |
 | `noise_ratios` | `[]` | Extra cross-entropy with noise of this relative length on the sentence vector. Decoder only: an error for a language model |
 | `greedy` | `false` | Also decode greedily and score word overlap. Decoder only: an error for a language model |
 | `bootstrap_samples` | 1000 | Resamples for the 95% intervals |
 | `seed` | 0 | Seed for noise, sampling and bootstrap |
 | `evaluator_name_or_path` | `null` | Saved `static_lm` model that scores generated continuations. Set, a language model also generates (see [training.md](training.md#generation-quality)); setting one of the four arguments below without it is an error |
-| `prefix_length` | 256 | Prompt tokens per window (a multiple of `span_length` for `span_lm`) |
+| `prefix_length` | 256 | Prompt tokens per block (a multiple of `span_length` for `span_lm`) |
 | `max_new_tokens` | 64 | Tokens to generate (a multiple of `span_length` for `span_lm`) |
 | `temperatures` | `[1.0, 0.7]` | Sampling temperatures for a `static_lm` model |
 | `flow_steps` | `[32, 8]` | Euler steps of the flow sampler for a `span_lm` model with `plan: flow` |
 
 A list takes several values after one flag: `--temperatures 1.0 0.7`. An empty list can only be written in the file (`noise_ratios: []`). The metrics of the research models (`noise_ratios`, `greedy`, the span metrics and flow generation) live in `staticlm.experimental.evaluation`.
-
-### Data preparation (`staticlm-prepare`)
-
-See `config/data/wikitext103_potion8m.yaml`. `data_files` and `splits` are mappings, which only the config file can set.
-
-| Field | Default | Meaning |
-|---|---|---|
-| `output_dir` | required | Where `table.npy` and `<split>.bin` go |
-| `static_model` | `minishlab/potion-base-8M` | model2vec model giving the tokenizer and the table |
-| `dataset_name`, `dataset_config` | WikiText-103 raw | Passed to `datasets.load_dataset` |
-| `data_files` | `null` | `data_files` for local corpora (for example with `dataset_name: text`) |
-| `splits` | train / valid / test | Output file stem to dataset split |
-| `text_column` | `text` | Column with the text |
-| `batch_size` | 20000 | Lines per tokenizer call |
-| `add_special_tokens` | `false` | Keep the special tokens the tokenizer puts around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as transformers' `run_clm.py` does, so that document starts and ends are marked. The same strings written in a text give the same tokens |
-
-Empty lines are dropped. Token ids are concatenated in corpus order without special tokens, so windows can cross line boundaries.

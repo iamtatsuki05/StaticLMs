@@ -9,7 +9,7 @@ English / [日本語](https://github.com/iamtatsuki05/staticlm/blob/main/README_
 
 staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. Its main model is a causal language model:
 
-- **Language model** (`StaticLMForCausalLM`, `model_type: static_lm`): an ordinary causal language model over long windows, whose Transformer is any Hugging Face model (GPT-2 by default) fed through `inputs_embeds`. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
+- **Language model** (`StaticLMForCausalLM`, `model_type: static_lm`): an ordinary causal language model over long blocks of text, whose Transformer is any Hugging Face model (GPT-2 by default) fed through `inputs_embeds`. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
 - **Masked language model** (`StaticLMForMaskedLM`, `model_type: static_lm` trained with `mlm: true`): the same input embedding in front of a bidirectional Transformer such as BERT or ModernBERT. Its trained body is a sentence encoder for sentence-transformers.
 
 Two research models are in `staticlm.experimental`:
@@ -43,12 +43,11 @@ Python 3.12 or later is required.
 Run these from the root of a cloned repository. The `config/` files are not part of the wheel.
 
 ```bash
-staticlm-prepare config/data/wikitext103_potion8m.yaml        # tokenize WikiText-103, write table.npy and *.bin
-staticlm-train config/train/default.yaml                      # train; saves outputs/default/final
+staticlm-train config/train/default.yaml                      # tokenize WikiText-103, train; saves outputs/default/final
 staticlm-eval config/eval/default.yaml                        # dev metrics to outputs/default/eval.json
 ```
 
-The language models use the same token files:
+As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#data). The language models read the same data:
 
 ```bash
 staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
@@ -58,9 +57,11 @@ staticlm-train config/train/lm_span.yaml                      # planner + realiz
 staticlm-train config/train/lm_flow.yaml                      # flow-matching sampler + realizer
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
+staticlm-train config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
+staticlm-eval config/eval/lm_fineweb.yaml                     # dev cross-entropy on a held-out FineWeb file
 ```
 
-Command-line flags override the values in the file, for all three commands. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
+Command-line flags override the values in the file, for both commands. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
 
 ```bash
 staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
@@ -71,7 +72,7 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
 
 Each command is also available as a script, for example `uv run python scripts/train/train.py config/train/default.yaml`.
 
-If you installed with `pip` only, write your own YAML files and pass their paths. `staticlm-prepare`, `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and point `train_file` at your token file. Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
+If you installed with `pip` only, write your own YAML files and pass their paths. `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
 staticlm-train path/to/train.yaml
@@ -198,12 +199,12 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 ## Layout
 
 ```
-config/    data/, train/, eval/ YAML files, train/ds_config/ DeepSpeed JSON files
-scripts/   data/, train/, eval/ entry points, tools/check_prelim_parity.py, slurm/*.sbatch
+config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
+scripts/   train/, eval/ entry points, tools/check_prelim_parity.py, slurm/*.sbatch
 src/staticlm/
   models/        the language model (static_lm/), input and output embeddings, static table
   experimental/  research models: rescan/ (decoder, conditioning), span_lm/ (two-stage language model), their backbones
-  data/          corpus preparation, window datasets
+  data/          text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py
   train/         arguments, schedules, Trainer subclass, run records, tracking, distributed checks, train()
   eval/          metrics, evaluate()
 tests/     mirrors src/

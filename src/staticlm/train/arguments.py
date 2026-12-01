@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import UnionType
-from typing import Any, Literal, NamedTuple, Union, get_args, get_origin, get_type_hints
+from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
 
 import yaml
 from transformers import HfArgumentParser, TrainingArguments
@@ -19,6 +19,7 @@ from transformers.trainer_utils import SaveStrategy, SchedulerType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
+from staticlm.data.language_modeling import FILE_BUILDERS, DataArguments
 from staticlm.train.distributed import (
     check_deepspeed_config,
     data_parallel_size,
@@ -94,28 +95,24 @@ class ModelArguments:
 
 
 @dataclass
-class DataTrainingArguments:
-    """Token files the training and evaluation windows are read from, and whether the windows are masked."""
+class DataTrainingArguments(DataArguments):
+    """The text a model is trained (and evaluated during training) on, as blocks, and whether the blocks are masked."""
 
-    train_file: str = field(metadata={'help': '.bin file of uint16 token ids (written by staticlm-prepare).'})
-    validation_file: str | None = field(
-        default=None, metadata={'help': 'Optional .bin file for evaluation during training (eval_strategy).'}
-    )
-    max_eval_samples: int | None = field(
-        default=None, metadata={'help': 'Windows taken from the start of validation_file.'}
-    )
-    train_windows: Literal['random', 'epoch'] = field(
-        default='random',
+    train_file: str | None = field(
+        default=None,
         metadata={
-            'help': 'random draws windows at uniformly random offsets with replacement; epoch reads the '
-            'non-overlapping windows in a new random order each pass.'
+            'help': f'Text file to train on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// path. '
+            'The column text is read, or the first column if there is none.'
         },
+    )
+    max_train_samples: int | None = field(
+        default=None, metadata={'help': 'Train only on this many blocks, the first ones of the training data.'}
     )
     mlm: bool = field(
         default=False,
         metadata={
             'help': 'Train a masked language model (AutoModelForMaskedLM, for a bidirectional Transformer such as '
-            'bert) on windows masked by DataCollatorForLanguageModeling, instead of a causal language model.'
+            'bert) on blocks masked by DataCollatorForLanguageModeling, instead of a causal language model.'
         },
     )
     mlm_probability: float = field(
@@ -127,12 +124,17 @@ class DataTrainingArguments:
     )
 
     def __post_init__(self) -> None:
-        if self.train_windows not in ('random', 'epoch'):
-            raise ValueError(f"train_windows must be 'random' or 'epoch', got {self.train_windows!r}")
+        super().__post_init__()
+        if self.dataset_name is None and self.train_file is None:
+            raise ValueError('set dataset_name or train_file')
+        if self.max_train_samples is not None and self.max_train_samples < 1:
+            raise ValueError(f'max_train_samples must be positive, got {self.max_train_samples}')
         if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
             raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
-        if self.max_eval_samples is not None and self.max_eval_samples < 1:
-            raise ValueError(f'max_eval_samples must be positive, got {self.max_eval_samples}')
+
+    def data_files(self) -> dict[str, str]:
+        files = super().data_files()
+        return files if self.train_file is None else {'train': self.train_file} | files
 
 
 MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
@@ -154,7 +156,7 @@ class StaticLMTrainingArguments(TrainingArguments):
     global_batch_size: int | None = field(
         default=None,
         metadata={
-            'help': 'Windows per optimizer step over all processes. Sets per_device_train_batch_size to '
+            'help': 'Blocks per optimizer step over all processes. Sets per_device_train_batch_size to '
             'global_batch_size / (data-parallel processes x gradient_accumulation_steps); leave '
             'per_device_train_batch_size at its default when you set this.'
         },
@@ -182,7 +184,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         metadata={
             'help': "The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step "
             'checks its loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average '
-            'of the others, and leaves NaN or inf windows out of eval_loss. When false, a NaN or inf training loss '
+            'of the others, and leaves NaN or inf blocks out of eval_loss. When false, a NaN or inf training loss '
             'stops training at the next log.'
         },
     )

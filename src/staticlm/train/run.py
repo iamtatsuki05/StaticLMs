@@ -1,11 +1,12 @@
 import logging
 import sys
-from itertools import islice
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import torch
 import transformers
+from datasets import Dataset
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
@@ -17,7 +18,13 @@ from transformers import (
     set_seed,
 )
 
-from staticlm.data.window_dataset import ContiguousWindowDataset, EpochWindowDataset, RandomWindowDataset
+from staticlm.data.language_modeling import (
+    TextDataset,
+    first_blocks,
+    load_raw_dataset,
+    resolve_block_size,
+    tokenize_into_blocks,
+)
 from staticlm.experimental import Backbone, ReScanConfig, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_table import TableSource, load_static_table
@@ -30,8 +37,8 @@ from staticlm.train.trainer import StaticLMTrainer
 logger = logging.getLogger(__name__)
 
 FINAL_DIR = 'final'
-FIT_WINDOWS = 256
-"""Training windows handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
+FIT_BLOCKS = 256
+"""Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
 
 
 def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> None:
@@ -101,6 +108,16 @@ def check_autotp(model: PreTrainedModel, deepspeed_config: dict[str, Any] | None
         )
 
 
+def fit_sample(train_dataset: TextDataset, seed: int) -> torch.Tensor:
+    """`(FIT_BLOCKS, block_size)` training blocks drawn with `seed`; with `streaming`, through a shuffle buffer of
+    1,000 blocks from the start of the stream."""
+    if isinstance(train_dataset, Dataset):
+        shuffled = train_dataset.shuffle(seed=seed, keep_in_memory=True)
+    else:
+        shuffled = train_dataset.shuffle(seed=seed)
+    return torch.tensor([block['input_ids'] for block in shuffled.take(FIT_BLOCKS)])
+
+
 def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     """Build the model, datasets and trainer described by `arguments`.
 
@@ -115,25 +132,29 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    window_length = model.config.get_text_config().max_position_embeddings
-    window_dataset = EpochWindowDataset if data_args.train_windows == 'epoch' else RandomWindowDataset
-    train_dataset = window_dataset(data_args.train_file, window_length, seed=args.seed)
-    if isinstance(model, SpanLM):
-        # A separate pass over the window stream; the Trainer's own iterator starts from the beginning again.
-        model.fit_to_data(torch.stack([sample['input_ids'] for sample in islice(train_dataset, FIT_WINDOWS)]))
-    eval_dataset = None
-    if data_args.validation_file is not None:
-        eval_dataset = ContiguousWindowDataset(data_args.validation_file, window_length, data_args.max_eval_samples)
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
     )
+    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
+    # labels as in run_clm.py; for run_mlm.py's masked language model the collator makes them.
+    blocks = partial(
+        tokenize_into_blocks, tokenizer=tokenizer, block_size=block_size, args=data_args, labels=not data_args.mlm
+    )
+    with args.main_process_first(desc='tokenizing and grouping the texts'):
+        train_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'train')), data_args.max_train_samples)
+        eval_dataset = None
+        if args.do_eval:
+            eval_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'validation')), data_args.max_eval_samples)
+    if isinstance(model, SpanLM):
+        model.fit_to_data(fit_sample(train_dataset, args.seed))
     trainer = StaticLMTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
-        # The windows hold no special_tokens_mask, so the collator finds [CLS], [SEP] and the other special tokens
-        # through the tokenizer and never masks them.
+        # The blocks hold no special_tokens_mask, so the collator finds [CLS], [SEP], [UNK] and the other special
+        # tokens through the tokenizer and never masks them. run_mlm.py keeps the tokenizer's special_tokens_mask,
+        # which marks only the [CLS] and [SEP] it adds, so [UNK] and a [MASK] written in the text could be masked.
         data_collator=(
             DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
             if data_args.mlm
@@ -148,7 +169,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         raise ValueError(
             f'global_batch_size ({args.global_batch_size}) gave per_device_train_batch_size '
             f'{args.per_device_train_batch_size}, but the Trainer runs {trainer.get_total_train_batch_size(args)} '
-            f'windows per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
+            f'blocks per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
             'accelerate launch'
         )
     if args.save_run_records:

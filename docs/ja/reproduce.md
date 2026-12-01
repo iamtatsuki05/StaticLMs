@@ -112,25 +112,27 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `mu`、`sd` | `flow.code_mean`、`flow.code_std` |
 | `inp.*`、`blocks.*`、`out.*` | `flow.inp.*`、`flow.blocks.*`、`flow.out.*` |
 
-実現器のキーは上の表と同じ対応です。`flow_unconditional` の `SpanLM` は計画器を持ちませんが、`PlanFlow` は使わない計画器を持っています。`fit_to_data` は学習の窓の流れの先頭 256 個を使います。`flow.py` は自分の生成器で 256 個の窓をランダムに引いていました。
+実現器のキーは上の表と同じ対応です。`flow_unconditional` の `SpanLM` は計画器を持ちませんが、`PlanFlow` は使わない計画器を持っています。`fit_to_data` は、`seed` で引いた学習のブロック 256 個を使います(`streaming` では、先頭から 1,000 ブロックの shuffle buffer を通して引きます)。`flow.py` は自分の生成器で 256 個の窓をランダムに引いていました。
 
 言語モデルの設定での dev の CE と生成の数値(3 節)は、まだ再現していません。
 
 ## 2. 同じコーパスから同じトークンのファイル
 
-`staticlm-prepare config/data/wikitext103_potion8m.yaml` が書く `valid.bin`、`test.bin`、`table.npy` は、試作の `prep_data.py` が書いたファイルと 1 バイト単位で一致します(MD5 が同じ)。`train.bin` は照合していません。また、3 節のクラスタでの学習も `staticlm-prepare` が書いた `train.bin` は使っていません。job は `train_file` で試作のデータディレクトリ(`sd-prelim/data/`)の `train.bin` を指しており、試作の `train.bin` をそのまま読んで学習しました。
+以前の版の `staticlm-prepare` コマンドが書いた `valid.bin`、`test.bin`、`table.npy` は、試作の `prep_data.py` が書いたファイルと 1 バイト単位で一致していました(MD5 が同じ)。`train.bin` は照合していません。また、3 節のクラスタでの学習も `staticlm-prepare` が書いた `train.bin` は使っていません。job は `train_file` で試作のデータディレクトリ(`sd-prelim/data/`)の `train.bin` を指しており、試作の `train.bin` をそのまま読んで学習しました。
+
+`staticlm-prepare` はなくなり、同梱の WikiText-103 の設定は `add_special_tokens: false` で、`datasets` からコーパスを読みます([training.md](training.md#データ) を参照)。トークンは同じで、wikitext-2 の train の split では、連結したトークンが `staticlm-prepare` の `.bin` と一致しました(2,303,695 トークン)。ただしブロックは、先頭の 1,000 行より後ろで窓とずれます。1,000 行ずつの batch が、それぞれ最後の半端なブロックを捨てるためです。validation の split の 32 トークンのブロック 4,000 個のうち、`valid.bin` の窓と同じなのは先頭の 2,813 個で、残りは捨てたトークンの分だけずれています。512 トークンのブロック 465 個(以前は窓 466 個)では、同じなのは先頭の 175 個です(WikiText-103 と同じ validation の split を持つ wikitext-2 で測定)。
 
 ## 3. 同じ設定で同じ dev の CE
 
-`config/train/prelim_repro.yaml` には試作と同じ設定を書いてあります。`prelim_cosine`(warmup 300)、学習率 1e-3、AdamW の betas (0.9, 0.95)、全パラメータに weight decay 0.01、勾配の clip 1.0、32,768 トークン(GPU 1 枚で 32 トークンの窓 1,024 個)の step を 10,000 回、Transformer 1 層、bf16 の autocast、seed 0 という組み合わせで、dev の値は `valid.bin` の先頭 4,000 窓の CE の平均を使います。
+`config/train/prelim_repro.yaml` には試作と同じ設定を書いてあります。`prelim_cosine`(warmup 300)、学習率 1e-3、AdamW の betas (0.9, 0.95)、全パラメータに weight decay 0.01、勾配の clip 1.0、32,768 トークン(GPU 1 枚で 32 トークンのブロック 1,024 個)の step を 10,000 回、Transformer 1 層、bf16 の autocast、seed 0 という組み合わせで、dev の値は validation の split の先頭 4,000 ブロックの CE の平均です(`config/eval/default.yaml`)。下の結果は、`datasets` のパイプラインより前に `valid.bin` の先頭 4,000 窓で採点したものです。同じモデルを今のコードで採点し直すと、共通するのは先頭の 2,813 ブロックだけなので(2 節)、値は少し変わります。
 
 Trainer はバッチを試作とは別の乱数列から作るので、bit 単位では一致しません。試作の値から 0.03 nats 以内に入ることを目標にします。
 
-Slurm のクラスタで、このリポジトリを `$R/code` に、トークンのファイルを `$DATA` に置いた場合のコマンド:
+Slurm のクラスタで、このリポジトリを `$R/code` に置き、`datasets` のキャッシュをノードのローカルディスクか scratch に置いた場合のコマンド([training.md](training.md#キャッシュとオフラインのノード) を参照):
 
 ```bash
 cd $R
-export STATICLM_ROOT=$R DATA_DIR=$DATA
+export STATICLM_ROOT=$R HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # setup の job が終わってから:
 for c in residual raw; do

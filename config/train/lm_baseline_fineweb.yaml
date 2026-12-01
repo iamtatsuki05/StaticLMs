@@ -1,0 +1,40 @@
+# lm_baseline.yaml on FineWeb (English) instead of WikiText-103, for one epoch: one file of sample/10BT to train on
+# (1,048,581 documents, about 706M tokens, about 1.38M blocks of 512), and another file held out for scoring
+# (config/eval/lm_fineweb.yaml). [CLS] starts and [SEP] ends every document, as in transformers' run_clm.py.
+# The first run downloads the file (2.15 GB) and tokenizes it into the datasets cache (HF_DATASETS_CACHE): about
+# 12 GB of Arrow files and, estimated from a 20,000-document sample, about 5 minutes of tokenizing in one process
+# (docs/training.md).
+# Another language: FineWeb2 (hf://datasets/HuggingFaceFW/fineweb-2/data/<language>_<script>/...) with a static
+# model for that language.
+config_name: config/model/lm_baseline.json
+static_model_name_or_path: minishlab/potion-base-8M
+train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
+# Named so that the training file is not divided by validation_split_percentage; read only to evaluate during
+# training (eval_strategy).
+validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
+
+output_dir: outputs/lm_baseline_fineweb
+seed: 0
+num_train_epochs: 1
+# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
+# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, about 21,500 steps.
+per_device_train_batch_size: 64
+learning_rate: 1.0e-3
+adam_beta1: 0.9
+adam_beta2: 0.95
+weight_decay: 0.01
+max_grad_norm: 1.0
+# warmup 3%, stable 67%, decay 30% (cosine to 0) of the epoch. The stable length is what is left over.
+lr_scheduler_type: warmup_stable_decay
+warmup_steps: 0.03
+lr_scheduler_kwargs:
+  num_decay_steps: 6500
+  decay_type: cosine
+  min_lr_ratio: 0.0
+bf16: true
+logging_steps: 250
+save_strategy: steps
+save_steps: 2000
+save_total_limit: 1  # remove to use log_spaced_saves
+dataloader_num_workers: 4
+report_to: none

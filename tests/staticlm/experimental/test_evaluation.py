@@ -8,26 +8,29 @@ import pytest
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.data.language_modeling import DataArguments
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.run import evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 SPAN_FIELDS: dict[str, Any] = {'vocab_size': 20, 'embedding_size': 4, 'hidden_size': 16, 'planner_layers': 1}
 SPAN_FIELDS |= {'max_position_embeddings': 16, 'span_length': 4}
 
 
-def _arguments(tmp_path: Path, **overrides: Any) -> EvalArguments:
-    np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
+def _arguments(tmp_path: Path, max_eval_samples: int = 10, **overrides: Any) -> tuple[EvalArguments, DataArguments]:
+    """The tokenizer saved with the model, and 20 lines of 10 random words: 240 tokens."""
+    save_tokenizer(tmp_path / 'model', 20)
+    write_text(tmp_path / 'valid.txt', np.random.default_rng(0).integers(FIRST_WORD_ID, 20, (20, 10)))
     fields: dict[str, Any] = {
         'model_name_or_path': str(tmp_path / 'model'),
-        'validation_file': str(tmp_path / 'valid.bin'),
         'output_file': str(tmp_path / 'eval.json'),
-        'max_eval_samples': 10,
         'per_device_eval_batch_size': 4,
         'bootstrap_samples': 50,
     }
-    return EvalArguments(**(fields | overrides))
+    data = DataArguments(validation_file=str(tmp_path / 'valid.txt'), max_eval_samples=max_eval_samples)
+    return EvalArguments(**(fields | overrides)), data
 
 
 def test_rescan_decoder_metrics(tmp_path: Path) -> None:
@@ -37,9 +40,9 @@ def test_rescan_decoder_metrics(tmp_path: Path) -> None:
     )
     ReScanDecoder(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
 
-    result = evaluate(_arguments(tmp_path, noise_ratios=[0.2, 0.5], greedy=True))
+    result = evaluate(*_arguments(tmp_path, noise_ratios=[0.2, 0.5], greedy=True))
 
-    assert result['num_windows'] == 10 and result['window_length'] == 8
+    assert result['num_blocks'] == 10 and result['block_size'] == 8
     assert set(result['metrics']) == {
         'ce',
         'ce_q0',
@@ -70,7 +73,7 @@ def test_span_model_metrics(tmp_path: Path, overrides: dict[str, Any], expected:
     torch.manual_seed(0)
     SpanLM(SpanLMConfig(**SPAN_FIELDS | overrides), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
 
-    result = evaluate(_arguments(tmp_path))
+    result = evaluate(*_arguments(tmp_path))
 
     assert set(result['metrics']) == expected
     for name in expected - {'ce'}:
@@ -86,7 +89,7 @@ def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
     SpanLM(SpanLMConfig(**SPAN_FIELDS, plan='flow'), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
 
     result = evaluate(
-        _arguments(
+        *_arguments(
             tmp_path,
             max_eval_samples=6,
             evaluator_name_or_path=str(tmp_path / 'evaluator'),
@@ -112,8 +115,8 @@ def test_flow_generation_needs_a_flow_plan_and_whole_spans(tmp_path: Path, overr
     config = SpanLMConfig(**SPAN_FIELDS | {'plan': 'flow'} | overrides)
     SpanLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
     prefix_length = 8 if overrides else 6  # 6 is not a multiple of span_length 4
-    args = _arguments(
+    arguments = _arguments(
         tmp_path, evaluator_name_or_path=str(tmp_path / 'evaluator'), prefix_length=prefix_length, max_new_tokens=8
     )
     with pytest.raises(ValueError, match='needs plan=flow and prefix_length and max_new_tokens that are multiples'):
-        evaluate(args)
+        evaluate(*arguments)

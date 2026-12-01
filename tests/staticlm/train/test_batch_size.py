@@ -19,7 +19,7 @@ def _train(train_config: dict[str, Any], parse: Parse, **training: Any) -> tuple
 
 
 def test_accumulating_quarter_batches_matches_one_full_batch(train_config: dict[str, Any], parse: Parse) -> None:
-    # The window stream is the same, so 4 micro-batches of 4 windows hold the 16 windows of one batch. SGD makes
+    # The block order is the same, so 4 micro-batches of 4 blocks hold the 16 blocks of one batch. SGD makes
     # the update proportional to the gradient; Adam divides by sqrt(v), which magnifies float rounding in the
     # near-zero gradient entries and would hide whether the accumulated gradient itself matches.
     full = _train(train_config, parse, per_device_train_batch_size=16, gradient_accumulation_steps=1, optim='sgd')

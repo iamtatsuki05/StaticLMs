@@ -1,5 +1,5 @@
 # Masked language model (BERT-style encoder) with the input embedding fixed to the static table: one bidirectional
-# BERT layer of width 256, 512-token windows, 15% of the tokens to predict, WSD schedule. Width, depth, windows, token
+# BERT layer of width 256, 512-token blocks, 15% of the tokens to predict, WSD schedule. Width, depth, blocks, token
 # budget and schedule are those of lm_static.yaml, so the two objectives can be compared.
 # The trained model's body (<output_dir>/final) is a sentence encoder for sentence-transformers (docs/training.md).
 # input_embedding picks the variant, as in lm_static.yaml (for example --config_overrides input_embedding=static_small).
@@ -7,7 +7,10 @@
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
 config_name: config/model/mlm_static.json
 static_model_name_or_path: minishlab/potion-base-8M
-train_file: data/wikitext103_potion8m/train.bin
+# WikiText-103 without special tokens, as in the preliminary experiment.
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false
 mlm: true
 mlm_probability: 0.15
 
@@ -15,7 +18,7 @@ output_dir: outputs/mlm_static
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU.
+# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9

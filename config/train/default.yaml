@@ -1,13 +1,16 @@
 # Default recipe: 32-token sentences, one Transformer layer, residual conditioning, WSD schedule.
 config_name: config/model/rescan.json
 static_model_name_or_path: minishlab/potion-base-8M
-train_file: data/wikitext103_potion8m/train.bin
+# WikiText-103 without special tokens, as in the preliminary experiment.
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false
 
 output_dir: outputs/default
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x max_position_embeddings: 1024 x 1 x 1 x 32 = 32,768 on one GPU.
+# x block_size (the max_position_embeddings of the model): 1024 x 1 x 1 x 32 = 32,768 on one GPU.
 per_device_train_batch_size: 1024
 learning_rate: 1.0e-3
 adam_beta1: 0.9

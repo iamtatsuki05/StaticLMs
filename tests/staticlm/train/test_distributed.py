@@ -14,6 +14,7 @@ from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
 from staticlm.train.arguments import StaticLMTrainingArguments
 from staticlm.train.distributed import data_parallel_size, per_device_batch_size
 from staticlm.train.run import build_trainer, check_autotp
+from tests.staticlm.text_data import FIRST_WORD_ID, write_text
 from tests.staticlm.train.conftest import Parse
 from tests.staticlm.train.distributed_worker import run_workers
 
@@ -171,9 +172,8 @@ def test_autotp_config_splits_every_transformer_linear_layer() -> None:
 def test_ddp_splits_the_global_batch_without_duplicates(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch_batches: bool
 ) -> None:
-    # Distinct windows: random tokens, so equal ids mean the same window was read twice.
-    rng = np.random.default_rng(1)
-    rng.integers(0, 40, size=20000, dtype=np.uint16).tofile(train_config['train_file'])
+    # Distinct blocks: random words, so equal ids mean the same block was read twice.
+    write_text(Path(train_config['train_file']), np.random.default_rng(1).integers(FIRST_WORD_ID, 40, (200, 100)))
     del train_config['per_device_train_batch_size']
     train_config.update(
         global_batch_size=16,
@@ -201,7 +201,7 @@ def test_ddp_splits_the_global_batch_without_duplicates(
         first, second = ranks[0]['batches'][step], ranks[1]['batches'][step]
         assert not {tuple(w) for w in first} & {tuple(w) for w in second}
         assert first + second == global_batch
-    # Same windows and the same initial weights: the averaged gradient is that of the global batch.
+    # Same blocks and the same initial weights: the averaged gradient is that of the global batch.
     losses = [entry['loss'] for entry in ranks[0]['log_history'] if 'loss' in entry]
     assert losses == pytest.approx(single_losses, abs=1e-5)
     logged = [entry for entry in ranks[0]['log_history'] if 'samples_per_second' in entry]

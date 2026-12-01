@@ -9,7 +9,7 @@
 
 staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
 
-- **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): 長い窓を読む通常の因果言語モデルです。Transformer には Hugging Face のどのモデル(既定は GPT-2)でも使え、`inputs_embeds` から入力を渡します。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
+- **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): テキストの長いブロックを読む通常の因果言語モデルです。Transformer には Hugging Face のどのモデル(既定は GPT-2)でも使え、`inputs_embeds` から入力を渡します。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
 - **masked language model**(`StaticLMForMaskedLM`、`model_type: static_lm` を `mlm: true` で学習): 同じ入力の埋め込みを、BERT や ModernBERT のような双方向の Transformer に渡します。学習した本体は sentence-transformers の文埋め込みモデルとして使えます。
 
 研究用のモデルが 2 つ、`staticlm.experimental` に入っています。
@@ -43,12 +43,11 @@ Python 3.12 以上が必要です。
 clone したリポジトリのルートで実行してください。`config/` は wheel に含まれません。
 
 ```bash
-staticlm-prepare config/data/wikitext103_potion8m.yaml        # WikiText-103 をトークン化し、table.npy と *.bin を書き出す
-staticlm-train config/train/default.yaml                      # 学習。outputs/default/final に保存する
+staticlm-train config/train/default.yaml                      # WikiText-103 をトークン化して学習。outputs/default/final に保存する
 staticlm-eval config/eval/default.yaml                        # dev の指標を outputs/default/eval.json に書く
 ```
 
-言語モデルも同じトークンのファイルを使います。
+transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/training.md](docs/ja/training.md#データ) を参照してください。言語モデルも同じデータを読みます。
 
 ```bash
 staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline/final に保存する
@@ -58,9 +57,11 @@ staticlm-train config/train/lm_span.yaml                      # 計画器 + 実�
 staticlm-train config/train/lm_flow.yaml                      # flow matching のサンプラー + 実現器
 staticlm-eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
+staticlm-train config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
+staticlm-eval config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
 ```
 
-3 つのコマンドとも、ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
+どちらのコマンドも、ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
 
 ```bash
 staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
@@ -71,7 +72,7 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
 
 どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
 
-`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-prepare`、`staticlm-train`、`staticlm-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`train_file` を手元のトークンのファイルに書き換えます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
+`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-train` と `staticlm-eval` はどちらも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm-train path/to/train.yaml
@@ -198,12 +199,12 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 ## ディレクトリ
 
 ```
-config/    data/、train/、eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
-scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
+config/    model/ の JSON、train/ と eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
+scripts/   train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
 src/staticlm/
   models/        言語モデル(static_lm/)、入力と出力の埋め込み、static 埋め込みの表
   experimental/  研究用のモデル: rescan/(デコーダ、条件づけ)、span_lm/(二段の言語モデル)、その backbone
-  data/          コーパスの前処理、窓の Dataset
+  data/          テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ
   train/         引数、scheduler、Trainer の派生、run の記録、追跡、分散学習の検査、train()
   eval/          指標、evaluate()
 tests/     src/ と同じ木構造

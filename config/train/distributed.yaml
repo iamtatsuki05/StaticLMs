@@ -1,16 +1,19 @@
-# The default recipe with the batch fixed over all GPUs: 1,024 windows per optimizer step whether it runs on one
+# The default recipe with the batch fixed over all GPUs: 1,024 blocks per optimizer step whether it runs on one
 # GPU or on many, so adding GPUs shortens each step instead of growing the batch (see docs/distributed.md).
 # One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> scripts/train/train.py config/train/distributed.yaml
 config_name: config/model/rescan.json
 static_model_name_or_path: minishlab/potion-base-8M
-train_file: data/wikitext103_potion8m/train.bin
+# WikiText-103 without special tokens, as in the preliminary experiment.
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false
 
 output_dir: outputs/distributed
 seed: 0
 max_steps: 10000
-# Windows per optimizer step over all processes. per_device_train_batch_size becomes
+# Blocks per optimizer step over all processes. per_device_train_batch_size becomes
 # global_batch_size / (data-parallel processes x gradient_accumulation_steps): 512 on 2 GPUs, 256 on 4.
-# Tokens per optimizer step = global_batch_size x max_position_embeddings = 1024 x 32 = 32,768 on any number of GPUs.
+# Tokens per optimizer step = global_batch_size x block_size = 1024 x 32 = 32,768 on any number of GPUs.
 global_batch_size: 1024
 learning_rate: 1.0e-3
 adam_beta1: 0.9
@@ -30,8 +33,9 @@ save_strategy: steps
 save_steps: 2000
 save_total_limit: 1  # remove to use log_spaced_saves
 dataloader_num_workers: 4
-# Every rank reads the window stream and keeps its share, instead of rank 0 reading and sending all shares:
-# about 5% faster on 2 and 4 GPUs (docs/distributed.md). No effect on one GPU.
+# With streaming, every rank reads the block stream and keeps its share, instead of rank 0 reading and sending all
+# shares: about 5% faster on 2 and 4 GPUs (docs/distributed.md). Without streaming every rank reads its own blocks
+# anyway. No effect on one GPU.
 accelerator_config:
   dispatch_batches: false
 torch_compile: false  # true compiles the model with torch.compile (Trainer option)
