@@ -1,7 +1,9 @@
-# mlm_static.yaml on FineWeb with packing, for one epoch of the training file of lm_baseline_fineweb.yaml: each
-# document is packed whole into rows of at most 512 tokens (bfd_split; see lm_baseline_fineweb_packed.yaml), and a
-# token attends only to the tokens of its own document, in both directions (docs/training.md, "Packing"). [CLS]
-# starts and [SEP] ends every document. Needs trl: pip install 'staticlm[packing]'.
+# mlm_static.yaml on FineWeb with packing, for one epoch of the training file of lm_baseline_fineweb.yaml: the
+# documents are packed into rows of at most 512 tokens, a longer document in pieces of 512 and a last, shorter piece
+# that are packed as documents of their own (bfd_split; see lm_baseline_fineweb_packed.yaml), and a token attends
+# only to the tokens of its own document or piece, in both directions (docs/training.md, "Packing"). [CLS] starts
+# and [SEP] ends every document, so only its first piece starts with [CLS] and only its last ends with [SEP].
+# Needs trl 1.19 or later: pip install 'staticlm[packing]'.
 config_name: config/model/mlm_static.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet

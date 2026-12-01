@@ -91,15 +91,15 @@ The names and defaults of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0).
 | `keep_linebreaks` | `true` | Keep the line breaks of `.txt` files (each line is one text either way) |
 | `add_special_tokens` | `true` | Put the tokenizer's special tokens around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as `run_clm.py` does. `false` keeps the text tokens only (the shipped WikiText-103 configs, as in the preliminary experiment). Score a model with the setting it was trained with |
 | `block_size` | model's | Tokens per block. Defaults to, and must not exceed, the `max_position_embeddings` of the model's Transformer |
-| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split |
+| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split. With `packing`, the first rows, which hold the longest texts of the first batches |
 | `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
 | `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
 | `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
-| `max_train_samples` | `null` | Train only on the first this many blocks |
+| `max_train_samples` | `null` | Train only on the first this many blocks. With `packing`, the first rows, which hold the longest texts of the first batches |
 | `mlm` | `false` | Train the config's masked language model (`AutoModelForMaskedLM`, for a bidirectional `text_config`) on blocks masked by `DataCollatorForLanguageModeling`, instead of the causal language model. An error for `rescan` and `span_lm`. See [training.md](training.md#masked-language-model) |
 | `mlm_probability` | 0.15 | Share of tokens to predict with `mlm`; 80% of them become `[MASK]`, 10% a random token, 10% stay. Special tokens are never chosen. A value other than 0.15 without `mlm: true` is an error |
-| `packing` | `false` | Pack whole texts into rows of at most `block_size` tokens, in which a token attends only to its own text, instead of blocks. Needs trl (`pip install 'staticlm[packing]'`) and a `static_lm` model; not with `streaming`. See [training.md](training.md#packing) |
-| `packing_strategy` | `bfd_split` | `bfd_split` packs the rest of a text longer than `block_size` as further texts; `bfd` cuts it off. Only with `packing` |
+| `packing` | `false` | Pack whole texts into rows of at most `block_size` tokens, in which a token attends only to its own text, instead of blocks. Needs trl 1.19 or later (`pip install 'staticlm[packing]'`) and a `static_lm` model with full attention in every layer (GPT-2, BERT; not ModernBERT); not with `streaming`. See [training.md](training.md#packing) |
+| `packing_strategy` | `bfd_split` | `bfd_split` packs the rest of a text longer than `block_size` as further texts, each from position 0 and without the pieces before it; `bfd` cuts it off. Only with `packing` |
 | `packing_mask_document_starts` | `true` | Leave the first token of each text out of the causal language model loss. Only with `packing`; not with `mlm` |
 
 ### Training arguments (`StaticLMTrainingArguments`)
@@ -145,11 +145,11 @@ The data arguments are those of `staticlm-train` without `train_file`, `max_trai
 | `keep_linebreaks` | `true` | Keep the line breaks of `.txt` files (each line is one text either way) |
 | `add_special_tokens` | `true` | Put the tokenizer's special tokens around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as `run_clm.py` does. `false` keeps the text tokens only (the shipped WikiText-103 configs, as in the preliminary experiment). Score a model with the setting it was trained with |
 | `block_size` | model's | Tokens per block. Defaults to, and must not exceed, the `max_position_embeddings` of the model's Transformer |
-| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split |
+| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split. With `packing`, the first rows, which hold the longest texts of the first batches |
 | `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
 | `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
 | `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
-| `packing` | `false` | Score packed rows of whole texts, each token within its own text, instead of blocks; not comparable with the `ce` of blocks. Not with `streaming` or generation. See [training.md](training.md#packing) |
+| `packing` | `false` | Score packed rows of whole texts, each token within its own text, instead of blocks: `ce` is the mean of the rows' means, not comparable with the `ce` of blocks. Not with `streaming` or generation. See [training.md](training.md#packing) |
 | `packing_strategy` | `bfd_split` | As in training. Only with `packing` |
 | `packing_mask_document_starts` | `true` | As in training: leave the first token of each text unscored. Only with `packing` |
 
