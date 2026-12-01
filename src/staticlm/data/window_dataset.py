@@ -49,6 +49,38 @@ class RandomWindowDataset(IterableDataset[Sample]):
                 yield _sample(self.tokens[start : start + self.window_length])
 
 
+class EpochWindowDataset(IterableDataset[Sample]):
+    """Endless passes over the non-overlapping windows of the file, each pass in a new random order.
+
+    Unlike `RandomWindowDataset`, no token is read twice before every full window has been read once, so
+    `number of windows read / len(dataset.starts)` is the number of epochs. The tokens after the last full window
+    are never read.
+
+    Args:
+        path: Token file.
+        window_length: Tokens per window.
+        seed: Seed of the orders. Dataloader workers share the orders and each takes every `num_workers`-th window.
+    """
+
+    def __init__(self, path: str | Path, window_length: int, seed: int) -> None:
+        self.tokens = load_tokens(path)
+        if len(self.tokens) < window_length:
+            raise ValueError(f'{path} has {len(self.tokens)} tokens, need at least {window_length}')
+        self.window_length = window_length
+        self.seed = seed
+        self.starts = np.arange(len(self.tokens) // window_length) * window_length
+
+    def __iter__(self) -> Iterator[Sample]:
+        worker = get_worker_info()
+        rng = np.random.default_rng(self.seed)
+        while True:
+            order = rng.permutation(self.starts)
+            if worker is not None:
+                order = order[worker.id :: worker.num_workers]
+            for start in order:
+                yield _sample(self.tokens[start : start + self.window_length])
+
+
 class ContiguousWindowDataset(Dataset[Sample]):
     """Non-overlapping windows from the start of the file, used for evaluation.
 

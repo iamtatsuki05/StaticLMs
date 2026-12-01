@@ -84,6 +84,7 @@ The table is always scaled so that its median row norm is 1.
 | Field | Default | Meaning |
 |---|---|---|
 | `train_file` | required | uint16 `.bin` file from `staticlm-prepare` |
+| `train_windows` | `random` | `random`: windows at random offsets, with replacement. `epoch`: the non-overlapping windows, in a new random order each pass |
 | `eval_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
 | `max_eval_windows` | `null` | Windows taken from the start of `eval_file` |
 
@@ -166,5 +167,6 @@ See `config/data/wikitext103_potion8m.yaml`.
 | `splits` | train / valid / test | Output file stem to dataset split |
 | `text_column` | `text` | Column with the text |
 | `batch_size` | 20000 | Lines per tokenizer call |
+| `document_separator` | `null` | Token written after every text of the corpus, for example `[SEP]`. It must be in the vocabulary |
 
 Empty lines are dropped. Token ids are concatenated in corpus order without special tokens, so windows can cross line boundaries.

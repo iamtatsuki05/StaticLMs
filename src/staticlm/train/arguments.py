@@ -167,7 +167,9 @@ class DataArguments(BaseModel):
     """Token files.
 
     Attributes:
-        train_file: `.bin` file sampled with random windows.
+        train_file: `.bin` file the training windows are read from.
+        train_windows: `random` draws windows at uniformly random offsets with replacement (`RandomWindowDataset`);
+            `epoch` reads the non-overlapping windows in a new random order each pass (`EpochWindowDataset`).
         eval_file: Optional `.bin` file for evaluation during training (`eval_strategy`).
         max_eval_windows: Windows taken from the start of `eval_file`.
     """
@@ -175,6 +177,7 @@ class DataArguments(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     train_file: Path
+    train_windows: Literal['random', 'epoch'] = 'random'
     eval_file: Path | None = None
     max_eval_windows: int | None = Field(None, ge=1)
 

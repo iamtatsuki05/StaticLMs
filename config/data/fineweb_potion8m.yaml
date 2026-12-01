@@ -1,0 +1,18 @@
+# FineWeb (English): one file of sample/10BT for training (about 704M tokens) and 3,000 + 3,000 documents of
+# another file for scoring. [SEP] ends every document.
+# Another language: FineWeb2 (hf://datasets/HuggingFaceFW/fineweb-2/data/<language>_<script>/...) with a static
+# model for that language.
+output_dir: data/fineweb_potion8m
+static_model: minishlab/potion-base-8M
+dataset_name: parquet
+dataset_config: null
+data_files:
+  train: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
+  validation: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
+splits:
+  train: train
+  valid: "validation[:3000]"
+  test: "validation[3000:6000]"
+text_column: text
+batch_size: 2000
+document_separator: "[SEP]"
