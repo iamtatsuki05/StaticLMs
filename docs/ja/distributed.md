@@ -68,23 +68,23 @@ extra を入れます(Linux と CUDA が必要です。DeepSpeed は macOS に�
 pip install 'staticlm[distributed]'
 ```
 
-設定は `training.deepspeed` で渡します。`config/deepspeed/` に `zero1.json`、`zero2.json`、`autotp.json` の例があります。
+設定は `training.deepspeed` で渡します。`config/train/ds_config/` に `ds_zero1.json`、`ds_zero2.json`、`ds_zero0_tp.json`(AutoTP)の例があります。
 
 ```bash
 torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
-    --training.deepspeed=config/deepspeed/zero1.json --training.bf16=False
+    --training.deepspeed=config/train/ds_config/ds_zero1.json
 ```
 
 `False` は大文字の F で書いてください。コマンドラインは Python のリテラルとして読むので、`false` は文字列になります。
 
-- **精度**: 例の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` にしてあるので、`training.bf16` は `False` にします(そうしないと Trainer が不一致を報告します)。DeepSpeed 自身の `bf16` は静的テーブルを含むモデル全体を bfloat16 にし、文ベクトルの和も bfloat16 で計算します。autocast なら、重みとテーブルは float32 のまま行列積だけを bfloat16 で計算するので、Trainer の `bf16: true` と同じになります。
+- **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `training.fp16` と `training.bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にし、文ベクトルの和も bfloat16 で計算します。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`training.bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。下の実測はこの autocast の設定で取ったもので、`"auto"` の設定ではまだ測っていません。
 - **optimizer と scheduler は Trainer のもの**: `optimizer` か `scheduler` の節がある設定はエラーです。DeepSpeed が自分のものを作り、`optim`、`lr_scheduler_type`、`custom_lr_scheduler`、`decay_all_parameters` を無視してしまうためです。batch size と勾配の clip は `"auto"` にしてあり、Trainer が値を入れます。
 - **DeepSpeed が入っていない**場合、`deepspeed` の指定は extra の名前を示すエラーになります。
 - **設定は `training.deepspeed` で渡します**。accelerate 側で DeepSpeed を選ぶ(`accelerate config`、`accelerate launch --use_deepspeed`)とエラーになります。この場合 Trainer に設定が渡らず、ここに書いた検査がどれも働かないためです。
 
 ### AutoTP
 
-`config/deepspeed/autotp.json` は、`partition_config` で各 Transformer ブロックを `tensor_parallel.autotp_size` 枚の GPU に分けます。
+`config/train/ds_config/ds_zero0_tp.json` は、`partition_config` で各 Transformer ブロックを `tensor_parallel.autotp_size` 枚の GPU に分けます。
 
 | パラメータ | 分け方 | 効果 |
 |---|---|---|
@@ -126,7 +126,7 @@ dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、staticlm の
 どの run も、重み、static 埋め込みの表、optimizer の状態を float32 で持ち、行列積を `torch.autocast` のもとで bfloat16 で計算しました。DeepSpeed 自身の `bf16` は使っていません。autocast を有効にする方法は 2 通りです。
 
 - **Trainer の `bf16`**(GPU 1 枚と DDP の行): `config/train/distributed.yaml` の `training.bf16: true` です。DDP は float32 の勾配を all-reduce します。
-- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--training.bf16=False` を指定し、DeepSpeed の設定は `config/deepspeed/` と同じく `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です(理由は [DeepSpeed](#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
+- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--training.bf16=False` を指定し、DeepSpeed の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です。測定時の例の設定はこの形でした([DeepSpeed](#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
 
 forward と backward の autocast の設定は両方の組で同じです。ただし、組をまたいだ 2 行は、分け方のほかに 2 点が違います。step を動かす実行エンジン(DeepSpeed か Trainer の DDP か)と、ZeRO-1 と DDP の比較では勾配をやりとりするときの精度です。分け方だけの効果を見るなら同じ組の中で比べてください。組をまたいだ差には、この 3 つのどれもが効いている可能性があります。
 
@@ -172,7 +172,7 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 - AutoTP は各 rank にまとまった attention の head を渡すので、`num_heads` が `autotp_size` で割り切れる必要があります(割り切れないとエラー)。4 head なら 4 分割までです。
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
-- Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`config/deepspeed/autotp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
+- Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
 - AutoTP では、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` が各 rank の batch を足すので、`autotp_size` 倍の値になります。staticlm の `tokens_per_second` と `samples_per_second` は 1 回だけ数えます([records.md](records.md) を参照)。
 - DeepSpeed のテスト(`tests/staticlm/train/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
 

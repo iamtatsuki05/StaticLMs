@@ -140,12 +140,14 @@ def test_global_batch_size_rejects_auto_find_batch_size(train_config: dict[str, 
 def test_deepspeed_without_the_extra_names_it(tmp_path: Path) -> None:
     with pytest.raises(ImportError, match=re.escape('staticlm[distributed]')):
         StaticLMTrainingArguments(
-            output_dir=str(tmp_path), use_cpu=True, deepspeed=str(CONFIG_DIR / 'deepspeed/zero1.json')
+            output_dir=str(tmp_path), use_cpu=True, deepspeed=str(CONFIG_DIR / 'train/ds_config/ds_zero1.json')
         )
 
 
 def test_autotp_config_splits_every_transformer_linear_layer() -> None:
-    specs = json.loads((CONFIG_DIR / 'deepspeed/autotp.json').read_text())['tensor_parallel']['partition_config']
+    specs = json.loads((CONFIG_DIR / 'train/ds_config/ds_zero0_tp.json').read_text())['tensor_parallel'][
+        'partition_config'
+    ]
     model = ReScanDecoder(ReScanConfig(vocab_size=40, static_dim=8, hidden_size=32, num_layers=2))
     split: dict[str, str] = {}
     for name, _ in model.named_parameters():

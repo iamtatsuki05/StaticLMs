@@ -143,7 +143,7 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 ## ディレクトリ
 
 ```
-config/    data/、train/、eval/ の YAML、deepspeed/ の JSON
+config/    data/、train/、eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
 scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
 src/staticlm/
   model/   config、モデル、backbone、条件づけ、static 埋め込みの表

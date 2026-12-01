@@ -36,10 +36,11 @@ def test_other_configs_validate(model: type[PrepareArguments | EvalArguments], p
     model.model_validate(load_config(CONFIG_DIR / path))
 
 
-@pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'deepspeed').glob('*.json')), ids=lambda p: p.name)
+@pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train' / 'ds_config').glob('*.json')), ids=lambda p: p.name)
 def test_deepspeed_configs_leave_optimizer_and_schedule_to_the_trainer(path: Path) -> None:
     config = load_deepspeed_config(str(path))
     assert config is not None
     assert not set(REPLACING_SECTIONS) & config.keys()
-    # bf16 autocast by DeepSpeed keeps float32 weights and the float32 static table, as the Trainer's bf16 does.
-    assert config['torch_autocast'] == {'enabled': True, 'dtype': 'bfloat16'} and config['bf16'] == {'enabled': False}
+    # Precision and batch sizes follow the Trainer's arguments.
+    assert config['fp16'] == config['bf16'] == {'enabled': 'auto'}
+    assert config['train_batch_size'] == config['gradient_accumulation_steps'] == config['gradient_clipping'] == 'auto'

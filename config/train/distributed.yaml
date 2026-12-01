@@ -49,5 +49,5 @@ training:
   accelerator_config:
     dispatch_batches: false
   torch_compile: false  # true compiles the model with torch.compile (Trainer option)
-  # deepspeed: config/deepspeed/zero1.json  # ZeRO or AutoTP; set bf16: false, the DeepSpeed configs autocast to bf16
+  # deepspeed: config/train/ds_config/ds_zero1.json  # ZeRO or AutoTP; fp16 / bf16 follow this file ("auto")
   report_to: none
