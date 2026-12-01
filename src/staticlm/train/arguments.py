@@ -5,6 +5,7 @@ flags, which take precedence.
 """
 
 import argparse
+import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
@@ -30,7 +31,13 @@ from staticlm.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from staticlm.train.schedulers import CUSTOM_SCHEDULERS
 from staticlm.train.tracking import TrackerExtra, default_run_name
 
-CONFIG_FILE_SUFFIXES = ('.yaml', '.yml', '.json')
+CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
+    '.yaml': yaml.safe_load,
+    '.yml': yaml.safe_load,
+    '.json': json.loads,
+}
+"""How `read_arguments` reads a config file, by its suffix."""
+YAML_SUFFIXES = ('.yaml', '.yml')
 DEFAULT_RECORDED_ENVIRONMENT = [
     'SLURM_JOB_ID',
     'SLURM_JOB_NAME',
@@ -370,10 +377,11 @@ def value_check(hint: Any) -> Callable[[Any], bool] | None:
     return None
 
 
-def check_value_types(parser: HfArgumentParser, given: dict[str, Any]) -> None:
+def check_value_types(parser: HfArgumentParser, given: dict[str, Any], yaml_file: bool) -> None:
     """Raise `ValueError` for a value whose type is not its field's, as `value_check` decides it.
 
-    `parse_dict` passes values to the dataclasses unconverted, so a YAML `bf16: "false"` would be a true string.
+    `parse_dict` passes values to the dataclasses unconverted, so a file's `bf16: "false"` would be a true string.
+    `yaml_file` adds to the message for a string how YAML reads numbers.
     """
     for dataclass_type in parser.dataclass_types:
         hints = get_type_hints(dataclass_type)
@@ -385,7 +393,7 @@ def check_value_types(parser: HfArgumentParser, given: dict[str, Any]) -> None:
             hint, value = hints[name], given[name]
             expected = hint.__name__ if isinstance(hint, type) else str(hint)
             message = f'{name} must be {expected}, got {value!r} ({type(value).__name__})'
-            if isinstance(value, str):
+            if yaml_file and isinstance(value, str):
                 message += '; YAML reads quoted values and numbers such as 1e-3 as strings (write 1.0e-3)'
             raise ValueError(message)
 
@@ -393,16 +401,21 @@ def check_value_types(parser: HfArgumentParser, given: dict[str, Any]) -> None:
 def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | None, dict[str, Any]]:
     """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
 
-    `CONFIG_FILE` is a flat YAML or JSON mapping from argument name to value. Flags override its values. An unknown
-    key or flag is an error, and so is a value whose type is not its field's (see `check_value_types`).
+    `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`) or JSON (`.json`) mapping from argument name to value, read by
+    its suffix. Flags override its values. A file the format cannot parse, an unknown key or flag, and a value whose
+    type is not its field's (see `check_value_types`) are errors.
 
     Returns:
         The config file (`None` without one) and the arguments as given, without the defaults.
     """
-    config_file = argv[0] if argv and argv[0].endswith(CONFIG_FILE_SUFFIXES) else None
+    suffix = Path(argv[0]).suffix if argv else ''
+    config_file = argv[0] if suffix in CONFIG_FILE_LOADERS else None
     given: dict[str, Any] = {}
     if config_file is not None:
-        given = yaml.safe_load(Path(config_file).read_text(encoding='utf-8'))
+        try:
+            given = CONFIG_FILE_LOADERS[suffix](Path(config_file).read_text(encoding='utf-8'))
+        except (yaml.YAMLError, json.JSONDecodeError) as error:
+            raise ValueError(f'cannot parse {config_file}: {error}') from error
         if not isinstance(given, dict):
             raise TypeError(f'{config_file} must hold a mapping of argument names to values')
         # Checked before parse_dict, which would first fail on the required arguments a stale file lacks.
@@ -415,7 +428,7 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | Non
         for action in parser._actions:
             action.default, action.required = argparse.SUPPRESS, False
     given |= vars(parser.parse_args(argv))
-    check_value_types(parser, given)
+    check_value_types(parser, given, yaml_file=suffix in YAML_SUFFIXES)
     return config_file, given
 
 

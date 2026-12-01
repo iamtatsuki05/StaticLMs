@@ -1,15 +1,21 @@
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from staticlm.train.arguments import parse_arguments
 from tests.staticlm.train.conftest import Parse
 
+SUFFIXES = ['.yaml', '.json']
 
+
+@pytest.mark.parametrize('suffix', SUFFIXES)
 @pytest.mark.parametrize(
     ('key', 'value', 'expected'),
     [
         ('bf16', 'false', 'bf16 must be bool'),
-        ('learning_rate', '1e-3', r'learning_rate must be float, .* \(write 1\.0e-3\)'),
+        ('learning_rate', '1e-3', 'learning_rate must be float'),
         ('seed', '3', 'seed must be int'),
         ('max_steps', True, 'max_steps must be int'),
         ('weight_decay', False, 'weight_decay must be float'),
@@ -18,10 +24,19 @@ from tests.staticlm.train.conftest import Parse
     ],
 )
 def test_a_file_value_of_the_wrong_type_is_an_error(
-    train_config: dict[str, Any], parse: Parse, key: str, value: Any, expected: str
+    train_config: dict[str, Any], parse: Parse, key: str, value: Any, expected: str, suffix: str
 ) -> None:
     with pytest.raises(ValueError, match=expected):
-        parse(train_config | {key: value})
+        parse(train_config | {key: value}, suffix=suffix)
+
+
+@pytest.mark.parametrize(('suffix', 'hinted'), [('.yaml', True), ('.json', False)])
+def test_only_a_yaml_file_gets_the_yaml_number_hint(
+    train_config: dict[str, Any], parse: Parse, suffix: str, hinted: bool
+) -> None:
+    with pytest.raises(ValueError) as error:
+        parse(train_config | {'learning_rate': '1e-3'}, suffix=suffix)
+    assert ('write 1.0e-3' in str(error.value)) == hinted
 
 
 def test_ints_are_floats_and_undecided_types_pass_as_before(train_config: dict[str, Any], parse: Parse) -> None:
@@ -29,3 +44,55 @@ def test_ints_are_floats_and_undecided_types_pass_as_before(train_config: dict[s
     del config['custom_lr_scheduler']
     args = parse(config).training_args
     assert (args.learning_rate, args.lr_scheduler_kwargs, args.save_strategy) == (1, {}, 'steps')
+
+
+@pytest.mark.parametrize(
+    ('suffix', 'write'),
+    [
+        ('.json', lambda config: json.dumps(config)[:-1] + ', "learning_rate": 1e-3}'),
+    ],
+)
+def test_json_reads_1e_3_as_a_number(train_config: dict[str, Any], tmp_path: Path, suffix: str, write: Any) -> None:
+    del train_config['learning_rate']
+    path = tmp_path / f'train{suffix}'
+    path.write_text(write(train_config))
+    assert parse_arguments([str(path)]).training_args.learning_rate == 0.001
+
+
+@pytest.mark.parametrize('suffix', SUFFIXES)
+def test_flags_override_the_file(train_config: dict[str, Any], parse: Parse, suffix: str) -> None:
+    args = parse(train_config, '--max_steps', '7', suffix=suffix).training_args
+    assert (args.max_steps, args.learning_rate) == (7, 3e-3)
+
+
+@pytest.mark.parametrize('suffix', SUFFIXES)
+def test_an_unknown_key_is_an_error(train_config: dict[str, Any], parse: Parse, suffix: str) -> None:
+    with pytest.raises(ValueError, match=r"keys not used by the HfArgumentParser: \['max_step'\]"):
+        parse(train_config | {'max_step': 7}, suffix=suffix)
+
+
+@pytest.mark.parametrize('suffix', SUFFIXES)
+def test_dict_arguments_read_the_same_in_every_format(train_config: dict[str, Any], parse: Parse, suffix: str) -> None:
+    del train_config['custom_lr_scheduler']
+    kwargs = {'num_decay_steps': 3, 'decay_type': 'linear', 'min_lr_ratio': 0.0}
+    config = train_config | {'lr_scheduler_type': 'warmup_stable_decay', 'lr_scheduler_kwargs': kwargs}
+    assert parse(config, suffix=suffix).training_args.lr_scheduler_kwargs == kwargs
+
+
+@pytest.mark.parametrize(
+    ('name', 'text'),
+    [('train.yaml', 'max_steps: [1\n'), ('train.json', '{"max_steps": 1,}')],
+)
+def test_a_syntax_error_names_the_file(tmp_path: Path, name: str, text: str) -> None:
+    path = tmp_path / name
+    path.write_text(text)
+    with pytest.raises(ValueError, match=name):
+        parse_arguments([str(path)])
+
+
+@pytest.mark.parametrize(('name', 'text'), [('train.yaml', '- 1\n'), ('train.json', '[1]')])
+def test_a_file_that_is_no_mapping_is_an_error(tmp_path: Path, name: str, text: str) -> None:
+    path = tmp_path / name
+    path.write_text(text)
+    with pytest.raises(TypeError, match=f'{name} must hold a mapping'):
+        parse_arguments([str(path)])

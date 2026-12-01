@@ -4,10 +4,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-import yaml
 from safetensors.numpy import save_file
 
 from staticlm.train.arguments import ParsedArguments, parse_arguments
+from tests.staticlm.config_files import write_config
 from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V, D = 40, 8
@@ -52,11 +52,11 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
 
 @pytest.fixture
 def parse(tmp_path: Path) -> Parse:
-    """`parse(config, *flags)`: write `config` to a YAML file and parse it the way `staticlm-train` does."""
+    """`parse(config, *flags, suffix='.yaml')`: write `config` to a config file of that suffix and parse it the way
+    `staticlm-train` does."""
 
-    def parse(config: dict[str, Any], *flags: str) -> ParsedArguments:
-        path = tmp_path / 'train.yaml'
-        path.write_text(yaml.safe_dump(config))
+    def parse(config: dict[str, Any], *flags: str, suffix: str = '.yaml') -> ParsedArguments:
+        path = write_config(tmp_path / f'train{suffix}', config)
         return parse_arguments([str(path), *flags])
 
     return parse
