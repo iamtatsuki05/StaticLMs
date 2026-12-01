@@ -650,7 +650,8 @@ def test_static_small_scores_against_the_fixed_rows_beside_a_learned_table(outpu
     assert isinstance(head, ProjectedOutput) and head.small is not None
     with torch.no_grad():
         head.bias.normal_()
-        rows = torch.cat([model.output_table, head.small], dim=1)
+        # Each half of a row carries half of the length of a static row: the static half is scaled by 1 / sqrt(2).
+        rows = torch.cat([model.output_table / 2**0.5, head.small], dim=1)
         expected = head.proj(model.model(x).last_hidden_state) @ rows.T + head.bias
 
     torch.testing.assert_close(logits(model, x), expected)
@@ -765,3 +766,16 @@ def test_an_output_layer_put_on_a_saved_body_starts_from_its_own_initialization(
         assert torch.equal(head.rows_table, loaded.output_table)
     if head.small is not None:
         assert 0.5 < head.small.norm(dim=1).mean().item() < 1.5
+
+
+def test_a_static_init_body_loaded_from_a_static_checkpoint_starts_its_rows_from_the_table(tmp_path: Path) -> None:
+    model = make_model('static')
+    model.save_pretrained(tmp_path)
+
+    loaded = StaticLMForCausalLM.from_pretrained(tmp_path, input_embedding='static_init')
+
+    rows = loaded.model.input_embedding.rows_table
+    assert isinstance(rows, torch.nn.Parameter) and rows.requires_grad
+    assert torch.equal(rows, model.static_table)
+    x = torch.randint(0, V, (2, T))
+    torch.testing.assert_close(logits(loaded.eval(), x), logits(model, x), rtol=0, atol=0)

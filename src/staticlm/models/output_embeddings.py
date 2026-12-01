@@ -72,9 +72,11 @@ class ProjectedOutput(nn.Module):
     width of the rows, `D + small_size`, and `b` is a per-token bias. `[E | S] z` is computed as `E z_E + S z_S`, so no
     `(V, D + small_size)` table is built at every step.
 
-    The model's `_init_weights` (`StaticLMHeadModel`) starts `S` with rows of expected length 1 (standard deviation
-    `small_size ** -0.5`), the median row length of the static table, so the logits at initialization have the same
-    scale whichever rows a mode reads, and starts the trained copy of the rows from the output table.
+    Every row a mode scores against has expected length 1 at initialization, the median row length of the static
+    table, so the logits start at the same scale whatever rows a mode reads. With both parts (`static_small`), each
+    part of a row carries half of that: the static part is scaled by `row_scale` = `1 / sqrt(2)` in `forward`, and the
+    model's `_init_weights` (`StaticLMHeadModel`) draws `S` with standard deviation `row_scale / sqrt(small_size)`.
+    It also starts the trained copy of the rows from the output table.
 
     Args:
         vocab_size: Rows of the output table.
@@ -100,6 +102,7 @@ class ProjectedOutput(nn.Module):
         self.bias = nn.Parameter(torch.zeros(vocab_size))
         self.rows_table = nn.Parameter(torch.empty(vocab_size, embedding_size)) if trainable_rows else None
         self.small = nn.Parameter(torch.empty(vocab_size, small_size)) if small_size else None
+        self.row_scale = 2**-0.5 if rows and small_size else 1.0
 
     def forward(self, hidden: torch.Tensor, static_table: torch.Tensor) -> torch.Tensor:
         """Project the states to the width of the rows and take inner products with every row.
@@ -118,7 +121,8 @@ class ProjectedOutput(nn.Module):
         if not self.rows:
             return F.linear(z, self.small, self.bias)
         z_rows, z_small = z.split([rows.shape[1], self.small.shape[1]], dim=-1)
-        return F.linear(z_rows, rows, self.bias) + F.linear(z_small, self.small)
+        # Scaling the (B, T, D) states rather than the (V, D) rows leaves the frozen table as it is and costs D per token.
+        return F.linear(z_rows * self.row_scale, rows, self.bias) + F.linear(z_small, self.small)
 
     def cost(self) -> OutputCost:
         """Parameters and per-token multiply-accumulates; see `OutputCost`."""

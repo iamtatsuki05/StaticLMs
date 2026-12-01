@@ -56,7 +56,7 @@ static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 ```
 
-Save it in a directory of its own: model2vec writes its own `config.json`, which would replace the model's. sentence-transformers loads the same directory as a `StaticEmbedding` module, followed by `Normalize` when `normalize=True` (checked with sentence-transformers 6.3.0 and model2vec 0.11.0).
+Only the input side is exported: the output layer, including a separate `output_static_table`, is not part of the `StaticModel`. Save it in a directory of its own: model2vec writes its own `config.json`, which would replace the model's. sentence-transformers loads the same directory as a `StaticEmbedding` module, followed by `Normalize` when `normalize=True` (checked with sentence-transformers 6.3.0 and model2vec 0.11.0).
 
 The `StaticModel` has `vocab_size` rows, one per token id of the tokenizer. The row of token `x` is the vector `x` contributes to the Transformer's input: the input embedding's output for `x` alone (see the table in [architecture.md](architecture.md#language-model)). Its width is the Transformer's `hidden_size` for every `input_embedding`. For `learned` the row is the learned row `W_e[x]`. For the other modes it is a trained projection: `P E[x]` for `static`, `P [E[x]; S[x]]` for `static_small` and `P E'[x]` for `static_init` (the trained copy, then `P`). So even `static` exports something trained, not the static table it was built from.
 

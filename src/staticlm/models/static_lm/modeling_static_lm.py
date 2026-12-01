@@ -57,9 +57,20 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
             The `StaticModel`.
 
         Raises:
+            TypeError: The tokenizer is not a transformers fast tokenizer (a `tokenizers.Tokenizer` alone, say).
             ValueError: The tokenizer's vocabulary is not `vocab_size` tokens.
             ImportError: model2vec is not installed.
         """
+        if not isinstance(tokenizer, PreTrainedTokenizerFast):
+            raise TypeError(
+                f'to_static_model needs a transformers fast tokenizer (AutoTokenizer.from_pretrained), got '
+                f'{type(tokenizer).__name__}'
+            )
+        tokens = tokenizer.backend_tokenizer.get_vocab_size()
+        if tokens != self.config.vocab_size:
+            raise ValueError(
+                f'the tokenizer has {tokens} tokens, but the model has vocab_size={self.config.vocab_size}'
+            )
         try:
             from model2vec import StaticModel
         except ImportError as error:
@@ -110,8 +121,13 @@ class StaticLMModel(StaticLMPreTrainedModel):
         # that never gets a gradient, which DDP rejects.
         self.text_model.set_input_embeddings(None)
         self.post_init()
-        if isinstance(self.input_embedding, ProjectedInput):
-            self.input_embedding.copy_static_rows(self.static_table)
+
+    def _init_weights(self, module: nn.Module) -> None:
+        super()._init_weights(module)
+        # Also runs on the weights a checkpoint lacks, such as the trained rows of a static_init body loaded from a
+        # static one.
+        if isinstance(module, ProjectedInput) and module.rows_table is not None:
+            init.copy_(module.rows_table, self.static_table)
 
     def forward(
         self,
@@ -201,7 +217,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         if isinstance(module, ProjectedOutput):
             init.zeros_(module.bias)
             if module.small is not None:
-                init.normal_(module.small, std=module.small.shape[1] ** -0.5)
+                init.normal_(module.small, std=module.row_scale * module.small.shape[1] ** -0.5)
             if module.rows_table is not None:
                 init.copy_(module.rows_table, self.output_table)
 

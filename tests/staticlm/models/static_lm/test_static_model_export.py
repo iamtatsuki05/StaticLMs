@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 from model2vec import StaticModel
 from transformers import BertTokenizer
 
@@ -16,7 +17,7 @@ from staticlm import (
     StaticLMPreTrainedModel,
 )
 from staticlm.models.static_lm import modeling_static_lm
-from tests.staticlm.models.static_lm.test_modeling_static_lm import BERT, D, H, V, gpt2
+from tests.staticlm.models.static_lm.test_modeling_static_lm import BERT, OUTPUTS, D, H, V, gpt2, make_output_model
 
 WORDS = ['the', 'cat', 'sat', 'on', 'a', 'mat', 'dog', 'ran', 'to', 'red', 'big', 'small', 'old', 'new', 'sun', 'sky']
 TOKENS = ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', *WORDS, '##s', '##ed']
@@ -26,6 +27,22 @@ BODIES = [(StaticLMForCausalLM, gpt2()), (StaticLMForMaskedLM, BERT)]
 def tokenizer() -> BertTokenizer:
     assert len(TOKENS) == V
     return BertTokenizer(vocab={token: i for i, token in enumerate(TOKENS)})
+
+
+def by_hand(model: Any, input_embedding: str) -> np.ndarray:
+    """The row of every token computed from the weights alone: the documented formula of each input embedding."""
+    embedding, table = model.model.input_embedding, model.static_table.detach()
+    if input_embedding == 'learned':
+        return embedding.embedding.weight.detach().numpy()
+    parts = {
+        'static': lambda: [table],
+        'static_unit': lambda: [F.normalize(table, dim=1)],
+        'static_small': lambda: [table, embedding.small.weight.detach()],
+        'small_only': lambda: [embedding.small.weight.detach()],
+        'static_init': lambda: [embedding.rows_table.detach()],
+    }[input_embedding]()
+    weight, bias = embedding.proj.weight.detach(), embedding.proj.bias.detach()
+    return (torch.cat(parts, dim=1) @ weight.T + bias).numpy()
 
 
 def make_model(input_embedding: str, model_class: type[StaticLMPreTrainedModel], text_config: dict[str, Any]) -> Any:
@@ -53,15 +70,33 @@ def test_exports_for_each_token_the_input_embedding_of_that_token_alone(
     assert exported.tokens == tuple(TOKENS)
     assert exported.embedding.shape == (V, H)
     np.testing.assert_allclose(exported.embedding, single.numpy(), rtol=0, atol=1e-6)
+    np.testing.assert_allclose(exported.embedding, by_hand(model, input_embedding), rtol=0, atol=1e-5)
     if input_embedding == 'learned':
         np.testing.assert_array_equal(exported.embedding, embedding.embedding.weight.detach().numpy())
+
+
+@pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
+def test_exports_the_input_side_whatever_the_output_layer(output_embedding: str) -> None:
+    model = make_output_model(output_embedding)
+    learned = make_output_model('learned')
+    learned.model.load_state_dict(model.model.state_dict())
+
+    exported = model.to_static_model(tokenizer())
+
+    np.testing.assert_array_equal(exported.embedding, learned.to_static_model(tokenizer()).embedding)
 
 
 def test_refuses_a_tokenizer_with_another_vocabulary_size() -> None:
     model = make_model('learned', StaticLMForCausalLM, gpt2())
     short = BertTokenizer(vocab={token: i for i, token in enumerate(TOKENS[:-1])})
-    with pytest.raises(ValueError, match='does not match number of vectors'):
+    with pytest.raises(ValueError, match='the tokenizer has 22 tokens, but the model has vocab_size=23'):
         model.to_static_model(short)
+
+
+def test_refuses_a_tokenizer_that_is_not_a_transformers_fast_tokenizer() -> None:
+    model = make_model('learned', StaticLMForCausalLM, gpt2())
+    with pytest.raises(TypeError, match='needs a transformers fast tokenizer.*got Tokenizer'):
+        model.to_static_model(tokenizer().backend_tokenizer)
 
 
 def test_names_the_extra_when_model2vec_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
