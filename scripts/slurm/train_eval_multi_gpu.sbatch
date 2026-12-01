@@ -24,4 +24,4 @@ cd "$STATICLM_ROOT/code"
   --output_dir="$OUT" --train_file="$DATA_DIR/train.bin" \
   ${TRAIN_ARGS:-}
 "$BIN/staticlm-eval" config/eval/default.yaml \
-  --model_path="$OUT/final" --eval_file="$DATA_DIR/valid.bin" --output_file="$OUT/eval.json"
+  --model_name_or_path "$OUT/final" --validation_file "$DATA_DIR/valid.bin" --output_file "$OUT/eval.json"

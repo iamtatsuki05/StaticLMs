@@ -1,10 +1,16 @@
 from collections import Counter
+from collections.abc import Iterator
 from itertools import pairwise
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy.stats import bootstrap
+
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+
+PerWindowMetrics = Iterator[tuple[str, torch.Tensor]]
+"""What a metric function yields: `(name, (B,) values)`, one value per window."""
 
 
 def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 0) -> dict[str, float]:
@@ -101,3 +107,28 @@ def bigram_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Te
         common = Counter(pairwise(g)) & Counter(pairwise(r))
         scores.append(sum(common.values()) / (len(r) - 1))
     return torch.tensor(scores)
+
+
+def continuation_metrics(
+    label: str,
+    tokens: torch.Tensor,
+    reference: torch.Tensor,
+    evaluator: StaticLMForCausalLM,
+    prefix_length: int,
+    max_new_tokens: int,
+) -> PerWindowMetrics:
+    """Score the `max_new_tokens` tokens after the first `prefix_length` of each row of `tokens`.
+
+    Yields `<label>/nll` (the evaluator's cross-entropy on the new tokens), `<label>/distinct` and, unless `label` is
+    `gold`, `<label>/match_gold` (the fraction of new tokens equal to `reference` at the same position).
+    """
+    end = prefix_length + max_new_tokens
+    # The evaluator scores in float32 even under bf16, as flow.py's nll() did outside autocast.
+    with torch.autocast(tokens.device.type, enabled=False):
+        logits = evaluator(tokens[:, :end]).logits
+    assert logits is not None
+    new = slice(prefix_length, end)
+    yield f'{label}/nll', token_cross_entropy(logits[:, prefix_length - 1 : end - 1], tokens[:, new]).mean(dim=1)
+    yield f'{label}/distinct', distinct_ratio(tokens[:, new])
+    if label != 'gold':
+        yield f'{label}/match_gold', (tokens[:, new] == reference[:, new]).float().mean(dim=1)

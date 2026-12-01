@@ -168,8 +168,8 @@ src/staticlm/
     backbones.py 自前の Transformer と RNN のブロック
     rescan/     configuration_rescan.py、modeling_rescan.py、conditioning.py
     span_lm/    configuration_span_lm.py、modeling_span_lm.py
+    evaluation.py それらの staticlm-eval の指標
   data/         prepare.py(トークン化して table.npy と .bin を書く)、window_dataset.py
   train/        arguments.py、schedulers.py、trainer.py、records.py、tracking.py、run.py
-  eval/         metrics.py、run.py
-  common/utils/ 設定の読み込みとコマンドラインからの上書き
+  eval/         arguments.py、metrics.py、run.py
 ```

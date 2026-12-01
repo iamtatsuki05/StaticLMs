@@ -5,9 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from staticlm.common.utils.file.config import load_config
-from staticlm.data.prepare import PrepareArguments
-from staticlm.eval.run import EvalArguments
+from staticlm.data import prepare
+from staticlm.eval import arguments
 from staticlm.train.arguments import parse_arguments
 from staticlm.train.distributed import REPLACING_SECTIONS, load_deepspeed_config
 from staticlm.train.run import build_model
@@ -29,17 +28,14 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     assert model.config.vocab_size == 40
 
 
-@pytest.mark.parametrize(
-    ('model', 'path'),
-    [
-        (PrepareArguments, 'data/wikitext103_potion8m.yaml'),
-        (EvalArguments, 'eval/default.yaml'),
-        (EvalArguments, 'eval/lm.yaml'),
-        (EvalArguments, 'eval/lm_generation.yaml'),
-    ],
-)
-def test_other_configs_validate(model: type[PrepareArguments | EvalArguments], path: str) -> None:
-    model.model_validate(load_config(CONFIG_DIR / path))
+@pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)
+def test_eval_configs_parse(path: Path) -> None:
+    arguments.parse_arguments([str(path)])
+
+
+@pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'data').glob('*.yaml')), ids=lambda p: p.name)
+def test_data_configs_parse(path: Path) -> None:
+    prepare.parse_arguments([str(path)])
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train' / 'ds_config').glob('*.json')), ids=lambda p: p.name)

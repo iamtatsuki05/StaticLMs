@@ -6,26 +6,27 @@ Outputs, in `output_dir`:
 """
 
 import logging
+import sys
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
-import fire
 import numpy as np
 from datasets import load_dataset
-from pydantic import BaseModel, ConfigDict
 from tokenizers import Tokenizer
+from transformers import HfArgumentParser
+from transformers.hf_argparser import DataClassType
 
-from staticlm.common.utils.cli_utils import load_cli_config
-from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.models.static_table import load_model2vec_table, resolve_model_file
+from staticlm.train.arguments import read_arguments
 
 logger = logging.getLogger(__name__)
 
 TOKEN_DTYPE = np.uint16
 
 
-class PrepareArguments(BaseModel):
+@dataclass
+class PrepareArguments:
     """Settings for `prepare`.
 
     Attributes:
@@ -42,14 +43,12 @@ class PrepareArguments(BaseModel):
             transformers' `run_clm.py` does. `False` writes the text tokens only.
     """
 
-    model_config = ConfigDict(extra='forbid')
-
-    output_dir: Path
+    output_dir: str
     static_model: str = 'minishlab/potion-base-8M'
     dataset_name: str = 'Salesforce/wikitext'
     dataset_config: str | None = 'wikitext-103-raw-v1'
     data_files: dict[str, str] | None = None
-    splits: dict[str, str] = {'train': 'train', 'valid': 'validation', 'test': 'test'}
+    splits: dict[str, str] = field(default_factory=lambda: {'train': 'train', 'valid': 'validation', 'test': 'test'})
     text_column: str = 'text'
     batch_size: int = 20000
     add_special_tokens: bool = False
@@ -108,23 +107,36 @@ def prepare(args: PrepareArguments) -> dict[str, int]:
     if table.shape[0] != tokenizer.get_vocab_size() or table.shape[0] > np.iinfo(TOKEN_DTYPE).max:
         raise ValueError(f'table rows {table.shape[0]} vs vocab {tokenizer.get_vocab_size()} (must match and fit uint16)')
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    np.save(args.output_dir / 'table.npy', table)
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    np.save(output_dir / 'table.npy', table)
     counts = {}
     for name, split in args.splits.items():
         dataset = load_dataset(args.dataset_name, args.dataset_config, data_files=args.data_files, split=split)
         ids = tokenize_lines(tokenizer, dataset[args.text_column], args.batch_size, args.add_special_tokens)
-        ids.tofile(args.output_dir / f'{name}.bin')
+        ids.tofile(output_dir / f'{name}.bin')
         counts[name] = len(ids)
         logger.info(f'{name}: {len(ids)} tokens')
     return counts
 
 
-def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
-    """Prepare data from a config file plus command-line overrides."""
-    prepare(PrepareArguments.model_validate(load_cli_config(config_file_path, **kwargs)))
+def parse_arguments(argv: list[str]) -> PrepareArguments:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into `PrepareArguments`; see `staticlm.train.arguments.read_arguments`.
+
+    `data_files` and `splits` are mappings, so only the config file can set them.
+    """
+    parser = HfArgumentParser(DataClassType(PrepareArguments))
+    (args,) = parser.parse_dict(read_arguments(parser, argv)[1])
+    return args
 
 
-def cli() -> None:
-    configure_cli_logging()
-    fire.Fire(main)
+def main(argv: list[str] | None = None) -> None:
+    """`staticlm-prepare [CONFIG_FILE] [--flag value ...]`: prepare data from a flat YAML/JSON file plus flags."""
+    args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    logging.basicConfig(
+        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
+        datefmt='%m/%d/%Y %H:%M:%S',
+        handlers=[logging.StreamHandler(sys.stdout)],
+    )
+    logging.getLogger('staticlm').setLevel(logging.INFO)
+    prepare(args)

@@ -27,19 +27,17 @@ import importlib.util
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import fire
 import numpy as np
 import torch
-from pydantic import BaseModel, ConfigDict
-from transformers import AutoConfig, AutoModel, PreTrainedModel
+from transformers import AutoConfig, AutoModel, HfArgumentParser, PreTrainedModel
+from transformers.hf_argparser import DataClassType
 
 import staticlm  # noqa: F401  # registers the models with AutoConfig / AutoModel
-from staticlm.common.utils.cli_utils import load_cli_config
-from staticlm.common.utils.logging_utils import configure_cli_logging
 
 VOCAB_SIZE, STATIC_DIM, HIDDEN_SIZE, LENGTH, BATCH = 37, 12, 16, 8, 4
 
@@ -109,9 +107,8 @@ FLOW_RULES: KeyRules = [
 FLOW_STEPS = 4
 
 
-class ParityArguments(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+@dataclass
+class ParityArguments:
     sd_path: Path
     output: Path | None = None
     span_output: Path | None = None
@@ -441,8 +438,8 @@ def report(cases: list[dict[str, Any]]) -> float:
     return worst
 
 
-def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
-    args = ParityArguments.model_validate(load_cli_config(config_file_path, **kwargs))
+def main() -> None:
+    (args,) = HfArgumentParser(DataClassType(ParityArguments)).parse_args_into_dataclasses()
     sd = load_sd(args.sd_path)
     raw = torch.randn(VOCAB_SIZE, STATIC_DIM, generator=torch.Generator().manual_seed(args.seed))
     table = raw / raw.norm(dim=1).median()
@@ -470,5 +467,4 @@ def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
 
 
 if __name__ == '__main__':
-    configure_cli_logging()
-    fire.Fire(main)
+    main()
