@@ -52,17 +52,20 @@ def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: Ev
 
 
 def _packed_causal_lm_metrics(model: StaticLMForCausalLM, batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
-    """`ce` of each packed row: the mean over the tokens its `labels` score, each predicted within its own text."""
-    logits = model(
-        batch['input_ids'], attention_mask=batch['attention_mask'], position_ids=batch['position_ids']
-    ).logits
+    """`ce` of each packed row that has a scored token (`_scored_rows`): the mean over the tokens its `labels` score,
+    each predicted within its own text."""
+    logits = model(batch['input_ids'], document_ids=batch['document_ids']).logits
     assert logits is not None
     labels = batch['labels'][:, 1:]
     scored = labels != -100
     losses = token_cross_entropy(logits[:, :-1], labels)  # 0 at the labels -100
-    # A row of one-token texts, whose only tokens start a text, has no scored token and no mean.
-    rows = scored.any(dim=1)
+    rows = _scored_rows(batch)
     yield 'ce', losses.sum(dim=1)[rows] / scored.sum(dim=1)[rows]
+
+
+def _scored_rows(batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    # A row of one-token texts, whose only tokens start a text, has no scored token and no mean.
+    return (batch['labels'][:, 1:] != -100).any(dim=1)
 
 
 def _lm_generation(
@@ -154,6 +157,7 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
     if data_args.packing:
         if type(model) is not StaticLMForCausalLM:
             raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
+        model.model.check_packing()
         if generation_metrics is not None:
             raise ValueError('generation continues one text from a block, which a packed row is not; unset packing')
         collate_fn = PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
@@ -166,7 +170,7 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
     for batch in DataLoader(dataset, batch_size=args.per_device_eval_batch_size, collate_fn=collate_fn):
         batch = {name: values.to(device) for name, values in batch.items()}
         input_ids = batch['input_ids']
-        num_blocks += len(input_ids)
+        num_blocks += int(_scored_rows(batch).sum()) if data_args.packing else len(input_ids)
         with _autocast(device, args.bf16):
             if data_args.packing:
                 metrics_of_batch = _packed_causal_lm_metrics(model, batch)

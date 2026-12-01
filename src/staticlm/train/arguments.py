@@ -123,7 +123,11 @@ class DataTrainingArguments(DataArguments):
         },
     )
     max_train_samples: int | None = field(
-        default=None, metadata={'help': 'Train only on this many blocks, the first ones of the training data.'}
+        default=None,
+        metadata={
+            'help': 'Train only on this many blocks, the first ones of the training data. With packing, the first '
+            'rows, which hold the longest texts of the first batches of 1,000 texts.'
+        },
     )
     mlm: bool = field(
         default=False,

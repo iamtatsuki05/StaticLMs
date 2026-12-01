@@ -191,12 +191,6 @@ class StaticLMTrainer(Trainer):
         super().__init__(*args, **kwargs)
         features = getattr(self.train_dataset, 'features', None) or {}
         packed = SEQ_LENGTHS in features
-        if packed and self.args.include_num_input_tokens_seen == 'non_padding':
-            # The Trainer would add up the packed collators' 4D attention mask.
-            raise ValueError(
-                "include_num_input_tokens_seen='non_padding' cannot count packed rows; leave it at 'no' to count "
-                "their tokens from their mean length, or set 'all' to count the padding too"
-            )
         if self.args.include_num_input_tokens_seen == 'no':
             input_ids = features.get('input_ids')
             if not packed and (not isinstance(input_ids, List) or input_ids.length < 1):

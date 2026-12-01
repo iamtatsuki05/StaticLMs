@@ -1,5 +1,6 @@
 """Packing: whole documents in rows of at most `block_size` tokens, and collators that keep the documents apart."""
 
+import importlib.metadata
 import logging
 from collections import Counter
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from datasets import Dataset
-from transformers import BertTokenizer
+from transformers import BertTokenizer, DynamicCache, PreTrainedModel
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.data.language_modeling import DataArguments, load_raw_dataset, tokenize_into_blocks
@@ -140,9 +141,18 @@ def test_document_starts_are_a_causal_lm_setting() -> None:
         DataTrainingArguments(train_file='train.txt', packing=True, mlm=True, packing_mask_document_starts=False)
 
 
-def test_packing_needs_trl(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr('staticlm.data.language_modeling.find_spec', lambda name: None)
-    with pytest.raises(ImportError, match=r"packing needs trl: pip install 'staticlm\[packing\]'"):
+def _no_trl(name: str) -> str:
+    raise importlib.metadata.PackageNotFoundError(name)
+
+
+@pytest.mark.parametrize(
+    ('installed', 'message'), [(_no_trl, 'distribution was not found'), (lambda name: '1.18.2', 'found trl==1.18.2')]
+)
+def test_packing_needs_a_recent_trl(monkeypatch: pytest.MonkeyPatch, installed: Any, message: str) -> None:
+    monkeypatch.setattr(importlib.metadata, 'version', installed)
+    with pytest.raises(
+        ImportError, match=rf"(?s)trl>=1\.19\.0.*{message}.*packing needs it: pip install 'staticlm\[packing\]'"
+    ):
         DataArguments(validation_file='valid.txt', packing=True)
 
 
@@ -158,20 +168,15 @@ ROWS = [
 ]
 
 
-def test_causal_lm_collator_restarts_positions_and_skips_document_starts_and_padding(
+def test_causal_lm_collator_numbers_the_documents_and_skips_document_starts_and_padding(
     tokenizer: BertTokenizer,
 ) -> None:
     batch = PackedCausalLMCollator(tokenizer)(ROWS)
 
+    assert set(batch) == {'input_ids', 'document_ids', 'labels'}
     assert batch['input_ids'].tolist() == [[CLS, 5, 6, SEP, CLS, 7, SEP], [CLS, 8, 9, 10, SEP, PAD, PAD]]
-    assert batch['position_ids'].tolist() == [[0, 1, 2, 3, 0, 1, 2], [0, 1, 2, 3, 4, 0, 0]]
+    assert batch['document_ids'].tolist() == [[0, 0, 0, 0, 1, 1, 1], [0, 0, 0, 0, 0, -1, -1]]
     assert batch['labels'].tolist() == [[-100, 5, 6, SEP, -100, 7, SEP], [-100, 8, 9, 10, SEP, -100, -100]]
-    allowed = batch['attention_mask'] == 0
-    assert batch['attention_mask'].shape == (2, 1, 7, 7) and batch['attention_mask'].dtype == torch.float32
-    # Row 0: [CLS] 7 [SEP] of the second document sees itself and nothing before it.
-    assert allowed[0, 0, 5].tolist() == [False, False, False, False, True, True, False]
-    # Row 1: the last real token sees its whole document and not the padding after it.
-    assert allowed[1, 0, 4].tolist() == [True] * 5 + [False] * 2
 
     kept = PackedCausalLMCollator(tokenizer, mask_document_starts=False)(ROWS)['labels']
     assert kept.tolist()[0] == [CLS, 5, 6, SEP, CLS, 7, SEP]
@@ -181,16 +186,13 @@ def test_masked_lm_collator_never_masks_special_tokens_or_padding(tokenizer: Ber
     # At probability 1 every token the collator may choose is chosen.
     batch = PackedMaskedLMCollator(tokenizer, mlm_probability=1.0)(ROWS)
 
+    assert set(batch) == {'input_ids', 'document_ids', 'labels'}
     original = torch.tensor([ROWS[0]['input_ids'], ROWS[1]['input_ids'] + [PAD, PAD]])
     special = torch.isin(original, torch.arange(len(SPECIAL_TOKENS)))
     assert torch.equal(batch['labels'][special], torch.full_like(original[special], -100))
     assert torch.equal(batch['input_ids'][special], original[special])
     assert torch.equal(batch['labels'][~special], original[~special])
-    assert batch['position_ids'].tolist() == [[0, 1, 2, 3, 0, 1, 2], [0, 1, 2, 3, 4, 0, 0]]
-    allowed = batch['attention_mask'] == 0
-    # Both directions within a document, nothing across.
-    assert allowed[0, 0, 1].tolist() == [True] * 4 + [False] * 3
-    assert allowed[0, 0, 5].tolist() == [False] * 4 + [True] * 3
+    assert batch['document_ids'].tolist() == [[0, 0, 0, 0, 1, 1, 1], [0, 0, 0, 0, 0, -1, -1]]
 
 
 def test_collators_reject_lengths_that_do_not_add_up(tokenizer: BertTokenizer) -> None:
@@ -211,38 +213,21 @@ BERT = {
     'hidden_dropout_prob': 0.0,
     'attention_probs_dropout_prob': 0.0,
 }
-MODERNBERT = {
-    'model_type': 'modernbert',
-    'hidden_size': H,
-    'num_hidden_layers': 2,
-    'num_attention_heads': 2,
-    'intermediate_size': 2 * H,
-    'max_position_embeddings': 16,
-    'vocab_size': 1,
-    'pad_token_id': 0,
-    'bos_token_id': None,
-    'eos_token_id': None,
-    'cls_token_id': None,
-    'sep_token_id': None,
-}
-BODIES = {
-    'gpt2': (StaticLMForCausalLM, GPT2),
-    'bert': (StaticLMForMaskedLM, BERT),
-    'modernbert': (StaticLMForMaskedLM, MODERNBERT),
-}
+BODIES = {'gpt2': (StaticLMForCausalLM, GPT2), 'bert': (StaticLMForMaskedLM, BERT)}
 
 A = [CLS, 5, 6, 7, SEP]
 B = [CLS, 8, 9, 10, 11, 12, SEP]
 OTHER_A = [CLS, 13, 14, 15, SEP]
 
 
-def _model(body: str, attn_implementation: str) -> StaticLMForCausalLM | StaticLMForMaskedLM:
+def _model(body: str, attn_implementation: str, text_config: dict[str, Any] | None = None) -> PreTrainedModel:
     torch.manual_seed(0)
-    model_class, text_config = BODIES[body]
-    config = StaticLMConfig(vocab_size=V, embedding_size=8, text_config=text_config)
+    model_class, default_text_config = BODIES[body]
+    config = StaticLMConfig(vocab_size=V, embedding_size=8, text_config=text_config or default_text_config)
     config._attn_implementation = attn_implementation
     config.get_text_config()._attn_implementation = attn_implementation
-    return model_class(config, torch.randn(V, 8)).eval()
+    model: PreTrainedModel = model_class(config, torch.randn(V, 8)).eval()
+    return model
 
 
 def _collate(body: str, tokenizer: BertTokenizer, rows: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
@@ -254,26 +239,36 @@ def _collate(body: str, tokenizer: BertTokenizer, rows: list[dict[str, Any]]) ->
 
 def _logits(model: torch.nn.Module, batch: dict[str, torch.Tensor]) -> torch.Tensor:
     with torch.no_grad():
-        return model(
-            batch['input_ids'], attention_mask=batch['attention_mask'], position_ids=batch['position_ids']
-        ).logits
+        return model(batch['input_ids'], document_ids=batch['document_ids']).logits.float()
 
 
+PRECISIONS = ['float32', 'bfloat16_weights', 'bfloat16_autocast']
+
+
+@pytest.mark.parametrize('precision', PRECISIONS)
 @pytest.mark.parametrize('attn_implementation', ['sdpa', 'eager'])
 @pytest.mark.parametrize('body', sorted(BODIES))
 def test_a_packed_document_is_scored_as_if_it_were_alone(
-    tokenizer: BertTokenizer, body: str, attn_implementation: str
+    tokenizer: BertTokenizer, body: str, attn_implementation: str, precision: str
 ) -> None:
     model = _model(body, attn_implementation)
+    if precision == 'bfloat16_weights':
+        model = model.bfloat16()
     # A short second row pads the first: padding must not reach the documents either.
     short = {'input_ids': [CLS, 5, SEP], 'seq_lengths': [3]}
-    packed = _logits(model, _collate(body, tokenizer, [{'input_ids': A + B, 'seq_lengths': [5, 7]}, short]))
-    changed = _logits(model, _collate(body, tokenizer, [{'input_ids': OTHER_A + B, 'seq_lengths': [5, 7]}, short]))
-    alone = _logits(model, _collate(body, tokenizer, [{'input_ids': B, 'seq_lengths': [7]}]))
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=precision == 'bfloat16_autocast'):
+        packed = _logits(model, _collate(body, tokenizer, [{'input_ids': A + B, 'seq_lengths': [5, 7]}, short]))
+        changed = _logits(model, _collate(body, tokenizer, [{'input_ids': OTHER_A + B, 'seq_lengths': [5, 7]}, short]))
+        alone = _logits(model, _collate(body, tokenizer, [{'input_ids': B, 'seq_lengths': [7]}]))
+        short_alone = _logits(model, _collate(body, tokenizer, [short]))
 
+    assert torch.isfinite(packed).all()
+    # The other document of the row has no effect at all; alone, the document runs at another sequence length,
+    # which bfloat16 rounds differently.
     torch.testing.assert_close(changed[0, 5:12], packed[0, 5:12], rtol=0, atol=1e-5)
-    torch.testing.assert_close(packed[0, 5:12], alone[0], rtol=0, atol=1e-5)
-    torch.testing.assert_close(packed[1, :3], _logits(model, _collate(body, tokenizer, [short]))[0], rtol=0, atol=1e-5)
+    tolerance = 1e-5 if precision == 'float32' else 5e-2
+    torch.testing.assert_close(packed[0, 5:12], alone[0], rtol=0, atol=tolerance)
+    torch.testing.assert_close(packed[1, :3], short_alone[0], rtol=0, atol=tolerance)
 
 
 @pytest.mark.parametrize('attn_implementation', ['sdpa', 'eager'])
@@ -295,3 +290,71 @@ def test_the_packed_causal_lm_loss_weighs_each_document_by_its_tokens(
             logits = model(ids).logits
         summed += F.cross_entropy(logits[0, :-1], ids[0, 1:], reduction='sum').item()
     assert loss.item() == pytest.approx(summed / 14, rel=1e-5)
+
+
+def test_the_transformer_gets_the_mask_and_never_the_document_ids(tokenizer: BertTokenizer) -> None:
+    # GPT-2 and BERT take any keyword and drop the ones they do not know, so document_ids must stop at
+    # StaticLMModel, which turns them into the mask and the positions.
+    model = _model('gpt2', 'sdpa')
+    seen: dict[str, Any] = {}
+    text_forward = model.model.text_model.forward
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return text_forward(*args, **kwargs)
+
+    model.model.text_model.forward = spy
+    _logits(model, _collate('gpt2', tokenizer, [{'input_ids': A + B, 'seq_lengths': [5, 7]}]))
+
+    assert 'document_ids' not in seen
+    assert seen['attention_mask'].shape == (1, 1, 12, 12)
+    assert seen['position_ids'].tolist() == [[0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 5, 6]]
+
+
+def test_document_ids_replace_the_attention_mask_and_the_positions(tokenizer: BertTokenizer) -> None:
+    model = _model('gpt2', 'sdpa')
+    batch = _collate('gpt2', tokenizer, [{'input_ids': A, 'seq_lengths': [5]}])
+    for name in ('attention_mask', 'position_ids'):
+        with pytest.raises(ValueError, match=f'document_ids make the attention mask and the positions; got {name}'):
+            model(
+                batch['input_ids'], document_ids=batch['document_ids'], **{name: torch.ones_like(batch['input_ids'])}
+            )
+
+
+def test_generation_and_the_cache_refuse_document_ids(tokenizer: BertTokenizer) -> None:
+    model = _model('gpt2', 'sdpa')
+    assert isinstance(model, StaticLMForCausalLM)
+    batch = _collate('gpt2', tokenizer, [{'input_ids': A, 'seq_lengths': [5]}])
+    with pytest.raises(ValueError, match=r"model_kwargs` are not used by the model: \['document_ids'\]"):
+        model.generate(batch['input_ids'], document_ids=batch['document_ids'], max_new_tokens=2)
+    with pytest.raises(ValueError, match='document_ids are for packed training and scoring, not with a cache'):
+        model(batch['input_ids'], document_ids=batch['document_ids'], cache=DynamicCache())
+
+
+def test_packing_refuses_a_transformer_with_local_attention(tokenizer: BertTokenizer) -> None:
+    # ModernBERT attends within a window of local_attention tokens in two of every three layers; a full 4D mask
+    # would widen that window to the whole document.
+    modernbert = {
+        'model_type': 'modernbert',
+        'hidden_size': H,
+        'num_hidden_layers': 3,
+        'num_attention_heads': 2,
+        'intermediate_size': 2 * H,
+        'max_position_embeddings': 16,
+        'local_attention': 4,
+        'vocab_size': 1,
+        'pad_token_id': 0,
+        'bos_token_id': None,
+        'eos_token_id': None,
+        'cls_token_id': None,
+        'sep_token_id': None,
+    }
+    model = _model('bert', 'sdpa', modernbert)
+    batch = _collate('bert', tokenizer, [{'input_ids': A + B, 'seq_lengths': [5, 7]}])
+    with pytest.raises(
+        ValueError,
+        match="packing needs full attention in every layer, but modernbert has layers of 'sliding_attention'",
+    ):
+        model(batch['input_ids'], document_ids=batch['document_ids'])
+    with pytest.raises(ValueError, match='packing needs full attention'):
+        model.model.check_packing()

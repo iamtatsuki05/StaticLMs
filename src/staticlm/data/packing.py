@@ -1,17 +1,17 @@
-"""Packing: whole documents in rows of at most `block_size` tokens, kept apart in attention by the collators.
+"""Packing: whole documents in rows of at most `block_size` tokens, kept apart in attention.
 
 Adapted from MIREI's `packing.py` (https://github.com/iamtatsuki05/MIREI, MIT License).
 
 `trl.data_utils.pack_dataset` packs the tokenized documents by best fit decreasing and records each row's document
-lengths in `seq_lengths`. The collators turn those lengths into what every Transformer staticlm builds reads alike:
-`position_ids` that restart at 0 for each document, and a `(B, 1, T, T)` additive `attention_mask` (0 where a token
-may attend, the float32 minimum elsewhere) that lets a token attend only within its own document, causally for the
-causal language model. transformers passes a 4D mask to the attention as it is.
+lengths in `seq_lengths`. The collators turn those lengths into `document_ids`, each token's document within its row,
+and `StaticLMModel.forward` turns them into positions that restart at 0 with each document and a 4D attention mask,
+on the model's device and in its dtype, that keeps each token within its own document.
 
-A 4D mask rather than the `position_ids` alone, from which transformers derives a packed mask for some models: that
-derivation is skipped whenever the model holds a key and value cache, which GPT-2 builds by default (`use_cache`) even
-in training, and it is never made for the bidirectional mask of an encoder such as BERT. A boolean 4D mask would be
-added to the scores, not applied, by the eager attention.
+MIREI passes a decoder the restarting `position_ids` alone, from which transformers derives the packed mask, and turns
+off the key and value cache (`use_cache=False`) so that it does. transformers skips that derivation whenever the model
+holds a cache, which GPT-2 builds by default even in training, and an encoder such as BERT never derives it. The
+boundaries are therefore given explicitly, so that they do not depend on the cache settings, and only to the model
+that reads them: a transformers Transformer would drop an unknown `document_ids` keyword without a word.
 """
 
 import logging
@@ -26,6 +26,8 @@ from transformers import DataCollatorForLanguageModeling, PreTrainedTokenizerBas
 
 logger = logging.getLogger(__name__)
 
+TRL_REQUIREMENT = 'trl>=1.19.0'
+"""The trl of the `packing` extra in pyproject.toml."""
 SEQ_LENGTHS = 'seq_lengths'
 """Column of the packed rows that holds the lengths of their documents."""
 PACKING_STRATEGIES = ('bfd_split', 'bfd')
@@ -69,32 +71,17 @@ def _segment_lengths(example: Mapping[str, Any]) -> list[int]:
     return lengths
 
 
-def _packed_batch(
-    examples: Sequence[Mapping[str, Any]], pad_token_id: int, causal: bool
-) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """`input_ids` right-padded to the longest row, `position_ids` and the 4D `attention_mask`; and where the padding
-    is.
-
-    Padding is a document of its own at position 0, so that no real token attends to it and each padding token still
-    attends to something (a row of the float32 minimum alone would give NaN).
-    """
+def _packed_batch(examples: Sequence[Mapping[str, Any]], pad_token_id: int) -> dict[str, torch.Tensor]:
+    """`input_ids` right-padded to the longest row, and `document_ids`: each token's document within its row, -1 for
+    the padding, which `StaticLMModel` treats as one more document so that no real token attends to it."""
     length = max(len(example['input_ids']) for example in examples)
     input_ids = torch.full((len(examples), length), pad_token_id, dtype=torch.long)
-    position_ids = torch.zeros_like(input_ids)
-    documents = torch.full_like(input_ids, -1)
+    document_ids = torch.full_like(input_ids, -1)
     for row, example in enumerate(examples):
-        start = 0
-        for document, size in enumerate(_segment_lengths(example)):
-            position_ids[row, start : start + size] = torch.arange(size)
-            documents[row, start : start + size] = document
-            start += size
-        input_ids[row, :start] = torch.as_tensor(example['input_ids'])
-    allowed = documents[:, :, None] == documents[:, None, :]
-    if causal:
-        allowed &= torch.ones(length, length, dtype=torch.bool).tril()
-    attention_mask = torch.zeros(allowed.shape).masked_fill_(~allowed, torch.finfo(torch.float32).min)
-    batch = {'input_ids': input_ids, 'position_ids': position_ids, 'attention_mask': attention_mask[:, None]}
-    return batch, documents < 0
+        lengths = _segment_lengths(example)
+        input_ids[row, : sum(lengths)] = torch.as_tensor(example['input_ids'])
+        document_ids[row, : sum(lengths)] = torch.repeat_interleave(torch.arange(len(lengths)), torch.tensor(lengths))
+    return {'input_ids': input_ids, 'document_ids': document_ids}
 
 
 def _pad_token_id(tokenizer: PreTrainedTokenizerBase) -> int:
@@ -115,10 +102,12 @@ class PackedCausalLMCollator:
     mask_document_starts: bool = True
 
     def __call__(self, examples: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
-        batch, padding = _packed_batch(examples, _pad_token_id(self.tokenizer), causal=True)
-        labels = batch['input_ids'].masked_fill(padding, -100)
+        batch = _packed_batch(examples, _pad_token_id(self.tokenizer))
+        documents = batch['document_ids']
+        labels = batch['input_ids'].masked_fill(documents < 0, -100)
         if self.mask_document_starts:
-            labels.masked_fill_(batch['position_ids'] == 0, -100)
+            labels[:, 0] = -100
+            labels[:, 1:].masked_fill_(documents[:, 1:] != documents[:, :-1], -100)
         batch['labels'] = labels
         return batch
 
@@ -137,6 +126,6 @@ class PackedMaskedLMCollator:
         self._masker = DataCollatorForLanguageModeling(self.tokenizer, mlm=True, mlm_probability=self.mlm_probability)
 
     def __call__(self, examples: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
-        batch, _ = _packed_batch(examples, _pad_token_id(self.tokenizer), causal=False)
+        batch = _packed_batch(examples, _pad_token_id(self.tokenizer))
         batch['input_ids'], batch['labels'] = self._masker.torch_mask_tokens(batch['input_ids'])
         return batch

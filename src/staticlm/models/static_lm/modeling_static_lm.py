@@ -26,6 +26,34 @@ EXPORT_ROWS = 4096
 """Token ids per input embedding call in `to_static_model`, which bounds its memory at large vocabularies."""
 
 
+def _packed_attention(
+    document_ids: torch.Tensor, causal: bool, dtype: torch.dtype
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The 4D additive attention mask and the positions of packed rows.
+
+    Args:
+        document_ids: `(B, T)` number of each token's document within its row, the same for the padding of a row.
+        causal: Let a token attend to the earlier tokens of its document only, else to all of them.
+        dtype: dtype of the mask, that of the Transformer's input.
+
+    Returns:
+        `(B, 1, T, T)` mask, 0 where a token may attend and the dtype's minimum elsewhere, and `(B, T)` positions that
+        start at 0 with each document.
+    """
+    length = document_ids.shape[1]
+    allowed = document_ids[:, :, None] == document_ids[:, None, :]
+    if causal:
+        allowed &= torch.ones(length, length, dtype=torch.bool, device=document_ids.device).tril()
+    mask = torch.zeros(allowed.shape, dtype=dtype, device=document_ids.device).masked_fill_(
+        ~allowed, torch.finfo(dtype).min
+    )
+    starts = torch.ones_like(document_ids, dtype=torch.bool)
+    starts[:, 1:] = document_ids[:, 1:] != document_ids[:, :-1]
+    index = torch.arange(length, device=document_ids.device).expand_as(document_ids)
+    positions = index - torch.cummax(torch.where(starts, index, 0), dim=1).values
+    return mask[:, None], positions
+
+
 class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
     """Base of `StaticLMModel` and the models that put a head on it.
 
@@ -130,6 +158,32 @@ class StaticLMModel(StaticLMPreTrainedModel):
         if isinstance(module, ProjectedInput) and module.rows_table is not None:
             init.copy_(module.rows_table, self.static_table)
 
+    def check_packing(self) -> bool:
+        """Whether the Transformer attends causally, for the mask of packed rows (`document_ids`).
+
+        Raises:
+            ValueError: A layer attends within a window (ModernBERT's `local_attention`, a `sliding_window`), which
+                a full mask per document would widen; or no attention module declares `is_causal`.
+        """
+        text_config = self.config.get_text_config()
+        layer_types = getattr(text_config, 'layer_types', None)
+        if layer_types is not None:
+            windowed = sorted(set(layer_types) - {'full_attention'})
+        else:
+            windowed = ['sliding_window'] if getattr(text_config, 'sliding_window', None) is not None else []
+        if windowed:
+            raise ValueError(
+                f'packing needs full attention in every layer, but {text_config.model_type} has layers of '
+                f'{", ".join(map(repr, windowed))}'
+            )
+        # A causal Transformer declares it on its self-attention; its cross-attention, if any, declares False.
+        declared = {m.is_causal for m in self.text_model.modules() if isinstance(getattr(m, 'is_causal', None), bool)}
+        if not declared:
+            raise ValueError(
+                f'packing cannot tell whether {text_config.model_type} attends causally: no module declares is_causal'
+            )
+        return True in declared
+
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -138,6 +192,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
         cache: Cache | None = None,
         use_cache: bool | None = None,
         token_type_ids: torch.Tensor | None = None,
+        document_ids: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> BaseModelOutputWithPast:
         """Hidden states of every position.
@@ -151,6 +206,9 @@ class StaticLMModel(StaticLMPreTrainedModel):
             use_cache: Return the cache.
             token_type_ids: Not read: the input embedding is the only token input. sentence-transformers passes the
                 tokenizer's `token_type_ids`, and a GPT-2 Transformer would look them up in its removed token table.
+            document_ids: `(B, T)` document of each token of packed rows (`staticlm.data.packing`). In place of
+                `attention_mask` and `position_ids`: each token attends only to its own document, as the Transformer
+                would attend to that document alone, at positions that start at 0 with each document. Not with a cache.
             **kwargs: Passed to the Transformer.
 
         Returns:
@@ -158,7 +216,9 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
         Raises:
             ValueError: When a token would sit at or past the Transformer's `max_position_embeddings`. Unchecked, a
-                position embedding lookup would fail with an index error, or a device-side assert on CUDA.
+                position embedding lookup would fail with an index error, or a device-side assert on CUDA. With
+                `document_ids`, also with a cache, `attention_mask` or `position_ids`, or a Transformer that
+                `check_packing` refuses.
         """
         # The longest sequence of a padded batch has no padding, so its positions run up to this count.
         positions = (cache.get_seq_length() if cache is not None else 0) + input_ids.shape[1]
@@ -167,8 +227,16 @@ class StaticLMModel(StaticLMPreTrainedModel):
             raise ValueError(
                 f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
             )
+        inputs_embeds = self.input_embedding(input_ids, self.static_table)
+        if document_ids is not None:
+            if cache is not None:
+                raise ValueError('document_ids are for packed training and scoring, not with a cache (generate)')
+            for name, given in (('attention_mask', attention_mask), ('position_ids', position_ids)):
+                if given is not None:
+                    raise ValueError(f'document_ids make the attention mask and the positions; got {name} too')
+            attention_mask, position_ids = _packed_attention(document_ids, self.check_packing(), inputs_embeds.dtype)
         out = self.text_model(
-            inputs_embeds=self.input_embedding(input_ids, self.static_table),
+            inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             position_ids=position_ids,
             cache=cache,

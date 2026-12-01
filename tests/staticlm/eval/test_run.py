@@ -217,3 +217,24 @@ def test_packing_refuses_generation(tmp_path: Path) -> None:
     args, _ = _generation_arguments(tmp_path)
     with pytest.raises(ValueError, match='generation continues one text from a block'):
         evaluate(args, DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True))
+
+
+def test_packed_rows_without_a_scored_token_are_left_out(tmp_path: Path) -> None:
+    # Without special tokens a one-word line is a one-token text, which has no token to score: two texts of 3 and
+    # forty of 1 pack into [3, 3, 1 x 10], [1 x 16] and [1 x 14], and only the first row has a mean.
+    args, _ = _lm_arguments(tmp_path, max_eval_samples=None)
+    write_text(tmp_path / 'valid.txt', [[5, 6, 7], [8, 9, 10]] + [[11]] * 40)
+    data = DataArguments(validation_file=str(tmp_path / 'valid.txt'), add_special_tokens=False, packing=True)
+
+    result = evaluate(args, data)
+
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
+    rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
+    assert sorted(len(row['seq_lengths']) for row in rows) == [12, 14, 16]
+    first = next(row for row in rows if len(row['seq_lengths']) == 12)
+    with torch.no_grad():
+        loss = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')(
+            **PackedCausalLMCollator(tokenizer)([first])
+        ).loss
+    assert result['num_blocks'] == 1
+    assert result['metrics']['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)

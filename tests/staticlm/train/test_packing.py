@@ -54,12 +54,12 @@ def _losses(trainer: Any) -> list[float]:
 def test_packed_causal_lm_run_lowers_the_loss(packed_config: dict[str, Any], parse: Parse) -> None:
     trainer = build_trainer(parse(packed_config | {'eval_strategy': 'steps', 'eval_steps': 20}))
     assert isinstance(trainer.model, StaticLMForCausalLM)
-    # The Trainer keeps seq_lengths for the collator, which turns them into the 4D mask.
+    # The Trainer keeps seq_lengths for the collator, which turns them into document_ids for the model.
     assert isinstance(trainer.train_dataset, Dataset)
     assert trainer.train_dataset.column_names == ['input_ids', 'seq_lengths']
     batch = next(iter(trainer.get_train_dataloader()))
-    assert set(batch) == {'input_ids', 'position_ids', 'attention_mask', 'labels'}
-    assert batch['attention_mask'].shape[1:] == (1, BLOCK, BLOCK)
+    assert set(batch) == {'input_ids', 'document_ids', 'labels'}
+    assert batch['document_ids'].shape[1] == BLOCK
 
     trainer.train()
 
@@ -116,9 +116,19 @@ def test_packing_refuses_the_research_models(train_config: dict[str, Any], parse
         build_trainer(parse(train_config | {'packing': True}))
 
 
-def test_packing_refuses_the_trainers_non_padding_count(packed_config: dict[str, Any], parse: Parse) -> None:
-    with pytest.raises(ValueError, match="include_num_input_tokens_seen='non_padding' cannot count packed rows"):
-        build_trainer(parse(packed_config | {'include_num_input_tokens_seen': 'non_padding'}))
+def test_the_trainers_non_padding_count_counts_the_tokens_of_the_rows(
+    packed_config: dict[str, Any], parse: Parse
+) -> None:
+    # The packed batches hold no attention_mask, so the Trainer counts the ids that are not [PAD].
+    trainer = build_trainer(
+        parse(packed_config | {'max_steps': -1, 'num_train_epochs': 1, 'include_num_input_tokens_seen': 'non_padding'})
+    )
+    assert isinstance(trainer.train_dataset, Dataset)
+    trainer.train()
+
+    assert trainer.state.num_input_tokens_seen == round(
+        mean_row_length(trainer.train_dataset) * len(trainer.train_dataset)
+    )
 
 
 def test_unpacked_blocks_are_unchanged_by_the_packing_arguments(packed_config: dict[str, Any], parse: Parse) -> None:
@@ -129,3 +139,32 @@ def test_unpacked_blocks_are_unchanged_by_the_packing_arguments(packed_config: d
     batch = next(iter(trainer.get_train_dataloader()))
     assert set(batch) == {'input_ids', 'labels'}
     assert batch['input_ids'].shape == (16, BLOCK)
+
+
+def test_packing_refuses_a_transformer_with_local_attention_before_tokenizing(
+    packed_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modernbert = {
+        'model_type': 'modernbert',
+        'hidden_size': 32,
+        'num_hidden_layers': 3,
+        'num_attention_heads': 2,
+        'intermediate_size': 64,
+        'max_position_embeddings': BLOCK,
+        'local_attention': 4,
+        'vocab_size': 1,
+        'pad_token_id': 0,
+        'bos_token_id': None,
+        'eos_token_id': None,
+        'cls_token_id': None,
+        'sep_token_id': None,
+    }
+    path = tmp_path / 'modernbert.json'
+    path.write_text(json.dumps({'model_type': 'static_lm', 'input_embedding': 'static', 'text_config': modernbert}))
+    del packed_config['model_type'], packed_config['text_config_overrides']
+    monkeypatch.setattr('staticlm.train.run.load_raw_dataset', lambda *args: pytest.fail('tokenized first'))
+    with pytest.raises(
+        ValueError,
+        match="packing needs full attention in every layer, but modernbert has layers of 'sliding_attention'",
+    ):
+        build_trainer(parse(packed_config | {'config_name': str(path), 'mlm': True}))

@@ -203,8 +203,10 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     check_trackers_installed(args.report_to)
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
-    if data_args.packing and not isinstance(model, StaticLMHeadModel):
-        raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
+    if data_args.packing:
+        if not isinstance(model, StaticLMHeadModel):
+            raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
+        model.model.check_packing()  # before tokenizing, not at the first step
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')

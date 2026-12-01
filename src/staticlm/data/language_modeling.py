@@ -8,14 +8,14 @@ in the `datasets` cache (`HF_DATASETS_CACHE`), except with `streaming`.
 
 from dataclasses import dataclass, field
 from functools import partial
-from importlib.util import find_spec
 from itertools import chain
 from typing import Any, Literal
 
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
 from transformers import PreTrainedTokenizerBase
+from transformers.utils.versions import require_version
 
-from staticlm.data.packing import PACKING_STRATEGIES, pack_documents
+from staticlm.data.packing import PACKING_STRATEGIES, TRL_REQUIREMENT, pack_documents
 
 type Split = Literal['train', 'validation']
 type TextDataset = Dataset | IterableDataset
@@ -75,7 +75,11 @@ class DataArguments:
         },
     )
     max_eval_samples: int | None = field(
-        default=None, metadata={'help': 'Score only this many blocks, the first ones of the validation data.'}
+        default=None,
+        metadata={
+            'help': 'Score only this many blocks, the first ones of the validation data. With packing, the first '
+            'rows, which hold the longest texts of the first batches of 1,000 texts.'
+        },
     )
     streaming: bool = field(
         default=False,
@@ -95,7 +99,8 @@ class DataArguments:
         metadata={
             'help': 'Pack whole texts into rows of at most block_size tokens instead of cutting their concatenation '
             'into blocks, and let a token attend only to the tokens of its own text. Needs trl '
-            "(pip install 'staticlm[packing]'). static_lm models only."
+            "1.19 or later (pip install 'staticlm[packing]') and a static_lm model whose Transformer attends to the "
+            'whole sequence in every layer (GPT-2, BERT; not ModernBERT).'
         },
     )
     packing_strategy: str = field(
@@ -146,8 +151,7 @@ class DataArguments:
             )
         if self.streaming:
             raise ValueError('packing needs the whole dataset to pack, so it cannot be combined with streaming')
-        if find_spec('trl') is None:
-            raise ImportError("packing needs trl: pip install 'staticlm[packing]'")
+        require_version(TRL_REQUIREMENT, "packing needs it: pip install 'staticlm[packing]'")
 
     def data_files(self) -> dict[str, str]:
         """The files given, by split."""
