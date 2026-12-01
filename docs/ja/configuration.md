@@ -1,6 +1,6 @@
 # 設定
 
-`staticlm-train` は transformers の example script `run_clm.py` と同じ形で引数を受け取ります。3 つの dataclass を `HfArgumentParser` で読み、引数名は `TrainingArguments` と `run_clm.py` に揃えてあります。`staticlm-eval` と `staticlm-prepare` はまだ入れ子の設定ファイルを pydantic で検証する形で、あとで同じ形に移す予定です。
+`staticlm-train` は transformers の example script `run_clm.py` と同じ形で引数を受け取ります。3 つの dataclass を `HfArgumentParser` で読み、引数名は `TrainingArguments` と `run_clm.py` に揃えてあります。`staticlm-eval` と `staticlm-prepare` も同じ形で、それぞれ 1 つの dataclass に読みます。
 
 ## 学習(`staticlm-train`)
 
@@ -108,7 +108,7 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 
 ## 評価とデータの準備
 
-`staticlm-eval` と `staticlm-prepare` は設定ファイル(YAML、JSON、TOML)を 1 つ読み、処理を始める前に pydantic で検証します。知らない項目や不正な値があれば、その項目名を示すエラーで止まります。どの値もコマンドラインから上書きでき、セクションの中の項目はドットで指定します(`--generation.prefix_length=128`)。どちらのコマンドも、staticlm は INFO、ほかのライブラリは WARNING で logging を設定します。
+`staticlm-eval` と `staticlm-prepare` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML か JSON のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。どちらのコマンドも、staticlm の INFO のログを標準出力に出します。
 
 ### 評価(`staticlm-eval`)
 
@@ -116,31 +116,27 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
-| `model_path` | 必須 | `save_pretrained` で保存したディレクトリ、または Hub の id |
-| `eval_file` | 必須 | uint16 の `.bin` |
+| `model_name_or_path` | 必須 | `save_pretrained` で保存したディレクトリ、または Hub の id |
+| `validation_file` | 必須 | uint16 の `.bin` |
 | `output_file` | 必須 | 結果の JSON |
-| `max_windows` | 4000 | `eval_file` の先頭から取る、`max_position_embeddings` トークンの窓の数 |
-| `batch_size` | 256 | 1 回の forward に入れる窓の数 |
+| `max_eval_samples` | 4000 | `validation_file` の先頭から取る、`max_position_embeddings` トークンの窓の数 |
+| `per_device_eval_batch_size` | 256 | 1 回の forward に入れる窓の数 |
 | `bf16` | `true` | CUDA で bf16 の autocast を使う。CPU では無視する |
-| `noise_ratios` | `[0.2, 0.5]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルでは `[]` にする |
-| `greedy` | `true` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルでは `false` にする |
+| `noise_ratios` | `[]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルではエラーになる |
+| `greedy` | `false` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルではエラーになる |
 | `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
 | `seed` | 0 | ノイズ、サンプリング、bootstrap の seed |
-| `generation` | `null` | 続きを生成して採点もする(言語モデルだけ。下を参照) |
-
-`generation`([training.md](training.md#生成の質) を参照):
-
-| 項目 | 既定値 | 意味 |
-|---|---|---|
-| `evaluator_path` | 必須 | 生成したトークンを採点する、保存した `static_lm` のモデル |
+| `evaluator_name_or_path` | `null` | 生成した続きを採点する、保存した `static_lm` のモデル。指定すると言語モデルは続きも生成する([training.md](training.md#生成の質) を参照)。下の 4 つの引数はこのときだけ使う |
 | `prefix_length` | 256 | 窓ごとの prompt のトークン数(`span_lm` では `span_length` の倍数) |
-| `num_tokens` | 64 | 生成するトークン数(`span_lm` では `span_length` の倍数) |
+| `max_new_tokens` | 64 | 生成するトークン数(`span_lm` では `span_length` の倍数) |
 | `temperatures` | `[1.0, 0.7]` | `static_lm` のサンプリングの温度 |
 | `flow_steps` | `[32, 8]` | `plan: flow` の `span_lm` での flow のサンプラーの Euler のステップ数 |
 
+リストは 1 つのフラグのあとに値を並べます(`--temperatures 1.0 0.7`)。空のリストはファイルにしか書けません(`noise_ratios: []`)。研究用モデルの指標(`noise_ratios`、`greedy`、span の指標、flow の生成)は `staticlm.experimental.evaluation` にあります。
+
 ### データの準備(`staticlm-prepare`)
 
-`config/data/wikitext103_potion8m.yaml` を参照してください。
+`config/data/wikitext103_potion8m.yaml` を参照してください。`data_files` と `splits` は対応表なので、設定ファイルでしか指定できません。
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|

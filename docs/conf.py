@@ -21,8 +21,8 @@ autodoc_member_order = 'bysource'
 autodoc_typehints = 'description'
 # Without this, every undocumented `forward` shows torch's generic `nn.Module.forward` text.
 autodoc_inherit_docstrings = False
-# Render `Attributes:` sections as a field list. As attribute entries they would repeat the dataclass and
-# pydantic fields autodoc already lists, and Sphinx warns about each duplicate.
+# Render `Attributes:` sections as a field list. As attribute entries they would repeat the dataclass fields
+# autodoc already lists, and Sphinx warns about each duplicate.
 napoleon_use_ivar = True
 
 # The docstrings mark names and values with single backticks; render them as inline code, not reST's default

@@ -59,7 +59,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
 | `--T 512` | `text_config.n_positions: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
-| `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_windows: 480`、`batch_size: 16` |
+| `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_eval_samples: 480`、`per_device_eval_batch_size: 16` |
 
 ### 二段の言語モデル
 
@@ -102,9 +102,9 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--noise 0.3` | `plan_noise: 0.3` |
 | `--plan_layers`、`--layers`、`--K`、`--gamma` | `planner_layers`、`num_hidden_layers`、`span_length`、`gamma` |
 | loss の `ce + fl` | `plan_loss_weight: 1.0` |
-| `--flow_steps 32` と固定の 8 | `config/eval/lm_generation.yaml` の `generation.flow_steps: [32, 8]` |
-| `--prefix 256 --gen_spans 8 --eval_windows 256` | `generation.prefix_length: 256`、`num_tokens: 64`、`max_windows: 256` |
-| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `generation.evaluator_path`(8 層の `static_lm`)。`sample_t<T>` の行は、直接型のモデルをそれぞれ `model_path` にして `staticlm-eval` を実行する |
+| `--flow_steps 32` と固定の 8 | `config/eval/lm_generation.yaml` の `flow_steps: [32, 8]` |
+| `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`、`max_new_tokens: 64`、`max_eval_samples: 256` |
+| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `evaluator_name_or_path`(8 層の `static_lm`)。`sample_t<T>` の行は、直接型のモデルをそれぞれ `model_name_or_path` にして `staticlm-eval` を実行する |
 
 | `flow.py` の `PlanFlow` | `SpanLM` |
 |---|---|

@@ -1,6 +1,6 @@
 # Configuration
 
-`staticlm-train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm-eval` and `staticlm-prepare` still read a nested config file and validate it with pydantic; they move to the same form later.
+`staticlm-train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm-eval` and `staticlm-prepare` read theirs the same way, each into one dataclass.
 
 ## Training (`staticlm-train`)
 
@@ -108,7 +108,7 @@ W&B and TensorBoard take their settings from their own environment variables (`W
 
 ## Evaluation and data preparation
 
-`staticlm-eval` and `staticlm-prepare` read one config file (YAML, JSON or TOML) and validate it with pydantic before doing any work. Unknown keys and invalid values stop the command with an error that names the field. Any value can be overridden on the command line, and a dot addresses a field inside a section (`--generation.prefix_length=128`). Both commands set up logging with INFO for staticlm and WARNING for other libraries.
+`staticlm-eval` and `staticlm-prepare` take `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML or JSON file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. Both commands log INFO from staticlm to standard output.
 
 ### Evaluation (`staticlm-eval`)
 
@@ -116,31 +116,27 @@ See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the la
 
 | Field | Default | Meaning |
 |---|---|---|
-| `model_path` | required | Directory from `save_pretrained`, or a Hub id |
-| `eval_file` | required | uint16 `.bin` file |
+| `model_name_or_path` | required | Directory from `save_pretrained`, or a Hub id |
+| `validation_file` | required | uint16 `.bin` file |
 | `output_file` | required | JSON result |
-| `max_windows` | 4000 | Windows of `max_position_embeddings` tokens from the start of `eval_file` |
-| `batch_size` | 256 | Windows per forward pass |
+| `max_eval_samples` | 4000 | Windows of `max_position_embeddings` tokens from the start of `validation_file` |
+| `per_device_eval_batch_size` | 256 | Windows per forward pass |
 | `bf16` | `true` | bf16 autocast on CUDA. Ignored on CPU |
-| `noise_ratios` | `[0.2, 0.5]` | Extra cross-entropy with noise of this relative length on the sentence vector. Decoder only: must be `[]` for a language model |
-| `greedy` | `true` | Also decode greedily and score word overlap. Decoder only: must be `false` for a language model |
+| `noise_ratios` | `[]` | Extra cross-entropy with noise of this relative length on the sentence vector. Decoder only: an error for a language model |
+| `greedy` | `false` | Also decode greedily and score word overlap. Decoder only: an error for a language model |
 | `bootstrap_samples` | 1000 | Resamples for the 95% intervals |
 | `seed` | 0 | Seed for noise, sampling and bootstrap |
-| `generation` | `null` | Also generate continuations and score them (language models only; see below) |
-
-`generation` (see [training.md](training.md#generation-quality)):
-
-| Field | Default | Meaning |
-|---|---|---|
-| `evaluator_path` | required | Saved `static_lm` model that scores the generated tokens |
+| `evaluator_name_or_path` | `null` | Saved `static_lm` model that scores generated continuations. Set, a language model also generates (see [training.md](training.md#generation-quality)); the four arguments below apply only then |
 | `prefix_length` | 256 | Prompt tokens per window (a multiple of `span_length` for `span_lm`) |
-| `num_tokens` | 64 | Tokens to generate (a multiple of `span_length` for `span_lm`) |
+| `max_new_tokens` | 64 | Tokens to generate (a multiple of `span_length` for `span_lm`) |
 | `temperatures` | `[1.0, 0.7]` | Sampling temperatures for a `static_lm` model |
 | `flow_steps` | `[32, 8]` | Euler steps of the flow sampler for a `span_lm` model with `plan: flow` |
 
+A list takes several values after one flag: `--temperatures 1.0 0.7`. An empty list can only be written in the file (`noise_ratios: []`). The metrics of the research models (`noise_ratios`, `greedy`, the span metrics and flow generation) live in `staticlm.experimental.evaluation`.
+
 ### Data preparation (`staticlm-prepare`)
 
-See `config/data/wikitext103_potion8m.yaml`.
+See `config/data/wikitext103_potion8m.yaml`. `data_files` and `splits` are mappings, which only the config file can set.
 
 | Field | Default | Meaning |
 |---|---|---|

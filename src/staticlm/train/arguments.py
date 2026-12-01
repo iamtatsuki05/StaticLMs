@@ -292,27 +292,42 @@ class ParsedArguments(NamedTuple):
     given: dict[str, Any]
 
 
-def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses.
+def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | None, dict[str, Any]]:
+    """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
 
     `CONFIG_FILE` is a flat YAML or JSON mapping from argument name to value. Flags override its values. An unknown
-    key or flag is an error. Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
+    key or flag is an error.
+
+    Returns:
+        The config file (`None` without one) and the arguments as given, without the defaults.
     """
-    parser = HfArgumentParser(
-        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
-    )
     config_file = argv[0] if argv and argv[0].endswith(CONFIG_FILE_SUFFIXES) else None
     given: dict[str, Any] = {}
     if config_file is not None:
         given = yaml.safe_load(Path(config_file).read_text(encoding='utf-8'))
         if not isinstance(given, dict):
             raise TypeError(f'{config_file} must hold a mapping of argument names to values')
+        # Checked before parse_dict, which would first fail on the required arguments a stale file lacks.
+        unknown = given.keys() - {action.dest for action in parser._actions}
+        if unknown:
+            raise ValueError(f'{config_file} has keys not used by the HfArgumentParser: {sorted(unknown)}')
         argv = argv[1:]
     if not {'-h', '--help'} & set(argv):
         # The flags must come out of argparse alone, so that the file's values only yield to flags actually given.
         for action in parser._actions:
             action.default, action.required = argparse.SUPPRESS, False
-    given |= vars(parser.parse_args(argv))
+    return config_file, given | vars(parser.parse_args(argv))
+
+
+def parse_arguments(argv: list[str]) -> ParsedArguments:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them.
+
+    Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
+    """
+    parser = HfArgumentParser(
+        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
+    )
+    config_file, given = read_arguments(parser, argv)
     if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
         raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
     given.setdefault('run_name', default_run_name(config_file))

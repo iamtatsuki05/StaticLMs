@@ -1,13 +1,15 @@
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 from safetensors.numpy import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.processors import TemplateProcessing
 
-from staticlm.data.prepare import PrepareArguments, prepare
+from staticlm.data.prepare import PrepareArguments, parse_arguments, prepare
 
 VOCAB = {'[UNK]': 0, 'the': 1, 'cat': 2, 'sat': 3, 'on': 4, 'mat': 5}
 
@@ -29,7 +31,7 @@ def test_prepare_writes_table_and_token_files(tmp_path: Path) -> None:
 
     counts = prepare(
         PrepareArguments(
-            output_dir=tmp_path / 'out',
+            output_dir=str(tmp_path / 'out'),
             static_model=str(tmp_path / 'static'),
             dataset_name='text',
             dataset_config=None,
@@ -53,7 +55,7 @@ def test_special_tokens_surround_every_text(tmp_path: Path) -> None:
     tokenizer.save(str(directory / 'tokenizer.json'))
     (tmp_path / 'train.txt').write_text('cat sat\n\non\n')
     settings = PrepareArguments(
-        output_dir=tmp_path / 'out',
+        output_dir=str(tmp_path / 'out'),
         static_model=str(directory),
         dataset_name='text',
         dataset_config=None,
@@ -62,5 +64,15 @@ def test_special_tokens_surround_every_text(tmp_path: Path) -> None:
     )
 
     assert prepare(settings) == {'train': 3}
-    assert prepare(settings.model_copy(update={'add_special_tokens': True})) == {'train': 7}
+    assert prepare(replace(settings, add_special_tokens=True)) == {'train': 7}
     np.testing.assert_array_equal(np.fromfile(tmp_path / 'out' / 'train.bin', dtype=np.uint16), [1, 2, 3, 5, 1, 4, 5])
+
+
+def test_mappings_come_from_the_config_file_and_unknown_keys_are_rejected(tmp_path: Path) -> None:
+    config = tmp_path / 'prepare.yaml'
+    config.write_text("output_dir: out\nsplits: {valid: validation}\n")
+    args = parse_arguments([str(config), '--static_model', 'local'])
+    assert (args.splits, args.static_model) == ({'valid': 'validation'}, 'local')
+    config.write_text('output_dir: out\ntext_columns: text\n')
+    with pytest.raises(ValueError, match=r"not used by the HfArgumentParser: \['text_columns'\]"):
+        parse_arguments([str(config)])

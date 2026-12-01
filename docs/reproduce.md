@@ -59,7 +59,7 @@ The training settings of `sd.py --mode direct` map as follows. The model is not 
 | `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
 | `--T 512` | `text_config.n_positions: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
-| `--max_eval_windows 480 --eval_bs 16` | `max_windows: 480`, `batch_size: 16` in `config/eval/lm.yaml` |
+| `--max_eval_windows 480 --eval_bs 16` | `max_eval_samples: 480`, `per_device_eval_batch_size: 16` in `config/eval/lm.yaml` |
 
 ### Two-stage language model
 
@@ -102,9 +102,9 @@ These cases are not stored in `prelim_span_parity.npz`: the 1,024-wide MLP would
 | `--noise 0.3` | `plan_noise: 0.3` |
 | `--plan_layers`, `--layers`, `--K`, `--gamma` | `planner_layers`, `num_hidden_layers`, `span_length`, `gamma` |
 | loss `ce + fl` | `plan_loss_weight: 1.0` |
-| `--flow_steps 32` and the fixed 8 | `generation.flow_steps: [32, 8]` in `config/eval/lm_generation.yaml` |
-| `--prefix 256 --gen_spans 8 --eval_windows 256` | `generation.prefix_length: 256`, `num_tokens: 64`, `max_windows: 256` |
-| evaluator `sv_d_L8.pt` and the direct samples `sv_d_L1/L2/L8` | `generation.evaluator_path` (an 8-layer `static_lm`); run `staticlm-eval` with each direct model as `model_path` for the `sample_t<T>` rows |
+| `--flow_steps 32` and the fixed 8 | `flow_steps: [32, 8]` in `config/eval/lm_generation.yaml` |
+| `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`, `max_new_tokens: 64`, `max_eval_samples: 256` |
+| evaluator `sv_d_L8.pt` and the direct samples `sv_d_L1/L2/L8` | `evaluator_name_or_path` (an 8-layer `static_lm`); run `staticlm-eval` with each direct model as `model_name_or_path` for the `sample_t<T>` rows |
 
 | `flow.py` `PlanFlow` | `SpanLM` |
 |---|---|

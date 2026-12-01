@@ -1,6 +1,6 @@
-"""Evaluate a trained ReScan decoder. Same as the `staticlm-eval` command."""
+"""Evaluate a trained model. Same as the `staticlm-eval` command."""
 
-from staticlm.eval.run import cli
+from staticlm.eval.run import main
 
 if __name__ == '__main__':
-    cli()
+    main()
