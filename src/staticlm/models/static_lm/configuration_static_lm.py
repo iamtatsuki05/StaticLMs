@@ -5,7 +5,7 @@ from transformers import AutoConfig, PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec
 
 from staticlm.models.input_embeddings import InputEmbedding
-from staticlm.models.output_embeddings import SMALL_OUTPUTS, TABLE_OUTPUTS, OutputEmbedding
+from staticlm.models.output_embeddings import FIXED_ROW_OUTPUTS, SMALL_OUTPUTS, TABLE_OUTPUTS, OutputEmbedding
 
 DEFAULT_TEXT_CONFIG: dict[str, Any] = {
     'model_type': 'gpt2',
@@ -63,6 +63,12 @@ class StaticLMConfig(PreTrainedConfig):
         output_embedding_size: Width of a separate static table for the output, held as the frozen parameter
             `output_static_table` beside the input's `static_table`. `None` (the default) scores against the input's
             table. Only for the output layers that read static rows (`static`, `static_small`, `static_init`).
+        output_static_unit: Score against the fixed static rows scaled to length 1 (the rows the input `static_unit`
+            reads) instead of the stored rows. For `static`, `logits[v] = (P h) . E[v] / max(|E[v]|, 1e-12) + b[v]`,
+            with the learned map `P` and bias `b` of `ProjectedOutput`; `static_small` then scales these rows by
+            `1 / sqrt(2)` as it does the stored ones. Only for the output layers that score against the fixed rows
+            (`static`, `static_small`). The head models scale the rows when they are built or loaded and hold them as
+            the buffer `output_unit_table`, which is not saved.
         static_model_name_or_path: Where the static table was read from. A record only: loading a saved model reads
             the table from its weights. `staticlm-train` sets it.
         static_model_revision: The Hub revision the static table was read at (`None`: the default branch). A record
@@ -86,6 +92,7 @@ class StaticLMConfig(PreTrainedConfig):
     static_model_revision: str | None = None
     output_small_size: int = 0
     output_embedding_size: int | None = None
+    output_static_unit: bool = False
     output_static_model_name_or_path: str | None = None
     output_static_model_revision: str | None = None
 
@@ -127,6 +134,11 @@ class StaticLMConfig(PreTrainedConfig):
         if output not in SMALL_OUTPUTS and self.output_small_size != 0:
             raise ValueError(
                 f'output_small_size applies to output_embedding in {sorted(e.value for e in SMALL_OUTPUTS)}, not {output.value}'
+            )
+        if self.output_static_unit and output not in FIXED_ROW_OUTPUTS:
+            raise ValueError(
+                f'output_static_unit scales the fixed static rows, which only output_embedding in '
+                f'{sorted(e.value for e in FIXED_ROW_OUTPUTS)} scores against, not {output.value}'
             )
         if self.output_embedding_size is not None:
             if output not in TABLE_OUTPUTS:

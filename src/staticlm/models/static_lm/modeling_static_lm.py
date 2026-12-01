@@ -3,6 +3,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 from transformers import AutoModel, GenerationMixin, PreTrainedTokenizerFast
 from transformers import initialization as init
@@ -188,11 +189,13 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
 
     `config.output_embedding` decides the output layer. It scores against the input's static table, or against a
     separate output table held as the frozen parameter `output_static_table` when `config.output_embedding_size` is
-    set.
+    set. With `config.output_static_unit` it scores against the rows of that table scaled to length 1, held as the
+    buffer `output_unit_table`.
     """
 
     model: StaticLMModel
     output_static_table: torch.Tensor
+    output_unit_table: torch.Tensor
 
     @property
     def static_table(self) -> torch.Tensor:
@@ -207,6 +210,11 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             self._register_static_table(config, output_static_table, prefix='output_')
         elif output_static_table is not None:
             raise ValueError('output_static_table was given, but config.output_embedding_size is None')
+        if config.output_static_unit:
+            # Scaled once by `_init_weights` rather than in every forward pass, which would add a pass over the (V, D)
+            # table to each generated token. Not saved, so from_pretrained counts it as missing and runs
+            # `_init_weights` again after loading the tables.
+            self.register_buffer('output_unit_table', torch.empty_like(self._stored_output_table), persistent=False)
         self.lm_head = OUTPUT_EMBEDDINGS[OutputEmbedding(config.output_embedding)](
             config.vocab_size, self.output_table.shape[1], hidden_size, config.output_small_size
         )
@@ -220,13 +228,22 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
                 init.normal_(module.small, std=module.row_scale * module.small.shape[1] ** -0.5)
             if module.rows_table is not None:
                 init.copy_(module.rows_table, self.output_table)
+        if module is self and self.config.output_static_unit:
+            init.copy_(self.output_unit_table, F.normalize(self._stored_output_table, dim=-1))
 
     @property
-    def output_table(self) -> torch.Tensor:
-        """The `(V, D)` table the output layer scores against: the separate output table, else the input's table."""
+    def _stored_output_table(self) -> torch.Tensor:
         if self.config.output_embedding_size is not None:
             return self.output_static_table
         return self.static_table
+
+    @property
+    def output_table(self) -> torch.Tensor:
+        """The `(V, D)` table the output layer scores against: the separate output table, else the input's table,
+        with its rows scaled to length 1 under `config.output_static_unit`."""
+        if self.config.output_static_unit:
+            return self.output_unit_table
+        return self._stored_output_table
 
     def output_cost(self) -> OutputCost:
         """Trained and frozen parameters and per-token multiply-accumulates of the output layer `lm_head`."""

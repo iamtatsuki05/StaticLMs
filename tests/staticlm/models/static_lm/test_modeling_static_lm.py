@@ -25,9 +25,19 @@ OUTPUTS: dict[str, dict[str, Any]] = {
     'static_2nd_table': {'output_embedding_size': D_OUT},
     'static_small_2nd_table': {'output_small_size': S, 'output_embedding_size': D_OUT},
     'static_init_2nd_table': {'output_embedding_size': D_OUT},
+    'static_unit': {'output_static_unit': True},
+    'static_small_unit': {'output_small_size': S, 'output_static_unit': True},
+    'static_unit_2nd_table': {'output_embedding_size': D_OUT, 'output_static_unit': True},
+    'static_small_unit_2nd_table': {
+        'output_small_size': S,
+        'output_embedding_size': D_OUT,
+        'output_static_unit': True,
+    },
 }
-"""Output layers by test id, with the config fields they need; `_2nd_table` reads a separate output table."""
+"""Output layers by test id, with the config fields they need; `_unit` scores against the fixed rows scaled to length 1
+(`output_static_unit`), and `_2nd_table` reads a separate output table."""
 NEW_OUTPUTS = [name for name in OUTPUTS if name not in ('learned', 'static')]
+UNIT_OUTPUTS = [name for name in OUTPUTS if OUTPUTS[name].get('output_static_unit')]
 BERT = {
     'model_type': 'bert',
     'hidden_size': H,
@@ -78,7 +88,7 @@ def make_output_model(
         vocab_size=V,
         embedding_size=D,
         input_embedding='static_small',
-        output_embedding=output_embedding.removesuffix('_2nd_table'),
+        output_embedding=output_embedding.removesuffix('_2nd_table').removesuffix('_unit'),
         text_config=gpt2(num_hidden_layers),
         **output,
     )
@@ -449,6 +459,14 @@ def test_trained_parameter_counts(input_embedding: str, output_embedding: str, t
             H * (D_OUT + S) + (D_OUT + S) * V,
         ),
         ('static_init_2nd_table', H * D_OUT + D_OUT + V + V * D_OUT, 0, H * D_OUT + D_OUT * V),
+        # Rows scaled to length 1 cost what the stored rows cost.
+        ('static_unit', H * D + D + V, V * D, H * D + D * V),
+        (
+            'static_small_unit_2nd_table',
+            H * (D_OUT + S) + D_OUT + S + V + V * S,
+            V * D_OUT,
+            H * (D_OUT + S) + (D_OUT + S) * V,
+        ),
     ],
 )
 def test_output_cost_counts_the_output_layer(output_embedding: str, trained: int, frozen: int, macs: int) -> None:
@@ -683,6 +701,55 @@ def test_static_small_scores_against_the_fixed_rows_beside_a_learned_table(outpu
     assert not torch.allclose(rows[:, -S:], head.small)  # the learned table trains
 
 
+@pytest.mark.parametrize('output_embedding', UNIT_OUTPUTS)
+def test_output_static_unit_scores_against_the_fixed_rows_scaled_to_length_one(output_embedding: str) -> None:
+    model = make_output_model(output_embedding)
+    stored = model.output_static_table if 'output_embedding_size' in OUTPUTS[output_embedding] else model.static_table
+    stored_before = stored.detach().clone()
+    x = torch.randint(0, V, (2, T))
+    head = model.lm_head
+    assert isinstance(head, ProjectedOutput)
+    with torch.no_grad():
+        head.bias.normal_()
+        unit = stored / stored.norm(dim=1, keepdim=True).clamp_min(1e-12)
+        z = head.proj(model.model(x).last_hidden_state)
+        if head.small is None:
+            expected = z @ unit.T + head.bias
+        else:
+            # static_small scales the static half by 1 / sqrt(2) after the rows are scaled to length 1.
+            z_rows, z_small = z.split([unit.shape[1], S], dim=-1)
+            expected = z_rows / 2**0.5 @ unit.T + z_small @ head.small.T + head.bias
+
+    torch.testing.assert_close(model.output_table.norm(dim=1), torch.ones(V))
+    torch.testing.assert_close(logits(model, x), expected)
+    # The rows are scaled once, when the model is built: the logits are those of scaling them at every forward pass.
+    with torch.no_grad():
+        states = model.model(x).last_hidden_state
+        assert torch.equal(head(states, model.output_table), head(states, F.normalize(stored, dim=-1)))
+
+    train_steps(model)
+    assert torch.equal(stored, stored_before)
+    assert torch.equal(model.output_table, F.normalize(stored, dim=-1)) and not model.output_table.requires_grad
+
+
+def test_output_static_unit_adds_no_key_so_a_checkpoint_loads_with_or_without_it(tmp_path: Path) -> None:
+    model = make_output_model('static_small')
+    model.save_pretrained(tmp_path)
+    x = torch.randint(0, V, (2, T))
+
+    unit = StaticLMForCausalLM.from_pretrained(tmp_path, output_static_unit=True).eval()
+
+    assert unit.state_dict().keys() == model.state_dict().keys()
+    assert torch.equal(unit.output_table, F.normalize(model.static_table, dim=-1))
+    with torch.no_grad():
+        states = model.model(x).last_hidden_state
+        torch.testing.assert_close(logits(unit, x), model.lm_head(states, unit.output_table), rtol=0, atol=0)
+    unit.save_pretrained(tmp_path / 'unit')
+    reloaded = StaticLMForCausalLM.from_pretrained(tmp_path / 'unit').eval()
+    assert reloaded.config.output_static_unit
+    torch.testing.assert_close(logits(reloaded, x), logits(unit, x), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize('output_embedding', ['static_init', 'static_init_2nd_table'])
 def test_static_init_output_starts_as_static_and_then_trains_its_own_rows(output_embedding: str) -> None:
     trained = make_output_model(output_embedding)
@@ -750,6 +817,12 @@ def test_output_layers_run_under_bf16_autocast_and_torch_compile(output_embeddin
         ({'output_embedding': 'static', 'output_embedding_size': 0}, 'output_embedding_size must be positive'),
         ({'output_embedding': 'static', 'output_static_model_name_or_path': 'm'}, 'output_embedding_size is None'),
         ({'output_embedding': 'static', 'output_static_model_revision': 'v1'}, 'output_embedding_size is None'),
+        ({'output_embedding': 'learned', 'output_static_unit': True}, 'output_static_unit scales the fixed'),
+        ({'output_embedding': 'static_init', 'output_static_unit': True}, 'output_static_unit scales the fixed'),
+        (
+            {'output_embedding': 'small_only', 'output_small_size': 4, 'output_static_unit': True},
+            'output_static_unit scales the fixed',
+        ),
     ],
 )
 def test_config_rejects_inconsistent_output_fields(fields: dict[str, Any], message: str) -> None:
