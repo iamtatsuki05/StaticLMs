@@ -44,7 +44,7 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 ```
 
-インターネットにつながらないノードでは、`train_file` と `validation_file` でファイルのローカルの写しを指すか、つながるノードで `HF_DATASETS_CACHE` を埋めておき(1 回 run するか `datasets.load_dataset(name, config)` を呼ぶ)、オフラインのノードで `HF_HUB_OFFLINE=1` と `HF_DATASETS_OFFLINE=1` を設定します。tokenizer と static な表も、同じように Hub のキャッシュ(`HF_HOME`)から読みます。`streaming: true` は、学習や採点をしながらテキストを読んでトークン化し、キャッシュを書きません。このとき学習はブロックをファイルの順に読み、`max_steps` が必要で、run のたびにトークン化し直します。`config/eval/lm_fineweb.yaml` はこれを使い、学習に使っていないファイルの先頭 4,033 ブロックを、ファイル全体を変換せずに採点します。
+インターネットにつながらないノードでは、`train_file` と `validation_file` でファイルのローカルの写しを指すか、つながるノードで `HF_DATASETS_CACHE` を埋めておき(1 回 run するか `datasets.load_dataset(name, config)` を呼ぶ)、オフラインのノードで `HF_HUB_OFFLINE=1` と `HF_DATASETS_OFFLINE=1` を設定します。static なモデル(`static_model_name_or_path` の表と tokenizer。指定していれば `output_static_model_name_or_path` も)も、同じように Hub のキャッシュ(`HF_HOME`)から読みます。同じ `HF_HOME` で先にダウンロードしておいてください(たとえば `hf download minishlab/potion-base-8M`。run で `static_model_revision` を固定するなら `--revision` も付ける)。`streaming: true` は、学習や採点をしながらテキストを読んでトークン化し、キャッシュを書きません。このとき学習はブロックをファイルの順に読み、`max_steps` が必要で、run のたびにトークン化し直します。`config/eval/lm_fineweb.yaml` はこれを使い、学習に使っていないファイルの先頭 4,033 ブロックを、ファイル全体を変換せずに採点します。
 
 以前の `staticlm-prepare` が書いた `.bin` は、もう読めません。同じデータを使うには、その元のコーパスを指定します。`wikitext103_potion8m` なら `dataset_name: Salesforce/wikitext`、`dataset_config_name: wikitext-103-raw-v1`、`add_special_tokens: false` を、`fineweb_potion8m` なら FineWeb の 2 つの parquet ファイルを `train_file` と `validation_file` に指定します(`config/train/lm_baseline_fineweb.yaml` を参照)。以前の窓と同じなのは先頭のブロックだけで、1,000 テキストの最初の batch より後ろは、上で述べた余りの分だけすべてのブロックがずれます。そのため、以前の `.bin` の窓で測った validation の値は、新しいブロックで測った値とビット単位では比べられません。比べるモデルはすべて同じパイプラインで測り直してください。`staticlm-eval` が同じ値を出すのは、同じブロックを採点したときだけです。引数で指定できるのはファイルと split で、文書の範囲は指定できません。`config/eval/lm_fineweb.yaml` の `max_eval_samples: 4033` は以前の `valid` の split(validation のファイルの先頭 3,000 文書)にあたりますが、以前の `test` の split(3,000〜6,000 番目の文書)にあたる指定はありません。
 
@@ -160,7 +160,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ## 評価
 
-`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(同梱の設定では WikiText-103 の validation の split の 32 トークンのブロック 4,000 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
+`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(同梱の設定では WikiText-103 の validation の split の 32 トークンのブロック 4,000 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。たとえば `config/train/default.yaml` で学習したモデルは `config/eval/default.yaml` で、`config/train/lm_baseline.yaml` は `config/eval/lm.yaml` で、`config/train/lm_baseline_fineweb.yaml` は `config/eval/lm_fineweb.yaml` で採点します。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
 
 | 指標 | 意味 |
 |---|---|
@@ -207,9 +207,3 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 ```
 
 `metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。
-
-## Slurm
-
-`scripts/slurm/setup.sbatch` は pip で venv を作り(計算ノードに uv がなくても動く)、`scripts/slurm/train_eval.sbatch` は 1 つの設定で学習し、`EVAL_CONFIG` で評価します。`EVAL_CONFIG` に既定値はありません。学習と同じコーパスを同じ `add_special_tokens` と `block_size` で読む評価の設定を指定してください(たとえば `config/train/default.yaml` には `config/eval/default.yaml`、`config/train/lm_baseline.yaml` には `config/eval/lm.yaml`、`config/train/lm_baseline_fineweb.yaml` には `config/eval/lm_fineweb.yaml`)。指定しないと、スクリプトはすぐに終了します。どちらも作業ディレクトリ `$STATICLM_ROOT` から投入します。`$STATICLM_ROOT` には `code/`(このリポジトリ)、`venv/`、`outputs/`、`logs/` を置きます。具体的なコマンドは [reproduce.md](reproduce.md) にあります。
-
-ネットワークのない計算ノードは、データをローカルのファイルか `datasets` のキャッシュから([キャッシュとオフラインのノード](#キャッシュとオフラインのノード) を参照)、static なモデル(`static_model_name_or_path` の表と tokenizer。指定していれば `output_static_model_name_or_path` も)を Hugging Face Hub のキャッシュから読みます。static なモデルは、ジョブと同じ `HF_HOME` で、ネットワークのあるノードから先にダウンロードしておき(たとえば `hf download minishlab/potion-base-8M`。run で `static_model_revision` を固定するなら `--revision` も付ける)、ジョブは `HF_HUB_OFFLINE=1` で動かします。

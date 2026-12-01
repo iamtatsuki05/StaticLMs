@@ -128,24 +128,22 @@ The `staticlm-prepare` command of earlier versions wrote `valid.bin`, `test.bin`
 
 Trainer draws its batches from a different random stream than the prototype, so the runs are not bit-identical. The target is the prototype's value within 0.03 nats.
 
-On a Slurm cluster, with this repository checked out in `$R/code` and the `datasets` cache on a node-local or scratch disk (see [training.md](training.md#cache-and-offline-nodes)):
+From the repository root, with the `datasets` cache on a node-local or scratch disk (see [training.md](training.md#cache-and-offline-nodes)), each run on one GPU:
 
 ```bash
-cd $R
-export STATICLM_ROOT=$R HF_DATASETS_CACHE=/path/to/scratch/hf_datasets EVAL_CONFIG=config/eval/default.yaml
-sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
-# after the setup job has finished:
+export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
 for c in residual raw; do
-  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
-    code/scripts/slurm/train_eval.sbatch
-  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
-    code/scripts/slurm/train_eval.sbatch
+  staticlm-train config/train/prelim_repro.yaml --config_overrides conditioning=$c --output_dir outputs/prelim_$c
+  staticlm-train config/train/default.yaml --config_overrides conditioning=$c --output_dir outputs/wsd_$c
+done
+for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
+  staticlm-eval config/eval/default.yaml --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
 done
 ```
 
 ### Results
 
-Run on one RTX 3090 per job (Slurm jobs 73784 to 73787, about 16 minutes each). These runs used the first version of staticlm, before the repository was rebuilt as a stack of pull requests, at a commit that predates the change to dataloader worker seeding. The model, data and training code are the same as here, but with `dataloader_num_workers: 4` the current code draws a different batch sequence, so a rerun will not repeat these numbers exactly. Dev cross-entropy is the mean over 4,000 windows of 32 tokens; the bracket is the 95% bootstrap interval over windows.
+Run on one RTX 3090 per run (four runs, about 16 minutes each). These runs used the first version of staticlm, before the repository was rebuilt as a stack of pull requests, at a commit that predates the change to dataloader worker seeding. The model, data and training code are the same as here, but with `dataloader_num_workers: 4` the current code draws a different batch sequence, so a rerun will not repeat these numbers exactly. Dev cross-entropy is the mean over 4,000 windows of 32 tokens; the bracket is the 95% bootstrap interval over windows.
 
 | Config | Conditioning | Dev CE | Prototype | Difference |
 |---|---|---|---|---|

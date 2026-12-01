@@ -201,7 +201,7 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 
 ```
 config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
-scripts/   train/, eval/ entry points, tools/check_prelim_parity.py, slurm/*.sbatch
+scripts/   train/, eval/ entry points, tools/check_prelim_parity.py
 src/staticlm/
   models/        the language model (static_lm/), input and output embeddings, static table
   experimental/  research models: rescan/ (decoder, conditioning), span_lm/ (two-stage language model), their backbones

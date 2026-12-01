@@ -201,7 +201,7 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 
 ```
 config/    model/ の JSON、train/ と eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
-scripts/   train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
+scripts/   train/、eval/ の入口、tools/check_prelim_parity.py
 src/staticlm/
   models/        言語モデル(static_lm/)、入力と出力の埋め込み、static 埋め込みの表
   experimental/  研究用のモデル: rescan/(デコーダ、条件づけ)、span_lm/(二段の言語モデル)、その backbone

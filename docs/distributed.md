@@ -26,14 +26,6 @@ torchrun --standalone --nproc_per_node=4 scripts/train/train.py config/train/dis
 accelerate launch --num_processes=4 scripts/train/train.py config/train/distributed.yaml
 ```
 
-On Slurm, `scripts/slurm/train_eval_multi_gpu.sbatch` starts `torchrun` with one process per GPU of the allocation and then scores the model. Request GPUs of one type on one node:
-
-```bash
-sbatch --gres=gpu:a100:4 \
-    --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,EVAL_CONFIG=config/eval/default.yaml,NAME=ddp4 \
-    code/scripts/slurm/train_eval_multi_gpu.sbatch
-```
-
 ## Data loading
 
 Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`), and the other ranks of the node then read the cache, so every rank holds the same blocks (see [training.md](training.md#data)). The training set is a map-style dataset: accelerate shards one seeded shuffle of the blocks, so each rank reads its own share of every batch. With `streaming: true` it is one iterable stream instead, and accelerate offers two ways to hand it to several processes, chosen with `accelerator_config.dispatch_batches`:
