@@ -9,7 +9,7 @@ from transformers import default_data_collator, set_seed
 
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
-from staticlm.data.window_dataset import ContiguousWindowDataset, RandomWindowDataset
+from staticlm.data.window_dataset import ContiguousWindowDataset, EpochWindowDataset, RandomWindowDataset
 from staticlm.model.static_table import load_static_table
 from staticlm.train.arguments import TrainConfig
 from staticlm.train.records import RunRecordsCallback
@@ -44,7 +44,8 @@ def build_trainer(config: TrainConfig) -> StaticLMTrainer:
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{config.model.model_dump(mode="json")}: {num_parameters} trainable parameters')
     window_length = config.model.max_positions
-    train_dataset = RandomWindowDataset(config.data.train_file, window_length, seed=args.seed)
+    window_dataset = EpochWindowDataset if config.data.train_windows == 'epoch' else RandomWindowDataset
+    train_dataset = window_dataset(config.data.train_file, window_length, seed=args.seed)
     # A separate pass over the window stream; the Trainer's own iterator starts from the beginning again.
     model.fit_to_data(torch.stack([sample['input_ids'] for sample in islice(train_dataset, FIT_WINDOWS)]))
     eval_dataset = None

@@ -37,6 +37,9 @@ class PrepareArguments(BaseModel):
         splits: Output file stem -> dataset split.
         text_column: Column holding the text.
         batch_size: Lines per tokenizer call.
+        add_special_tokens: Keep the special tokens the tokenizer puts around every text (`[CLS]` and `[SEP]` for
+            the potion tokenizers), so that a model sees where a document starts and ends. This is what
+            transformers' `run_clm.py` does. `False` writes the text tokens only.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -49,24 +52,40 @@ class PrepareArguments(BaseModel):
     splits: dict[str, str] = {'train': 'train', 'valid': 'validation', 'test': 'test'}
     text_column: str = 'text'
     batch_size: int = 20000
+    add_special_tokens: bool = False
 
 
-def tokenize_lines(tokenizer: Tokenizer, lines: Iterable[str], batch_size: int) -> np.ndarray:
-    """Tokenize non-empty lines without special tokens and concatenate the ids.
+def tokenize_lines(
+    tokenizer: Tokenizer, lines: Iterable[str], batch_size: int, add_special_tokens: bool = False
+) -> np.ndarray:
+    """Tokenize non-empty lines and concatenate the ids.
 
     Args:
         tokenizer: Tokenizer with padding and truncation disabled.
         lines: Text lines. Lines that are empty after stripping are skipped.
         batch_size: Lines per `encode_batch` call.
+        add_special_tokens: Keep the special tokens the tokenizer adds around each line. Their ids are looked up
+            in the vocabulary by name.
 
     Returns:
         1-D uint16 array of token ids.
+
+    Raises:
+        ValueError: A special token the tokenizer adds is not in its vocabulary.
     """
     kept = [line for line in lines if line.strip()]
     chunks = [np.zeros(0, dtype=TOKEN_DTYPE)]
     for start in range(0, len(kept), batch_size):
-        for encoding in tokenizer.encode_batch(kept[start : start + batch_size], add_special_tokens=False):
-            chunks.append(np.asarray(encoding.ids, dtype=TOKEN_DTYPE))
+        for encoding in tokenizer.encode_batch(kept[start : start + batch_size], add_special_tokens=add_special_tokens):
+            ids = np.asarray(encoding.ids, dtype=TOKEN_DTYPE)
+            # A model2vec tokenizer keeps the post-processor of the model it was distilled from, whose special
+            # token ids are those of the old vocabulary (101 and 102 for potion, where [CLS] and [SEP] are 2 and 3).
+            for position in np.flatnonzero(encoding.special_tokens_mask):
+                token_id = tokenizer.token_to_id(encoding.tokens[position])
+                if token_id is None:
+                    raise ValueError(f'special token {encoding.tokens[position]!r} is not in the vocabulary')
+                ids[position] = token_id
+            chunks.append(ids)
     return np.concatenate(chunks)
 
 
@@ -94,7 +113,7 @@ def prepare(args: PrepareArguments) -> dict[str, int]:
     counts = {}
     for name, split in args.splits.items():
         dataset = load_dataset(args.dataset_name, args.dataset_config, data_files=args.data_files, split=split)
-        ids = tokenize_lines(tokenizer, dataset[args.text_column], args.batch_size)
+        ids = tokenize_lines(tokenizer, dataset[args.text_column], args.batch_size, args.add_special_tokens)
         ids.tofile(args.output_dir / f'{name}.bin')
         counts[name] = len(ids)
         logger.info(f'{name}: {len(ids)} tokens')

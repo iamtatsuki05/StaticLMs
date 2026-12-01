@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm.data.window_dataset import ContiguousWindowDataset, RandomWindowDataset
+from staticlm.data.window_dataset import ContiguousWindowDataset, EpochWindowDataset, RandomWindowDataset
 
 
 @pytest.fixture
@@ -75,3 +75,42 @@ def test_runs_with_different_seeds_draw_different_worker_streams(
 def test_random_windows_need_enough_tokens(token_file: Path) -> None:
     with pytest.raises(ValueError, match='need more than'):
         RandomWindowDataset(token_file, window_length=103, seed=0)
+
+
+def test_epoch_windows_read_every_window_once_per_pass(token_file: Path) -> None:
+    dataset = EpochWindowDataset(token_file, window_length=10, seed=0)
+    firsts = [int(sample['input_ids'][0]) for sample in islice(dataset, 30)]
+    for sample in islice(dataset, 3):
+        ids = sample['input_ids']
+        assert ids.dtype == torch.int64 and torch.equal(ids, sample['labels'])
+        assert torch.equal(ids, torch.arange(int(ids[0]), int(ids[0]) + 10))
+
+    # 103 tokens hold 10 full windows; each of the three passes reads all of them, in its own order.
+    passes = [firsts[0:10], firsts[10:20], firsts[20:30]]
+    assert all(sorted(p) == list(range(0, 100, 10)) for p in passes)
+    assert passes[0] != passes[1]
+    assert firsts == [int(s['input_ids'][0]) for s in islice(EpochWindowDataset(token_file, 10, seed=0), 30)]
+    assert firsts != [int(s['input_ids'][0]) for s in islice(EpochWindowDataset(token_file, 10, seed=1), 30)]
+
+
+def test_epoch_windows_split_one_order_between_workers(token_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dataset = EpochWindowDataset(token_file, window_length=10, seed=0)
+    seen = []
+    for worker_id in range(2):
+        info = SimpleNamespace(id=worker_id, num_workers=2)
+        monkeypatch.setattr('staticlm.data.window_dataset.get_worker_info', lambda info=info: info)
+        seen += [int(sample['input_ids'][0]) for sample in islice(dataset, 5)]
+    assert sorted(seen) == list(range(0, 100, 10))
+
+
+def test_epoch_windows_need_one_full_window(token_file: Path) -> None:
+    with pytest.raises(ValueError, match='need at least'):
+        EpochWindowDataset(token_file, window_length=104, seed=0)
+
+
+def test_epoch_windows_reject_more_workers_than_windows(token_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dataset = EpochWindowDataset(token_file, window_length=60, seed=0)  # one full window
+    info = SimpleNamespace(id=1, num_workers=2)
+    monkeypatch.setattr('staticlm.data.window_dataset.get_worker_info', lambda: info)
+    with pytest.raises(ValueError, match='dataloader workers'):
+        next(iter(dataset))
