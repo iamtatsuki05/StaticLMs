@@ -194,7 +194,11 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
     )
-    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
+    block_size = resolve_block_size(
+        data_args.block_size,
+        model.config.get_text_config().max_position_embeddings,
+        model.config.span_length if isinstance(model, SpanLM) else 1,
+    )
     # labels as in run_clm.py; for run_mlm.py's masked language model the collator makes them.
     blocks = partial(
         tokenize_into_blocks, tokenizer=tokenizer, block_size=block_size, args=data_args, labels=not data_args.mlm

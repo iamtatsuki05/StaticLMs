@@ -438,6 +438,12 @@ def test_span_option_combinations_are_checked_with_the_config(train_config: dict
         build_trainer(parse(train_config))
 
 
+def test_span_model_blocks_must_hold_whole_spans(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(model_type='span_lm', config_overrides=SPAN_MODEL, block_size=6)
+    with pytest.raises(ValueError, match=r'block_size 6 must be a multiple of the span_length of the model \(4\)'):
+        build_trainer(parse(train_config))
+
+
 def test_flow_standardization_is_fitted_on_training_blocks(train_config: dict[str, Any], parse: Parse) -> None:
     train_config.update(model_type='span_lm', config_overrides='max_position_embeddings=8,span_length=4,plan=flow')
     trainer = build_trainer(parse(train_config))

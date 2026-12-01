@@ -80,6 +80,14 @@ def test_span_model_metrics(tmp_path: Path, overrides: dict[str, Any], expected:
         assert -1.0 <= result['metrics'][name]['mean'] <= 1.0
 
 
+def test_span_model_blocks_must_hold_whole_spans(tmp_path: Path) -> None:
+    SpanLM(SpanLMConfig(**SPAN_FIELDS), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
+    args, data_args = _arguments(tmp_path)
+    data_args.block_size = 6
+    with pytest.raises(ValueError, match=r'block_size 6 must be a multiple of the span_length of the model \(4\)'):
+        evaluate(args, data_args)
+
+
 def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(

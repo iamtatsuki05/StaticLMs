@@ -146,14 +146,19 @@ def load_raw_dataset(args: DataArguments, split: Split) -> TextDataset:
     return load(split=f'train[:{percent}%]' if split == 'validation' else f'train[{percent}%:]')
 
 
-def resolve_block_size(block_size: int | None, max_position_embeddings: int) -> int:
-    """`block_size`, or the model's `max_position_embeddings` when it is not set."""
+def resolve_block_size(block_size: int | None, max_position_embeddings: int, span_length: int = 1) -> int:
+    """`block_size`, or the model's `max_position_embeddings` when it is not set.
+
+    `span_length` is the tokens per span of a `span_lm` model, which cuts every block into whole spans.
+    """
     if block_size is None:
         return max_position_embeddings
     if block_size > max_position_embeddings:
         raise ValueError(
             f'block_size {block_size} exceeds the max_position_embeddings of the model ({max_position_embeddings})'
         )
+    if block_size % span_length:
+        raise ValueError(f'block_size {block_size} must be a multiple of the span_length of the model ({span_length})')
     return block_size
 
 

@@ -113,7 +113,11 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, config=config, device_map=device).eval()
     check_arguments, per_block_metrics = METRICS[type(model)]
     check_arguments(args)
-    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
+    block_size = resolve_block_size(
+        data_args.block_size,
+        model.config.get_text_config().max_position_embeddings,
+        model.config.span_length if isinstance(model, SpanLM) else 1,
+    )
     generation_metrics = None
     if args.evaluator_name_or_path is not None:
         if type(model) not in GENERATORS:
