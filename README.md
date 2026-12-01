@@ -10,13 +10,14 @@ English / [日本語](https://github.com/iamtatsuki05/staticlm/blob/main/README_
 staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. Its main model is a causal language model:
 
 - **Language model** (`StaticLMForCausalLM`, `model_type: static_lm`): an ordinary causal language model over long windows, whose Transformer is any Hugging Face model (GPT-2 by default) fed through `inputs_embeds`. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
+- **Masked language model** (`StaticLMForMaskedLM`, `model_type: static_lm` trained with `mlm: true`): the same input embedding in front of a bidirectional Transformer such as BERT or ModernBERT. Its trained body is a sentence encoder for sentence-transformers.
 
 Two research models are in `staticlm.experimental`:
 
 - **ReScan decoder** (`ReScanDecoder`, `model_type: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
 - **Two-stage language model** (`SpanLM`, `model_type: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
 
-Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModelForCausalLM` (the language model's body also with `AutoModel`), and trains with `transformers.Trainer`. Every run is described by one YAML file.
+Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModelForCausalLM` or, for the masked language model, `AutoModelForMaskedLM` (the body of either also with `AutoModel`), and trains with `transformers.Trainer`. Every run is described by one YAML file.
 
 ## Install
 
@@ -95,7 +96,7 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-To build a model from scratch, give the Transformer as `text_config` (any transformers model that accepts `inputs_embeds`; `DEFAULT_TEXT_CONFIG` is a one-layer GPT-2 of width 256 without dropout). A dict names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a language model:
+To build a model from scratch, give the Transformer as `text_config` (any transformers model that accepts `inputs_embeds`; `DEFAULT_TEXT_CONFIG` is a one-layer GPT-2 of width 256 without dropout). A dict names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a causal language model:
 
 ```python
 from transformers import AutoTokenizer
@@ -115,6 +116,29 @@ config = StaticLMConfig(
 model = StaticLMForCausalLM(config, table)
 model.save_pretrained('my_model')  # the static table is saved with the weights
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
+```
+
+A bidirectional Transformer makes a masked language model, whose trained body is a sentence encoder ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#use-as-a-sentence-encoder)):
+
+```python
+from staticlm import StaticLMForMaskedLM
+
+bert = {
+    'model_type': 'bert',
+    'hidden_size': 256,
+    'num_hidden_layers': 1,
+    'num_attention_heads': 4,
+    'intermediate_size': 1024,
+    'vocab_size': 1,  # staticlm removes BERT's token table
+    'hidden_dropout_prob': 0.0,
+    'attention_probs_dropout_prob': 0.0,
+}
+config = StaticLMConfig(
+    vocab_size=table.shape[0], embedding_size=table.shape[1], input_embedding='static', text_config=bert
+)
+model = StaticLMForMaskedLM(config, table).eval()
+inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_type_ids included
+logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 ```
 
 The research models are used the same way. The decoder trained by `config/train/default.yaml`:

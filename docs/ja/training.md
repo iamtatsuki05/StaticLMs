@@ -10,6 +10,36 @@
 
 学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `block_size` トークン(既定ではモデルの `max_position_embeddings`)の窓の、終わりのない列です。開始位置は、`[seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。`train_windows: epoch` にすると、代わりに `train_file` の重なりのない窓を、1 周ごとに新しいランダムな順で読みます。transformers の `run_clm.py` が block を読むのと同じです。dataloader の worker が 0 か 1 のときは、すべての窓を 1 回読み終えるまで同じトークンを 2 回読みません。worker が `W` 個のときは、worker ごとの周の境目が最大で `batch の大きさ x (W - 1)` 窓ほどずれます。1 周は `train_file のトークン数 / block_size`(切り捨て)個の窓で、log される `consumed_samples` をそれで割ると epoch 数になります。どちらの列にも終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスが別々の列を引くのではなく、1 本の列を分け合います。[distributed.md](distributed.md) を参照。
 
+## masked language model
+
+`mlm: true` にすると、因果言語モデルの代わりに、config の masked language model(`static_lm` では `StaticLMForMaskedLM`。[architecture.md](architecture.md#masked-language-model))を学習します。引数の名前は transformers の `run_mlm.py` と同じです。
+
+```bash
+staticlm-train config/train/mlm_static.yaml
+staticlm-train config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
+```
+
+窓は言語モデルと同じです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。窓には `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。マスクは窓を読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。因果言語モデルを採点する `staticlm-eval` は、masked language model の checkpoint を指標の計算前に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。masked language model のない `rescan` と `span_lm` で `mlm: true` を指定してもエラーです。
+
+`config/train/mlm_static.yaml` は、幅 256 の BERT の層 1 つ(`config/model/mlm_static.json`)を static な入力で学習します。幅、窓、トークン数、schedule は `lm_static.yaml` と同じです。BERT の config には、言語モデルと同じく `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 と書き(BERT の既定値は 0.1)、`type_vocab_size: 1` にしています。staticlm は `token_type_ids` を読まないので、BERT はどの位置にも 1 行目の token type を足し、2 行目は学習されないからです。
+
+### 文埋め込みモデルとして使う
+
+学習した masked language model の本体は、[sentence-transformers](https://sbert.net) の文埋め込みモデルとして使えます。`staticlm-train` は tokenizer を重みと同じディレクトリに保存し、sentence-transformers の `Transformer` モジュールは本体を `AutoModel` で読むので、`import staticlm` さえすれば `trust_remote_code` は要りません。
+
+```python
+import staticlm  # static_lm を Auto クラスに登録する
+from sentence_transformers import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
+
+body = Transformer('outputs/mlm_static/final')  # 学習した StaticLMModel を AutoModel で読む
+encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
+embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 256)
+encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(このディレクトリ) で読み直せる
+```
+
+本体を読むとき、transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして報告しますが、本体はすべて読み込まれます。mean pooling は padding を除き、双方向の Transformer も padding には attention を向けないので、文の埋め込みは単独でも padding のある batch の中でも同じです。sentence-transformers は staticlm の依存には入っていないので、別に入れてください。このコード例のモジュールと padding を確かめるテストは、sentence-transformers があるときだけ動き(6.3.0 で確認)、ないときは skip されます。対照学習で埋め込みモデルをさらに学習する機能は、まだありません。
+
 ## 学習率の scheduler
 
 `lr_scheduler_type` で選びます。同梱の既定は WSD(warmup、stable、decay)です。

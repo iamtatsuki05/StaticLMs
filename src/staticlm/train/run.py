@@ -9,7 +9,9 @@ import transformers
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
+    AutoModelForMaskedLM,
     AutoTokenizer,
+    DataCollatorForLanguageModeling,
     PreTrainedModel,
     default_data_collator,
     set_seed,
@@ -39,8 +41,9 @@ def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> Non
         raise ValueError(f'{source} has keys that {type(config).__name__} lacks: {sorted(unknown)}')
 
 
-def build_model(model_args: ModelArguments) -> PreTrainedModel:
-    """A new model holding the static table, from `config_name` (or the default config of `model_type`).
+def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
+    """A new model holding the static table, from `config_name` (or the default config of `model_type`): the
+    `AutoModelForMaskedLM` model with `mlm`, else the `AutoModelForCausalLM` one.
 
     The table sets the config's `vocab_size` and `embedding_size`; `config_overrides` applies on top of the config and
     `text_config_overrides` on top of a `static_lm` model's `text_config`. A `static_lm` config records where the table
@@ -70,7 +73,8 @@ def build_model(model_args: ModelArguments) -> PreTrainedModel:
         config.static_model_name_or_path = model_args.static_model_name_or_path
         config.static_model_revision = model_args.static_model_revision
     config.validate()
-    model: PreTrainedModel = AutoModelForCausalLM.from_config(config, static_table=table)
+    auto_class = AutoModelForMaskedLM if mlm else AutoModelForCausalLM
+    model: PreTrainedModel = auto_class.from_config(config, static_table=table)
     return model
 
 
@@ -107,7 +111,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     assert isinstance(args.report_to, list)  # resolved by __post_init__
     check_trackers_installed(args.report_to)
     set_seed(args.seed)
-    model = build_model(model_args)
+    model = build_model(model_args, data_args.mlm)
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
@@ -120,16 +124,23 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     eval_dataset = None
     if data_args.validation_file is not None:
         eval_dataset = ContiguousWindowDataset(data_args.validation_file, window_length, data_args.max_eval_samples)
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_args.static_model_name_or_path, revision=model_args.static_model_revision
+    )
     trainer = StaticLMTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
-        data_collator=default_data_collator,
-        # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
-        processing_class=AutoTokenizer.from_pretrained(
-            model_args.static_model_name_or_path, revision=model_args.static_model_revision
+        # The windows hold no special_tokens_mask, so the collator finds [CLS], [SEP] and the other special tokens
+        # through the tokenizer and never masks them.
+        data_collator=(
+            DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
+            if data_args.mlm
+            else default_data_collator
         ),
+        # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
+        processing_class=tokenizer,
     )
     if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in

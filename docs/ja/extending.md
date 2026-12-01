@@ -21,7 +21,7 @@ enum に名前があれば、`ReScanConfig` はその名前を受け付けます
 
 ## 言語モデルで別の Transformer を使う
 
-言語モデルの Transformer は `text_config` に書いたものなので、新しいものに staticlm のコードは要りません。その config を、`model_type` と、既定値が 0 でない dropout の率もすべて含めて `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。双方向のモデル(たとえば `is_decoder: true` を付けない `bert`)を `StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られます。loss はほぼ 0 まで下がり、言語モデルにはなりません。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
+言語モデルの Transformer は `text_config` に書いたものなので、新しいものに staticlm のコードは要りません。その config を、`model_type` と、既定値が 0 でない dropout の率もすべて含めて `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。双方向のモデル(たとえば `is_decoder: true` を付けない `bert`)は `StaticLMForMaskedLM` で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られます。loss はほぼ 0 まで下がって言語モデルにはならず、attention のモジュールが `is_causal = False` を宣言していれば、モデルが警告を出します。クラスが `add_pooling_layer` を受け取る Transformer は pooler なしで作ります。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
 
 ## 言語モデルに入力の埋め込みを足す
 
@@ -39,11 +39,11 @@ enum に名前があれば、`ReScanConfig` はその名前を受け付けます
 
 ## 言語モデルに head を足す
 
-`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、入力の埋め込み、Transformer を持ちます。別のタスクのモデルは、`StaticLMForCausalLM` と同じ形でこれを使います。
+`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、入力の埋め込み、Transformer を持ちます。別のタスクのモデルは、`StaticLMForCausalLM` や `StaticLMForMaskedLM` と同じ形でこれを使います。
 
 1. `src/staticlm/models/static_lm/modeling_static_lm.py` に、`StaticLMPreTrainedModel` の派生クラスを書く。名前は transformers と同じくタスクから付ける(`StaticLMFor...`)。
 2. `__init__` で `self.model = StaticLMModel(config, static_table)` と head を作り、`self.post_init()` を呼ぶ。属性名は `model` のままにする。これが `base_model_prefix` で、別の head の checkpoint から `from_pretrained` で本体を読めるのはこのため。
-3. `forward` で `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state`(`(B, T, H)`)を読み、loss は transformers の `self.loss_function` で計算する。static 埋め込みの表は `self.model.static_table`。loss が Trainer の `num_items_in_batch` を使わないなら、`accepts_loss_kwargs = False` のままにする。
+3. `forward` で `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state`(`(B, T, H)`)を読み(`**kwargs` はそのまま渡す。tokenizer の `token_type_ids` は `StaticLMModel` が受け取る)、loss は transformers の `self.loss_function` で計算する。static 埋め込みの表は `self.model.static_table`。loss が Trainer の `num_items_in_batch` を使わないなら、`accepts_loss_kwargs = False` のままにする。
 4. `src/staticlm/__init__.py` で、対応する `AutoModelFor...` にクラスを登録する。
 
 masked language model のように後ろのトークンも見るタスクには、`bert` のような双方向の `text_config` が要ります。

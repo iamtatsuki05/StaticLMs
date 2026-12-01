@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from staticlm import StaticLMForMaskedLM
 from staticlm.data import prepare
 from staticlm.eval import arguments
 from staticlm.train.arguments import parse_arguments
@@ -24,8 +25,9 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     assert arguments.training_args.logging_nan_inf_filter is False
     monkeypatch.chdir(CONFIG_DIR.parent)  # config_name is relative to the repository root
     monkeypatch.setattr('staticlm.train.run.load_static_table', lambda *args, **kwargs: torch.zeros(40, 8))
-    model = build_model(arguments.model_args)
+    model = build_model(arguments.model_args, arguments.data_args.mlm)
     assert model.config.vocab_size == 40
+    assert isinstance(model, StaticLMForMaskedLM) == arguments.data_args.mlm
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)

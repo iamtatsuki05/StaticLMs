@@ -21,7 +21,7 @@ Each extension point is a registry: write one class or function, add one dict en
 
 ## Use another Transformer in the language model
 
-The language model's Transformer is whatever `text_config` describes, so a new one needs no staticlm code: write its config, with its `model_type` and every dropout rate whose default is not 0, as `text_config`. The model must accept `inputs_embeds`, and for `generate` with a cache also `cache` and `use_cache`. Its type decides whether attention is causal. A bidirectional model (for example `bert` without `is_decoder: true`) under `StaticLMForCausalLM` sees the token each position is scored on: the loss falls toward zero and the result is not a language model. A model that transformers does not ship is registered the transformers way, with `AutoConfig.register` and `AutoModel.register`, before the config is read.
+The language model's Transformer is whatever `text_config` describes, so a new one needs no staticlm code: write its config, with its `model_type` and every dropout rate whose default is not 0, as `text_config`. The model must accept `inputs_embeds`, and for `generate` with a cache also `cache` and `use_cache`. Its type decides whether attention is causal. A bidirectional model (for example `bert` without `is_decoder: true`) belongs in `StaticLMForMaskedLM`. Under `StaticLMForCausalLM` it sees the token each position is scored on: the loss falls toward zero, the result is not a language model, and the model logs a warning if the attention modules declare `is_causal = False`. A Transformer whose class takes `add_pooling_layer` is built without its pooler. A model that transformers does not ship is registered the transformers way, with `AutoConfig.register` and `AutoModel.register`, before the config is read.
 
 ## Add an input embedding to the language model
 
@@ -39,14 +39,14 @@ A process that loads a saved model with the new name needs the same entry.
 
 ## Add a head to the language model
 
-`StaticLMModel` is the model without an output layer: the static table, the input embedding and the Transformer. A model for another task reuses it the way `StaticLMForCausalLM` does.
+`StaticLMModel` is the model without an output layer: the static table, the input embedding and the Transformer. A model for another task reuses it the way `StaticLMForCausalLM` and `StaticLMForMaskedLM` do.
 
 1. In `src/staticlm/models/static_lm/modeling_static_lm.py`, write a `StaticLMPreTrainedModel` subclass named after the task, as transformers does (`StaticLMFor...`).
 2. In `__init__`, build `self.model = StaticLMModel(config, static_table)` and the head, then call `self.post_init()`. Keep the attribute name `model`: it is `base_model_prefix`, which lets `from_pretrained` load the body from a checkpoint of another head.
-3. In `forward`, read `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state` `(B, T, H)` and compute the loss with transformers' `self.loss_function`. The static table is `self.model.static_table`. Keep `accepts_loss_kwargs = False` unless the loss uses the Trainer's `num_items_in_batch`.
+3. In `forward`, read `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state` `(B, T, H)`, passing `**kwargs` on so that `StaticLMModel` takes the tokenizer's `token_type_ids`, and compute the loss with transformers' `self.loss_function`. The static table is `self.model.static_table`. Keep `accepts_loss_kwargs = False` unless the loss uses the Trainer's `num_items_in_batch`.
 4. Register the class with the matching `AutoModelFor...` class in `src/staticlm/__init__.py`.
 
-A task that needs to see later tokens, such as masked language modeling, needs a bidirectional `text_config` such as `bert`.
+A task that needs to see later tokens, as masked language modeling does, needs a bidirectional `text_config` such as `bert`.
 
 ## Add a learning-rate schedule
 

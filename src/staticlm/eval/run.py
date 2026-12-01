@@ -10,7 +10,7 @@ from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
-from transformers import AutoModelForCausalLM, PreTrainedModel
+from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedModel
 
 from staticlm.data.window_dataset import ContiguousWindowDataset
 from staticlm.eval.arguments import EvalArguments, parse_arguments
@@ -93,7 +93,16 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     torch.manual_seed(args.seed)
-    model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, device_map=device).eval()
+    config = AutoConfig.from_pretrained(args.model_name_or_path)
+    scored = sorted(model_class.__name__ for model_class in METRICS)
+    # AutoModelForCausalLM would load a masked language model's checkpoint into StaticLMForCausalLM with a warning,
+    # dropping its head, and the metrics would mean nothing.
+    if not set(config.architectures or []) & set(scored):
+        raise ValueError(
+            f'{args.model_name_or_path} holds a {config.architectures} checkpoint, but staticlm-eval scores causal '
+            f'language models: {scored}'
+        )
+    model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, config=config, device_map=device).eval()
     check_arguments, per_window_metrics = METRICS[type(model)]
     check_arguments(args)
     length = model.config.get_text_config().max_position_embeddings
