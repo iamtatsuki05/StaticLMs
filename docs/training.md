@@ -10,6 +10,36 @@ Training runs on `transformers.Trainer`. staticlm adds no loop of its own: check
 
 The training set is an endless stream of windows of `block_size` tokens (by default the model's `max_position_embeddings`), each starting at a uniformly random offset of `train_file` (with replacement). The offsets come from a NumPy generator seeded by `[seed, worker id]`, so runs with different seeds never share a worker's stream. `train_windows: epoch` reads the non-overlapping windows of `train_file` instead, in a new random order each pass, as transformers' `run_clm.py` does with its blocks. Without dataloader workers or with one, no token is read twice before every full window has been read once; with `W` workers the passes of the workers end up to about `batch size x (W - 1)` windows apart. One pass is `tokens in train_file / block_size` windows (rounded down), and the logged `consumed_samples` divided by that is the number of epochs. Because both streams are endless, `max_steps` must be set. One optimizer step sees `per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps x block_size` tokens (32,768 with the shipped configs on one GPU; see [Batch size and memory](#batch-size-and-memory)). With several GPUs, the processes split one stream instead of each drawing its own; see [distributed.md](distributed.md).
 
+## Masked language model
+
+`mlm: true` trains the config's masked language model, `StaticLMForMaskedLM` for `static_lm` (see [architecture.md](architecture.md#masked-language-model)), instead of the causal language model. The argument names are those of transformers' `run_mlm.py`:
+
+```bash
+staticlm-train config/train/mlm_static.yaml
+staticlm-train config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
+```
+
+The windows are the same as for the language model. transformers' `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` masks each batch: it chooses `mlm_probability` (default 0.15) of the tokens, replaces 80% of the chosen ones with `[MASK]` and 10% with a random token, leaves 10% as they are, and sets the label of every other position to -100. The windows carry no `special_tokens_mask`, so the collator asks the tokenizer which ids are special and never chooses `[CLS]`, `[SEP]`, `[PAD]`, `[UNK]` or `[MASK]`. The masks are drawn again each time a window is read, evaluation included, so two evaluations of one checkpoint differ slightly. The logged `perplexity` is the exponential of the masked-token loss, not a language model's perplexity. `mlm_probability` without `mlm: true` is an error, and so is `mlm: true` with `rescan` or `span_lm`, which have no masked language model.
+
+`config/train/mlm_static.yaml` trains one BERT layer of width 256 (`config/model/mlm_static.json`) on the static input, with the width, windows, token budget and schedule of `lm_static.yaml`. Its BERT config states `hidden_dropout_prob` and `attention_probs_dropout_prob` as 0.0, like the language models (BERT's default is 0.1), and `type_vocab_size: 1`: staticlm does not read `token_type_ids`, so BERT adds its first token-type row at every position and a second row would never be trained.
+
+### Use as a sentence encoder
+
+The body of a trained masked language model is a sentence encoder for [sentence-transformers](https://sbert.net). `staticlm-train` saves the tokenizer next to the weights, and sentence-transformers' `Transformer` module loads the body through `AutoModel`, so it needs `import staticlm` and no `trust_remote_code`:
+
+```python
+import staticlm  # registers static_lm with the Auto classes
+from sentence_transformers import SentenceTransformer
+from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
+
+body = Transformer('outputs/mlm_static/final')  # loads the trained StaticLMModel through AutoModel
+encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
+embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 256)
+encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that directory) loads it again
+```
+
+When it loads the body, transformers reports the masked language model's head (`transform.*`, `lm_head.*`) as unexpected weights; the body itself loads in full. Mean pooling skips padding, and a bidirectional Transformer does not attend to it, so a sentence gets the same embedding alone and in a padded batch (a test checks both). sentence-transformers is not a dependency of staticlm; install it yourself (tested with 6.3.0). staticlm does not yet train the encoder further with a contrastive loss.
+
 ## Learning-rate schedules
 
 Set `lr_scheduler_type`. The shipped default is WSD (warmup, stable, decay):

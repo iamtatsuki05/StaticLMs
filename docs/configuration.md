@@ -16,7 +16,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 `python scripts/train/train.py ...` is the same command. Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
 
-The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `distributed.yaml` for multi-GPU runs.
+The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `distributed.yaml` for multi-GPU runs.
 
 ### Model arguments (`ModelArguments`)
 
@@ -80,6 +80,8 @@ The model config fields:
 | `validation_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
 | `max_eval_samples` | `null` | Windows taken from the start of `validation_file` |
 | `train_windows` | `random` | `random`: windows at random offsets, with replacement. `epoch`: the non-overlapping windows, in a new random order each pass |
+| `mlm` | `false` | Train the config's masked language model (`AutoModelForMaskedLM`, for a bidirectional `text_config`) on windows masked by `DataCollatorForLanguageModeling`, instead of the causal language model. An error for `rescan` and `span_lm`. See [training.md](training.md#masked-language-model) |
+| `mlm_probability` | 0.15 | Share of tokens to predict with `mlm`; 80% of them become `[MASK]`, 10% a random token, 10% stay. Special tokens are never chosen. An error without `mlm: true` |
 
 ### Training arguments (`StaticLMTrainingArguments`)
 

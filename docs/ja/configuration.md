@@ -16,7 +16,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 `python scripts/train/train.py ...` も同じコマンドです。logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
-同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、複数 GPU は `distributed.yaml` です。
+同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、複数 GPU は `distributed.yaml` です。
 
 ### モデルの引数(`ModelArguments`)
 
@@ -80,6 +80,8 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `validation_file` | `null` | 学習中の `eval_strategy` に使う `.bin`(省略可) |
 | `max_eval_samples` | `null` | `validation_file` の先頭から取る窓の数 |
 | `train_windows` | `random` | `random`: ランダムな位置から重複を許して窓を取る。`epoch`: 重ならない窓を、パスごとに新しい順に並べて読む |
+| `mlm` | `false` | 因果言語モデルの代わりに、config の masked language model(`AutoModelForMaskedLM`。双方向の `text_config` 向け)を、`DataCollatorForLanguageModeling` でマスクした窓で学習する。`rescan` と `span_lm` ではエラー。[training.md](training.md#masked-language-model) を参照 |
+| `mlm_probability` | 0.15 | `mlm` で予測するトークンの割合。そのうち 80% を `[MASK]`、10% をランダムなトークンにし、10% は残す。特殊トークンは選ばない。`mlm: true` なしではエラー |
 
 ### 学習の引数(`StaticLMTrainingArguments`)
 

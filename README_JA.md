@@ -10,13 +10,14 @@
 staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
 
 - **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): 長い窓を読む通常の因果言語モデルです。Transformer には Hugging Face のどのモデル(既定は GPT-2)でも使え、`inputs_embeds` から入力を渡します。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
+- **masked language model**(`StaticLMForMaskedLM`、`model_type: static_lm` を `mlm: true` で学習): 同じ入力の埋め込みを、BERT や ModernBERT のような双方向の Transformer に渡します。学習した本体は sentence-transformers の文埋め込みモデルとして使えます。
 
 研究用のモデルが 2 つ、`staticlm.experimental` に入っています。
 
 - **ReScan デコーダ**(`ReScanDecoder`、`model_type: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
 - **二段の言語モデル**(`SpanLM`、`model_type: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
 
-どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModelForCausalLM` からの読み込み(言語モデルの本体は `AutoModel` からも)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
+どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModelForCausalLM`(masked language model は `AutoModelForMaskedLM`)からの読み込み(どちらの本体も `AutoModel` から読めます)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
 
 ## インストール
 
@@ -93,7 +94,7 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-モデルを新しく作る場合は、Transformer を `text_config` で渡します(`inputs_embeds` を受け取る transformers のモデルならどれでもよい。`DEFAULT_TEXT_CONFIG` は幅 256、1 層、dropout なしの GPT-2)。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので言語モデルになりません。
+モデルを新しく作る場合は、Transformer を `text_config` で渡します(`inputs_embeds` を受け取る transformers のモデルならどれでもよい。`DEFAULT_TEXT_CONFIG` は幅 256、1 層、dropout なしの GPT-2)。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので因果言語モデルになりません。
 
 ```python
 from transformers import AutoTokenizer
@@ -113,6 +114,29 @@ config = StaticLMConfig(
 model = StaticLMForCausalLM(config, table)
 model.save_pretrained('my_model')  # static 埋め込みの表も重みと一緒に保存される
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
+```
+
+双方向の Transformer からは masked language model を作ります。学習した本体は文埋め込みモデルになります([docs/ja/training.md](docs/ja/training.md#文埋め込みモデルとして使う))。
+
+```python
+from staticlm import StaticLMForMaskedLM
+
+bert = {
+    'model_type': 'bert',
+    'hidden_size': 256,
+    'num_hidden_layers': 1,
+    'num_attention_heads': 4,
+    'intermediate_size': 1024,
+    'vocab_size': 1,  # BERT のトークンの表は staticlm が外す
+    'hidden_dropout_prob': 0.0,
+    'attention_probs_dropout_prob': 0.0,
+}
+config = StaticLMConfig(
+    vocab_size=table.shape[0], embedding_size=table.shape[1], input_embedding='static', text_config=bert
+)
+model = StaticLMForMaskedLM(config, table).eval()
+inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_type_ids も含む
+logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t 自身を採点する
 ```
 
 研究用のモデルも同じように使えます。`config/train/default.yaml` で学習したデコーダの例:
