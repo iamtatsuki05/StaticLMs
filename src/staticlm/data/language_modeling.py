@@ -151,7 +151,10 @@ class DataArguments:
             )
         if self.streaming:
             raise ValueError('packing needs the whole dataset to pack, so it cannot be combined with streaming')
-        require_version(TRL_REQUIREMENT, "packing needs it: pip install 'staticlm[packing]'")
+        try:
+            require_version(TRL_REQUIREMENT)
+        except ImportError as error:
+            raise ImportError(f"packing needs {TRL_REQUIREMENT}: pip install 'staticlm[packing]'") from error
 
     def data_files(self) -> dict[str, str]:
         """The files given, by split."""

@@ -151,9 +151,11 @@ def _no_trl(name: str) -> str:
 def test_packing_needs_a_recent_trl(monkeypatch: pytest.MonkeyPatch, installed: Any, message: str) -> None:
     monkeypatch.setattr(importlib.metadata, 'version', installed)
     with pytest.raises(
-        ImportError, match=rf"(?s)trl>=1\.19\.0.*{message}.*packing needs it: pip install 'staticlm\[packing\]'"
-    ):
+        ImportError, match=r"^packing needs trl>=1\.19\.0: pip install 'staticlm\[packing\]'$"
+    ) as raised:
         DataArguments(validation_file='valid.txt', packing=True)
+    # What was found stays in the chained error.
+    assert message in str(raised.value.__cause__)
 
 
 def test_mean_row_length_counts_the_tokens_of_the_rows_taken() -> None:
@@ -358,3 +360,54 @@ def test_packing_refuses_a_transformer_with_local_attention(tokenizer: BertToken
         model(batch['input_ids'], document_ids=batch['document_ids'])
     with pytest.raises(ValueError, match='packing needs full attention'):
         model.model.check_packing()
+
+
+LLAMA = {
+    'model_type': 'llama',
+    'hidden_size': H,
+    'num_hidden_layers': 2,
+    'num_attention_heads': 2,
+    'num_key_value_heads': 2,
+    'intermediate_size': 2 * H,
+    'max_position_embeddings': 16,
+    'vocab_size': 1,
+    'pad_token_id': None,
+    'bos_token_id': None,
+    'eos_token_id': None,
+}
+
+
+@pytest.mark.parametrize('is_causal', [True, False])
+def test_packing_attends_in_the_direction_the_transformer_does(is_causal: bool) -> None:
+    # transformers makes a bidirectional mask for a config with is_causal: false although Llama's attention modules
+    # still declare is_causal = True; a packed text must be read the same way.
+    model = _model('bert', 'sdpa', LLAMA | {'is_causal': is_causal})
+    ids = torch.randint(5, V, (1, 10), generator=torch.Generator().manual_seed(0))
+    other_last = ids.clone()
+    other_last[0, -1] = 5 if ids[0, -1] != 5 else 6
+
+    def first_sees_last(**kwargs: torch.Tensor) -> bool:
+        with torch.no_grad():
+            return not torch.equal(model(ids, **kwargs).logits[0, 0], model(other_last, **kwargs).logits[0, 0])
+
+    assert first_sees_last() is not is_causal
+    assert first_sees_last(document_ids=torch.zeros_like(ids)) is not is_causal
+
+
+def test_a_document_id_that_comes_back_starts_a_new_document() -> None:
+    # Positions restart where the id changes, so the mask must part the documents there too.
+    model = _model('gpt2', 'sdpa')
+    ids = torch.randint(5, V, (1, 6), generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        repeated = model(ids, document_ids=torch.tensor([[0, 0, 1, 1, 0, 0]])).logits
+        distinct = model(ids, document_ids=torch.tensor([[0, 0, 1, 1, 2, 2]])).logits
+    torch.testing.assert_close(repeated, distinct, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('collator', [PackedCausalLMCollator, PackedMaskedLMCollator])
+def test_collators_need_a_pad_token_when_they_are_made(tokenizer: BertTokenizer, collator: Any) -> None:
+    tokenizer.pad_token = None
+    with pytest.raises(
+        ValueError, match='packing pads rows with the pad token, which the tokenizer BertTokenizer lacks'
+    ):
+        collator(tokenizer)

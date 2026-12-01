@@ -32,7 +32,8 @@ def _packed_attention(
     """The 4D additive attention mask and the positions of packed rows.
 
     Args:
-        document_ids: `(B, T)` number of each token's document within its row, the same for the padding of a row.
+        document_ids: `(B, T)` number of each token's document within its row, the same for the padding of a row. A
+            document is a run of one id.
         causal: Let a token attend to the earlier tokens of its document only, else to all of them.
         dtype: dtype of the mask, that of the Transformer's input.
 
@@ -41,14 +42,17 @@ def _packed_attention(
         start at 0 with each document.
     """
     length = document_ids.shape[1]
-    allowed = document_ids[:, :, None] == document_ids[:, None, :]
+    # A document starts wherever the id changes, so an id that comes back further on starts a new document, for the
+    # mask as for the positions.
+    starts = torch.ones_like(document_ids, dtype=torch.bool)
+    starts[:, 1:] = document_ids[:, 1:] != document_ids[:, :-1]
+    segments = starts.cumsum(dim=1)
+    allowed = segments[:, :, None] == segments[:, None, :]
     if causal:
         allowed &= torch.ones(length, length, dtype=torch.bool, device=document_ids.device).tril()
     mask = torch.zeros(allowed.shape, dtype=dtype, device=document_ids.device).masked_fill_(
         ~allowed, torch.finfo(dtype).min
     )
-    starts = torch.ones_like(document_ids, dtype=torch.bool)
-    starts[:, 1:] = document_ids[:, 1:] != document_ids[:, :-1]
     index = torch.arange(length, device=document_ids.device).expand_as(document_ids)
     positions = index - torch.cummax(torch.where(starts, index, 0), dim=1).values
     return mask[:, None], positions
@@ -174,8 +178,13 @@ class StaticLMModel(StaticLMPreTrainedModel):
         if windowed:
             raise ValueError(
                 f'packing needs full attention in every layer, but {text_config.model_type} has layers of '
-                f'{", ".join(map(repr, windowed))}'
+                f'{", ".join(map(repr, windowed))}; set packing: false, or for ModernBERT '
+                'global_attn_every_n_layers: 1 in text_config'
             )
+        # transformers' create_causal_mask builds a bidirectional mask for a config with is_causal false, whatever
+        # its attention modules declare.
+        if getattr(text_config, 'is_causal', True) is False:
+            return False
         # A causal Transformer declares it on its self-attention; its cross-attention, if any, declares False.
         declared = {m.is_causal for m in self.text_model.modules() if isinstance(getattr(m, 'is_causal', None), bool)}
         if not declared:

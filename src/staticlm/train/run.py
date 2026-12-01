@@ -220,6 +220,8 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
             f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
         )
+    # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
+    data_collator = build_collator(tokenizer, data_args)
     block_size = resolve_block_size(
         data_args.block_size,
         model.config.get_text_config().max_position_embeddings,
@@ -248,7 +250,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         args=args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
-        data_collator=build_collator(tokenizer, data_args),
+        data_collator=data_collator,
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
         processing_class=tokenizer,
     )

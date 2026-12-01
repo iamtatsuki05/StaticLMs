@@ -96,13 +96,22 @@ class PackedCausalLMCollator:
 
     The labels are the `input_ids`, with -100 at the padding and, with `mask_document_starts`, at the first token of
     every document, which the last token of the previous document would otherwise be scored on predicting.
+
+    Only a `static_lm` model reads `document_ids`. Any other model drops them without a word and attends across the
+    documents of a row.
+
+    Raises:
+        ValueError: The tokenizer has no pad token.
     """
 
     tokenizer: PreTrainedTokenizerBase
     mask_document_starts: bool = True
 
+    def __post_init__(self) -> None:
+        self._pad_token_id = _pad_token_id(self.tokenizer)
+
     def __call__(self, examples: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
-        batch = _packed_batch(examples, _pad_token_id(self.tokenizer))
+        batch = _packed_batch(examples, self._pad_token_id)
         documents = batch['document_ids']
         labels = batch['input_ids'].masked_fill(documents < 0, -100)
         if self.mask_document_starts:
@@ -116,16 +125,24 @@ class PackedCausalLMCollator:
 class PackedMaskedLMCollator:
     """Batch packed rows for a masked language model: `_packed_batch`, with tokens masked and labelled by
     `DataCollatorForLanguageModeling`, which finds the special tokens (padding among them) through the tokenizer and
-    never masks them."""
+    never masks them.
+
+    Only a `static_lm` model reads `document_ids`. Any other model drops them without a word and attends across the
+    documents of a row.
+
+    Raises:
+        ValueError: The tokenizer has no pad token.
+    """
 
     tokenizer: PreTrainedTokenizerBase
     mlm_probability: float = 0.15
     _masker: DataCollatorForLanguageModeling = field(init=False)
 
     def __post_init__(self) -> None:
+        self._pad_token_id = _pad_token_id(self.tokenizer)
         self._masker = DataCollatorForLanguageModeling(self.tokenizer, mlm=True, mlm_probability=self.mlm_probability)
 
     def __call__(self, examples: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
-        batch = _packed_batch(examples, _pad_token_id(self.tokenizer))
+        batch = _packed_batch(examples, self._pad_token_id)
         batch['input_ids'], batch['labels'] = self._masker.torch_mask_tokens(batch['input_ids'])
         return batch
