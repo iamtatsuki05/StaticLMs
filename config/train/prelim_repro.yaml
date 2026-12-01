@@ -1,43 +1,30 @@
 # Same settings as the preliminary experiment (prelim/sd.py, runs4 g32_res_r1 / g32_z_r1):
 # warmup x cosine from step 0, AdamW(0.9, 0.95) with weight decay 0.01 on every parameter.
-model:
-  architecture: rescan
-  backbone: transformer
-  conditioning: residual
-  hidden_size: 256
-  num_hidden_layers: 1
-  num_attention_heads: 4
-  max_position_embeddings: 32
+config_name: config/model/rescan.json
+static_model_name_or_path: minishlab/potion-base-8M
+train_file: data/wikitext103_potion8m/train.bin
 
-table:
-  source: npy
-  path: data/wikitext103_potion8m/table.npy
-
-data:
-  train_file: data/wikitext103_potion8m/train.bin
-
-training:
-  output_dir: outputs/prelim_repro
-  seed: 0
-  max_steps: 10000
-  # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-  # x max_position_embeddings: 1024 x 1 x 1 x 32 = 32,768 on one GPU.
-  per_device_train_batch_size: 1024
-  learning_rate: 1.0e-3
-  optim: adamw_torch
-  adam_beta1: 0.9
-  adam_beta2: 0.95
-  adam_epsilon: 1.0e-8
-  weight_decay: 0.01
-  decay_all_parameters: true
-  max_grad_norm: 1.0
-  custom_lr_scheduler: prelim_cosine
-  warmup_steps: 300
-  bf16: true
-  logging_steps: 250
-  include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
-  save_strategy: steps
-  save_steps: 2000
-  save_total_limit: 1  # remove (or --training.save_total_limit=None) to use log_spaced_saves
-  dataloader_num_workers: 4
-  report_to: none
+output_dir: outputs/prelim_repro
+seed: 0
+max_steps: 10000
+# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
+# x block_size: 1024 x 1 x 1 x 32 = 32,768 on one GPU.
+per_device_train_batch_size: 1024
+learning_rate: 1.0e-3
+optim: adamw_torch
+adam_beta1: 0.9
+adam_beta2: 0.95
+adam_epsilon: 1.0e-8
+weight_decay: 0.01
+decay_all_parameters: true
+max_grad_norm: 1.0
+custom_lr_scheduler: prelim_cosine
+warmup_steps: 300
+bf16: true
+logging_steps: 250
+include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
+save_strategy: steps
+save_steps: 2000
+save_total_limit: 1  # remove to use log_spaced_saves
+dataloader_num_workers: 4
+report_to: none

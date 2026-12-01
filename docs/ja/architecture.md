@@ -140,7 +140,7 @@ loss      = cross_entropy(logits.float(), labels)
 - `staticlm.models.backbones.BACKBONES: dict[Backbone, factory]`
 - `staticlm.models.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 
-`Conditioning`、`Backbone`、`InputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習の設定では `model.architecture` でモデル(`rescan`、`static_lm`、`span_lm`)を選び、モデルごとに項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
+`Conditioning`、`Backbone`、`InputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`rescan`、`static_lm`、`span_lm`)を選び、モデルごとに config の項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
 
 ## Hugging Face との関係
 

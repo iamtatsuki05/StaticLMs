@@ -1,28 +1,23 @@
+"""Arguments of `staticlm-train`, in the form of transformers' `run_clm.py`: three dataclasses read by `HfArgumentParser`.
+
+`parse_arguments` reads an optional flat YAML or JSON file whose keys are the dataclass fields, then the command-line
+flags, which take precedence.
+"""
+
+import argparse
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal, NamedTuple
 
-import torch
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from transformers import TrainingArguments
+import yaml
+from transformers import HfArgumentParser, TrainingArguments
+from transformers.hf_argparser import DataClassType
 from transformers.trainer_utils import SaveStrategy, SchedulerType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
-from staticlm.experimental.rescan.conditioning import Conditioning
-from staticlm.experimental.rescan.configuration_rescan import ReScanConfig
-from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
-from staticlm.experimental.span_lm.configuration_span_lm import PlanSource, PlanTarget, SpanLMConfig
-from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
-from staticlm.models.backbones import Backbone
-from staticlm.models.input_embeddings import InputEmbedding
-from staticlm.models.output_embeddings import OutputEmbedding
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMPreTrainedModel
-from staticlm.models.static_table import TableSource
 from staticlm.train.distributed import (
-    autotp_size,
     check_deepspeed_config,
     data_parallel_size,
     load_deepspeed_config,
@@ -30,8 +25,9 @@ from staticlm.train.distributed import (
 )
 from staticlm.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from staticlm.train.schedulers import CUSTOM_SCHEDULERS
-from staticlm.train.tracking import TrackerExtra
+from staticlm.train.tracking import TrackerExtra, default_run_name
 
+CONFIG_FILE_SUFFIXES = ('.yaml', '.yml', '.json')
 DEFAULT_RECORDED_ENVIRONMENT = [
     'SLURM_JOB_ID',
     'SLURM_JOB_NAME',
@@ -49,280 +45,67 @@ DEFAULT_RECORDED_ENVIRONMENT = [
 SECRET_NAME_PARTS = ('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH')
 
 
-class ReScanArguments(BaseModel):
-    """Architecture fields of `ReScanConfig` (`architecture: rescan`). The table sets `vocab_size` and `embedding_size`.
+@dataclass
+class ModelArguments:
+    """Which model to train from scratch, and the static table it holds."""
 
-    Attributes:
-        architecture: Selects the ReScan decoder.
-        backbone: Sequence model.
-        conditioning: How the sentence vector enters the decoder.
-        hidden_size: Decoder width.
-        num_hidden_layers: Backbone depth.
-        num_attention_heads: Attention heads (transformer only).
-        max_position_embeddings: Sentence length in tokens. Training windows have this length.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    architecture: Literal['rescan']
-    backbone: Backbone = Backbone.TRANSFORMER
-    conditioning: Conditioning = Conditioning.RESIDUAL
-    hidden_size: int = Field(256, ge=1)
-    num_hidden_layers: int = Field(1, ge=0)
-    num_attention_heads: int = Field(4, ge=1)
-    max_position_embeddings: int = Field(32, ge=1)
-
-    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
-        """The decoder these fields describe, holding `table`."""
-        fields = self.model_dump(mode='json', exclude={'architecture'})
-        return ReScanDecoder(ReScanConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table)
-
-
-class StaticLMArguments(BaseModel):
-    """Architecture fields of `StaticLMConfig` (`architecture: static_lm`). The table sets `vocab_size` and `embedding_size`.
-
-    Attributes:
-        architecture: Selects the causal language model.
-        input_embedding: What the tokens read become (see `staticlm.models.input_embeddings`).
-        output_embedding: The output layer (see `staticlm.models.output_embeddings`).
-        hidden_size: Model width.
-        num_hidden_layers: Transformer layers.
-        num_attention_heads: Attention heads.
-        max_position_embeddings: Window length in tokens. Training windows have this length.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    architecture: Literal['static_lm']
-    input_embedding: InputEmbedding = InputEmbedding.LEARNED
-    output_embedding: OutputEmbedding = OutputEmbedding.LEARNED
-    hidden_size: int = Field(256, ge=1)
-    num_hidden_layers: int = Field(1, ge=0)
-    num_attention_heads: int = Field(4, ge=1)
-    max_position_embeddings: int = Field(512, ge=1)
-
-    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
-        """The language model these fields describe, holding `table`."""
-        fields = self.model_dump(mode='json', exclude={'architecture'})
-        return StaticLMForCausalLM(
-            StaticLMConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table
-        )
-
-
-class SpanLMArguments(BaseModel):
-    """Architecture fields of `SpanLMConfig` (`architecture: span_lm`). The table sets `vocab_size` and `embedding_size`.
-
-    See `SpanLMConfig` for each field. Its checks of the combinations (for example `plan_noise` only with
-    `plan: oracle`) run when the config is validated.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    architecture: Literal['span_lm']
-    hidden_size: int = Field(256, ge=1)
-    num_hidden_layers: int = Field(1, ge=0)
-    planner_layers: int = Field(4, ge=0)
-    num_attention_heads: int = Field(4, ge=1)
-    max_position_embeddings: int = Field(512, ge=1)
-    span_length: int = Field(8, ge=4)
-    conditioning: Conditioning = Conditioning.RESIDUAL
-    plan: PlanSource = PlanSource.JOINT
-    target: PlanTarget = PlanTarget.CONTENT_ORDER
-    gamma: float = Field(0.7, gt=0)
-    plan_loss_weight: float = Field(1.0, ge=0)
-    plan_noise: float = Field(0.0, ge=0)
-    planner_only: bool = False
-    flow_unconditional: bool = False
-
-    @model_validator(mode='after')
-    def _check_combination(self) -> 'SpanLMArguments':
-        SpanLMConfig(**self.model_dump(mode='json', exclude={'architecture'}))
-        return self
-
-    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
-        """The two-stage model these fields describe, holding `table`."""
-        fields = self.model_dump(mode='json', exclude={'architecture'})
-        return SpanLM(SpanLMConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table)
-
-
-ModelArguments = Annotated[ReScanArguments | StaticLMArguments | SpanLMArguments, Field(discriminator='architecture')]
-"""The `model` section. `architecture` picks the model; each one has its own fields."""
-
-
-class TableArguments(BaseModel):
-    """Where the static table comes from.
-
-    Attributes:
-        source: `npy` or `model2vec`.
-        path: `.npy` file, or model2vec directory / Hub id.
-        random_seed: Replace the table with Gaussian noise from this seed (control condition).
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    source: TableSource = TableSource.NPY
-    path: str
-    random_seed: int | None = None
-
-
-class DataArguments(BaseModel):
-    """Token files.
-
-    Attributes:
-        train_file: `.bin` file the training windows are read from.
-        train_windows: `random` draws windows at uniformly random offsets with replacement (`RandomWindowDataset`);
-            `epoch` reads the non-overlapping windows in a new random order each pass (`EpochWindowDataset`).
-        eval_file: Optional `.bin` file for evaluation during training (`eval_strategy`).
-        max_eval_windows: Windows taken from the start of `eval_file`.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    train_file: Path
-    train_windows: Literal['random', 'epoch'] = 'random'
-    eval_file: Path | None = None
-    max_eval_windows: int | None = Field(None, ge=1)
-
-
-class RecordsArguments(BaseModel):
-    """Run records written to `<output_dir>/_staticlm/` (see `staticlm.train.records`).
-
-    Attributes:
-        enabled: Write `config.yaml`, `run_meta.json` and `progress.jsonl`.
-        exclude: `run_meta.json` sections to leave out, for example `hostname` or `command`.
-        environment: Environment variables to record when set. Only listed names are read, and names that look
-            like credentials are rejected.
-        max_patch_bytes: Longest `uncommitted.patch` to write. A longer diff is cut, and `run_meta.json` says so.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    enabled: bool = True
-    exclude: list[MetaField] = Field(default_factory=list)
-    environment: list[str] = Field(default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT))
-    max_patch_bytes: int = Field(default=DEFAULT_MAX_PATCH_BYTES, ge=0)
-
-    @field_validator('environment')
-    @classmethod
-    def _no_secrets(cls, names: list[str]) -> list[str]:
-        for name in names:
-            if any(part in name.upper() for part in SECRET_NAME_PARTS):
-                raise ValueError(f'{name!r} looks like a credential; run records never store such variables')
-        return names
-
-
-class TrackingArguments(BaseModel):
-    """W&B settings for `report_to: wandb`, and what the trackers get of the run records.
-
-    The `wandb_*` fields are passed to `wandb.init` through its environment variables and need `wandb` in
-    `report_to`.
-
-    Attributes:
-        wandb_project: `WANDB_PROJECT`. W&B's default project is `huggingface`.
-        wandb_entity: `WANDB_ENTITY`, the user or team.
-        wandb_group: `WANDB_RUN_GROUP`.
-        wandb_tags: `WANDB_TAGS`. A tag cannot contain a comma, the separator of that variable.
-        extra_run_meta: `run_meta.json` items to send to the trackers on top of the default (git commit and dirty
-            flag, versions, GPUs, world size).
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    wandb_project: str | None = None
-    wandb_entity: str | None = None
-    wandb_group: str | None = None
-    wandb_tags: list[str] = Field(default_factory=list)
-    extra_run_meta: list[TrackerExtra] = Field(default_factory=list)
-
-    @field_validator('wandb_tags')
-    @classmethod
-    def _no_commas(cls, tags: list[str]) -> list[str]:
-        for tag in tags:
-            if ',' in tag:
-                raise ValueError(f'W&B tag {tag!r} contains a comma, which WANDB_TAGS uses to separate tags')
-        return tags
-
-    def wandb_environment(self) -> dict[str, str | None]:
-        """`WANDB_*` variable name to value, `None` where the config leaves it unset."""
-        return {
-            'WANDB_PROJECT': self.wandb_project,
-            'WANDB_ENTITY': self.wandb_entity,
-            'WANDB_RUN_GROUP': self.wandb_group,
-            'WANDB_TAGS': ','.join(self.wandb_tags) or None,
+    static_model_name_or_path: str = field(
+        metadata={
+            'help': 'model2vec model (Hub id such as minishlab/potion-base-8M, or local directory) whose embedding '
+            "matrix is the static table. The table sets the config's vocab_size and embedding_size."
         }
+    )
+    config_name: str | None = field(
+        default=None,
+        metadata={'help': 'Model config JSON file (see config/model/). Its model_type picks the model class.'},
+    )
+    model_type: str = field(
+        default='static_lm',
+        metadata={'help': 'Model type whose default config is used when config_name is not set.'},
+    )
+    config_overrides: str | None = field(
+        default=None,
+        metadata={
+            'help': 'Comma-separated key=value pairs applied to the config after it is loaded, for example '
+            'input_embedding=static,num_hidden_layers=2.'
+        },
+    )
+    static_table_random_seed: int | None = field(
+        default=None,
+        metadata={'help': 'Replace the static table with Gaussian noise from this seed (control condition).'},
+    )
 
 
-class TrainConfig(BaseModel):
-    """Everything `staticlm.train.run.train` needs.
+@dataclass
+class DataTrainingArguments:
+    """Token files the training and evaluation windows are read from."""
 
-    Attributes:
-        model: Architecture, chosen by `model.architecture`.
-        table: Static table.
-        data: Token files.
-        training: Keyword arguments of `StaticLMTrainingArguments`, plus `global_batch_size` (windows per optimizer
-            step over all processes) in place of `per_device_train_batch_size`.
-        records: Run records in `<output_dir>/_staticlm/`.
-        tracking: W&B settings.
-    """
+    train_file: str = field(metadata={'help': '.bin file of uint16 token ids (written by staticlm-prepare).'})
+    validation_file: str | None = field(
+        default=None, metadata={'help': 'Optional .bin file for evaluation during training (eval_strategy).'}
+    )
+    max_eval_samples: int | None = field(
+        default=None, metadata={'help': 'Windows taken from the start of validation_file.'}
+    )
+    block_size: int | None = field(
+        default=None,
+        metadata={'help': "Window length in tokens. Defaults to the model's max_position_embeddings."},
+    )
+    train_windows: Literal['random', 'epoch'] = field(
+        default='random',
+        metadata={
+            'help': 'random draws windows at uniformly random offsets with replacement; epoch reads the '
+            'non-overlapping windows in a new random order each pass.'
+        },
+    )
 
-    model_config = ConfigDict(extra='forbid')
-
-    model: ModelArguments
-    table: TableArguments
-    data: DataArguments
-    training: dict[str, Any]
-    records: RecordsArguments = Field(default_factory=RecordsArguments)
-    tracking: TrackingArguments = Field(default_factory=TrackingArguments)
-
-    @model_validator(mode='after')
-    def _check_parallelism(self) -> 'TrainConfig':
-        global_batch_size = self.training.get('global_batch_size')
-        if global_batch_size is not None:
-            if self.training.get('per_device_train_batch_size') is not None:
-                raise ValueError(
-                    'set training.global_batch_size or training.per_device_train_batch_size, not both '
-                    '(on the command line, add --training.per_device_train_batch_size=None)'
-                )
-            if not isinstance(global_batch_size, int) or global_batch_size < 1:
-                raise ValueError(f'training.global_batch_size must be a positive integer, got {global_batch_size!r}')
-            if self.training.get('auto_find_batch_size'):
-                raise ValueError(
-                    'training.auto_find_batch_size halves per_device_train_batch_size after running out of memory, '
-                    'which would shrink global_batch_size; use gradient_accumulation_steps instead'
-                )
-        tensor_parallel = autotp_size(load_deepspeed_config(self.training.get('deepspeed')))
-        if tensor_parallel < 1:
-            # DeepSpeed reads 0 as off, but the Trainer divides the world size by it.
-            raise ValueError(f'tensor_parallel.autotp_size must be at least 1, got {tensor_parallel}')
-        if tensor_parallel > 1:
-            if not isinstance(self.model, ReScanArguments):
-                raise ValueError(
-                    f'DeepSpeed AutoTP has only been checked with the rescan decoder, not model.architecture='
-                    f'{self.model.architecture!r}; use DDP or ZeRO'
-                )
-            if self.model.backbone != Backbone.TRANSFORMER or self.model.num_hidden_layers == 0:
-                raise ValueError(
-                    'DeepSpeed AutoTP splits the attention and MLP layers of Transformer blocks, but backbone='
-                    f'{self.model.backbone.value!r} with num_hidden_layers={self.model.num_hidden_layers} has none; use DDP or ZeRO'
-                )
-            if self.model.num_attention_heads % tensor_parallel:
-                raise ValueError(
-                    f'AutoTP gives each rank whole attention heads: num_attention_heads ({self.model.num_attention_heads}) must be '
-                    f'divisible by tensor_parallel.autotp_size ({tensor_parallel})'
-                )
-        return self
-
-    def training_arguments(self) -> 'StaticLMTrainingArguments':
-        """Build the `StaticLMTrainingArguments`, turning `global_batch_size` into `per_device_train_batch_size`."""
-        training = dict(self.training)
-        global_batch_size = training.pop('global_batch_size', None)
-        if global_batch_size is not None:
-            training['per_device_train_batch_size'] = per_device_batch_size(
-                global_batch_size,
-                data_parallel_size(load_deepspeed_config(training.get('deepspeed'))),
-                training.get('gradient_accumulation_steps', 1),
-            )
-        return StaticLMTrainingArguments(**training)
+    def __post_init__(self) -> None:
+        if self.train_windows not in ('random', 'epoch'):
+            raise ValueError(f"train_windows must be 'random' or 'epoch', got {self.train_windows!r}")
+        for name in ('max_eval_samples', 'block_size'):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ValueError(f'{name} must be positive, got {value}')
 
 
 MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
@@ -331,7 +114,7 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with four additions.
+    """`TrainingArguments` with staticlm's batch, optimizer, schedule, checkpoint and run-record options.
 
     `custom_lr_scheduler` selects a schedule from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) in place of `lr_scheduler_type`, `decay_all_parameters` applies weight decay to every
@@ -340,6 +123,14 @@ class StaticLMTrainingArguments(TrainingArguments):
     with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
     """
 
+    global_batch_size: int | None = field(
+        default=None,
+        metadata={
+            'help': 'Windows per optimizer step over all processes. Sets per_device_train_batch_size to '
+            'global_batch_size / (data-parallel processes x gradient_accumulation_steps); leave '
+            'per_device_train_batch_size at its default when you set this.'
+        },
+    )
     custom_lr_scheduler: str | None = field(
         default=None,
         metadata={
@@ -370,9 +161,33 @@ class StaticLMTrainingArguments(TrainingArguments):
     )
     muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
 
+    save_run_records: bool = field(
+        default=True,
+        metadata={'help': 'Write config.yaml, run_meta.json and progress.jsonl to <output_dir>/_staticlm/.'},
+    )
+    run_records_exclude: list[str] = field(
+        default_factory=list,
+        metadata={'help': f'run_meta.json sections to leave out, from {[m.value for m in MetaField]}.'},
+    )
+    run_records_environment: list[str] = field(
+        default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT),
+        metadata={'help': 'Environment variables to record when set. Names that look like credentials are rejected.'},
+    )
+    run_records_max_patch_bytes: int = field(
+        default=DEFAULT_MAX_PATCH_BYTES,
+        metadata={'help': 'Longest uncommitted.patch to write; a longer diff is cut and run_meta.json says so.'},
+    )
+    tracker_extra_run_meta: list[str] = field(
+        default_factory=list,
+        metadata={
+            'help': 'run_meta.json items to send to W&B and TensorBoard on top of the default, from '
+            f'{[e.value for e in TrackerExtra]}.'
+        },
+    )
+
     def __post_init__(self) -> None:
         if self.use_muon and self.deepspeed is not None:
-            raise ValueError('use_muon cannot be combined with training.deepspeed, which wraps a single optimizer')
+            raise ValueError('use_muon cannot be combined with deepspeed, which wraps a single optimizer')
         if self.use_muon and self.muon_learning_rate <= 0:
             raise ValueError(f'muon_learning_rate must be positive, got {self.muon_learning_rate}')
         if self.use_muon and not 0 <= self.muon_momentum < 1:
@@ -380,12 +195,15 @@ class StaticLMTrainingArguments(TrainingArguments):
         if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
             raise ValueError(
                 'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
-                "staticlm's checks; pass the DeepSpeed config with training.deepspeed instead"
+                "staticlm's checks; pass the DeepSpeed config with the deepspeed argument instead"
             )
         if self.deepspeed is not None:
             deepspeed_config = load_deepspeed_config(self.deepspeed)
             assert deepspeed_config is not None
             check_deepspeed_config(deepspeed_config)
+        self._check_run_records()
+        if self.global_batch_size is not None:
+            self._set_per_device_batch_size(self.global_batch_size)
         super().__post_init__()
         if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
             # The others take the model or build their own parameter groups, which the split would bypass.
@@ -424,3 +242,68 @@ class StaticLMTrainingArguments(TrainingArguments):
                 f'custom_lr_scheduler={self.custom_lr_scheduler!r} takes no lr_scheduler_kwargs, '
                 f'got {self.lr_scheduler_kwargs!r}'
             )
+
+    def _set_per_device_batch_size(self, global_batch_size: int) -> None:
+        if global_batch_size < 1:
+            raise ValueError(f'global_batch_size must be a positive integer, got {global_batch_size!r}')
+        if self.per_device_train_batch_size != TrainingArguments.per_device_train_batch_size:
+            raise ValueError(
+                'set global_batch_size or per_device_train_batch_size, not both (leave per_device_train_batch_size '
+                f'at its default {TrainingArguments.per_device_train_batch_size})'
+            )
+        if self.auto_find_batch_size:
+            raise ValueError(
+                'auto_find_batch_size halves per_device_train_batch_size after running out of memory, '
+                'which would shrink global_batch_size; use gradient_accumulation_steps instead'
+            )
+        self.per_device_train_batch_size = per_device_batch_size(
+            global_batch_size,
+            data_parallel_size(load_deepspeed_config(self.deepspeed)),
+            self.gradient_accumulation_steps,
+        )
+
+    def _check_run_records(self) -> None:
+        for name in self.run_records_environment:
+            if any(part in name.upper() for part in SECRET_NAME_PARTS):
+                raise ValueError(f'{name!r} looks like a credential; run records never store such variables')
+        for section in self.run_records_exclude:
+            MetaField(section)
+        for extra in self.tracker_extra_run_meta:
+            TrackerExtra(extra)
+        if self.run_records_max_patch_bytes < 0:
+            raise ValueError(f'run_records_max_patch_bytes must be >= 0, got {self.run_records_max_patch_bytes}')
+
+
+class ParsedArguments(NamedTuple):
+    """What `parse_arguments` returns: the three dataclasses and the arguments as given, for the run records."""
+
+    model_args: ModelArguments
+    data_args: DataTrainingArguments
+    training_args: StaticLMTrainingArguments
+    given: dict[str, Any]
+
+
+def parse_arguments(argv: list[str]) -> ParsedArguments:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses.
+
+    `CONFIG_FILE` is a flat YAML or JSON mapping from argument name to value. Flags override its values. An unknown
+    key or flag is an error. Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
+    """
+    parser = HfArgumentParser(
+        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
+    )
+    config_file = argv[0] if argv and argv[0].endswith(CONFIG_FILE_SUFFIXES) else None
+    given: dict[str, Any] = {}
+    if config_file is not None:
+        given = yaml.safe_load(Path(config_file).read_text(encoding='utf-8'))
+        if not isinstance(given, dict):
+            raise TypeError(f'{config_file} must hold a mapping of argument names to values')
+        argv = argv[1:]
+    if not {'-h', '--help'} & set(argv):
+        # The flags must come out of argparse alone, so that the file's values only yield to flags actually given.
+        for action in parser._actions:
+            action.default, action.required = argparse.SUPPRESS, False
+    given |= vars(parser.parse_args(argv))
+    given.setdefault('run_name', default_run_name(config_file))
+    model_args, data_args, training_args = parser.parse_dict(given)
+    return ParsedArguments(model_args, data_args, training_args, given)

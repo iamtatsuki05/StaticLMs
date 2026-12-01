@@ -9,7 +9,7 @@
 3. `CONDITIONINGS` に登録する。
 4. テストを足す。`test_logits_do_not_depend_on_later_tokens` は `Conditioning` で parametrize しているので、新しい名前も自動で対象になる。これに加えて、そのモジュールが出すべきベクトルを確かめるテストを書く。
 
-enum に名前があれば、`ReScanConfig` と `ReScanArguments` はその名前を受け付けます。
+enum に名前があれば、`ReScanConfig` はその名前を受け付けます。
 
 ## backbone を足す
 

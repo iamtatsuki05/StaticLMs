@@ -16,16 +16,16 @@ All in `<output_dir>/_staticlm/`:
 
 | File | Written | Content |
 |---|---|---|
-| `config.yaml` | at train begin | The config after command-line overrides and validation, with the value of every key ending in `_token` (such as `training.hub_token`) replaced by `<KEY>`, as `TrainingArguments.to_dict` does. `staticlm-train config.yaml` reruns it; pass the token again if the run used one |
+| `config.yaml` | at train begin | The arguments as given: the flat config file merged with the command-line flags, plus the default `run_name` when none was given. The value of every key ending in `_token` (such as `hub_token`) is replaced by `<KEY>`, as `TrainingArguments.to_dict` does. It is a flat argument file, so `staticlm-train <output_dir>/_staticlm/config.yaml` reruns it; pass the token again if the run used one |
 | `run_meta.json` | at train begin | Code, software, hardware and launch (below) |
-| `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary`, byte for byte, cut at `records.max_patch_bytes` (default 1,000,000) |
+| `uncommitted.patch` | at train begin, if the checkout has tracked changes | `git diff HEAD --binary`, byte for byte, cut at `run_records_max_patch_bytes` (default 1,000,000) |
 | `progress.jsonl` | appended at start, resume, every checkpoint save and end | One JSON object per line |
 
 A second launch into the same `output_dir`, usually a resume, writes `config.1.yaml`, `run_meta.1.json` and `uncommitted.1.patch` (then `.2`, ...), so the first launch's files are never overwritten. Its `progress.jsonl` lines carry `"launch": 1`.
 
 ### `run_meta.json`
 
-| Key | Content | Leave out with `records.exclude` |
+| Key | Content | Leave out with `run_records_exclude` |
 |---|---|---|
 | `launch` | 0 for the first launch into `output_dir`, then 1, 2, ... | no |
 | `time` | Local time with UTC offset | no |
@@ -34,23 +34,22 @@ A second launch into the same `output_dir`, usually a resume, writes `config.1.y
 | `versions` | `python`, `torch`, `cuda` (the CUDA version torch was built with), `transformers`, `staticlm` | `versions` |
 | `gpus` | `count` and `names` of the visible CUDA devices | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
-| `environment` | The variables listed in `records.environment` that are set | `environment` |
+| `environment` | The variables listed in `run_records_environment` that are set | `environment` |
 | `command` | `sys.argv` with the value of every option whose name contains `token`, `key`, `secret` or `password` replaced by `<MASKED>`, in both `--name=value` and `--name value` form (paths can include your home directory) | `command` |
 
 The git state is read from the checkout that holds the imported `staticlm` package, which is the repository itself with `pip install -e` or `uv sync`. It is recorded only when that checkout is staticlm's repository: its top level holds `pyproject.toml` with the project name `staticlm` and the package at `src/staticlm`. Installed as a wheel (`pip install git+https://github.com/iamtatsuki05/staticlm.git`, `pip install staticlm`, with or without `[tracking]`), the package sits in `site-packages`, so no git information is kept and `git` is `null`, even when the virtualenv or your home directory is inside another git repository.
 
 If a section cannot be collected (git is missing or fails inside staticlm's checkout, a GPU query raises, ...), it is written as `null` and one warning names it. Training goes on.
 
-`environment` is an allowlist. No other variable is read. The default list is `SLURM_JOB_ID`, `SLURM_JOB_NAME`, `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_JOB_PARTITION`, `SLURM_JOB_NUM_NODES`, `SLURM_NTASKS`, `SLURM_GPUS_ON_NODE`, `SLURM_CPUS_PER_TASK`, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE` and `LOCAL_WORLD_SIZE`. A name containing `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` is rejected when the config is loaded.
+`environment` is an allowlist. No other variable is read. The default list is `SLURM_JOB_ID`, `SLURM_JOB_NAME`, `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID`, `SLURM_JOB_PARTITION`, `SLURM_JOB_NUM_NODES`, `SLURM_NTASKS`, `SLURM_GPUS_ON_NODE`, `SLURM_CPUS_PER_TASK`, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE` and `LOCAL_WORLD_SIZE`. A name containing `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `AUTH` is rejected when the arguments are parsed.
 
 To leave the machine out of the records:
 
 ```yaml
-records:
-  exclude: [hostname, command]
+run_records_exclude: [hostname, command]
 ```
 
-`records.enabled: false` writes none of these files.
+`save_run_records: false` (or `--no_save_run_records`) writes none of these files.
 
 ### `progress.jsonl`
 
@@ -88,9 +87,9 @@ Under DeepSpeed AutoTP, the Trainer's own `num_input_tokens_seen` (in the logs, 
 
 ## Log-spaced checkpoints
 
-`training.log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`.
+`log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`.
 
 These options are errors together with `log_spaced_saves`:
 
-- `save_total_limit`: it deletes the early, densely spaced checkpoints that log-spaced saving is for. The shipped configs set `save_total_limit: 1`, so remove that line or pass `--training.save_total_limit=None`.
+- `save_total_limit`: it deletes the early, densely spaced checkpoints that log-spaced saving is for. The shipped configs set `save_total_limit: 1`, so remove that line. A flag cannot set it back to `null`.
 - `load_best_model_at_end` and `metric_for_best_model`: the best evaluation step is usually not a saved step, so the Trainer would keep or load a checkpoint that is not the best.

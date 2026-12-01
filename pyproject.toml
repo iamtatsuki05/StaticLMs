@@ -48,7 +48,7 @@ dependencies = [
 
 [project.scripts]
 staticlm-prepare = "staticlm.data.prepare:cli"
-staticlm-train = "staticlm.train.run:cli"
+staticlm-train = "staticlm.train.run:main"
 staticlm-eval = "staticlm.eval.run:cli"
 
 [project.urls]

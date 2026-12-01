@@ -9,7 +9,7 @@ Each extension point is a registry: write one class or function, add one dict en
 3. Add it to `CONDITIONINGS`.
 4. Add a case to `test_logits_do_not_depend_on_later_tokens` (it is parametrized over `Conditioning`, so it picks up the new member automatically) and a test of the vector your module should produce.
 
-`ReScanConfig` and `ReScanArguments` accept the new name as soon as the enum has it.
+`ReScanConfig` accepts the new name as soon as the enum has it.
 
 ## Add a backbone
 

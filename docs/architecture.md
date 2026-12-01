@@ -140,7 +140,7 @@ Each choice is a name looked up in a dict, so no other code branches on it.
 - `staticlm.models.backbones.BACKBONES: dict[Backbone, factory]`
 - `staticlm.models.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 
-`Conditioning`, `Backbone` and `InputEmbedding` are `StrEnum`s. The configs store their string values and reject unknown ones when the config is created. In training configs, `model.architecture` picks the model (`rescan`, `static_lm` or `span_lm`), and each one has its own fields. To add an entry, see [extending.md](extending.md).
+`Conditioning`, `Backbone` and `InputEmbedding` are `StrEnum`s. The configs store their string values and reject unknown ones when the config is created. In training, the `model_type` of the model config JSON (`config_name`), or the `model_type` argument without one, picks the model (`rescan`, `static_lm` or `span_lm`), and each one has its own config fields. To add an entry, see [extending.md](extending.md).
 
 ## Hugging Face integration
 

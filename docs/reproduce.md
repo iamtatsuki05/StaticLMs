@@ -50,7 +50,7 @@ All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exac
 
 ### Language model
 
-| `sd.py --mode direct` | staticlm (`model.architecture: static_lm`) |
+| `sd.py --mode direct` | staticlm (`model_type: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
 | `--layers N` | `num_hidden_layers: N` |
@@ -75,7 +75,7 @@ All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exac
 
 The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for every `--plan` (`joint`, `detach`, `free`, `true`), `--cond` and `--target` with one realizer layer, plus `--plan true --noise 0.3` (both targets), `--mode planner` (both targets), a realizer with 0 layers, and `--lam 0.5 --gamma 0.85`: 22 cases, all within 3.6e-7 (most exactly 0.0). The noise cases run both models in training mode right after the same `torch.manual_seed`, so they draw the same noise.
 
-| `sd.py --mode span` / `--mode planner` | staticlm (`model.architecture: span_lm`) |
+| `sd.py --mode span` / `--mode planner` | staticlm (`model_type: span_lm`) |
 |---|---|
 | `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
 | `--mode planner` | `planner_only: true` (with `plan: joint`) |
@@ -83,7 +83,7 @@ The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for eve
 | `--target co/c` | `target: content_order/content` |
 | `--K`, `--gamma`, `--lam`, `--noise` | `span_length`, `gamma`, `plan_loss_weight`, `plan_noise` |
 | `--plan_layers`, `--layers` | `planner_layers`, `num_hidden_layers` |
-| `--table random` | `table.random_seed` |
+| `--table random` | `static_table_random_seed` |
 
 | `sd.py` `Span` | `SpanLM` |
 |---|---|
@@ -128,7 +128,7 @@ The dev cross-entropy and the generation numbers of the language model configs (
 
 ## 2. Same corpus, same token files
 
-`staticlm-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs pass `--data.train_file` pointing at `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
+`staticlm-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs set `train_file` to `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
 
 ## 3. Same settings, same dev cross-entropy
 
@@ -144,9 +144,9 @@ export STATICLM_ROOT=$R DATA_DIR=$DATA
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # after the setup job has finished:
 for c in residual raw; do
-  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--model.conditioning=$c \
+  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
     code/scripts/slurm/train_eval.sbatch
-  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--model.conditioning=$c \
+  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
     code/scripts/slurm/train_eval.sbatch
 done
 ```

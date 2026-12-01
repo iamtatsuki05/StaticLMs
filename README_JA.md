@@ -9,12 +9,12 @@
 
 staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
 
-- **言語モデル**(`StaticLMForCausalLM`、`model.architecture: static_lm`): 長い窓を読む通常の因果言語モデルです。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
+- **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): 長い窓を読む通常の因果言語モデルです。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
 
 研究用のモデルが 2 つ、`staticlm.experimental` に入っています。
 
-- **ReScan デコーダ**(`ReScanDecoder`、`model.architecture: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
-- **二段の言語モデル**(`SpanLM`、`model.architecture: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
+- **ReScan デコーダ**(`ReScanDecoder`、`model_type: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
+- **二段の言語モデル**(`SpanLM`、`model_type: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
 
 どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み(言語モデルは `AutoModelForCausalLM` からも)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
 
@@ -58,16 +58,16 @@ staticlm-eval config/eval/lm_generation.yaml                  # 生成した文�
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 ```
 
-設定の値はコマンドラインから上書きできます。入れ子の項目はドットでつなぎます。
+ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で変えます。
 
 ```bash
-staticlm-train config/train/default.yaml --model.conditioning=raw --training.lr_scheduler_type=cosine \
-    --training.lr_scheduler_kwargs='{}' --training.output_dir=outputs/raw_cosine
+staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
+    --lr_scheduler_kwargs '{}' --output_dir outputs/raw_cosine
 ```
 
 どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
 
-`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-prepare`、`staticlm-train`、`staticlm-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`table.path` と `data.train_file` を手元のファイルに書き換えます。
+`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-prepare`、`staticlm-train`、`staticlm-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`train_file` を手元のトークンのファイルに書き換えます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm-train path/to/train.yaml
@@ -121,16 +121,18 @@ print(tokenizer.decode(decoded[0].tolist()))
 
 ## 選べるもの
 
+`model_type` とその下のモデルの項目は、モデルの config の JSON(`config/model/*.json`)か `config_overrides` で指定します。最後の 2 行は学習の引数です。
+
 | 設定 | 値 |
 |---|---|
-| `model.architecture` | `rescan`(デコーダ)、`static_lm`(言語モデル)、`span_lm`(二段の言語モデル) |
-| `model.plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle`、`flow` |
-| `model.input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
-| `model.output_embedding`(`static_lm`) | `learned`、`static` |
-| `model.conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
-| `model.backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |
-| `training.lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
-| `training.custom_lr_scheduler` | `prelim_cosine`(`lr_scheduler_type` の代わりに使う) |
+| `model_type` | `rescan`(デコーダ)、`static_lm`(言語モデル)、`span_lm`(二段の言語モデル) |
+| `plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle`、`flow` |
+| `input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
+| `output_embedding`(`static_lm`) | `learned`、`static` |
+| `conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
+| `backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |
+| `lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
+| `custom_lr_scheduler` | `prelim_cosine`(`lr_scheduler_type` の代わりに使う) |
 
 ## 文書
 

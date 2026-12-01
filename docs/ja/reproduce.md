@@ -50,7 +50,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 
 ### 言語モデル
 
-| `sd.py --mode direct` | staticlm(`model.architecture: static_lm`) |
+| `sd.py --mode direct` | staticlm(`model_type: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
 | `--layers N` | `num_hidden_layers: N` |
@@ -75,7 +75,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 
 `Span` を `--K 4 --T 16 --plan_layers 1`(区間 4 つ)で作り、`--plan`(`joint`、`detach`、`free`、`true`)、`--cond`、`--target` のすべての組み合わせ(実現器 1 層)に加えて、`--plan true --noise 0.3`(目標 2 通り)、`--mode planner`(目標 2 通り)、実現器 0 層、`--lam 0.5 --gamma 0.85` を比べます。22 通りすべてで差は 3.6e-7 以内(多くは 0.0)でした。ノイズのある場合は、同じ `torch.manual_seed` の直後に両方を学習 mode で動かすので、同じノイズを引きます。
 
-| `sd.py --mode span` / `--mode planner` | staticlm(`model.architecture: span_lm`) |
+| `sd.py --mode span` / `--mode planner` | staticlm(`model_type: span_lm`) |
 |---|---|
 | `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
 | `--mode planner` | `planner_only: true`(`plan: joint` と組み合わせる) |
@@ -83,7 +83,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--target co/c` | `target: content_order/content` |
 | `--K`、`--gamma`、`--lam`、`--noise` | `span_length`、`gamma`、`plan_loss_weight`、`plan_noise` |
 | `--plan_layers`、`--layers` | `planner_layers`、`num_hidden_layers` |
-| `--table random` | `table.random_seed` |
+| `--table random` | `static_table_random_seed` |
 
 | `sd.py` の `Span` | `SpanLM` |
 |---|---|
@@ -128,7 +128,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 
 ## 2. 同じコーパスから同じトークンのファイル
 
-`staticlm-prepare config/data/wikitext103_potion8m.yaml` が書く `valid.bin`、`test.bin`、`table.npy` は、試作の `prep_data.py` が書いたファイルと 1 バイト単位で一致します(MD5 が同じ)。`train.bin` は照合していません。また、3 節のクラスタでの学習も `staticlm-prepare` が書いた `train.bin` は使っていません。job は `--data.train_file` で試作のデータディレクトリ(`sd-prelim/data/`)の `train.bin` を指しており、試作の `train.bin` をそのまま読んで学習しました。
+`staticlm-prepare config/data/wikitext103_potion8m.yaml` が書く `valid.bin`、`test.bin`、`table.npy` は、試作の `prep_data.py` が書いたファイルと 1 バイト単位で一致します(MD5 が同じ)。`train.bin` は照合していません。また、3 節のクラスタでの学習も `staticlm-prepare` が書いた `train.bin` は使っていません。job は `train_file` で試作のデータディレクトリ(`sd-prelim/data/`)の `train.bin` を指しており、試作の `train.bin` をそのまま読んで学習しました。
 
 ## 3. 同じ設定で同じ dev の CE
 
@@ -144,9 +144,9 @@ export STATICLM_ROOT=$R DATA_DIR=$DATA
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # setup の job が終わってから:
 for c in residual raw; do
-  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--model.conditioning=$c \
+  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
     code/scripts/slurm/train_eval.sbatch
-  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--model.conditioning=$c \
+  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
     code/scripts/slurm/train_eval.sbatch
 done
 ```

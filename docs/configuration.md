@@ -1,28 +1,38 @@
 # Configuration
 
-Every command reads one config file and validates it with pydantic before doing any work. Unknown keys and invalid values stop the command with an error that names the field.
-
-## File formats and overrides
-
-Config files can be YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`). The shipped files are YAML, under `config/`, in the same tree as `scripts/` and `src/staticlm/`.
-
-Any value can be overridden on the command line. A dot addresses a field inside a section:
-
-```bash
-staticlm-train config/train/default.yaml --model.conditioning=raw --training.max_steps=100
-```
-
-Each command runs `cli()`, which sets up logging (INFO for staticlm, WARNING for other libraries) and runs `main(config_file_path, **kwargs)` through `fire`. The scripts under `scripts/` call the same `cli()`, so the same overrides work with `python scripts/train/train.py ...`. Importing staticlm as a library does not change your logging configuration.
+`staticlm-train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm-eval` and `staticlm-prepare` still read a nested config file and validate it with pydantic; they move to the same form later.
 
 ## Training (`staticlm-train`)
 
-Six sections (`records` and `tracking` are optional). See `config/train/default.yaml` and `config/train/prelim_repro.yaml` for the decoder, and `config/train/lm_baseline.yaml`, `config/train/lm_static.yaml` , `config/train/lm_span.yaml` and `config/train/lm_flow.yaml` for the language models.
+```bash
+staticlm-train [CONFIG_FILE] [--argument value ...]
+```
 
-### `model`
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error, and so is a value the argument rejects; both name the argument. `staticlm-train --help` lists every argument with its default.
 
-`architecture` is required and picks the model. Each architecture accepts only its own fields.
+```bash
+staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
+```
 
-#### `architecture: rescan` (ReScan decoder)
+`python scripts/train/train.py ...` is the same command. Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
+
+The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `distributed.yaml` for multi-GPU runs.
+
+### Model arguments (`ModelArguments`)
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `static_model_name_or_path` | required | model2vec model (Hub id such as `minishlab/potion-base-8M`, or a local directory with `model.safetensors`) whose embedding matrix is the static table. The table is scaled so that its median row norm is 1, and it sets the config's `vocab_size` and `embedding_size` |
+| `config_name` | `null` | Model config JSON. Its `model_type` picks the model. The shipped ones are `config/model/rescan.json`, `static_lm.json` and `span_lm.json` |
+| `model_type` | `static_lm` | Model whose default config is used when `config_name` is not set: `static_lm`, `rescan` or `span_lm` |
+| `config_overrides` | `null` | Comma-separated `key=value` pairs applied to the config after it is loaded, for example `input_embedding=static,num_hidden_layers=2`. Unlike `run_clm.py`, it also applies on top of `config_name`. A flag replaces the whole string from the file, so repeat the pairs you want to keep |
+| `static_table_random_seed` | `null` | Replace the table with Gaussian noise of the same shape from this seed (random-table control) |
+
+A config value the model rejects (an unknown `conditioning`, or a `span_lm` option that would have no effect with the chosen `plan`) is an error before training starts.
+
+The model config fields:
+
+`model_type: rescan` (ReScan decoder)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -31,9 +41,9 @@ Six sections (`records` and `tracking` are optional). See `config/train/default.
 | `hidden_size` | 256 | Decoder width |
 | `num_hidden_layers` | 1 | Backbone depth. `0` is allowed for `transformer` |
 | `num_attention_heads` | 4 | Attention heads |
-| `max_position_embeddings` | 32 | Sentence length. Training windows have exactly this many tokens |
+| `max_position_embeddings` | 32 | Longest sentence in tokens |
 
-#### `architecture: static_lm` (language model)
+`model_type: static_lm` (language model)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -42,11 +52,9 @@ Six sections (`records` and `tracking` are optional). See `config/train/default.
 | `hidden_size` | 256 | Model width |
 | `num_hidden_layers` | 1 | Transformer layers. `0` is allowed |
 | `num_attention_heads` | 4 | Attention heads |
-| `max_position_embeddings` | 512 | Window length. Training windows have exactly this many tokens |
+| `max_position_embeddings` | 512 | Longest sequence in tokens |
 
-#### `architecture: span_lm` (two-stage language model)
-
-See [architecture.md](architecture.md#two-stage-language-model). `config/train/lm_span.yaml` lists every field.
+`model_type: span_lm` (two-stage language model, see [architecture.md](architecture.md#two-stage-language-model))
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -61,75 +69,50 @@ See [architecture.md](architecture.md#two-stage-language-model). `config/train/l
 | `target` | `content_order` | `content` or `content_order` |
 | `gamma` | 0.7 | Decay of the order weights |
 | `plan_loss_weight` | 1.0 | Weight of the regression loss (`joint`, `detach`) or of the flow-matching loss (`flow`) |
-| `plan_noise` | 0.0 | Relative noise on the true span vector the realizer reads during training (`plan: oracle` or `flow`) |
-| `planner_only` | `false` | Train the planner alone on the regression loss (`plan: joint` only) |
-| `flow_unconditional` | `false` | Give the flow head no planner context, the baseline for its loss (`plan: flow` only) |
+| `plan_noise` | 0.0 | Relative noise on the true span vector the realizer reads during training (`plan=oracle` or `flow`) |
+| `planner_only` | `false` | Train the planner alone on the regression loss (`plan=joint` only) |
+| `flow_unconditional` | `false` | Give the flow head no planner context, the baseline for its loss (`plan=flow` only) |
 
-An option that would have no effect with the chosen `plan` (`plan_noise` without `oracle` or `flow`, `planner_only` without `joint`, `flow_unconditional` without `flow`) is an error when the config is read.
+### Data arguments (`DataTrainingArguments`)
 
-For every architecture, `vocab_size` and `embedding_size` come from the table and are not set here.
-
-### `table`
-
-| Field | Default | Meaning |
-|---|---|---|
-| `source` | `npy` | `npy` (a `.npy` file) or `model2vec` (a Hub id or local directory with `model.safetensors`) |
-| `path` | required | File, directory or Hub id |
-| `random_seed` | `null` | If set, the values are replaced by Gaussian noise of the same shape (random-table control) |
-
-The table is always scaled so that its median row norm is 1.
-
-### `data`
-
-| Field | Default | Meaning |
+| Argument | Default | Meaning |
 |---|---|---|
 | `train_file` | required | uint16 `.bin` file from `staticlm-prepare` |
+| `validation_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
+| `max_eval_samples` | `null` | Windows taken from the start of `validation_file` |
+| `block_size` | `null` | Window length in tokens. Unset, it is the model's `max_position_embeddings`; a larger value is an error |
 | `train_windows` | `random` | `random`: windows at random offsets, with replacement. `epoch`: the non-overlapping windows, in a new random order each pass |
-| `eval_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
-| `max_eval_windows` | `null` | Windows taken from the start of `eval_file` |
 
-### `training`
+### Training arguments (`StaticLMTrainingArguments`)
 
-Keyword arguments of `StaticLMTrainingArguments`, which is `transformers.TrainingArguments` plus the three fields below, and one key `staticlm-train` reads itself:
+`transformers.TrainingArguments` plus the arguments below. All the others (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`. `staticlm-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when it is not given (see [tracking.md](tracking.md)).
 
-| Field | Default | Meaning |
+| Argument | Default | Meaning |
 |---|---|---|
+| `global_batch_size` | `null` | Windows per optimizer step over all processes. `per_device_train_batch_size` becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, a `per_device_train_batch_size` other than its default, or `auto_find_batch_size` alongside it is an error (see [distributed.md](distributed.md)) |
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
 | `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
 | `use_muon` | `false` | Train the `nn.Linear` weight matrices (all but the vocabulary projection) with `torch.optim.Muon` and the rest with `optim` |
 | `muon_learning_rate` | `0.02` | Peak learning rate of Muon |
 | `muon_momentum` | `0.95` | Momentum of Muon |
-| `global_batch_size` | `null` | Windows per optimizer step over all processes, in place of `per_device_train_batch_size`, which becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, or set together with `per_device_train_batch_size`, is an error (see [distributed.md](distributed.md)) |
+| `save_run_records` | `true` | Write `config.yaml`, `run_meta.json`, `uncommitted.patch` and `progress.jsonl` to `<output_dir>/_staticlm/` (see [records.md](records.md)) |
+| `run_records_exclude` | `[]` | `run_meta.json` sections to leave out: `git`, `versions`, `gpus`, `hostname`, `environment`, `command` |
+| `run_records_environment` | Slurm job variables, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE`, `LOCAL_WORLD_SIZE` | Environment variables to record when set. No other variable is read; names that look like credentials are rejected |
+| `run_records_max_patch_bytes` | `1000000` | Longest `uncommitted.patch` to write. A longer diff is cut and `run_meta.json` has `git.patch_truncated: true` |
+| `tracker_extra_run_meta` | `[]` | `run_meta.json` items to send to W&B and TensorBoard on top of the default: `command`, `environment`, `hostname`, `git_untracked` (see [tracking.md](tracking.md)) |
 
-DeepSpeed AutoTP (`tensor_parallel.autotp_size` above 1) has only been checked with `architecture: rescan` and is an error for the others; DDP and ZeRO are not restricted by architecture.
+A list argument takes several values after one flag: `--run_records_exclude hostname command`.
 
-All other fields (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and so is one when DeepSpeed is not installed (see [distributed.md](distributed.md)). The model is saved to `<output_dir>/final`. `staticlm-train` sets `run_name` to `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>` when the config leaves it unset (see [tracking.md](tracking.md)).
+A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and so is one when DeepSpeed is not installed (see [distributed.md](distributed.md)). DeepSpeed AutoTP (`tensor_parallel.autotp_size` above 1) has only been checked with `model_type: rescan` and is an error for the others; DDP and ZeRO are not restricted by model.
 
-### `records`
+W&B and TensorBoard take their settings from their own environment variables (`WANDB_PROJECT`, `TENSORBOARD_LOGGING_DIR`, ...; see [tracking.md](tracking.md)).
 
-Run records written to `<output_dir>/_staticlm/` (see [records.md](records.md)).
+## Evaluation and data preparation
 
-| Field | Default | Meaning |
-|---|---|---|
-| `enabled` | `true` | Write `config.yaml`, `run_meta.json`, `uncommitted.patch` and `progress.jsonl` |
-| `exclude` | `[]` | `run_meta.json` sections to leave out: `git`, `versions`, `gpus`, `hostname`, `environment`, `command` |
-| `environment` | Slurm job variables, `CUDA_VISIBLE_DEVICES`, `WORLD_SIZE`, `LOCAL_WORLD_SIZE` | Environment variables to record when set. No other variable is read; names that look like credentials are rejected |
-| `max_patch_bytes` | `1000000` | Longest `uncommitted.patch` to write. A longer diff is cut and `run_meta.json` has `git.patch_truncated: true` |
+`staticlm-eval` and `staticlm-prepare` read one config file (YAML, JSON or TOML) and validate it with pydantic before doing any work. Unknown keys and invalid values stop the command with an error that names the field. Any value can be overridden on the command line, and a dot addresses a field inside a section (`--generation.prefix_length=128`). Both commands set up logging with INFO for staticlm and WARNING for other libraries.
 
-### `tracking`
-
-W&B settings for `report_to: wandb`, exported as the environment variables `wandb.init` reads, and what the trackers get of the run records (see [tracking.md](tracking.md)). A `wandb_*` value without `wandb` in `report_to`, or one that contradicts an already set variable, is an error.
-
-| Field | Default | Meaning |
-|---|---|---|
-| `wandb_project` | `null` | `WANDB_PROJECT` |
-| `wandb_entity` | `null` | `WANDB_ENTITY` |
-| `wandb_group` | `null` | `WANDB_RUN_GROUP` |
-| `wandb_tags` | `[]` | `WANDB_TAGS`. A tag with a comma is an error |
-| `extra_run_meta` | `[]` | `run_meta.json` items to send to W&B and TensorBoard on top of the default: `command`, `environment`, `hostname`, `git_untracked` |
-
-## Evaluation (`staticlm-eval`)
+### Evaluation (`staticlm-eval`)
 
 See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the language models and `config/eval/lm_generation.yaml` for generation quality. The command reads the model type from the saved `config.json`.
 
@@ -157,7 +140,7 @@ See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the la
 | `temperatures` | `[1.0, 0.7]` | Sampling temperatures for a `static_lm` model |
 | `flow_steps` | `[32, 8]` | Euler steps of the flow sampler for a `span_lm` model with `plan: flow` |
 
-## Data preparation (`staticlm-prepare`)
+### Data preparation (`staticlm-prepare`)
 
 See `config/data/wikitext103_potion8m.yaml`.
 

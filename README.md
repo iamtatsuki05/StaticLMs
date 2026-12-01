@@ -9,12 +9,12 @@ English / [日本語](https://github.com/iamtatsuki05/staticlm/blob/main/README_
 
 staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. Its main model is a causal language model:
 
-- **Language model** (`StaticLMForCausalLM`, `model.architecture: static_lm`): an ordinary causal language model over long windows. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
+- **Language model** (`StaticLMForCausalLM`, `model_type: static_lm`): an ordinary causal language model over long windows. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
 
 Two research models are in `staticlm.experimental`:
 
-- **ReScan decoder** (`ReScanDecoder`, `model.architecture: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
-- **Two-stage language model** (`SpanLM`, `model.architecture: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
+- **ReScan decoder** (`ReScanDecoder`, `model_type: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
+- **Two-stage language model** (`SpanLM`, `model_type: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
 
 Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModel` (the language model also with `AutoModelForCausalLM`), and trains with `transformers.Trainer`. Every run is described by one YAML file.
 
@@ -58,16 +58,16 @@ staticlm-eval config/eval/lm_generation.yaml                  # generated text s
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 ```
 
-Override any field from the command line, using dots for nested fields:
+Command-line flags override the values in the file. Fields of the model config go through `--config_overrides`:
 
 ```bash
-staticlm-train config/train/default.yaml --model.conditioning=raw --training.lr_scheduler_type=cosine \
-    --training.lr_scheduler_kwargs='{}' --training.output_dir=outputs/raw_cosine
+staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
+    --lr_scheduler_kwargs '{}' --output_dir outputs/raw_cosine
 ```
 
 Each command is also available as a script, for example `uv run python scripts/train/train.py config/train/default.yaml`.
 
-If you installed with `pip` only, write your own YAML files and pass their paths. `staticlm-prepare`, `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and point `table.path` and `data.train_file` at your files:
+If you installed with `pip` only, write your own YAML files and pass their paths. `staticlm-prepare`, `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and point `train_file` at your token file. Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
 staticlm-train path/to/train.yaml
@@ -121,16 +121,18 @@ print(tokenizer.decode(decoded[0].tolist()))
 
 ## Choices
 
+`model_type` and the model fields below it are set in the model config JSON (`config/model/*.json`) or with `config_overrides`; the last two rows are training arguments.
+
 | Setting | Values |
 |---|---|
-| `model.architecture` | `rescan` (decoder), `static_lm` (language model), `span_lm` (two-stage language model) |
-| `model.plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle`, `flow` |
-| `model.input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
-| `model.output_embedding` (`static_lm`) | `learned`, `static` |
-| `model.conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
-| `model.backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |
-| `training.lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |
-| `training.custom_lr_scheduler` | `prelim_cosine` (used in place of `lr_scheduler_type`) |
+| `model_type` | `rescan` (decoder), `static_lm` (language model), `span_lm` (two-stage language model) |
+| `plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle`, `flow` |
+| `input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
+| `output_embedding` (`static_lm`) | `learned`, `static` |
+| `conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
+| `backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |
+| `lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |
+| `custom_lr_scheduler` | `prelim_cosine` (used in place of `lr_scheduler_type`) |
 
 ## Documentation
 

@@ -7,13 +7,14 @@ from typing import Any
 
 import numpy as np
 import pytest
-from pydantic import ValidationError
 
+from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.experimental.rescan.configuration_rescan import ReScanConfig
 from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
-from staticlm.train.arguments import StaticLMTrainingArguments, TrainConfig
+from staticlm.train.arguments import StaticLMTrainingArguments
 from staticlm.train.distributed import data_parallel_size, per_device_batch_size
-from staticlm.train.run import build_trainer
+from staticlm.train.run import build_trainer, check_autotp
+from tests.staticlm.train.conftest import Parse
 from tests.staticlm.train.distributed_worker import run_workers
 
 CONFIG_DIR = Path(__file__).parents[3] / 'config'
@@ -45,23 +46,21 @@ def test_per_device_batch_size_divides_exactly() -> None:
 
 
 def test_global_batch_size_sets_the_per_device_size(
-    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv('WORLD_SIZE', '1')
-    del train_config['training']['per_device_train_batch_size']
-    train_config['training'].update(global_batch_size=16, gradient_accumulation_steps=2)
-    args = TrainConfig.model_validate(train_config).training_arguments()
+    del train_config['per_device_train_batch_size']
+    train_config.update(global_batch_size=16, gradient_accumulation_steps=2)
+    args = parse(train_config).training_args
     assert args.per_device_train_batch_size == 8
 
 
-def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str, Any]) -> None:
-    train_config['training']['global_batch_size'] = 16
-    with pytest.raises(ValidationError, match='not both'):
-        TrainConfig.model_validate(train_config)
-    train_config['training']['per_device_train_batch_size'] = (
-        None  # what --training.per_device_train_batch_size=None gives
-    )
-    TrainConfig.model_validate(train_config)
+def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config['global_batch_size'] = 16
+    with pytest.raises(ValueError, match='not both'):
+        parse(train_config)
+    del train_config['per_device_train_batch_size']
+    assert parse(train_config).training_args.per_device_train_batch_size == 16
 
 
 @pytest.mark.parametrize(
@@ -70,27 +69,20 @@ def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str,
         ({'backbone': 'gru'}, "backbone='gru'"),
         ({'num_hidden_layers': 0}, 'num_hidden_layers=0'),
         ({'num_attention_heads': 3, 'hidden_size': 48}, r'num_attention_heads \(3\)'),
-        ({'autotp_size': 0}, 'at least 1'),
     ],
-    ids=['recurrent', 'zero layers', 'heads not divisible', 'autotp_size 0'],
+    ids=['recurrent', 'zero layers', 'heads not divisible'],
 )
-def test_autotp_rejects_models_it_cannot_split(
-    train_config: dict[str, Any], model: dict[str, Any], message: str
-) -> None:
-    tensor_parallel = {'autotp_size': model.pop('autotp_size', 2)}
-    train_config['model'].update(model)
-    train_config['training']['deepspeed'] = {**AUTOTP, 'tensor_parallel': tensor_parallel}
-    with pytest.raises(ValidationError, match=message):
-        TrainConfig.model_validate(train_config)
+def test_autotp_rejects_models_it_cannot_split(model: dict[str, Any], message: str) -> None:
+    decoder = ReScanDecoder(ReScanConfig(**{'vocab_size': 40, 'embedding_size': 8, 'hidden_size': 32} | model))
+    check_autotp(decoder, None)
+    with pytest.raises(ValueError, match=message):
+        check_autotp(decoder, AUTOTP)
 
 
-def test_autotp_is_refused_for_the_language_models(train_config: dict[str, Any]) -> None:
-    train_config['model'] = {'architecture': 'static_lm', 'max_position_embeddings': 8}
-    train_config['training']['deepspeed'] = AUTOTP
-    with pytest.raises(
-        ValidationError, match="only been checked with the rescan decoder, not model.architecture='static_lm'"
-    ):
-        TrainConfig.model_validate(train_config)
+def test_autotp_is_refused_for_the_language_models() -> None:
+    model = StaticLMForCausalLM(StaticLMConfig(vocab_size=40, embedding_size=8, max_position_embeddings=8))
+    with pytest.raises(ValueError, match="only been checked with the rescan decoder, not model_type='static_lm'"):
+        check_autotp(model, AUTOTP)
 
 
 @pytest.mark.parametrize('section', ['optimizer', 'scheduler'])
@@ -125,15 +117,15 @@ def test_autotp_must_span_every_process(
 
 def test_deepspeed_chosen_through_accelerate_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('ACCELERATE_USE_DEEPSPEED', 'true')
-    with pytest.raises(ValueError, match='training.deepspeed'):
+    with pytest.raises(ValueError, match='with the deepspeed argument'):
         StaticLMTrainingArguments(output_dir=str(tmp_path), use_cpu=True)
 
 
-def test_global_batch_size_rejects_auto_find_batch_size(train_config: dict[str, Any]) -> None:
-    del train_config['training']['per_device_train_batch_size']
-    train_config['training'].update(global_batch_size=16, auto_find_batch_size=True)
-    with pytest.raises(ValidationError, match='auto_find_batch_size'):
-        TrainConfig.model_validate(train_config)
+def test_global_batch_size_rejects_auto_find_batch_size(train_config: dict[str, Any], parse: Parse) -> None:
+    del train_config['per_device_train_batch_size']
+    train_config.update(global_batch_size=16, auto_find_batch_size=True)
+    with pytest.raises(ValueError, match='auto_find_batch_size'):
+        parse(train_config)
 
 
 @pytest.mark.skipif(importlib.util.find_spec('deepspeed') is not None, reason='checks the error without DeepSpeed')
@@ -174,24 +166,24 @@ def test_autotp_config_splits_every_transformer_linear_layer() -> None:
 
 @pytest.mark.parametrize('dispatch_batches', [True, False], ids=['rank 0 reads', 'every rank reads'])
 def test_ddp_splits_the_global_batch_without_duplicates(
-    train_config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch_batches: bool
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch_batches: bool
 ) -> None:
     # Distinct windows: random tokens, so equal ids mean the same window was read twice.
     rng = np.random.default_rng(1)
-    rng.integers(0, 40, size=20000, dtype=np.uint16).tofile(train_config['data']['train_file'])
-    del train_config['training']['per_device_train_batch_size']
-    train_config['training'].update(
+    rng.integers(0, 40, size=20000, dtype=np.uint16).tofile(train_config['train_file'])
+    del train_config['per_device_train_batch_size']
+    train_config.update(
         global_batch_size=16,
         max_steps=4,
         logging_steps=1,
         accelerator_config={'dispatch_batches': dispatch_batches},
         include_num_input_tokens_seen=True,
     )
-    train_config['data']['eval_file'] = None
-    train_config['records'] = {'enabled': False}
+    del train_config['validation_file']
+    train_config['save_run_records'] = False
 
     monkeypatch.delenv('WORLD_SIZE', raising=False)
-    single = build_trainer(TrainConfig.model_validate(copy.deepcopy(train_config)))
+    single = build_trainer(parse(copy.deepcopy(train_config)))
     reference = []
     for batch in single.get_train_dataloader():
         reference.append(batch['input_ids'].tolist())

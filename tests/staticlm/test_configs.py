@@ -3,24 +3,27 @@
 from pathlib import Path
 
 import pytest
+import torch
 
 from staticlm.common.utils.file.config import load_config
 from staticlm.data.prepare import PrepareArguments
 from staticlm.eval.run import EvalArguments
-from staticlm.train.arguments import TrainConfig
+from staticlm.train.arguments import parse_arguments
 from staticlm.train.distributed import REPLACING_SECTIONS, load_deepspeed_config
+from staticlm.train.run import build_model
 
 CONFIG_DIR = Path(__file__).parents[2] / 'config'
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train').glob('*.yaml')), ids=lambda p: p.name)
-def test_train_configs_validate(path: Path) -> None:
-    raw = load_config(path)
-    raw['training'].update(bf16=False, use_cpu=True)
-    config = TrainConfig.model_validate(raw)
-    args = config.training_arguments()
-    assert 'output_dir' in config.training
-    assert args.max_steps > 0  # the training window stream is endless, so a step budget is required
+def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    arguments = parse_arguments([str(path), '--bf16', 'false', '--use_cpu', 'true'])
+    assert 'output_dir' in arguments.given
+    assert arguments.training_args.max_steps > 0  # the training window stream is endless, so a step budget is required
+    monkeypatch.chdir(CONFIG_DIR.parent)  # config_name is relative to the repository root
+    monkeypatch.setattr('staticlm.train.run.load_static_table', lambda *args: torch.zeros(40, 8))
+    model = build_model(arguments.model_args)
+    assert model.config.vocab_size == 40
 
 
 @pytest.mark.parametrize(

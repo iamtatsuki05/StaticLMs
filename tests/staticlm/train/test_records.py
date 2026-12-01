@@ -11,14 +11,14 @@ import pytest
 import torch
 import yaml
 from huggingface_hub.utils import filter_repo_objects
-from pydantic import ValidationError
 
 from staticlm.data.window_dataset import RandomWindowDataset
 from staticlm.train import records
-from staticlm.train.arguments import RecordsArguments, TrainConfig
+from staticlm.train.arguments import parse_arguments
 from staticlm.train.records import MetaField, collect_run_meta, git_state
 from staticlm.train.run import build_trainer, train
 from staticlm.train.trainer import is_log_spaced_save_step, optimizer_state_metrics
+from tests.staticlm.train.conftest import Parse
 
 
 def _events(records: Path) -> list[dict[str, Any]]:
@@ -26,17 +26,15 @@ def _events(records: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines]
 
 
-def test_run_records_survive_a_resume(train_config: dict[str, Any]) -> None:
-    out = Path(train_config['training']['output_dir'])
+def test_run_records_survive_a_resume(train_config: dict[str, Any], parse: Parse) -> None:
+    out = Path(train_config['output_dir'])
     records = out / '_staticlm'
-    train_config['training'].update(
-        max_steps=20, save_strategy='steps', save_steps=10, include_num_input_tokens_seen=True
-    )
-    train(TrainConfig.model_validate(train_config))
+    train_config.update(max_steps=20, save_strategy='steps', save_steps=10, include_num_input_tokens_seen=True)
+    train(parse(train_config))
     first_meta = (records / 'run_meta.json').read_text()
 
-    train_config['training']['resume_from_checkpoint'] = str(out / 'checkpoint-10')
-    train(TrainConfig.model_validate(train_config))
+    train_config['resume_from_checkpoint'] = str(out / 'checkpoint-10')
+    train(parse(train_config))
 
     events = [(e['event'], e['step'], e['launch']) for e in _events(records)]
     assert events == [
@@ -57,14 +55,17 @@ def test_run_records_survive_a_resume(train_config: dict[str, Any]) -> None:
     assert (records / 'run_meta.json').read_text() == first_meta
     assert json.loads(first_meta)['launch'] == 0
     assert json.loads((records / 'run_meta.1.json').read_text())['launch'] == 1
-    resumed_config = TrainConfig.model_validate(yaml.safe_load((records / 'config.1.yaml').read_text()))
-    assert resumed_config.training['resume_from_checkpoint'] == str(out / 'checkpoint-10')
-    assert TrainConfig.model_validate(yaml.safe_load((records / 'config.yaml').read_text())).model.hidden_size == 32
+    # The saved configs are flat argument files that staticlm-train reads back.
+    resumed = parse_arguments([str(records / 'config.1.yaml')])
+    assert resumed.training_args.resume_from_checkpoint == str(out / 'checkpoint-10')
+    first = parse_arguments([str(records / 'config.yaml')])
+    assert first.model_args.config_overrides == train_config['config_overrides']
+    assert first.training_args.resume_from_checkpoint is None
 
 
-def test_records_stay_out_of_a_hub_upload(train_config: dict[str, Any]) -> None:
+def test_records_stay_out_of_a_hub_upload(train_config: dict[str, Any], parse: Parse) -> None:
     # Trainer.push_to_hub uploads output_dir with ignore_patterns=['_*', 'checkpoint-*'].
-    final_dir = train(TrainConfig.model_validate(train_config))
+    final_dir = train(parse(train_config))
     out = final_dir.parent
     files = [str(p.relative_to(out)) for p in out.rglob('*') if p.is_file()]
     assert (out / '_staticlm' / 'run_meta.json').exists()
@@ -73,22 +74,22 @@ def test_records_stay_out_of_a_hub_upload(train_config: dict[str, Any]) -> None:
 
 
 def test_secrets_are_masked_in_the_saved_config_and_command(
-    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    train_config['training']['hub_token'] = 'hf_FAKE_SECRET'
+    train_config['hub_token'] = 'hf_FAKE_SECRET'
     monkeypatch.setattr(
         'sys.argv',
-        ['staticlm-train', 'cfg.yaml', '--training.hub_token=hf_FAKE_SECRET', '--api_key', 'sk-FAKE', '--seed=1'],
+        ['staticlm-train', 'cfg.yaml', '--hub_token=hf_FAKE_SECRET', '--api_key', 'sk-FAKE', '--seed=1'],
     )
-    records = train(TrainConfig.model_validate(train_config)).parent / '_staticlm'
+    records = train(parse(train_config)).parent / '_staticlm'
 
     saved = yaml.safe_load((records / 'config.yaml').read_text())
-    assert saved['training']['hub_token'] == '<HUB_TOKEN>'  # the rule of TrainingArguments.to_dict
+    assert saved['hub_token'] == '<HUB_TOKEN>'  # the rule of TrainingArguments.to_dict
     command = json.loads((records / 'run_meta.json').read_text())['command']
     assert command == [
         'staticlm-train',
         'cfg.yaml',
-        '--training.hub_token=<MASKED>',
+        '--hub_token=<MASKED>',
         '--api_key',
         '<MASKED>',
         '--seed=1',
@@ -96,9 +97,9 @@ def test_secrets_are_masked_in_the_saved_config_and_command(
     assert not any('FAKE' in (records / name).read_text() for name in ('config.yaml', 'run_meta.json'))
 
 
-def test_disabled_records_write_nothing(train_config: dict[str, Any]) -> None:
-    train_config['records'] = {'enabled': False}
-    final_dir = train(TrainConfig.model_validate(train_config))
+def test_disabled_records_write_nothing(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config['save_run_records'] = False
+    final_dir = train(parse(train_config))
     assert sorted(p.name for p in final_dir.parent.iterdir()) == ['final']
 
 
@@ -117,11 +118,11 @@ def test_run_meta_keeps_only_listed_environment_and_sections(monkeypatch: pytest
     assert set(meta['versions']) == {'python', 'torch', 'cuda', 'transformers', 'staticlm'}
 
 
-def test_credential_like_environment_names_are_rejected() -> None:
-    with pytest.raises(ValidationError, match='credential'):
-        RecordsArguments(environment=['SLURM_JOB_ID', 'HF_TOKEN'])
-    with pytest.raises(ValidationError):
-        RecordsArguments.model_validate({'exclude': ['no_such_section']})
+def test_credential_like_environment_names_are_rejected(train_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='credential'):
+        parse(train_config, '--run_records_environment', 'SLURM_JOB_ID', 'HF_TOKEN')
+    with pytest.raises(ValueError, match='no_such_section'):
+        parse(train_config, '--run_records_exclude', 'no_such_section')
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -259,11 +260,11 @@ def test_optimizer_state_metrics_skip_other_optimizers() -> None:
     assert optimizer_state_metrics(optimizer) == {}
 
 
-def test_logged_metrics(train_config: dict[str, Any]) -> None:
-    train_config['training'].update(
+def test_logged_metrics(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(
         max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, include_num_input_tokens_seen=True
     )
-    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    trainer = build_trainer(parse(train_config))
     trainer.train()
 
     train_logs = [e for e in trainer.state.log_history if 'loss' in e]
@@ -298,15 +299,15 @@ def _slowed_once(method: Callable[..., Any]) -> Callable[..., Any]:
     return slow
 
 
-def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any]) -> None:
+def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any], parse: Parse) -> None:
     # Evaluation at steps 5, 10 and 15, a checkpoint at step 10 (saved after that evaluation), a log every 5 steps.
     # The first evaluation and the first save are slow. Counted, the evaluation would land in steps 6-10 and the
     # save in steps 11-15.
-    train_config['training'].update(
+    train_config.update(
         max_steps=15, logging_steps=5, eval_strategy='steps', eval_steps=5, save_strategy='steps', save_steps=10
     )
-    train_config['records'] = {'enabled': False}
-    trainer = build_trainer(TrainConfig.model_validate(train_config))
+    train_config['save_run_records'] = False
+    trainer = build_trainer(parse(train_config))
     trainer.evaluate = _slowed_once(trainer.evaluate)  # type: ignore[method-assign]
     trainer._save_checkpoint = _slowed_once(trainer._save_checkpoint)  # type: ignore[method-assign]
     trainer.train()
@@ -318,18 +319,18 @@ def test_throughput_leaves_out_evaluation_and_saving(train_config: dict[str, Any
 
 @pytest.mark.parametrize('eval_on_start', [False, True])  # with True, an evaluation runs before the replay
 def test_throughput_after_a_resume_leaves_out_the_skipped_data(
-    train_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, eval_on_start: bool
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, eval_on_start: bool
 ) -> None:
-    out = Path(train_config['training']['output_dir'])
-    train_config['training'].update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
+    out = Path(train_config['output_dir'])
+    train_config.update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
     if eval_on_start:
-        train_config['training'].update(eval_strategy='steps', eval_steps=10, eval_on_start=True)
-    train_config['records'] = {'enabled': False}
-    build_trainer(TrainConfig.model_validate(train_config)).train()
+        train_config.update(eval_strategy='steps', eval_steps=10, eval_on_start=True)
+    train_config['save_run_records'] = False
+    build_trainer(parse(train_config)).train()
 
     # A resume replays the window stream up to the checkpoint before the first step; make that replay slow.
     monkeypatch.setattr(RandomWindowDataset, '__iter__', _slowed_once(RandomWindowDataset.__iter__))
-    resumed = build_trainer(TrainConfig.model_validate(train_config))
+    resumed = build_trainer(parse(train_config))
     resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
 
     intervals = [e['seconds_per_step'] for e in resumed.state.log_history if 'loss' in e and e['step'] > 10]
@@ -337,9 +338,9 @@ def test_throughput_after_a_resume_leaves_out_the_skipped_data(
     assert max(intervals) < SLOW / 5 / 2
 
 
-def test_other_processes_write_no_records(train_config: dict[str, Any]) -> None:
-    out = Path(train_config['training']['output_dir'])
-    trainer = build_trainer(TrainConfig.model_validate(train_config))
+def test_other_processes_write_no_records(train_config: dict[str, Any], parse: Parse) -> None:
+    out = Path(train_config['output_dir'])
+    trainer = build_trainer(parse(train_config))
     trainer.is_world_process_zero = lambda: False  # type: ignore[method-assign]
     trainer.train()
 
@@ -354,20 +355,20 @@ def test_log_spaced_steps_follow_megatron_llmjp() -> None:
     assert saved[-4:] == [9900, 10000, 11000, 12000]
 
 
-def test_log_spaced_saves_replace_save_steps(train_config: dict[str, Any]) -> None:
-    out = Path(train_config['training']['output_dir'])
-    train_config['training'].update(max_steps=25, save_strategy='steps', save_steps=7, log_spaced_saves=True)
-    train_config['records'] = {'enabled': False}
-    build_trainer(TrainConfig.model_validate(train_config)).train()
+def test_log_spaced_saves_replace_save_steps(train_config: dict[str, Any], parse: Parse) -> None:
+    out = Path(train_config['output_dir'])
+    train_config.update(max_steps=25, save_strategy='steps', save_steps=7, log_spaced_saves=True)
+    train_config['save_run_records'] = False
+    build_trainer(parse(train_config)).train()
 
     steps = sorted(int(p.name.removeprefix('checkpoint-')) for p in out.glob('checkpoint-*'))
     assert steps == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 25]
 
 
-def test_log_spaced_saves_need_step_saves(train_config: dict[str, Any]) -> None:
-    train_config['training'].update(log_spaced_saves=True, save_strategy='no')
+def test_log_spaced_saves_need_step_saves(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(log_spaced_saves=True, save_strategy='no')
     with pytest.raises(ValueError, match='save_strategy=steps'):
-        build_trainer(TrainConfig.model_validate(train_config))
+        build_trainer(parse(train_config))
 
 
 @pytest.mark.parametrize(
@@ -379,10 +380,10 @@ def test_log_spaced_saves_need_step_saves(train_config: dict[str, Any]) -> None:
     ],
 )
 def test_log_spaced_saves_reject_options_that_undo_them(
-    train_config: dict[str, Any], conflict: dict[str, Any]
+    train_config: dict[str, Any], parse: Parse, conflict: dict[str, Any]
 ) -> None:
-    train_config['training'].update(
+    train_config.update(
         log_spaced_saves=True, save_strategy='steps', eval_strategy='steps', eval_steps=10, save_steps=10, **conflict
     )
     with pytest.raises(ValueError, match='log_spaced_saves'):
-        build_trainer(TrainConfig.model_validate(train_config))
+        build_trainer(parse(train_config))

@@ -49,8 +49,8 @@ def check_deepspeed_config(deepspeed_config: dict[str, Any]) -> None:
     if replacing:
         raise ValueError(
             f'the DeepSpeed config has {replacing}: DeepSpeed would build its own optimizer or schedule and ignore '
-            'training.optim, lr_scheduler_type, custom_lr_scheduler and decay_all_parameters; remove the section and '
-            'set these under training instead'
+            'optim, lr_scheduler_type, custom_lr_scheduler and decay_all_parameters; remove the section and '
+            'set these as training arguments instead'
         )
     tensor_parallel = autotp_size(deepspeed_config)
     if tensor_parallel < 1:
@@ -71,7 +71,7 @@ def check_deepspeed_config(deepspeed_config: dict[str, Any]) -> None:
                 'Trainer cannot gather the tensor-parallel shards and saves no model weights'
             )
     if importlib.util.find_spec('deepspeed') is None:
-        raise ImportError(f'training.deepspeed needs DeepSpeed: {DISTRIBUTED_EXTRA}')
+        raise ImportError(f'deepspeed needs DeepSpeed: {DISTRIBUTED_EXTRA}')
 
 
 def data_parallel_size(deepspeed_config: dict[str, Any] | None) -> int:
