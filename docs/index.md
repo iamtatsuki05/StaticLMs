@@ -12,7 +12,6 @@ staticlm is a library for small text generation models built on static (model2ve
 architecture
 configuration
 training
-records
 tracking
 distributed
 reproduce

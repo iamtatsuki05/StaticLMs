@@ -81,7 +81,7 @@ def parse_arguments(argv: list[str]) -> tuple[EvalArguments, DataArguments]:
     Setting a generation argument without `evaluator_name_or_path` is an error, since nothing would be generated.
     """
     parser = HfArgumentParser([DataClassType(EvalArguments), DataClassType(DataArguments)])
-    given = read_arguments(parser, argv)[1]
+    given = read_arguments(parser, argv)
     unused = [name for name in GENERATION_ARGUMENTS if name in given]
     if unused and given.get('evaluator_name_or_path') is None:
         raise ValueError(f'{unused} only apply to generation, which needs evaluator_name_or_path')

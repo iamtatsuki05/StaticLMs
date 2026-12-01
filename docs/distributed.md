@@ -26,14 +26,6 @@ torchrun --standalone --nproc_per_node=4 scripts/train/train.py config/train/dis
 accelerate launch --num_processes=4 scripts/train/train.py config/train/distributed.yaml
 ```
 
-On Slurm, `scripts/slurm/train_eval_multi_gpu.sbatch` starts `torchrun` with one process per GPU of the allocation and then scores the model. Request GPUs of one type on one node:
-
-```bash
-sbatch --gres=gpu:a100:4 \
-    --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,EVAL_CONFIG=config/eval/default.yaml,NAME=ddp4 \
-    code/scripts/slurm/train_eval_multi_gpu.sbatch
-```
-
 ## Data loading
 
 Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`), and the other ranks of the node then read the cache, so every rank holds the same blocks (see [training.md](training.md#data)). The training set is a map-style dataset: accelerate shards one seeded shuffle of the blocks, so each rank reads its own share of every batch. With `streaming: true` it is one iterable stream instead, and accelerate offers two ways to hand it to several processes, chosen with `accelerator_config.dispatch_batches`:
@@ -171,7 +163,7 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_hidden_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
 - The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
-- staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [records.md](records.md#token-counts)).
+- staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [training.md](training.md#token-counts)).
 - The DeepSpeed tests (`tests/staticlm/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 
 ## The libraries' part and staticlm's

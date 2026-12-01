@@ -218,7 +218,7 @@ src/staticlm/
     rescan/     configuration_rescan.py、modeling_rescan.py、conditioning.py
     span_lm/    configuration_span_lm.py、modeling_span_lm.py
     evaluation.py それらの staticlm-eval の指標
-  data/         language_modeling.py(datasets.load_dataset、トークン化、group_texts でブロックにまとめる)
-  train/        arguments.py、schedulers.py、trainer.py、records.py、tracking.py、run.py
+  data/         language_modeling.py(datasets.load_dataset、トークン化、group_texts でブロックにまとめる)、packing.py
+  train/        arguments.py、distributed.py、optimizers.py、schedulers.py、trainer.py、run.py
   eval/         arguments.py、metrics.py、run.py
 ```

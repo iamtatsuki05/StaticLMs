@@ -208,7 +208,7 @@ class StaticLMTrainer(Trainer):
                 )
             assert isinstance(self.train_dataset, Dataset) or not packed  # packing refuses streaming
             tokens_per_block = mean_row_length(self.train_dataset) if packed else input_ids.length
-            # Added before the timer and the run records, which read the count in the same events.
+            # Added before the timer, which reads the count in the same events.
             self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * tokens_per_block))
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)

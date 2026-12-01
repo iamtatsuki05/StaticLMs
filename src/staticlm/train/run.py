@@ -34,8 +34,6 @@ from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.models.static_table import TableSource, load_static_table
 from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
 from staticlm.train.distributed import autotp_size, load_deepspeed_config
-from staticlm.train.records import MetaField, RunRecordsCallback
-from staticlm.train.tracking import TrackerExtra, check_trackers_installed
 from staticlm.train.trainer import StaticLMTrainer
 
 logger = logging.getLogger(__name__)
@@ -198,9 +196,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     Returns:
         A trainer ready for `train()`.
     """
-    model_args, data_args, args, given = arguments
-    assert isinstance(args.report_to, list)  # resolved by __post_init__
-    check_trackers_installed(args.report_to)
+    model_args, data_args, args = arguments
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     if data_args.packing:
@@ -262,17 +258,6 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             f'{args.per_device_train_batch_size}, but the Trainer runs {trainer.get_total_train_batch_size(args)} '
             f'blocks per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
             'accelerate launch'
-        )
-    if args.save_run_records:
-        trainer.add_callback(
-            RunRecordsCallback(
-                given,
-                args.run_records_environment,
-                [MetaField(section) for section in args.run_records_exclude],
-                args.run_records_max_patch_bytes,
-                trackers=trainer.callback_handler.callbacks,
-                tracker_extras=[TrackerExtra(extra) for extra in args.tracker_extra_run_meta],
-            )
         )
     return trainer
 

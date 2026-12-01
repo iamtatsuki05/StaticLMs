@@ -128,24 +128,22 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 
 Trainer はバッチを試作とは別の乱数列から作るので、bit 単位では一致しません。試作の値から 0.03 nats 以内に入ることを目標にします。
 
-Slurm のクラスタで、このリポジトリを `$R/code` に置き、`datasets` のキャッシュをノードのローカルディスクか scratch に置いた場合のコマンド([training.md](training.md#キャッシュとオフラインのノード) を参照):
+リポジトリのルートで、`datasets` のキャッシュをノードのローカルディスクか scratch に置き([training.md](training.md#キャッシュとオフラインのノード) を参照)、どの run も GPU 1 枚で動かすコマンド:
 
 ```bash
-cd $R
-export STATICLM_ROOT=$R HF_DATASETS_CACHE=/path/to/scratch/hf_datasets EVAL_CONFIG=config/eval/default.yaml
-sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
-# setup の job が終わってから:
+export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
 for c in residual raw; do
-  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
-    code/scripts/slurm/train_eval.sbatch
-  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
-    code/scripts/slurm/train_eval.sbatch
+  staticlm-train config/train/prelim_repro.yaml --config_overrides conditioning=$c --output_dir outputs/prelim_$c
+  staticlm-train config/train/default.yaml --config_overrides conditioning=$c --output_dir outputs/wsd_$c
+done
+for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
+  staticlm-eval config/eval/default.yaml --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
 done
 ```
 
 ### 結果
 
-1 job に RTX 3090 を 1 枚使いました(Slurm の job 73784〜73787、1 本あたり約 16 分)。この run は、リポジトリを pull request の積み重ねで作り直す前の、最初の版の staticlm で回しました。dataloader の worker の seed の決め方を変える前の commit です。モデル、データ、学習のコードはここと同じですが、`dataloader_num_workers: 4` では今のコードはバッチの列が変わるため、回し直しても同じ値にはなりません。dev の CE は 32 トークンの窓 4,000 個の平均で、括弧内は窓を単位にした bootstrap の 95% 区間です。
+1 run に RTX 3090 を 1 枚使いました(4 run、1 本あたり約 16 分)。この run は、リポジトリを pull request の積み重ねで作り直す前の、最初の版の staticlm で回しました。dataloader の worker の seed の決め方を変える前の commit です。モデル、データ、学習のコードはここと同じですが、`dataloader_num_workers: 4` では今のコードはバッチの列が変わるため、回し直しても同じ値にはなりません。dev の CE は 32 トークンの窓 4,000 個の平均で、括弧内は窓を単位にした bootstrap の 95% 区間です。
 
 | 設定 | 条件づけ | dev の CE | 試作 | 差 |
 |---|---|---|---|---|

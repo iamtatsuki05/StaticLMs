@@ -10,7 +10,7 @@ from tests.staticlm.train.conftest import Parse
 
 def _train(train_config: dict[str, Any], parse: Parse, **training: Any) -> tuple[list[float], dict[str, torch.Tensor]]:
     config = copy.deepcopy(train_config)
-    config.update(max_steps=3, logging_steps=1, save_run_records=False, **training)
+    config.update(max_steps=3, logging_steps=1, **training)
     trainer = build_trainer(parse(config))
     trainer.train()
     assert trainer.model is not None

@@ -8,7 +8,6 @@ staticlm は、static 埋め込み(model2vec)を土台にした小さな文生�
 architecture
 configuration
 training
-records
 tracking
 distributed
 reproduce

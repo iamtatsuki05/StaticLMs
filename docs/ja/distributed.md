@@ -26,14 +26,6 @@ torchrun --standalone --nproc_per_node=4 scripts/train/train.py config/train/dis
 accelerate launch --num_processes=4 scripts/train/train.py config/train/distributed.yaml
 ```
 
-Slurm では、`scripts/slurm/train_eval_multi_gpu.sbatch` が、割り当てられた GPU の数だけプロセスを `torchrun` で起動して学習し、その後に評価します。同じ種類の GPU を 1 ノードで確保してください。
-
-```bash
-sbatch --gres=gpu:a100:4 \
-    --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,EVAL_CONFIG=config/eval/default.yaml,NAME=ddp4 \
-    code/scripts/slurm/train_eval_multi_gpu.sbatch
-```
-
 ## データの読み込み
 
 まず rank 0 がテキストを `datasets` のキャッシュにトークン化し(`main_process_first`)、同じノードのほかの rank はその後でキャッシュを読むので、どの rank も同じブロックを持ちます([training.md](training.md#データ) を参照)。学習データは map-style の dataset で、accelerate がブロックを seed つきで 1 回シャッフルした列を分割し、各 rank はどの batch でも自分の取り分を読みます。`streaming: true` のときは代わりに 1 本の iterable な列になり、accelerate にはこれを複数のプロセスに配る方法が 2 つあります。`accelerator_config.dispatch_batches` で選びます。
@@ -171,7 +163,7 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
-- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([records.md](records.md#トークン数) を参照)。
+- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](training.md#トークン数) を参照)。
 - DeepSpeed のテスト(`tests/staticlm/train/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
 
 ## ライブラリに任せたものと staticlm が持つもの

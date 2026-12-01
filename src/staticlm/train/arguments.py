@@ -28,9 +28,7 @@ from staticlm.train.distributed import (
     load_deepspeed_config,
     per_device_batch_size,
 )
-from staticlm.train.records import DEFAULT_MAX_PATCH_BYTES, MetaField
 from staticlm.train.schedulers import CUSTOM_SCHEDULERS
-from staticlm.train.tracking import TrackerExtra, default_run_name
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
@@ -40,21 +38,6 @@ CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
 }
 """How `read_arguments` reads a config file, by its suffix."""
 YAML_SUFFIXES = ('.yaml', '.yml')
-DEFAULT_RECORDED_ENVIRONMENT = [
-    'SLURM_JOB_ID',
-    'SLURM_JOB_NAME',
-    'SLURM_ARRAY_JOB_ID',
-    'SLURM_ARRAY_TASK_ID',
-    'SLURM_JOB_PARTITION',
-    'SLURM_JOB_NUM_NODES',
-    'SLURM_NTASKS',
-    'SLURM_GPUS_ON_NODE',
-    'SLURM_CPUS_PER_TASK',
-    'CUDA_VISIBLE_DEVICES',
-    'WORLD_SIZE',
-    'LOCAL_WORLD_SIZE',
-]
-SECRET_NAME_PARTS = ('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH')
 
 
 @dataclass
@@ -175,7 +158,7 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with staticlm's batch, optimizer, schedule, checkpoint and run-record options.
+    """`TrainingArguments` with staticlm's batch, optimizer, schedule and checkpoint options.
 
     `custom_lr_scheduler` selects a schedule from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) in place of `lr_scheduler_type`, `decay_all_parameters` applies weight decay to every
@@ -233,30 +216,6 @@ class StaticLMTrainingArguments(TrainingArguments):
     )
     muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
 
-    save_run_records: bool = field(
-        default=True,
-        metadata={'help': 'Write config.yaml, run_meta.json and progress.jsonl to <output_dir>/_staticlm/.'},
-    )
-    run_records_exclude: list[str] = field(
-        default_factory=list,
-        metadata={'help': f'run_meta.json sections to leave out, from {[m.value for m in MetaField]}.'},
-    )
-    run_records_environment: list[str] = field(
-        default_factory=lambda: list(DEFAULT_RECORDED_ENVIRONMENT),
-        metadata={'help': 'Environment variables to record when set. Names that look like credentials are rejected.'},
-    )
-    run_records_max_patch_bytes: int = field(
-        default=DEFAULT_MAX_PATCH_BYTES,
-        metadata={'help': 'Longest uncommitted.patch to write; a longer diff is cut and run_meta.json says so.'},
-    )
-    tracker_extra_run_meta: list[str] = field(
-        default_factory=list,
-        metadata={
-            'help': 'run_meta.json items to send to W&B and TensorBoard on top of the default, from '
-            f'{[e.value for e in TrackerExtra]}.'
-        },
-    )
-
     def __post_init__(self) -> None:
         if self.use_muon and self.deepspeed is not None:
             raise ValueError('use_muon cannot be combined with deepspeed, which wraps a single optimizer')
@@ -273,7 +232,6 @@ class StaticLMTrainingArguments(TrainingArguments):
             deepspeed_config = load_deepspeed_config(self.deepspeed)
             assert deepspeed_config is not None
             check_deepspeed_config(deepspeed_config)
-        self._check_run_records()
         if self.global_batch_size is not None:
             self._set_per_device_batch_size(self.global_batch_size)
         super().__post_init__()
@@ -334,25 +292,13 @@ class StaticLMTrainingArguments(TrainingArguments):
             self.gradient_accumulation_steps,
         )
 
-    def _check_run_records(self) -> None:
-        for name in self.run_records_environment:
-            if any(part in name.upper() for part in SECRET_NAME_PARTS):
-                raise ValueError(f'{name!r} looks like a credential; run records never store such variables')
-        for section in self.run_records_exclude:
-            MetaField(section)
-        for extra in self.tracker_extra_run_meta:
-            TrackerExtra(extra)
-        if self.run_records_max_patch_bytes < 0:
-            raise ValueError(f'run_records_max_patch_bytes must be >= 0, got {self.run_records_max_patch_bytes}')
-
 
 class ParsedArguments(NamedTuple):
-    """What `parse_arguments` returns: the three dataclasses and the arguments as given, for the run records."""
+    """What `parse_arguments` returns: the three dataclasses."""
 
     model_args: ModelArguments
     data_args: DataTrainingArguments
     training_args: StaticLMTrainingArguments
-    given: dict[str, Any]
 
 
 SCALAR_CHECKS: dict[Any, Callable[[Any], bool]] = {
@@ -406,7 +352,7 @@ def check_value_types(parser: HfArgumentParser, given: dict[str, Any], yaml_file
             raise ValueError(message)
 
 
-def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | None, dict[str, Any]]:
+def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
     """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
 
     `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) mapping from argument name to
@@ -414,7 +360,7 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | Non
     a value whose type is not its field's (see `check_value_types`) are errors.
 
     Returns:
-        The config file (`None` without one) and the arguments as given, without the defaults.
+        The arguments as given, without the defaults.
     """
     suffix = Path(argv[0]).suffix if argv else ''
     config_file = argv[0] if suffix in CONFIG_FILE_LOADERS else None
@@ -437,20 +383,16 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | Non
             action.default, action.required = argparse.SUPPRESS, False
     given |= vars(parser.parse_args(argv))
     check_value_types(parser, given, yaml_file=suffix in YAML_SUFFIXES)
-    return config_file, given
+    return given
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them.
-
-    Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
-    """
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them."""
     parser = HfArgumentParser(
         [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
     )
-    config_file, given = read_arguments(parser, argv)
+    given = read_arguments(parser, argv)
     if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
         raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
-    given.setdefault('run_name', default_run_name(config_file))
     model_args, data_args, training_args = parser.parse_dict(given)
-    return ParsedArguments(model_args, data_args, training_args, given)
+    return ParsedArguments(model_args, data_args, training_args)

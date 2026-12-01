@@ -180,8 +180,7 @@ print(tokenizer.decode(decoded[0]))
 
 - [構成](docs/ja/architecture.md): データの形、forward、条件づけ、registry
 - [設定](docs/ja/configuration.md): 設定項目の一覧
-- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、指標、結果の JSON
-- [run の記録と指標](docs/ja/records.md): `<output_dir>/_staticlm/` に書くファイル、log する指標、対数間隔の checkpoint
+- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、log する指標、対数間隔の checkpoint、結果の JSON
 - [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
@@ -203,12 +202,12 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 
 ```
 config/    model/ の JSON、train/ と eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
-scripts/   train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
+scripts/   train/、eval/ の入口、tools/check_prelim_parity.py
 src/staticlm/
   models/        言語モデル(static_lm/)、入力と出力の埋め込み、static 埋め込みの表
   experimental/  研究用のモデル: rescan/(デコーダ、条件づけ)、span_lm/(二段の言語モデル)、その backbone
-  data/          テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ
-  train/         引数、scheduler、Trainer の派生、run の記録、追跡、分散学習の検査、train()
+  data/          テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ。packing した行も作る
+  train/         引数、scheduler、Trainer の派生、optimizer、分散学習の検査、train()
   eval/          指標、evaluate()
 tests/     src/ と同じ木構造
 docs/      英語の文書。docs/ja/ に日本語版

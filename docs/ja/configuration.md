@@ -57,8 +57,6 @@ num_decay_steps = 3000
 decay_type = "linear"
 ```
 
-ファイルの形式にかかわらず、与えた引数は YAML で `<output_dir>/_staticlm/config.yaml` に記録します([records.md](records.md))。
-
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
 ```
@@ -153,25 +151,20 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 ### 学習の引数(`StaticLMTrainingArguments`)
 
-`transformers.TrainingArguments` に下の引数を足したものです。それ以外(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)は transformers での意味のままです。モデルは `<output_dir>/final` に保存します。`run_name` を渡さないと、`staticlm-train` が `<設定ファイル名>_<YYYYmmdd-HHMMSS>_<job id>` を付けます([tracking.md](tracking.md) を参照)。
+`transformers.TrainingArguments` に下の引数を足したものです。それ以外(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)は transformers での意味のままです。モデルは `<output_dir>/final` に保存します。
 
 | 引数 | 既定値 | 意味 |
 |---|---|---|
 | `global_batch_size` | `null` | 全プロセス合計の、optimizer の 1 step あたりのブロックの数。`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れないとき、`per_device_train_batch_size` を既定値以外にしたとき、`auto_find_batch_size` と併用したときはエラー([distributed.md](distributed.md) を参照) |
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
-| `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp の Megatron-LM と同じ対数間隔(1-9、10 から 90 まで 10 ごと、100 から 9,900 まで 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要で、`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
+| `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp の Megatron-LM と同じ対数間隔(1-9、10 から 90 まで 10 ごと、100 から 9,900 まで 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要で、`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([training.md](training.md#対数間隔の-checkpoint) を参照) |
 | `logging_nan_inf_filter` | `false` | Trainer の引数で、Trainer での既定は `true`。`false` ではどの step の loss も確かめず、学習の loss が NaN か無限大になると次の log で学習が止まる。`true` では毎 step 確かめるので CPU が GPU を待ち、そのような loss を他の step の平均として log して学習を続ける([training.md](training.md#gpu-を待つ-step) を参照) |
 | `use_muon` | `false` | `nn.Linear` の重み行列(語彙への射影を除く)を `torch.optim.Muon` で、それ以外を `optim` で学習する |
 | `muon_learning_rate` | `0.02` | Muon の最大学習率 |
 | `muon_momentum` | `0.95` | Muon の momentum |
-| `save_run_records` | `true` | `<output_dir>/_staticlm/` に `config.yaml`、`run_meta.json`、`uncommitted.patch`、`progress.jsonl` を書く([records.md](records.md) を参照) |
-| `run_records_exclude` | `[]` | `run_meta.json` から外す節。`git`、`versions`、`gpus`、`hostname`、`environment`、`command` |
-| `run_records_environment` | Slurm の job の変数、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` | 設定されていれば記録する環境変数。ほかの変数は読まない。認証情報らしい名前はエラー |
-| `run_records_max_patch_bytes` | `1000000` | 書き出す `uncommitted.patch` の最大長。長い差分は切り詰め、`run_meta.json` に `git.patch_truncated: true` を記録する |
-| `tracker_extra_run_meta` | `[]` | 既定に加えて W&B と TensorBoard に送る `run_meta.json` の項目。`command`、`environment`、`hostname`、`git_untracked`([tracking.md](tracking.md) を参照) |
 
-list の引数は、1 つの flag のあとに値を並べます: `--run_records_exclude hostname command`。
+list の引数は、1 つの flag のあとに値を並べます: `--report_to wandb tensorboard`。
 
 `optimizer` か `scheduler` の節がある `deepspeed` の設定はエラーです。DeepSpeed が入っていないときもエラーです([distributed.md](distributed.md) を参照)。DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 2 以上)は `model_type: rescan` でしか確かめておらず、ほかのモデルではエラーです。DDP と ZeRO はモデルを問いません。
 
