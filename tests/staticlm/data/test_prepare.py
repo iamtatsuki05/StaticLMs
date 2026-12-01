@@ -48,7 +48,8 @@ def test_special_tokens_surround_every_text(tmp_path: Path) -> None:
     directory = tmp_path / 'static'
     make_static_model(directory)
     tokenizer = Tokenizer.from_file(str(directory / 'tokenizer.json'))
-    tokenizer.post_processor = TemplateProcessing(single='the $A mat', special_tokens=[('the', 1), ('mat', 5)])
+    tokenizer.post_processor = TemplateProcessing(single='the $A mat', special_tokens=[('the', 4), ('mat', 2)])
+    # The ids in the template are not the vocabulary's ('the' is 1, 'mat' is 5), as in the potion tokenizers.
     tokenizer.save(str(directory / 'tokenizer.json'))
     (tmp_path / 'train.txt').write_text('cat sat\n\non\n')
     settings = PrepareArguments(

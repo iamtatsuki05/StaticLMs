@@ -64,16 +64,28 @@ def tokenize_lines(
         tokenizer: Tokenizer with padding and truncation disabled.
         lines: Text lines. Lines that are empty after stripping are skipped.
         batch_size: Lines per `encode_batch` call.
-        add_special_tokens: Keep the special tokens the tokenizer adds around each line.
+        add_special_tokens: Keep the special tokens the tokenizer adds around each line. Their ids are looked up
+            in the vocabulary by name.
 
     Returns:
         1-D uint16 array of token ids.
+
+    Raises:
+        ValueError: A special token the tokenizer adds is not in its vocabulary.
     """
     kept = [line for line in lines if line.strip()]
     chunks = [np.zeros(0, dtype=TOKEN_DTYPE)]
     for start in range(0, len(kept), batch_size):
         for encoding in tokenizer.encode_batch(kept[start : start + batch_size], add_special_tokens=add_special_tokens):
-            chunks.append(np.asarray(encoding.ids, dtype=TOKEN_DTYPE))
+            ids = np.asarray(encoding.ids, dtype=TOKEN_DTYPE)
+            # A model2vec tokenizer keeps the post-processor of the model it was distilled from, whose special
+            # token ids are those of the old vocabulary (101 and 102 for potion, where [CLS] and [SEP] are 2 and 3).
+            for position in np.flatnonzero(encoding.special_tokens_mask):
+                token_id = tokenizer.token_to_id(encoding.tokens[position])
+                if token_id is None:
+                    raise ValueError(f'special token {encoding.tokens[position]!r} is not in the vocabulary')
+                ids[position] = token_id
+            chunks.append(ids)
     return np.concatenate(chunks)
 
 
