@@ -51,8 +51,15 @@ OUTPUTS: dict[str, dict[str, Any]] = {
     'static_init': {},
     'small_only': {'output_small_size': S},
     'static_small_2nd_table': {'output_small_size': S, 'output_embedding_size': D_OUT},
+    'static_unit': {'output_static_unit': True},
+    'static_small_unit_2nd_table': {
+        'output_small_size': S,
+        'output_embedding_size': D_OUT,
+        'output_static_unit': True,
+    },
 }
-"""Output layers by test id, with the config fields they need; `_2nd_table` reads a separate output table."""
+"""Output layers by test id, with the config fields they need; `_unit` scores against the fixed rows scaled to length 1
+(`output_static_unit`), and `_2nd_table` reads a separate output table."""
 
 
 def make_model(
@@ -64,7 +71,7 @@ def make_model(
         vocab_size=V,
         embedding_size=D,
         input_embedding=input_embedding,
-        output_embedding=output_embedding.removesuffix('_2nd_table'),
+        output_embedding=output_embedding.removesuffix('_2nd_table').removesuffix('_unit'),
         text_config=BODIES[body],
         **output,
     )
@@ -246,3 +253,19 @@ def test_sentence_transformers_encodes_a_masked_lm_checkpoint_independent_of_pad
     np.testing.assert_allclose(alone[0], states.mean(1)[0].numpy(), rtol=0, atol=1e-6)
     np.testing.assert_allclose(batched[0], alone[0], rtol=0, atol=1e-6)
     assert not np.allclose(batched[0], batched[1])
+
+
+@pytest.mark.parametrize('output_embedding', ['static_unit', 'static_small_unit_2nd_table'])
+def test_masked_lm_scores_against_unit_rows_and_keeps_them_through_loading(
+    tmp_path: Path, output_embedding: str
+) -> None:
+    model = make_model(output_embedding=output_embedding)
+    stored = model.output_static_table if '2nd_table' in output_embedding else model.static_table
+    x = torch.randint(5, V, (2, T))
+    model.save_pretrained(tmp_path)
+
+    loaded = AutoModelForMaskedLM.from_pretrained(tmp_path).eval()
+
+    for other in (model, loaded):
+        assert torch.equal(other.output_table, F.normalize(stored, dim=-1))
+    torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)

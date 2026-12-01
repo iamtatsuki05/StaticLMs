@@ -55,6 +55,7 @@ The model config fields:
 | `output_embedding` | `learned` | `learned`, `static`, `static_small`, `static_init` or `small_only` (see [architecture.md](architecture.md#language-model)) |
 | `output_small_size` | `0` | Width of the learned output table of `static_small` and `small_only` (the rank of `small_only`). Required by those two, 0 for the others |
 | `output_embedding_size` | `null` | Width of a separate output table (`output_static_model_name_or_path` sets it). `null` scores against the input's table. Only with `static`, `static_small` and `static_init` |
+| `output_static_unit` | `false` | Score against the fixed static rows scaled to length 1 (see [architecture.md](architecture.md#language-model)). Only with `static` and `static_small` |
 | `text_config` | one GPT-2 layer | The Transformer's config, with its `model_type` and its own field names (GPT-2: `n_embd`, `n_layer`, `n_head`, `n_positions`). Its `max_position_embeddings` is the longest input and the default `block_size`. A dict must state each dropout field whose default is not 0 (see [architecture.md](architecture.md#language-model)). `n_layer: 0` is allowed |
 
 `model_type: span_lm` (two-stage language model, see [architecture.md](architecture.md#two-stage-language-model))

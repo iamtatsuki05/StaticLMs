@@ -30,6 +30,10 @@ class OutputEmbedding(StrEnum):
 TABLE_OUTPUTS = frozenset({OutputEmbedding.STATIC, OutputEmbedding.STATIC_SMALL, OutputEmbedding.STATIC_INIT})
 """Output layers that read the static rows, and so the ones a separate output table can serve."""
 
+FIXED_ROW_OUTPUTS = frozenset({OutputEmbedding.STATIC, OutputEmbedding.STATIC_SMALL})
+"""Output layers that score against the frozen static rows themselves, and so the ones whose rows
+`config.output_static_unit` scales to length 1."""
+
 SMALL_OUTPUTS = frozenset({OutputEmbedding.STATIC_SMALL, OutputEmbedding.SMALL_ONLY})
 """Output layers with a small learned table, whose width `config.output_small_size` sets."""
 
