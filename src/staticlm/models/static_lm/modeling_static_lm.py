@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 from torch import nn
 from transformers import AutoModel, GenerationMixin, PreTrainedTokenizerFast
+from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
@@ -12,7 +13,7 @@ from transformers.models.auto.modeling_auto import MODEL_MAPPING
 
 from staticlm.models.input_embeddings import INPUT_EMBEDDINGS, InputEmbedding, ProjectedInput
 from staticlm.models.modeling_utils import StaticTablePreTrainedModel
-from staticlm.models.output_embeddings import OUTPUT_EMBEDDINGS, OutputEmbedding
+from staticlm.models.output_embeddings import OUTPUT_EMBEDDINGS, OutputCost, OutputEmbedding, ProjectedOutput
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 
 if TYPE_CHECKING:
@@ -56,9 +57,20 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
             The `StaticModel`.
 
         Raises:
+            TypeError: The tokenizer is not a transformers fast tokenizer (a `tokenizers.Tokenizer` alone, say).
             ValueError: The tokenizer's vocabulary is not `vocab_size` tokens.
             ImportError: model2vec is not installed.
         """
+        if not isinstance(tokenizer, PreTrainedTokenizerFast):
+            raise TypeError(
+                f'to_static_model needs a transformers fast tokenizer (AutoTokenizer.from_pretrained), got '
+                f'{type(tokenizer).__name__}'
+            )
+        tokens = tokenizer.backend_tokenizer.get_vocab_size()
+        if tokens != self.config.vocab_size:
+            raise ValueError(
+                f'the tokenizer has {tokens} tokens, but the model has vocab_size={self.config.vocab_size}'
+            )
         try:
             from model2vec import StaticModel
         except ImportError as error:
@@ -109,8 +121,13 @@ class StaticLMModel(StaticLMPreTrainedModel):
         # that never gets a gradient, which DDP rejects.
         self.text_model.set_input_embeddings(None)
         self.post_init()
-        if isinstance(self.input_embedding, ProjectedInput):
-            self.input_embedding.copy_static_rows(self.static_table)
+
+    def _init_weights(self, module: nn.Module) -> None:
+        super()._init_weights(module)
+        # Also runs on the weights a checkpoint lacks, such as the trained rows of a static_init body loaded from a
+        # static one.
+        if isinstance(module, ProjectedInput) and module.rows_table is not None:
+            init.copy_(module.rows_table, self.static_table)
 
     def forward(
         self,
@@ -166,29 +183,86 @@ class StaticLMModel(StaticLMPreTrainedModel):
         )
 
 
-class StaticLMForCausalLM(StaticLMPreTrainedModel, GenerationMixin):
+class StaticLMHeadModel(StaticLMPreTrainedModel):
+    """Base of the models that put an output layer `lm_head` on a `StaticLMModel` held as `model`.
+
+    `config.output_embedding` decides the output layer. It scores against the input's static table, or against a
+    separate output table held as the frozen parameter `output_static_table` when `config.output_embedding_size` is
+    set.
+    """
+
+    model: StaticLMModel
+    output_static_table: torch.Tensor
+
+    @property
+    def static_table(self) -> torch.Tensor:
+        return self.model.static_table
+
+    def _add_lm_head(self, config: StaticLMConfig, output_static_table: torch.Tensor | None, hidden_size: int) -> None:
+        """Build the output layer `lm_head` of a head model, and hold its separate output table if the config has one.
+
+        Call before `post_init`, whose `_init_weights` starts the trained rows of `lm_head`.
+        """
+        if config.output_embedding_size is not None:
+            self._register_static_table(config, output_static_table, prefix='output_')
+        elif output_static_table is not None:
+            raise ValueError('output_static_table was given, but config.output_embedding_size is None')
+        self.lm_head = OUTPUT_EMBEDDINGS[OutputEmbedding(config.output_embedding)](
+            config.vocab_size, self.output_table.shape[1], hidden_size, config.output_small_size
+        )
+
+    def _init_weights(self, module: nn.Module) -> None:
+        super()._init_weights(module)
+        # Also runs on the weights a checkpoint lacks, such as an output layer put on a saved body.
+        if isinstance(module, ProjectedOutput):
+            init.zeros_(module.bias)
+            if module.small is not None:
+                init.normal_(module.small, std=module.row_scale * module.small.shape[1] ** -0.5)
+            if module.rows_table is not None:
+                init.copy_(module.rows_table, self.output_table)
+
+    @property
+    def output_table(self) -> torch.Tensor:
+        """The `(V, D)` table the output layer scores against: the separate output table, else the input's table."""
+        if self.config.output_embedding_size is not None:
+            return self.output_static_table
+        return self.static_table
+
+    def output_cost(self) -> OutputCost:
+        """Trained and frozen parameters and per-token multiply-accumulates of the output layer `lm_head`."""
+        return self.lm_head.cost()
+
+
+class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
     """Causal language model: `StaticLMModel` and an output layer. `logits[:, t]` predicts token `t + 1`.
 
-    `config.output_embedding` decides the output layer: a learned matrix (`learned`) or scores against the fixed
-    static rows (`static`). Attention is causal only if the Transformer of `config.text_config` is: a bidirectional
-    one (`bert`, `modernbert`, ...) sees the tokens it is asked to predict, so its loss falls toward 0 without learning
-    a language model. `StaticLMForMaskedLM` is the model for a bidirectional Transformer.
+    `config.output_embedding` decides the output layer: a learned matrix (`learned`) or a learned map scored against
+    static rows, a small learned table or both (see `StaticLMConfig`). Attention is causal only if the Transformer of
+    `config.text_config` is: a bidirectional one (`bert`, `modernbert`, ...) sees the tokens it is asked to predict,
+    so its loss falls toward 0 without learning a language model. `StaticLMForMaskedLM` is the model for a
+    bidirectional Transformer.
 
     Args:
         config: Model configuration.
         static_table: `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
+        output_static_table: `(vocab_size, output_embedding_size)` preprocessed table the output layer scores against
+            in place of `static_table`, when `config.output_embedding_size` is set. Stored as the frozen parameter
+            `output_static_table`; leave as `None` when the weights will be loaded afterwards.
     """
 
     # The Trainer takes a `forward` with `**kwargs` as one that normalizes its loss by `num_items_in_batch`, and then
     # stops dividing the loss by the gradient accumulation steps. This loss is a plain mean over the batch.
     accepts_loss_kwargs = False
 
-    def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
+    def __init__(
+        self,
+        config: StaticLMConfig,
+        static_table: torch.Tensor | None = None,
+        output_static_table: torch.Tensor | None = None,
+    ) -> None:
         super().__init__(config)
         self.model = StaticLMModel(config, static_table)
-        self.lm_head = OUTPUT_EMBEDDINGS[OutputEmbedding(config.output_embedding)](
-            config.vocab_size, config.embedding_size, config.get_text_config().hidden_size
-        )
+        self._add_lm_head(config, output_static_table, config.get_text_config().hidden_size)
         self.post_init()
         # A warning, not an error: transformers has no config field that says whether a Transformer is causal
         # (`is_decoder` is False for the causal GPT-NeoX and absent from the bidirectional ModernBERT). The
@@ -202,10 +276,6 @@ class StaticLMForCausalLM(StaticLMPreTrainedModel, GenerationMixin):
                 f'{bidirectional} of text_config ({config.get_text_config().model_type}) attend in both directions, '
                 'so StaticLMForCausalLM would see the tokens it predicts; use StaticLMForMaskedLM for this Transformer'
             )
-
-    @property
-    def static_table(self) -> torch.Tensor:
-        return self.model.static_table
 
     def forward(
         self,
@@ -245,7 +315,7 @@ class StaticLMForCausalLM(StaticLMPreTrainedModel, GenerationMixin):
             token_type_ids=token_type_ids,
             **kwargs,
         )
-        logits = self.lm_head(out.last_hidden_state, self.static_table)
+        logits = self.lm_head(out.last_hidden_state, self.output_table)
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)
@@ -258,7 +328,7 @@ class StaticLMForCausalLM(StaticLMPreTrainedModel, GenerationMixin):
         )
 
 
-class StaticLMForMaskedLM(StaticLMPreTrainedModel):
+class StaticLMForMaskedLM(StaticLMHeadModel):
     """Masked language model: `StaticLMModel`, a transform and an output layer. `logits[:, t]` predicts token `t`.
 
     The model for a bidirectional Transformer (`bert`, `modernbert`, ...) in `config.text_config`; its trained
@@ -270,24 +340,24 @@ class StaticLMForMaskedLM(StaticLMPreTrainedModel):
     Args:
         config: Model configuration.
         static_table: `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
+        output_static_table: Separate table of the output layer; see `StaticLMForCausalLM`.
     """
 
     # See StaticLMForCausalLM: the loss is a plain mean over the masked tokens of the batch.
     accepts_loss_kwargs = False
 
-    def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
+    def __init__(
+        self,
+        config: StaticLMConfig,
+        static_table: torch.Tensor | None = None,
+        output_static_table: torch.Tensor | None = None,
+    ) -> None:
         super().__init__(config)
         hidden_size = config.get_text_config().hidden_size
         self.model = StaticLMModel(config, static_table)
         self.transform = nn.Sequential(nn.Linear(hidden_size, hidden_size), nn.GELU(), nn.LayerNorm(hidden_size))
-        self.lm_head = OUTPUT_EMBEDDINGS[OutputEmbedding(config.output_embedding)](
-            config.vocab_size, config.embedding_size, hidden_size
-        )
+        self._add_lm_head(config, output_static_table, hidden_size)
         self.post_init()
-
-    @property
-    def static_table(self) -> torch.Tensor:
-        return self.model.static_table
 
     def forward(
         self,
@@ -311,7 +381,7 @@ class StaticLMForMaskedLM(StaticLMPreTrainedModel):
             over the positions whose label is not `-100`.
         """
         out = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
-        logits = self.lm_head(self.transform(out.last_hidden_state), self.static_table)
+        logits = self.lm_head(self.transform(out.last_hidden_state), self.output_table)
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)

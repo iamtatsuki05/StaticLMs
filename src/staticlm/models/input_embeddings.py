@@ -61,7 +61,8 @@ class ProjectedInput(nn.Module):
         rows: `scaled` uses the static rows as stored (median row norm 1), `unit` scales each row to length 1,
             `None` uses no static rows.
         small: Also read a learned table of width `SMALL_EMBEDDING_DIM`.
-        trainable_rows: Read a trained copy of the static rows. `copy_static_rows` fills it.
+        trainable_rows: Read a trained copy of the static rows, which the model's `_init_weights` starts from the
+            static table.
     """
 
     def __init__(
@@ -79,12 +80,6 @@ class ProjectedInput(nn.Module):
         self.small = nn.Embedding(vocab_size, SMALL_EMBEDDING_DIM) if small else None
         width = (embedding_size if rows is not None else 0) + (SMALL_EMBEDDING_DIM if small else 0)
         self.proj = nn.Linear(width, hidden_size)
-
-    def copy_static_rows(self, static_table: torch.Tensor) -> None:
-        """Start the trained copy of the rows, if this module has one, from `static_table`."""
-        if self.rows_table is not None:
-            with torch.no_grad():
-                self.rows_table.copy_(static_table)
 
     def forward(self, input_ids: torch.Tensor, static_table: torch.Tensor) -> torch.Tensor:
         """Concatenate the chosen parts and project them.

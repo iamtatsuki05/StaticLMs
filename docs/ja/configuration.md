@@ -24,6 +24,8 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 |---|---|---|
 | `static_model_name_or_path` | 必須 | 静的表を取る model2vec のモデル(`minishlab/potion-base-8M` のような Hub の id、または `model.safetensors` のあるローカルのディレクトリ)。表は行ノルムの中央値が 1 になるように縮尺し、config の `vocab_size` と `embedding_size` を決める。その tokenizer を学習したモデルと一緒に保存する。ネットワークのないノードでは Hub のキャッシュから読む(`HF_HUB_OFFLINE=1`)ので、先にそこへダウンロードしておく |
 | `static_model_revision` | `null` | Hub 上の `static_model_name_or_path` の branch、tag、commit。表と tokenizer の版を固定する。ローカルのディレクトリと一緒に指定するとエラー。`static_lm` のモデルは、これと `static_model_name_or_path` を config に記録する |
+| `output_static_model_name_or_path` | `null` | 埋め込み行列を出力用の別の表にする model2vec のモデル。`output_embedding` が `static`、`static_small`、`static_init` のとき、入力の表の代わりにこれと照合する。例: `minishlab/potion-base-8M` に対する `minishlab/potion-base-2M`。行数が入力の表と等しく、tokenizer がどのトークンにも入力のモデルの tokenizer と同じ id を与える必要があり(両方を読んで比べる)、違えばエラー。幅が config の `output_embedding_size` になり、モデルの config が別の幅を書いているとエラー。`static_lm` のモデルだけで使える。`static_table_random_seed` はこの表を置き換えない |
+| `output_static_model_revision` | `null` | Hub 上の `output_static_model_name_or_path` の branch、tag、commit。ローカルのディレクトリや、`output_static_model_name_or_path` なしではエラー |
 | `config_name` | `null` | モデルの config の JSON。その `model_type` でモデルが決まり、config のクラスにないキーはエラーになる。`config/model/` の同梱の JSON は、同梱の学習設定が使うモデル |
 | `model_type` | `static_lm` | `config_name` がないときに既定の config を使うモデル。`static_lm`、`rescan`、`span_lm` |
 | `config_overrides` | `null` | 読み込んだ config に上書きする `key=value` のカンマ区切り。例: `input_embedding=static,output_embedding=static`。`static_lm` のモデルの `text_config` には届かない。`run_clm.py` と違い、`config_name` の上にも効く。flag はファイルの文字列を丸ごと置き換えるので、残したい組は flag にも書く |
@@ -50,7 +52,9 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | 項目 | 既定値 | 意味 |
 |---|---|---|
 | `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init`([architecture.md](architecture.md#言語モデル) を参照) |
-| `output_embedding` | `learned` | `learned`、または固定した静的表の行と照合する `static` |
+| `output_embedding` | `learned` | `learned`、`static`、`static_small`、`static_init`、`small_only`([architecture.md](architecture.md#言語モデル) を参照) |
+| `output_small_size` | `0` | `static_small` と `small_only` の出力層が学習する表の幅(`small_only` ではランク)。この 2 つでは必須で、ほかでは 0 |
+| `output_embedding_size` | `null` | 出力用の別の表の幅(`output_static_model_name_or_path` が設定する)。`null` なら入力の表と照合する。`static`、`static_small`、`static_init` でだけ使える |
 | `text_config` | GPT-2 の層 1 つ | Transformer の config。`model_type` と、その Transformer 自身の項目名で書く(GPT-2 なら `n_embd`、`n_layer`、`n_head`、`n_positions`)。その `max_position_embeddings` が窓の長さになる。dict では、既定値が 0 でない dropout の項目をすべて書く([architecture.md](architecture.md#言語モデル) を参照)。`n_layer: 0` も使える |
 
 `model_type: span_lm`(二段の言語モデル。[architecture.md](architecture.md#二段の言語モデル) を参照)

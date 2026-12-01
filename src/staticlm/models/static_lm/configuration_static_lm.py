@@ -5,7 +5,7 @@ from transformers import AutoConfig, PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec
 
 from staticlm.models.input_embeddings import InputEmbedding
-from staticlm.models.output_embeddings import OutputEmbedding
+from staticlm.models.output_embeddings import SMALL_OUTPUTS, TABLE_OUTPUTS, OutputEmbedding
 
 DEFAULT_TEXT_CONFIG: dict[str, Any] = {
     'model_type': 'gpt2',
@@ -54,12 +54,22 @@ class StaticLMConfig(PreTrainedConfig):
         input_embedding: An `InputEmbedding` value: `learned` (the ordinary language model), or `static`,
             `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small learned table, or
             both, or `static_init`, which reads a trained copy of the static rows.
-        output_embedding: An `OutputEmbedding` value: `learned` (a learned matrix) or `static` (scores against the
-            fixed static rows through a learned map).
+        output_embedding: An `OutputEmbedding` value: `learned` (a learned matrix), or a learned map of the hidden
+            state scored against the rows its `input_embedding` namesake reads: `static` (the fixed static rows),
+            `static_small` (the fixed rows and a small learned table), `static_init` (a trained copy of the rows) or
+            `small_only` (a small learned table alone: a learned low-rank output of rank `output_small_size`).
+        output_small_size: Width of the small learned output table of `static_small` and `small_only`. Required by
+            those two, 0 for the others.
+        output_embedding_size: Width of a separate static table for the output, held as the frozen parameter
+            `output_static_table` beside the input's `static_table`. `None` (the default) scores against the input's
+            table. Only for the output layers that read static rows (`static`, `static_small`, `static_init`).
         static_model_name_or_path: Where the static table was read from. A record only: loading a saved model reads
             the table from its weights. `staticlm-train` sets it.
         static_model_revision: The Hub revision the static table was read at (`None`: the default branch). A record
             only, set by `staticlm-train`.
+        output_static_model_name_or_path: Where the separate output table was read from. A record only, set by
+            `staticlm-train`.
+        output_static_model_revision: The Hub revision the separate output table was read at. A record only.
     """
 
     model_type = 'static_lm'
@@ -74,6 +84,10 @@ class StaticLMConfig(PreTrainedConfig):
     output_embedding: str = OutputEmbedding.LEARNED.value
     static_model_name_or_path: str | None = None
     static_model_revision: str | None = None
+    output_small_size: int = 0
+    output_embedding_size: int | None = None
+    output_static_model_name_or_path: str | None = None
+    output_static_model_revision: str | None = None
 
     def __post_init__(self, **kwargs: Any) -> None:
         stated = None
@@ -101,10 +115,29 @@ class StaticLMConfig(PreTrainedConfig):
     def validate_staticlm(self) -> None:
         """Reject values the model cannot be built from."""
         InputEmbedding(self.input_embedding)
-        OutputEmbedding(self.output_embedding)
+        output = OutputEmbedding(self.output_embedding)
         for name in ('vocab_size', 'embedding_size'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
+        if output in SMALL_OUTPUTS and self.output_small_size < 1:
+            raise ValueError(
+                f'output_embedding={output.value} needs output_small_size, the width of its learned table, as a '
+                f'positive number, got {self.output_small_size}'
+            )
+        if output not in SMALL_OUTPUTS and self.output_small_size != 0:
+            raise ValueError(
+                f'output_small_size applies to output_embedding in {sorted(e.value for e in SMALL_OUTPUTS)}, not {output.value}'
+            )
+        if self.output_embedding_size is not None:
+            if output not in TABLE_OUTPUTS:
+                raise ValueError(
+                    f'output_embedding_size names a separate output table, but output_embedding={output.value} reads '
+                    f'no static rows; use one of {sorted(e.value for e in TABLE_OUTPUTS)}'
+                )
+            if self.output_embedding_size < 1:
+                raise ValueError(f'output_embedding_size must be positive, got {self.output_embedding_size}')
+        elif self.output_static_model_name_or_path is not None or self.output_static_model_revision is not None:
+            raise ValueError('output_static_model_* record a separate output table, but output_embedding_size is None')
         # transformers keeps unknown fields as attributes, so these would be ignored without a word.
         misplaced = [name for name in TEXT_CONFIG_FIELDS if name in self.__dict__]
         if misplaced:
