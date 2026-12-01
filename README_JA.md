@@ -59,11 +59,13 @@ staticlm-eval config/eval/lm_generation.yaml                  # 生成した文�
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 ```
 
-ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
+3 つのコマンドとも、ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
 
 ```bash
 staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/raw_cosine
+staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/final \
+    --output_file outputs/raw_cosine/eval.json
 ```
 
 どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`

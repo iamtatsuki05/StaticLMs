@@ -186,8 +186,8 @@ src/staticlm/
     backbones.py their own Transformer and recurrent blocks
     rescan/     configuration_rescan.py, modeling_rescan.py, conditioning.py
     span_lm/    configuration_span_lm.py, modeling_span_lm.py
+    evaluation.py their staticlm-eval metrics
   data/         prepare.py (tokenize, write table.npy and .bin), window_dataset.py
   train/        arguments.py, schedulers.py, trainer.py, records.py, tracking.py, run.py
-  eval/         metrics.py, run.py
-  common/utils/ config loading and command-line overrides
+  eval/         arguments.py, metrics.py, run.py
 ```

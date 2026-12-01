@@ -59,11 +59,13 @@ staticlm-eval config/eval/lm_generation.yaml                  # generated text s
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 ```
 
-Command-line flags override the values in the file. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
+Command-line flags override the values in the file, for all three commands. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
 
 ```bash
 staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/raw_cosine
+staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/final \
+    --output_file outputs/raw_cosine/eval.json
 ```
 
 Each command is also available as a script, for example `uv run python scripts/train/train.py config/train/default.yaml`.

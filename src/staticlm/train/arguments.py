@@ -6,9 +6,11 @@ flags, which take precedence.
 
 import argparse
 import os
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from types import UnionType
+from typing import Any, Literal, NamedTuple, Union, get_args, get_origin, get_type_hints
 
 import yaml
 from transformers import HfArgumentParser, TrainingArguments
@@ -319,27 +321,94 @@ class ParsedArguments(NamedTuple):
     given: dict[str, Any]
 
 
-def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses.
+SCALAR_CHECKS: dict[Any, Callable[[Any], bool]] = {
+    bool: lambda value: isinstance(value, bool),
+    int: lambda value: isinstance(value, int) and not isinstance(value, bool),
+    # YAML reads 1 as an int, which is a valid float; a bool is an int in Python but never a number here.
+    float: lambda value: isinstance(value, int | float) and not isinstance(value, bool),
+    str: lambda value: isinstance(value, str),
+}
+
+
+def value_check(hint: Any) -> Callable[[Any], bool] | None:
+    """Test of whether a value has the declared type `hint`, or `None` for a type it cannot decide.
+
+    Decided are bool, int, float and str, their `| None` forms, and lists and dicts of them. Other types (enums
+    given by name, unions such as `dict | str`) are left to the dataclass.
+    """
+    if hint in SCALAR_CHECKS:
+        return SCALAR_CHECKS[hint]
+    origin, args = get_origin(hint), get_args(hint)
+    if origin in (Union, UnionType) and len(args) == 2 and type(None) in args:
+        inner = value_check(next(arg for arg in args if arg is not type(None)))
+        return None if inner is None else lambda value: value is None or inner(value)
+    if origin is list and len(args) == 1 and args[0] in SCALAR_CHECKS:
+        item = SCALAR_CHECKS[args[0]]
+        return lambda value: isinstance(value, list) and all(item(x) for x in value)
+    if origin is dict and len(args) == 2 and all(arg in SCALAR_CHECKS for arg in args):
+        key, item = SCALAR_CHECKS[args[0]], SCALAR_CHECKS[args[1]]
+        return lambda value: isinstance(value, dict) and all(key(k) and item(x) for k, x in value.items())
+    return None
+
+
+def check_value_types(parser: HfArgumentParser, given: dict[str, Any]) -> None:
+    """Raise `ValueError` for a value whose type is not its field's, as `value_check` decides it.
+
+    `parse_dict` passes values to the dataclasses unconverted, so a YAML `bf16: "false"` would be a true string.
+    """
+    for dataclass_type in parser.dataclass_types:
+        hints = get_type_hints(dataclass_type)
+        for dataclass_field in fields(dataclass_type):
+            name = dataclass_field.name
+            check = value_check(hints[name])
+            if name not in given or check is None or check(given[name]):
+                continue
+            hint, value = hints[name], given[name]
+            expected = hint.__name__ if isinstance(hint, type) else str(hint)
+            message = f'{name} must be {expected}, got {value!r} ({type(value).__name__})'
+            if isinstance(value, str):
+                message += '; YAML reads quoted values and numbers such as 1e-3 as strings (write 1.0e-3)'
+            raise ValueError(message)
+
+
+def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | None, dict[str, Any]]:
+    """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
 
     `CONFIG_FILE` is a flat YAML or JSON mapping from argument name to value. Flags override its values. An unknown
-    key or flag is an error. Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
+    key or flag is an error, and so is a value whose type is not its field's (see `check_value_types`).
+
+    Returns:
+        The config file (`None` without one) and the arguments as given, without the defaults.
     """
-    parser = HfArgumentParser(
-        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
-    )
     config_file = argv[0] if argv and argv[0].endswith(CONFIG_FILE_SUFFIXES) else None
     given: dict[str, Any] = {}
     if config_file is not None:
         given = yaml.safe_load(Path(config_file).read_text(encoding='utf-8'))
         if not isinstance(given, dict):
             raise TypeError(f'{config_file} must hold a mapping of argument names to values')
+        # Checked before parse_dict, which would first fail on the required arguments a stale file lacks.
+        unknown = given.keys() - {action.dest for action in parser._actions}
+        if unknown:
+            raise ValueError(f'{config_file} has keys not used by the HfArgumentParser: {sorted(unknown)}')
         argv = argv[1:]
     if not {'-h', '--help'} & set(argv):
         # The flags must come out of argparse alone, so that the file's values only yield to flags actually given.
         for action in parser._actions:
             action.default, action.required = argparse.SUPPRESS, False
     given |= vars(parser.parse_args(argv))
+    check_value_types(parser, given)
+    return config_file, given
+
+
+def parse_arguments(argv: list[str]) -> ParsedArguments:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them.
+
+    Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
+    """
+    parser = HfArgumentParser(
+        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
+    )
+    config_file, given = read_arguments(parser, argv)
     if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
         raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
     given.setdefault('run_name', default_run_name(config_file))

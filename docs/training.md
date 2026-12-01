@@ -96,7 +96,7 @@ With `bf16: true` the forward pass runs under bf16 autocast; weights and optimiz
 
 ## Evaluation
 
-`staticlm-eval` scores the first `max_windows` non-overlapping windows of `eval_file` (4,000 windows of 32 tokens from `valid.bin` in the shipped config). Every metric is computed per window, and the reported value is the mean over windows with a 95% bootstrap interval that resamples windows. The interval comes from `scipy.stats.bootstrap` (percentile method, `bootstrap_samples` resamples, a NumPy generator seeded with `seed`). It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
+`staticlm-eval` scores the first `max_eval_samples` non-overlapping windows of `validation_file` (4,000 windows of 32 tokens from `valid.bin` in the shipped config). Every metric is computed per window, and the reported value is the mean over windows with a 95% bootstrap interval that resamples windows. The interval comes from `scipy.stats.bootstrap` (percentile method, `bootstrap_samples` resamples, a NumPy generator seeded with `seed`). It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
 
 | Metric | Meaning |
 |---|---|
@@ -106,13 +106,13 @@ With `bf16: true` the forward pass runs under bf16 autocast; weights and optimiz
 | `gen_bag_overlap` | Greedy decoding from the true sentence vector: fraction of reference tokens produced, counting repeats |
 | `gen_bigram_overlap` | Same for adjacent token pairs |
 
-A language model gets `ce`, from its own windows of `max_position_embeddings` tokens. For `static_lm`, `logits[:, t]` predicts token `t + 1`, so the first token of each window is not scored. A two-stage model (`span_lm`) whose planner is regressed (`plan: joint` or `detach`, and `planner_only`) also gets the preliminary experiment's plan metrics: `cos_c` and `cos_o`, the cosine between the predicted and the true content and order vectors (mean over spans), and `first_tok_acc`, how often the token whose unit row is closest to the predicted order vector is the span's first token. With `planner_only` there is no `ce`. `config/eval/lm.yaml` scores the first 480 windows of 512 tokens of `valid.bin` in batches of 16, as the preliminary experiment did, with `noise_ratios: []` and `greedy: false` (both are decoder options and an error for a language model).
+A language model gets `ce`, from its own windows of `max_position_embeddings` tokens. For `static_lm`, `logits[:, t]` predicts token `t + 1`, so the first token of each window is not scored. A two-stage model (`span_lm`) whose planner is regressed (`plan: joint` or `detach`, and `planner_only`) also gets the preliminary experiment's plan metrics: `cos_c` and `cos_o`, the cosine between the predicted and the true content and order vectors (mean over spans), and `first_tok_acc`, how often the token whose unit row is closest to the predicted order vector is the span's first token. With `planner_only` there is no `ce`. `config/eval/lm.yaml` scores the first 480 windows of 512 tokens of `valid.bin` in batches of 16, as the preliminary experiment did, leaving `noise_ratios` and `greedy` off (both are decoder options and an error for a language model).
 
 For `span_lm` with `plan: joint` or `detach`, the training `loss` (and the logged `perplexity`, which is `exp(loss)`) includes the weighted regression loss, so it is not a cross-entropy; use `staticlm-eval` for `ce`. With `plan: flow` it is the cross-entropy plus the weighted flow-matching loss, and `staticlm-eval`'s `ce` is the cross-entropy given the true span vectors.
 
 ### Generation quality
 
-With a `generation` section, `staticlm-eval` also continues each window and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `num_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. `config/eval/lm_generation.yaml` uses 256 windows, a 256-token prompt and 64 new tokens.
+With `evaluator_name_or_path` set, `staticlm-eval` also continues each window and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `max_new_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. `config/eval/lm_generation.yaml` uses 256 windows, a 256-token prompt and 64 new tokens.
 
 | Metric | Meaning |
 |---|---|
@@ -128,8 +128,8 @@ The labels are `gold` (the reference continuation; `nll` and `distinct` only), `
 
 ```json
 {
-  "model_path": "outputs/default/final",
-  "eval_file": "data/wikitext103_potion8m/valid.bin",
+  "model_name_or_path": "outputs/default/final",
+  "validation_file": "data/wikitext103_potion8m/valid.bin",
   "num_windows": 4000,
   "window_length": 32,
   "device": "NVIDIA A100-SXM4-40GB",

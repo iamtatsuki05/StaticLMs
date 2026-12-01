@@ -96,7 +96,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ## 評価
 
-`staticlm-eval` は `eval_file` の先頭から重ならない窓を `max_windows` 個取って採点します(同梱の設定では `valid.bin` の 32 トークンの窓 4,000 個)。どの指標も窓ごとに計算し、窓の平均と、窓を単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
+`staticlm-eval` は `validation_file` の先頭から重ならない窓を `max_eval_samples` 個取って採点します(同梱の設定では `valid.bin` の 32 トークンの窓 4,000 個)。どの指標も窓ごとに計算し、窓の平均と、窓を単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
 
 | 指標 | 意味 |
 |---|---|
@@ -106,13 +106,13 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
 | `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
 
-言語モデルの指標は `ce` で、窓の長さはモデルの `max_position_embeddings` です。`static_lm` では `logits[:, t]` がトークン `t + 1` を予測するので、各窓の最初のトークンは採点しません。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios: []` と `greedy: false` にしてあります(どちらもデコーダの項目で、言語モデルではエラーになります)。
+言語モデルの指標は `ce` で、窓の長さはモデルの `max_position_embeddings` です。`static_lm` では `logits[:, t]` がトークン `t + 1` を予測するので、各窓の最初のトークンは採点しません。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく、`valid.bin` の先頭から 512 トークンの窓を 480 個取り、16 個ずつ採点します。`noise_ratios` と `greedy` は指定しません(どちらもデコーダの項目で、言語モデルではエラーになります)。
 
 `span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。`plan: flow` では CE と重みつきの flow matching の loss の和で、`staticlm-eval` の `ce` は正解の区間ベクトルを与えたときの CE です。
 
 ### 生成の質
 
-`generation` の節があると、`staticlm-eval` は予備実験の `flow.py` と同じく、各窓の続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `num_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。`config/eval/lm_generation.yaml` は窓 256 個、prompt 256 トークン、新しいトークン 64 個です。
+`evaluator_name_or_path` を指定すると、`staticlm-eval` は予備実験の `flow.py` と同じく、各窓の続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `max_new_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。`config/eval/lm_generation.yaml` は窓 256 個、prompt 256 トークン、新しいトークン 64 個です。
 
 | 指標 | 意味 |
 |---|---|
@@ -128,8 +128,8 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ```json
 {
-  "model_path": "outputs/default/final",
-  "eval_file": "data/wikitext103_potion8m/valid.bin",
+  "model_name_or_path": "outputs/default/final",
+  "validation_file": "data/wikitext103_potion8m/valid.bin",
   "num_windows": 4000,
   "window_length": 32,
   "device": "NVIDIA A100-SXM4-40GB",
