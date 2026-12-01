@@ -160,7 +160,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ## 評価
 
-`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(同梱の設定では WikiText-103 の validation の split の 32 トークンのブロック 4,000 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したもの、`block_size` はモデルのものを使います。`add_special_tokens` は学習したときと同じにしてください。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
+`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(同梱の設定では WikiText-103 の validation の split の 32 トークンのブロック 4,000 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
 
 | 指標 | 意味 |
 |---|---|
@@ -170,7 +170,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
 | `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
 
-言語モデルの指標は `ce` で、ブロックの長さはモデルの `max_position_embeddings` です。`static_lm` では `logits[:, t]` がトークン `t + 1` を予測するので、各ブロックの最初のトークンは採点しません。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく `max_eval_samples: 480` で、WikiText-103 の validation の split の 512 トークンのブロックを 16 個ずつ採点します。この split にあるブロックは 465 個(以前の `valid.bin` の窓は 466 個)なので、すべてを採点します。`noise_ratios` と `greedy` は指定しません(どちらもデコーダの項目で、言語モデルではエラーになります)。
+言語モデルの指標は `ce` で、ブロックの長さは `block_size`(既定はモデルの `max_position_embeddings`)です。`static_lm` では `logits[:, t]` がトークン `t + 1` を予測するので、各ブロックの最初のトークンは採点しません。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく `max_eval_samples: 480` で、WikiText-103 の validation の split の 512 トークンのブロックを 16 個ずつ採点します。この split にあるブロックは 465 個(以前の `valid.bin` の窓は 466 個)なので、すべてを採点します。`noise_ratios` と `greedy` は指定しません(どちらもデコーダの項目で、言語モデルではエラーになります)。
 
 `span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。`plan: flow` では CE と重みつきの flow matching の loss の和で、`staticlm-eval` の `ce` は正解の区間ベクトルを与えたときの CE です。
 

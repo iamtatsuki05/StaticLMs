@@ -5,6 +5,7 @@
 model_name_or_path: outputs/lm_baseline_fineweb/final
 validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
 streaming: true
+add_special_tokens: true  # as the model was trained (config/train/)
 output_file: outputs/lm_baseline_fineweb/eval.json
 max_eval_samples: 4033
 per_device_eval_batch_size: 16
