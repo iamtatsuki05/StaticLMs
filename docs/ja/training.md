@@ -58,16 +58,9 @@ embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 
 保存先は専用のディレクトリにしてください。model2vec は自分の `config.json` を書くので、モデルの `config.json` が置き換わってしまいます。sentence-transformers は同じディレクトリを `StaticEmbedding` モジュールとして読み、`normalize=True` ならその後に `Normalize` を置きます(sentence-transformers 6.3.0 と model2vec 0.11.0 で確認)。
 
-`StaticModel` の行数は `vocab_size` で、tokenizer のトークン id ごとに 1 行です。どの行を書き出すかは `input_embedding` で決まります。
+`StaticModel` の行数は `vocab_size` で、tokenizer のトークン id ごとに 1 行です。トークン `x` の行は、`x` が Transformer の入力に寄与するベクトル、つまり `x` 単独を入れたときの入力の埋め込みの出力です([architecture.md](architecture.md#言語モデル) の表を参照)。幅はどの `input_embedding` でも Transformer の `hidden_size` です。`learned` では学習した行 `W_e[x]` になります。それ以外では学習した射影で、`static` なら `P E[x]`、`static_small` なら `P [E[x]; S[x]]`、`static_init` なら `P E'[x]`(学習済みコピーに `P` をかけたもの)です。そのため `static` でも、元の static な表ではなく学習した結果を書き出します。
 
-| `input_embedding` | トークン `x` の行 | 幅 |
-|---|---|---|
-| `learned` | 学習した行 `W_e[x]` | `hidden_size` |
-| `static_init` | static な行の学習済みコピー `E'[x]` | `embedding_size` |
-| `static_small`、`small_only` | `P [E[x]; S[x]]` または `P S[x]`。`x` 単独のときに入力の埋め込みが Transformer に渡すもの | `hidden_size` |
-| `static`、`static_unit` | 書き出さない(`ValueError`) | |
-
-位置埋め込み(GPT-2)や、位置と token type の埋め込みと LayerNorm(BERT)は Transformer が入力の埋め込みの後で足すので、行に位置の情報は入りません。`static` と `static_unit` を断るのは、その行が凍結した static な表そのものだからです。書き出しても、表を読んだ元のモデルに戻るだけで、学習した部分は何も入りません。ここで書き出すのは行だけです。各トークンを Transformer 全体で埋め込む model2vec の蒸留とは違います。model2vec の `distill` extra(0.11.0)は transformers 5.4 より前を要求し、staticlm では使えません。
+位置埋め込み(GPT-2)や、位置と token type の埋め込みと LayerNorm(BERT)は Transformer が入力の埋め込みの後で足すので、行に位置の情報は入りません。ここで書き出すのは行だけです。各トークンを Transformer 全体で埋め込む model2vec の蒸留とは違います。model2vec の `distill` extra(0.11.0)は transformers 5.4 より前を要求し、staticlm では使えません。
 
 ## 学習率の scheduler
 

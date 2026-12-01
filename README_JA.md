@@ -142,7 +142,7 @@ inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_
 logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t 自身を採点する
 ```
 
-`model.to_static_model(tokenizer)` は、入力の埋め込みを学習するモデル(`input_embedding` が `static` と `static_unit` 以外)のトークンの行を、model2vec の `StaticModel` として書き出します。model2vec と sentence-transformers で読めます([docs/ja/training.md](docs/ja/training.md#トークンの行を-model2vec-に書き出す))。
+`model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([docs/ja/training.md](docs/ja/training.md#トークンの行を-model2vec-に書き出す))。
 
 研究用のモデルも同じように使えます。`config/train/default.yaml` で学習したデコーダの例:
 

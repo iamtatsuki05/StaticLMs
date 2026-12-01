@@ -58,16 +58,9 @@ embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 
 Save it in a directory of its own: model2vec writes its own `config.json`, which would replace the model's. sentence-transformers loads the same directory as a `StaticEmbedding` module, followed by `Normalize` when `normalize=True` (checked with sentence-transformers 6.3.0 and model2vec 0.11.0).
 
-The `StaticModel` has `vocab_size` rows, one per token id of the tokenizer. Which rows depends on `input_embedding`:
+The `StaticModel` has `vocab_size` rows, one per token id of the tokenizer. The row of token `x` is the vector `x` contributes to the Transformer's input: the input embedding's output for `x` alone (see the table in [architecture.md](architecture.md#language-model)). Its width is the Transformer's `hidden_size` for every `input_embedding`. For `learned` the row is the learned row `W_e[x]`. For the other modes it is a trained projection: `P E[x]` for `static`, `P [E[x]; S[x]]` for `static_small` and `P E'[x]` for `static_init` (the trained copy, then `P`). So even `static` exports something trained, not the static table it was built from.
 
-| `input_embedding` | Exported row of token `x` | Width |
-|---|---|---|
-| `learned` | `W_e[x]`, the learned row | `hidden_size` |
-| `static_init` | `E'[x]`, the trained copy of the static row | `embedding_size` |
-| `static_small`, `small_only` | `P [E[x]; S[x]]` or `P S[x]`: what the input embedding gives the Transformer for `x` alone | `hidden_size` |
-| `static`, `static_unit` | refused (`ValueError`) | |
-
-The Transformer adds the position embeddings (GPT-2) or the position and token-type embeddings and LayerNorm (BERT) after the input embedding, so the rows hold no position. `static` and `static_unit` are refused because their rows are the fixed static table: the export would be the model the table was read from, with nothing trained in it. This exports rows only. It is not model2vec's distillation, which embeds each token with the whole Transformer: model2vec's `distill` extra (0.11.0) requires transformers older than 5.4, which staticlm cannot use.
+The Transformer adds the position embeddings (GPT-2) or the position and token-type embeddings and LayerNorm (BERT) after the input embedding, so the rows hold no position. This exports rows only. It is not model2vec's distillation, which embeds each token with the whole Transformer: model2vec's `distill` extra (0.11.0) requires transformers older than 5.4, which staticlm cannot use.
 
 ## Learning-rate schedules
 

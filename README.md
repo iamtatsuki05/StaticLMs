@@ -142,7 +142,7 @@ inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_
 logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 ```
 
-`model.to_static_model(tokenizer)` exports the token rows of a model whose input embedding is trained (any `input_embedding` but `static` and `static_unit`) as a model2vec `StaticModel`, which model2vec and sentence-transformers load ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#export-the-token-rows-to-model2vec)).
+`model.to_static_model(tokenizer)` exports, for each token, the vector it contributes to the Transformer's input as a row of a model2vec `StaticModel`, which model2vec and sentence-transformers load ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#export-the-token-rows-to-model2vec)).
 
 The research models are used the same way. The decoder trained by `config/train/default.yaml`:
 

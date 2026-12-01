@@ -42,9 +42,9 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
     def to_static_model(self, tokenizer: PreTrainedTokenizerFast, normalize: bool = False) -> 'StaticModel':
         """The model's token rows as a model2vec `StaticModel`, which embeds a text as the mean of its rows.
 
-        One row per token id, `vocab_size` rows: the trained copy of the static rows for `static_init` (width
-        `embedding_size`), and otherwise what the input embedding gives the Transformer for that token alone (width
-        `hidden_size`): the learned row for `learned`, the projected rows for `static_small` and `small_only`. The
+        One row per token id, `vocab_size` rows of width `hidden_size`: the vector each token contributes to the
+        Transformer's input, the output of the input embedding for that token alone. For `learned` that is the
+        learned row; for the other modes, the projection of the token's static row, small row or both. The
         Transformer adds positions after that, so no position is in the rows. Save the result with
         `save_pretrained` in a directory of its own: its `config.json` is model2vec's, not the model's.
 
@@ -56,30 +56,20 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
             The `StaticModel`.
 
         Raises:
-            ValueError: For `static` and `static_unit`, whose rows are the fixed static table and so would give back
-                the model it was read from, untrained; and for a tokenizer whose vocabulary is not `vocab_size`.
+            ValueError: The tokenizer's vocabulary is not `vocab_size` tokens.
             ImportError: model2vec is not installed.
         """
         try:
             from model2vec import StaticModel
         except ImportError as error:
             raise ImportError("to_static_model needs model2vec: pip install 'staticlm[model2vec]'") from error
-        mode = InputEmbedding(self.config.input_embedding)
-        if mode in (InputEmbedding.STATIC, InputEmbedding.STATIC_UNIT):
-            raise ValueError(
-                f'input_embedding={mode.value!r} reads the fixed static table, so its rows are the static model it '
-                f'was read from ({self.config.static_model_name_or_path}); use that model instead'
-            )
         model = self.base_model
         assert isinstance(model, StaticLMModel)
-        embedding = model.input_embedding
+        ids = torch.arange(self.config.vocab_size, device=model.static_table.device)
         with torch.no_grad():
-            if mode is InputEmbedding.STATIC_INIT:
-                assert isinstance(embedding, ProjectedInput) and embedding.rows_table is not None
-                rows = embedding.rows_table.detach()
-            else:
-                ids = torch.arange(self.config.vocab_size, device=model.static_table.device)
-                rows = torch.cat([embedding(batch[None], model.static_table)[0] for batch in ids.split(EXPORT_ROWS)])
+            rows = torch.cat(
+                [model.input_embedding(batch[None], model.static_table)[0] for batch in ids.split(EXPORT_ROWS)]
+            )
         return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
 
