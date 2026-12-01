@@ -8,7 +8,7 @@
 staticlm-train [CONFIG_FILE] [--引数 値 ...]
 ```
 
-`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)か JSON(`.json`)で、引数名から値への対応を書きます。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。flag は引数の型に変換される一方、ファイルの値は YAML や JSON が読んだ型のまま渡るので、数値は `1.0e-3` のように書き(YAML は `1e-3` を文字列として読むため)、list は角括弧で書いてください。`staticlm-train --help` で全引数と既定値を一覧できます。
+`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)か JSON(`.json`)で、引数名から値への対応を書きます。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。flag は引数の型に変換されます。ファイルの値は変換せず、型が合わなければその引数名を示すエラーになるので、数値は `1.0e-3` のように書き(YAML は `1e-3` を文字列として読むため)、`false` は引用符なしで、list は角括弧で書いてください。float の引数には int も書けますが、bool は数値として受け付けません。bool、int、float、str とその `| None`、それらの list と dict 以外の型の引数は、そのまま渡します。enum の名前や `dict | str` を受ける `TrainingArguments` の項目(`lr_scheduler_type`、`optim`、`save_strategy`、`report_to`、`lr_scheduler_kwargs`、`deepspeed` など)がこれに当たります。`staticlm-train --help` で全引数と既定値を一覧できます。
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -127,7 +127,7 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 | `greedy` | `false` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルではエラーになる |
 | `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
 | `seed` | 0 | ノイズ、サンプリング、bootstrap の seed |
-| `evaluator_name_or_path` | `null` | 生成した続きを採点する、保存した `static_lm` のモデル。指定すると言語モデルは続きも生成する([training.md](training.md#生成の質) を参照)。下の 4 つの引数はこのときだけ使う |
+| `evaluator_name_or_path` | `null` | 生成した続きを採点する、保存した `static_lm` のモデル。指定すると言語モデルは続きも生成する([training.md](training.md#生成の質) を参照)。これを指定せずに下の 4 つの引数を指定するとエラーになる |
 | `prefix_length` | 256 | 窓ごとの prompt のトークン数(`span_lm` では `span_length` の倍数) |
 | `max_new_tokens` | 64 | 生成するトークン数(`span_lm` では `span_length` の倍数) |
 | `temperatures` | `[1.0, 0.7]` | `static_lm` のサンプリングの温度 |

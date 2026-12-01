@@ -8,7 +8,7 @@
 staticlm-train [CONFIG_FILE] [--argument value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error that names it. Flags are converted to the argument's type; values in the file are passed as YAML or JSON reads them, so write them with their types: `1.0e-3` (YAML reads `1e-3` as a string) and a list in brackets. `staticlm-train --help` lists every argument with its default.
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error that names it. Flags are converted to the argument's type. Values in the file are not converted: a value of the wrong type is an error that names the argument, so write `1.0e-3` (YAML reads `1e-3` as a string), `false` without quotes, and a list in brackets. An int is accepted where a float is expected; a bool is never a number. Arguments whose type is not bool, int, float, str, their `| None` forms or a list or dict of them are passed as given, as the `TrainingArguments` fields that take an enum name or `dict | str` (`lr_scheduler_type`, `optim`, `save_strategy`, `report_to`, `lr_scheduler_kwargs`, `deepspeed`, ...). `staticlm-train --help` lists every argument with its default.
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -127,7 +127,7 @@ See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the la
 | `greedy` | `false` | Also decode greedily and score word overlap. Decoder only: an error for a language model |
 | `bootstrap_samples` | 1000 | Resamples for the 95% intervals |
 | `seed` | 0 | Seed for noise, sampling and bootstrap |
-| `evaluator_name_or_path` | `null` | Saved `static_lm` model that scores generated continuations. Set, a language model also generates (see [training.md](training.md#generation-quality)); the four arguments below apply only then |
+| `evaluator_name_or_path` | `null` | Saved `static_lm` model that scores generated continuations. Set, a language model also generates (see [training.md](training.md#generation-quality)); setting one of the four arguments below without it is an error |
 | `prefix_length` | 256 | Prompt tokens per window (a multiple of `span_length` for `span_lm`) |
 | `max_new_tokens` | 64 | Tokens to generate (a multiple of `span_length` for `span_lm`) |
 | `temperatures` | `[1.0, 0.7]` | Sampling temperatures for a `static_lm` model |

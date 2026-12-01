@@ -76,3 +76,14 @@ def test_mappings_come_from_the_config_file_and_unknown_keys_are_rejected(tmp_pa
     config.write_text('output_dir: out\ntext_columns: text\n')
     with pytest.raises(ValueError, match=r"not used by the HfArgumentParser: \['text_columns'\]"):
         parse_arguments([str(config)])
+
+
+@pytest.mark.parametrize(
+    ('line', 'expected'),
+    [('splits: [train]', r'splits must be dict\[str, str\]'), ('add_special_tokens: "yes"', 'must be bool')],
+)
+def test_a_file_value_of_the_wrong_type_is_an_error(tmp_path: Path, line: str, expected: str) -> None:
+    config = tmp_path / 'prepare.yaml'
+    config.write_text(f'output_dir: out\n{line}\n')
+    with pytest.raises(ValueError, match=expected):
+        parse_arguments([str(config)])

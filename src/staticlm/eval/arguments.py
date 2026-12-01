@@ -7,6 +7,9 @@ from transformers.hf_argparser import DataClassType
 
 from staticlm.train.arguments import read_arguments
 
+GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures', 'flow_steps')
+"""Arguments that only `evaluator_name_or_path` puts to use."""
+
 
 @dataclass
 class EvalArguments:
@@ -78,7 +81,14 @@ class EvalArguments:
 
 
 def parse_arguments(argv: list[str]) -> EvalArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into `EvalArguments`; see `staticlm.train.arguments.read_arguments`."""
+    """Parse `[CONFIG_FILE] [--flag value ...]` into `EvalArguments`; see `staticlm.train.arguments.read_arguments`.
+
+    Setting a generation argument without `evaluator_name_or_path` is an error, since nothing would be generated.
+    """
     parser = HfArgumentParser(DataClassType(EvalArguments))
-    (args,) = parser.parse_dict(read_arguments(parser, argv)[1])
+    given = read_arguments(parser, argv)[1]
+    unused = [name for name in GENERATION_ARGUMENTS if name in given]
+    if unused and given.get('evaluator_name_or_path') is None:
+        raise ValueError(f'{unused} only apply to generation, which needs evaluator_name_or_path')
+    (args,) = parser.parse_dict(given)
     return args

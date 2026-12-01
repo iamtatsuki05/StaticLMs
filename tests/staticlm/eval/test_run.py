@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +11,7 @@ import torch
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.metrics import continuation_metrics
-from staticlm.eval.run import _lm_generation, evaluate, main
+from staticlm.eval.run import _lm_generation, evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
@@ -57,14 +59,17 @@ def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
     assert ce['mean'] == pytest.approx(loss.item(), rel=1e-5)
 
 
-def test_main_reads_a_flat_config_file_and_flags(tmp_path: Path) -> None:
+def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path: Path) -> None:
     args = _lm_arguments(tmp_path)
     config = tmp_path / 'config.json'
-    config.write_text(json.dumps(vars(args) | {'max_eval_samples': 3}))
-
-    main([str(config), '--max_eval_samples', '5'])
+    config.write_text(json.dumps({key: getattr(args, key) for key in ('model_name_or_path', 'validation_file')}))
+    flags = ['--output_file', args.output_file, '--max_eval_samples', '5', '--bootstrap_samples', '50']
+    # A separate process: the command configures the root logger, which must not leak into other tests.
+    code = f'from staticlm.eval.run import main; main({[str(config), *flags]!r})'
+    run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_windows'] == 5
+    assert ' - INFO - staticlm.eval.run - {"ce": ' in run.stdout
 
 
 @pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])

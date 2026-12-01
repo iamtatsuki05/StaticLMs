@@ -7,6 +7,7 @@ import yaml
 from staticlm.eval.arguments import EvalArguments, parse_arguments
 
 REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.bin', 'output_file': 'eval.json'}
+EVALUATOR = {'evaluator_name_or_path': 'evaluator'}
 
 
 def _parse(tmp_path: Path, config: dict[str, Any], *flags: str) -> EvalArguments:
@@ -16,7 +17,9 @@ def _parse(tmp_path: Path, config: dict[str, Any], *flags: str) -> EvalArguments
 
 
 def test_flags_override_the_config_file(tmp_path: Path) -> None:
-    args = _parse(tmp_path, REQUIRED | {'max_eval_samples': 10, 'temperatures': [1.0]}, '--temperatures', '2', '0.5')
+    args = _parse(
+        tmp_path, REQUIRED | EVALUATOR | {'max_eval_samples': 10, 'temperatures': [1.0]}, '--temperatures', '2', '0.5'
+    )
     assert (args.max_eval_samples, args.temperatures) == (10, [2.0, 0.5])
 
 
@@ -45,7 +48,7 @@ def test_old_flags_are_rejected(tmp_path: Path, flag: str) -> None:
 
 
 def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> None:
-    args = _parse(tmp_path, REQUIRED | {'temperatures': [1, 2], 'noise_ratios': [1]})
+    args = _parse(tmp_path, REQUIRED | EVALUATOR | {'temperatures': [1, 2], 'noise_ratios': [1]})
     assert [f'sample_t{t}' for t in args.temperatures] == ['sample_t1.0', 'sample_t2.0']
     assert args.noise_ratios == [1.0]
 
@@ -67,3 +70,34 @@ def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> No
 def test_bad_settings_are_rejected(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         EvalArguments(**REQUIRED | overrides)
+
+
+@pytest.mark.parametrize(
+    ('key', 'value', 'expected'),
+    [
+        ('bf16', 'false', 'bf16 must be bool'),
+        ('seed', '3', 'seed must be int'),
+        ('flow_steps', [4.0], r'flow_steps must be list\[int\]'),
+        ('temperatures', [True], r'temperatures must be list\[float\]'),
+    ],
+)
+def test_a_file_value_of_the_wrong_type_is_an_error(tmp_path: Path, key: str, value: Any, expected: str) -> None:
+    with pytest.raises(ValueError, match=expected):
+        _parse(tmp_path, REQUIRED | EVALUATOR | {key: value})
+
+
+@pytest.mark.parametrize(
+    ('config', 'flags', 'unused'),
+    [
+        ({'max_new_tokens': 8}, (), "'max_new_tokens'"),
+        ({'flow_steps': [4], 'evaluator_name_or_path': None}, (), "'flow_steps'"),
+        ({}, ('--temperatures', '1.0'), "'temperatures'"),
+    ],
+)
+def test_generation_arguments_need_an_evaluator(
+    tmp_path: Path, config: dict[str, Any], flags: tuple[str, ...], unused: str
+) -> None:
+    with pytest.raises(
+        ValueError, match=rf'\[{unused}\] only apply to generation, which needs evaluator_name_or_path'
+    ):
+        _parse(tmp_path, REQUIRED | config, *flags)
