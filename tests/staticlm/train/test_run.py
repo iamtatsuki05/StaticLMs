@@ -10,6 +10,7 @@ from transformers import AutoModel
 
 from staticlm import StaticLMForCausalLM
 from staticlm.experimental import ReScanDecoder, SpanLM
+from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer, main, train
 from tests.staticlm.train.conftest import Parse
 
@@ -158,16 +159,17 @@ def test_invalid_model_config_values_are_rejected(train_config: dict[str, Any], 
         build_trainer(parse(train_config))
 
 
-def test_block_size_cannot_exceed_the_model_positions(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['block_size'] = 16
-    with pytest.raises(ValueError, match=r'block_size \(16\) exceeds'):
+def test_misspelled_model_config_keys_are_rejected(train_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    (tmp_path / 'model.json').write_text('{"model_type": "rescan", "num_hidden_layer": 3}')
+    train_config['config_name'] = str(tmp_path / 'model.json')
+    with pytest.raises(ValueError, match=r"lacks: \['num_hidden_layer'\]"):
         build_trainer(parse(train_config))
 
 
-def test_block_size_sets_the_window_length(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['block_size'] = 4
-    trainer = build_trainer(parse(train_config))
-    assert next(iter(trainer.get_train_dataloader()))['input_ids'].shape == (16, 4)
+def test_records_accept_enum_valued_flags(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config['max_steps'] = 1
+    records = train(parse(train_config, '--debug', 'underflow_overflow')).parent / '_staticlm'
+    assert parse_arguments([str(records / 'config.yaml')]).training_args.debug == ['underflow_overflow']
 
 
 @pytest.mark.parametrize(

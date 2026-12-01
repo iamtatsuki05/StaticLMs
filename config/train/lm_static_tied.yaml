@@ -2,11 +2,10 @@
 # The output layer scores against the fixed static rows through a learned map, so only that map, the per-token
 # bias, the input projection and the Transformer are trained (1,082,712 values for this config, against
 # 16,069,464 for lm_baseline.yaml).
-# input_embedding=static_init trains a copy of the rows instead (8,641,880 trained values).
-# output_embedding=learned gives back the ordinary output layer.
+# --config_overrides input_embedding=static_init trains a copy of the rows instead (8,641,880 trained values).
+# --config_overrides output_embedding=learned gives back the ordinary output layer.
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/static_lm.json
-config_overrides: input_embedding=static,output_embedding=static
+config_name: config/model/static_lm_static_tied.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: data/wikitext103_potion8m/train.bin
 
@@ -14,7 +13,7 @@ output_dir: outputs/lm_static_tied
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+# x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9

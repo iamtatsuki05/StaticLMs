@@ -8,7 +8,7 @@
 staticlm-train [CONFIG_FILE] [--引数 値 ...]
 ```
 
-`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)か JSON(`.json`)で、引数名から値への対応を書きます。コマンドラインの flag がファイルの値より優先されます。引数にないキーや flag、引数が受け付けない値はエラーになり、どちらも引数名を示します。`staticlm-train --help` で全引数と既定値を一覧できます。
+`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)か JSON(`.json`)で、引数名から値への対応を書きます。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。flag は引数の型に変換される一方、ファイルの値は YAML や JSON が読んだ型のまま渡るので、数値は `1.0e-3` のように書き(YAML は `1e-3` を文字列として読むため)、list は角括弧で書いてください。`staticlm-train --help` で全引数と既定値を一覧できます。
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -23,7 +23,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | 引数 | 既定値 | 意味 |
 |---|---|---|
 | `static_model_name_or_path` | 必須 | 静的表を取る model2vec のモデル(`minishlab/potion-base-8M` のような Hub の id、または `model.safetensors` のあるローカルのディレクトリ)。表は行ノルムの中央値が 1 になるように縮尺し、config の `vocab_size` と `embedding_size` を決める |
-| `config_name` | `null` | モデルの config の JSON。その `model_type` でモデルが決まる。同梱は `config/model/rescan.json`、`static_lm.json`、`span_lm.json` |
+| `config_name` | `null` | モデルの config の JSON。その `model_type` でモデルが決まり、config のクラスにないキーはエラーになる。`config/model/` の同梱の JSON は、同梱の学習設定が使うモデル |
 | `model_type` | `static_lm` | `config_name` がないときに既定の config を使うモデル。`static_lm`、`rescan`、`span_lm` |
 | `config_overrides` | `null` | 読み込んだ config に上書きする `key=value` のカンマ区切り。例: `input_embedding=static,num_hidden_layers=2`。`run_clm.py` と違い、`config_name` の上にも効く。flag はファイルの文字列を丸ごと置き換えるので、残したい組は flag にも書く |
 | `static_table_random_seed` | `null` | 表を、この seed から引いた同じ形のガウスノイズに置き換える(ランダム表の対照条件) |
@@ -80,7 +80,6 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `train_file` | 必須 | `staticlm-prepare` が書いた uint16 の `.bin` |
 | `validation_file` | `null` | 学習中の `eval_strategy` に使う `.bin`(省略可) |
 | `max_eval_samples` | `null` | `validation_file` の先頭から取る窓の数 |
-| `block_size` | `null` | 窓のトークン数。省略するとモデルの `max_position_embeddings`。それより大きい値はエラー |
 | `train_windows` | `random` | `random`: ランダムな位置から重複を許して窓を取る。`epoch`: 重ならない窓を、パスごとに新しい順に並べて読む |
 
 ### 学習の引数(`StaticLMTrainingArguments`)

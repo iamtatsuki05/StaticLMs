@@ -36,6 +36,12 @@ def build_model(model_args: ModelArguments) -> StaticLMPreTrainedModel:
     )
     if model_args.config_name is not None:
         config = AutoConfig.from_pretrained(model_args.config_name)
+        # The loader turns any key into an attribute, so a misspelled field would silently keep its default.
+        unknown = config.to_dict().keys() - type(config)().to_dict().keys()
+        if unknown:
+            raise ValueError(
+                f'{model_args.config_name} has keys that {type(config).__name__} lacks: {sorted(unknown)}'
+            )
     else:
         config = AutoConfig.for_model(model_args.model_type)
     if model_args.config_overrides is not None:
@@ -83,17 +89,14 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    max_length = model.config.max_position_embeddings
-    block_size = max_length if data_args.block_size is None else data_args.block_size
-    if block_size > max_length:
-        raise ValueError(f'block_size ({block_size}) exceeds the max_position_embeddings of the model ({max_length})')
+    window_length = model.config.max_position_embeddings
     window_dataset = EpochWindowDataset if data_args.train_windows == 'epoch' else RandomWindowDataset
-    train_dataset = window_dataset(data_args.train_file, block_size, seed=args.seed)
+    train_dataset = window_dataset(data_args.train_file, window_length, seed=args.seed)
     # A separate pass over the window stream; the Trainer's own iterator starts from the beginning again.
     model.fit_to_data(torch.stack([sample['input_ids'] for sample in islice(train_dataset, FIT_WINDOWS)]))
     eval_dataset = None
     if data_args.validation_file is not None:
-        eval_dataset = ContiguousWindowDataset(data_args.validation_file, block_size, data_args.max_eval_samples)
+        eval_dataset = ContiguousWindowDataset(data_args.validation_file, window_length, data_args.max_eval_samples)
     trainer = StaticLMTrainer(
         model=model,
         args=args,

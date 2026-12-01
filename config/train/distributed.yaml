@@ -10,7 +10,7 @@ seed: 0
 max_steps: 10000
 # Windows per optimizer step over all processes. per_device_train_batch_size becomes
 # global_batch_size / (data-parallel processes x gradient_accumulation_steps): 512 on 2 GPUs, 256 on 4.
-# Tokens per optimizer step = global_batch_size x block_size = 1024 x 32 = 32,768 on any number of GPUs.
+# Tokens per optimizer step = global_batch_size x max_position_embeddings = 1024 x 32 = 32,768 on any number of GPUs.
 global_batch_size: 1024
 learning_rate: 1.0e-3
 adam_beta1: 0.9

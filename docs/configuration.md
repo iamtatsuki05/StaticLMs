@@ -8,7 +8,7 @@
 staticlm-train [CONFIG_FILE] [--argument value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error, and so is a value the argument rejects; both name the argument. `staticlm-train --help` lists every argument with its default.
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error that names it. Flags are converted to the argument's type; values in the file are passed as YAML or JSON reads them, so write them with their types: `1.0e-3` (YAML reads `1e-3` as a string) and a list in brackets. `staticlm-train --help` lists every argument with its default.
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -23,7 +23,7 @@ The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.ya
 | Argument | Default | Meaning |
 |---|---|---|
 | `static_model_name_or_path` | required | model2vec model (Hub id such as `minishlab/potion-base-8M`, or a local directory with `model.safetensors`) whose embedding matrix is the static table. The table is scaled so that its median row norm is 1, and it sets the config's `vocab_size` and `embedding_size` |
-| `config_name` | `null` | Model config JSON. Its `model_type` picks the model. The shipped ones are `config/model/rescan.json`, `static_lm.json` and `span_lm.json` |
+| `config_name` | `null` | Model config JSON. Its `model_type` picks the model, and a key the config class lacks is an error. The shipped ones, in `config/model/`, are the models of the shipped training configs |
 | `model_type` | `static_lm` | Model whose default config is used when `config_name` is not set: `static_lm`, `rescan` or `span_lm` |
 | `config_overrides` | `null` | Comma-separated `key=value` pairs applied to the config after it is loaded, for example `input_embedding=static,num_hidden_layers=2`. Unlike `run_clm.py`, it also applies on top of `config_name`. A flag replaces the whole string from the file, so repeat the pairs you want to keep |
 | `static_table_random_seed` | `null` | Replace the table with Gaussian noise of the same shape from this seed (random-table control) |
@@ -80,7 +80,6 @@ The model config fields:
 | `train_file` | required | uint16 `.bin` file from `staticlm-prepare` |
 | `validation_file` | `null` | Optional `.bin` file for `eval_strategy` during training |
 | `max_eval_samples` | `null` | Windows taken from the start of `validation_file` |
-| `block_size` | `null` | Window length in tokens. Unset, it is the model's `max_position_embeddings`; a larger value is an error |
 | `train_windows` | `random` | `random`: windows at random offsets, with replacement. `epoch`: the non-overlapping windows, in a new random order each pass |
 
 ### Training arguments (`StaticLMTrainingArguments`)

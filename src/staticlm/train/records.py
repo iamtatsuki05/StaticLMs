@@ -255,7 +255,8 @@ class RunRecordsCallback(TrainerCallback):
         trackers: list[TrainerCallback] | None = None,
         tracker_extras: list[TrackerExtra] | None = None,
     ) -> None:
-        self.config = mask_secrets(config)
+        # argparse hands some flags over as str enums (`--debug`), which yaml.safe_dump refuses; JSON writes their value.
+        self.config = mask_secrets(json.loads(json.dumps(config)))
         self.environment = environment
         self.exclude = exclude
         self.max_patch_bytes = max_patch_bytes

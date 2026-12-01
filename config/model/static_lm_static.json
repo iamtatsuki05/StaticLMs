@@ -1,0 +1,9 @@
+{
+  "model_type": "static_lm",
+  "input_embedding": "static",
+  "output_embedding": "learned",
+  "hidden_size": 256,
+  "num_hidden_layers": 1,
+  "num_attention_heads": 4,
+  "max_position_embeddings": 512
+}

@@ -87,10 +87,6 @@ class DataTrainingArguments:
     max_eval_samples: int | None = field(
         default=None, metadata={'help': 'Windows taken from the start of validation_file.'}
     )
-    block_size: int | None = field(
-        default=None,
-        metadata={'help': "Window length in tokens. Defaults to the model's max_position_embeddings."},
-    )
     train_windows: Literal['random', 'epoch'] = field(
         default='random',
         metadata={
@@ -102,10 +98,8 @@ class DataTrainingArguments:
     def __post_init__(self) -> None:
         if self.train_windows not in ('random', 'epoch'):
             raise ValueError(f"train_windows must be 'random' or 'epoch', got {self.train_windows!r}")
-        for name in ('max_eval_samples', 'block_size'):
-            value = getattr(self, name)
-            if value is not None and value < 1:
-                raise ValueError(f'{name} must be positive, got {value}')
+        if self.max_eval_samples is not None and self.max_eval_samples < 1:
+            raise ValueError(f'max_eval_samples must be positive, got {self.max_eval_samples}')
 
 
 MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
@@ -304,6 +298,8 @@ def parse_arguments(argv: list[str]) -> ParsedArguments:
         for action in parser._actions:
             action.default, action.required = argparse.SUPPRESS, False
     given |= vars(parser.parse_args(argv))
+    if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
+        raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
     given.setdefault('run_name', default_run_name(config_file))
     model_args, data_args, training_args = parser.parse_dict(given)
     return ParsedArguments(model_args, data_args, training_args, given)

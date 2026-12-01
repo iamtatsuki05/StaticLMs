@@ -59,6 +59,9 @@ def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str,
     train_config['global_batch_size'] = 16
     with pytest.raises(ValueError, match='not both'):
         parse(train_config)
+    train_config['per_device_train_batch_size'] = 8  # the default, but given
+    with pytest.raises(ValueError, match='not both'):
+        parse(train_config)
     del train_config['per_device_train_batch_size']
     assert parse(train_config).training_args.per_device_train_batch_size == 16
 

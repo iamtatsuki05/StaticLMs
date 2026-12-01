@@ -8,7 +8,7 @@ output_dir: outputs/prelim_repro
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size: 1024 x 1 x 1 x 32 = 32,768 on one GPU.
+# x max_position_embeddings: 1024 x 1 x 1 x 32 = 32,768 on one GPU.
 per_device_train_batch_size: 1024
 learning_rate: 1.0e-3
 optim: adamw_torch
