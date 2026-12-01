@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.metrics import continuation_metrics
 from staticlm.eval.run import _lm_generation, evaluate
@@ -70,6 +70,27 @@ def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path:
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_windows'] == 5
     assert ' - INFO - staticlm.eval.run - {"ce": ' in run.stdout
+
+
+def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> None:
+    args = _lm_arguments(tmp_path)
+    bert = {
+        'model_type': 'bert',
+        'hidden_size': 16,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'intermediate_size': 32,
+        'max_position_embeddings': 16,
+        'vocab_size': 1,
+        'hidden_dropout_prob': 0.0,
+        'attention_probs_dropout_prob': 0.0,
+    }
+    config = StaticLMConfig(vocab_size=20, embedding_size=4, text_config=bert)
+    StaticLMForMaskedLM(config, torch.randn(20, 4)).save_pretrained(args.model_name_or_path)
+
+    with pytest.raises(ValueError, match=r"\['StaticLMForMaskedLM'\] checkpoint, but staticlm-eval scores causal"):
+        evaluate(args)
+    assert not (tmp_path / 'eval.json').exists()
 
 
 @pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])

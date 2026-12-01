@@ -11,9 +11,11 @@ from transformers import AutoModelForMaskedLM
 
 from staticlm import StaticLMForMaskedLM
 from staticlm.data.window_dataset import RandomWindowDataset
+from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer
 from tests.staticlm.train.conftest import Parse
 
+MLM_CONFIG = Path(__file__).parents[3] / 'config' / 'train' / 'mlm_static.yaml'
 SPECIAL_IDS = torch.tensor([0, 1, 2, 3, 4])  # [PAD], [UNK], [CLS], [SEP], [MASK] in the fixture's vocabulary
 
 
@@ -88,3 +90,18 @@ def test_masked_lm_run_counts_input_tokens_as_steps_times_windows(mlm_config: di
     ]
     assert logged == [(step, step * windows_per_step * window_length) for step in (2, 4, 6)]
     assert trainer.state.num_input_tokens_seen == 6 * windows_per_step * window_length
+
+
+def test_mlm_arguments_are_type_checked_in_the_file_and_converted_from_flags(
+    mlm_config: dict[str, Any], parse: Parse
+) -> None:
+    assert parse(mlm_config | {'mlm_probability': 0.15}).data_args.mlm_probability == 0.15
+    data_args = parse(mlm_config | {'mlm': False}, '--mlm', 'true', '--mlm_probability', '0.3').data_args
+    assert (data_args.mlm, data_args.mlm_probability) == (True, 0.3)
+    with pytest.raises(ValueError, match="mlm must be bool, got 'true'"):
+        parse(mlm_config | {'mlm': 'true'})
+
+
+def test_shipped_masked_lm_config_resolves() -> None:
+    data_args = parse_arguments([str(MLM_CONFIG)]).data_args
+    assert (data_args.mlm, data_args.mlm_probability) == (True, 0.15)
