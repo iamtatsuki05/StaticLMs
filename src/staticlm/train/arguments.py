@@ -148,6 +148,8 @@ class DataTrainingArguments(DataArguments):
             raise ValueError(f'max_train_samples must be positive, got {self.max_train_samples}')
         if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
             raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
+        if self.mlm and not self.packing_mask_document_starts:
+            raise ValueError('packing_mask_document_starts applies only to a causal language model, not with mlm=true')
 
     def data_files(self) -> dict[str, str]:
         files = super().data_files()

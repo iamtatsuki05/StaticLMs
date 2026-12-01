@@ -64,6 +64,9 @@ tracking = [
     "tensorboard>=2.21.0",
     "wandb>=0.31.2",
 ]
+packing = [
+    "trl>=1.19.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/staticlm"]
@@ -144,6 +147,7 @@ dev = [
     "ruff==0.17.6",
     "tensorboard>=2.21.0",
     "tox>=4.21.2",
+    "trl>=1.19.0",
     "types-pyyaml>=6.0.12.20250402",
     "wandb>=0.31.2",
 ]
