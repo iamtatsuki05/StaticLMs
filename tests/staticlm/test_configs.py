@@ -19,6 +19,9 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     arguments = parse_arguments([str(path), '--bf16', 'false', '--use_cpu', 'true'])
     assert 'output_dir' in arguments.given
     assert arguments.training_args.max_steps > 0  # the training window stream is endless, so a step budget is required
+    # Both would make every step wait for the GPU (docs/training.md).
+    assert arguments.training_args.include_num_input_tokens_seen == 'no'
+    assert arguments.training_args.logging_nan_inf_filter is False
     monkeypatch.chdir(CONFIG_DIR.parent)  # config_name is relative to the repository root
     monkeypatch.setattr('staticlm.train.run.load_static_table', lambda *args, **kwargs: torch.zeros(40, 8))
     model = build_model(arguments.model_args)

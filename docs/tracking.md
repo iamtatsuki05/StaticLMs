@@ -56,7 +56,7 @@ W&B records its own system metadata as well: host, user name, git state and the 
 | Item | W&B | TensorBoard |
 |---|---|---|
 | Trainer metrics (`loss`, `grad_norm`, `learning_rate`, `eval_loss`, ...) | `train/<name>`, `eval/<name>` | same names |
-| staticlm metrics (`perplexity`, `param_norm`, `seconds_per_step`, `samples_per_second`, `tokens_per_second`, `max_memory_allocated_gib`, `batch_size`, `consumed_samples`, `optimizer/*`, `muon_learning_rate`, `eval_perplexity`) | `train/<name>`, `eval/perplexity` | same names |
+| staticlm metrics (`perplexity`, `param_norm`, `seconds_per_step`, `samples_per_second`, `tokens_per_second`, `num_input_tokens_seen`, `max_memory_allocated_gib`, `batch_size`, `consumed_samples`, `optimizer/*`, `muon_learning_rate`, `eval_perplexity`) | `train/<name>`, `eval/perplexity` | same names |
 | `TrainingArguments` | run config | text `args` |
 | Model config | run config | text `model_config` |
 | Part of `run_meta.json` (below) | run config key `run_meta` | text `run_meta` |

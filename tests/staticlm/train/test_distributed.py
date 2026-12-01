@@ -180,7 +180,6 @@ def test_ddp_splits_the_global_batch_without_duplicates(
         max_steps=4,
         logging_steps=1,
         accelerator_config={'dispatch_batches': dispatch_batches},
-        include_num_input_tokens_seen=True,
     )
     del train_config['validation_file']
     train_config['save_run_records'] = False
@@ -209,3 +208,4 @@ def test_ddp_splits_the_global_batch_without_duplicates(
     for entry in logged:
         assert entry['samples_per_second'] * entry['seconds_per_step'] == pytest.approx(16)
         assert entry['tokens_per_second'] * entry['seconds_per_step'] == pytest.approx(16 * 8)
+        assert entry['num_input_tokens_seen'] == entry['step'] * 16 * 8
