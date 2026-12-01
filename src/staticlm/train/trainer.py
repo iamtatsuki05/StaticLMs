@@ -5,10 +5,11 @@ from typing import Any
 
 import torch
 from torch import nn
-from transformers import Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 from transformers.trainer_utils import TrainOutput
 
 from staticlm.train.arguments import StaticLMTrainingArguments
+from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
 from staticlm.train.schedulers import build_custom_scheduler
 from staticlm.train.tracking import environment_variables
 
@@ -90,6 +91,49 @@ class StepTimer(TrainerCallback):
         return interval
 
 
+def _norms(prefix: str, values: list[torch.Tensor]) -> dict[str, float]:
+    values = [v.detach().float() for v in values if v.numel()]
+    if not values:
+        return {}
+    return {
+        f'{prefix}_l2': torch.stack([v.square().sum() for v in values]).sum().sqrt().item(),
+        f'{prefix}_l1': torch.stack([v.abs().sum() for v in values]).sum().item(),
+        f'{prefix}_abs_max': torch.stack([v.abs().max() for v in values]).max().item(),
+    }
+
+
+def optimizer_state_metrics(optimizer: torch.optim.Optimizer) -> dict[str, float]:
+    """L2 norm, L1 norm and largest absolute entry of the optimizer's state and of the weights it updates.
+
+    Returns:
+        For parameters with Adam state (`exp_avg`, `exp_avg_sq`):
+        `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}`, the values llm-jp Megatron-LM logs.
+        For parameters with a Muon momentum buffer: `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}`. Parameters
+        without state (before the first step, or under another optimizer) are left out.
+    """
+    # accelerate's wrapper hides the members of a ChainedOptimizer.
+    optimizer = getattr(optimizer, 'optimizer', optimizer)
+    members = optimizer.optimizers.values() if isinstance(optimizer, ChainedOptimizer) else [optimizer]
+    names = ('variance', 'variance_sqrt', 'momentum', 'weight', 'muon_momentum', 'muon_weight')
+    tensors: dict[str, list[torch.Tensor]] = {name: [] for name in names}
+    for member in members:
+        for group in member.param_groups:
+            for param in group['params']:
+                state = member.state.get(param, {})
+                if 'exp_avg' in state and 'exp_avg_sq' in state:
+                    tensors['variance'].append(state['exp_avg_sq'])
+                    tensors['variance_sqrt'].append(state['exp_avg_sq'].detach().float().sqrt())
+                    tensors['momentum'].append(state['exp_avg'])
+                    tensors['weight'].append(param)
+                elif isinstance(member, torch.optim.Muon) and 'momentum_buffer' in state:
+                    tensors['muon_momentum'].append(state['momentum_buffer'])
+                    tensors['muon_weight'].append(param)
+    metrics = {}
+    for name, values in tensors.items():
+        metrics.update(_norms(f'optimizer/{name}', values))
+    return metrics
+
+
 def perplexity(loss: float) -> float:
     try:
         return math.exp(loss)
@@ -128,6 +172,23 @@ class StaticLMTrainer(Trainer):
             return [name for name, _ in model.named_parameters()]
         return super().get_decay_parameter_names(model)
 
+    def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
+        if not self.args.use_muon or self.optimizer is not None:
+            return super().create_optimizer(model)
+        opt_model = self.model if model is None else model
+        assert opt_model is not None
+        other_cls, other_kwargs = self.get_optimizer_cls_and_kwargs(self.args)
+        self.optimizer = build_muon_optimizer(
+            opt_model,
+            other_cls,
+            other_kwargs,
+            self.get_decay_parameter_names(opt_model),
+            self.args.weight_decay,
+            self.args.muon_learning_rate,
+            self.args.muon_momentum,
+        )
+        return self.optimizer
+
     def create_scheduler(
         self, num_training_steps: int, optimizer: torch.optim.Optimizer | None = None
     ) -> torch.optim.lr_scheduler.LRScheduler:
@@ -147,6 +208,13 @@ class StaticLMTrainer(Trainer):
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
         if 'loss' in logs:
             logs.update(self.training_metrics(logs['loss']))
+        if 'learning_rate' in logs and self.args.use_muon and self.optimizer is not None:
+            # The Trainer reports the first group's rate for the step it just took; one schedule factor scales
+            # every group, so Muon's rate for that step follows from the two peak rates.
+            first, muon = self.optimizer.param_groups[0], self.optimizer.param_groups[-1]
+            # reduce_lr_on_plateau keeps no initial_lr; the metric is then left out.
+            if first.get('initial_lr') and 'initial_lr' in muon:
+                logs['muon_learning_rate'] = logs['learning_rate'] * muon['initial_lr'] / first['initial_lr']
         if 'eval_loss' in logs:
             logs['eval_perplexity'] = perplexity(logs['eval_loss'])
         super().log(logs, start_time)
@@ -160,16 +228,28 @@ class StaticLMTrainer(Trainer):
         Returns:
             `perplexity`, `param_norm` and, if any step ran since the last log, `seconds_per_step`,
             `samples_per_second` and (with `include_num_input_tokens_seen`) `tokens_per_second`. On CUDA also
-            `max_memory_allocated_gib`, the peak since the previous log on this process's device.
+            `max_memory_allocated_gib`, the peak since the previous log on this process's device. With an Adam
+            or Muon optimizer also the values of `optimizer_state_metrics`, which `log` completes under `use_muon` with
+            `muon_learning_rate` (the Trainer's `learning_rate` is then the other optimizer's). `batch_size` and `consumed_samples` count
+            windows over all data-parallel processes.
         """
         assert self.model is not None
         with torch.no_grad():
             norms = torch.stack([p.detach().float().norm() for p in self.model.parameters() if p.requires_grad])
-        metrics = {'perplexity': perplexity(loss), 'param_norm': torch.linalg.vector_norm(norms).item()}
+        batch_size = self.get_total_train_batch_size(self.args)
+        metrics = {
+            'perplexity': perplexity(loss),
+            'param_norm': torch.linalg.vector_norm(norms).item(),
+            'batch_size': batch_size,
+            'consumed_samples': self.state.global_step * batch_size,
+        }
+        if self.optimizer is not None:
+            with torch.no_grad():
+                metrics.update(optimizer_state_metrics(self.optimizer))
         seconds, steps, tokens = self.step_timer.take(self.state)
         if steps and seconds > 0:
             metrics['seconds_per_step'] = seconds / steps
-            metrics['samples_per_second'] = steps * self.get_total_train_batch_size(self.args) / seconds
+            metrics['samples_per_second'] = steps * batch_size / seconds
             if self.args.include_num_input_tokens_seen != 'no':
                 # num_input_tokens_seen adds up every process's batch, and the tensor-parallel ranks of one
                 # data-parallel group read the same batch.

@@ -7,6 +7,7 @@ import torch
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from transformers import TrainingArguments
 from transformers.trainer_utils import SaveStrategy, SchedulerType
+from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
 from staticlm.model.backbones import Backbone
@@ -323,14 +324,19 @@ class TrainConfig(BaseModel):
         return StaticLMTrainingArguments(**training)
 
 
+MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
+"""Values of `optim` that `use_muon` can pair with Muon."""
+
+
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with three additions.
+    """`TrainingArguments` with four additions.
 
     `custom_lr_scheduler` selects a schedule from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) in place of `lr_scheduler_type`, `decay_all_parameters` applies weight decay to every
     parameter instead of skipping biases and LayerNorm weights, and `log_spaced_saves` saves checkpoints at
-    llm-jp Megatron-LM's log-spaced steps instead of every `save_steps`.
+    llm-jp Megatron-LM's log-spaced steps instead of every `save_steps`. `use_muon` trains the weight matrices
+    with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
     """
 
     custom_lr_scheduler: str | None = field(
@@ -351,7 +357,25 @@ class StaticLMTrainingArguments(TrainingArguments):
         },
     )
 
+    use_muon: bool = field(
+        default=False,
+        metadata={
+            'help': 'Update the nn.Linear weight matrices (all but the vocabulary projection) with torch.optim.Muon '
+            'and every other parameter with `optim`.'
+        },
+    )
+    muon_learning_rate: float = field(
+        default=0.02, metadata={'help': 'Peak learning rate of Muon; the schedule scales it like learning_rate.'}
+    )
+    muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
+
     def __post_init__(self) -> None:
+        if self.use_muon and self.deepspeed is not None:
+            raise ValueError('use_muon cannot be combined with training.deepspeed, which wraps a single optimizer')
+        if self.use_muon and self.muon_learning_rate <= 0:
+            raise ValueError(f'muon_learning_rate must be positive, got {self.muon_learning_rate}')
+        if self.use_muon and not 0 <= self.muon_momentum < 1:
+            raise ValueError(f'muon_momentum must be in [0, 1), got {self.muon_momentum}')
         if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
             raise ValueError(
                 'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
@@ -362,6 +386,12 @@ class StaticLMTrainingArguments(TrainingArguments):
             assert deepspeed_config is not None
             check_deepspeed_config(deepspeed_config)
         super().__post_init__()
+        if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
+            # The others take the model or build their own parameter groups, which the split would bypass.
+            raise ValueError(
+                f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
+                f'{OptimizerNames(self.optim).value!r}'
+            )
         if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
             raise ValueError(
                 f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'

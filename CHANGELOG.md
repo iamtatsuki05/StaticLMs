@@ -14,6 +14,8 @@ The first version. It is a rewrite of a one-file research prototype as a library
 ### Added
 
 - `data.train_windows: epoch` reads the non-overlapping training windows in a new random order each pass, so that epochs can be counted. `staticlm-prepare` takes `add_special_tokens`, which keeps the tokenizer's special tokens around every text. Both follow transformers' `run_clm.py`. `config/data/fineweb_potion8m.yaml` prepares one file of FineWeb.
+- Logged at every logging interval: `batch_size`, `consumed_samples` and twelve `optimizer/*` values (L2, L1 and largest absolute entry of Adam's first and second moment estimates and of the weights), the values llm-jp Megatron-LM logs.
+- `training.use_muon`: `torch.optim.Muon` for the weight matrices and the Trainer's optimizer for the other parameters, with `muon_learning_rate` and `muon_momentum`. Logs `muon_learning_rate` and `optimizer/muon_*`.
 - `prelim/`: the preliminary prototype (`sd.py`, `flow.py` and its helper scripts), so that `scripts/tools/check_prelim_parity.py` runs from a clone. Before, the prototype was kept outside the repository.
 - `StaticLM` options for reusing the static table: `input_embedding: static_init` trains a copy of the static rows (the same computation as `static` at the first step), and `output_embedding: static` scores against the fixed static rows through a learned map, which leaves 1,082,712 trained values for one layer of width 256. `config/train/lm_static_tied.yaml`.
 

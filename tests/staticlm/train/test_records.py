@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 import yaml
 from huggingface_hub.utils import filter_repo_objects
 from pydantic import ValidationError
@@ -17,7 +18,7 @@ from staticlm.train import records
 from staticlm.train.arguments import RecordsArguments, TrainConfig
 from staticlm.train.records import MetaField, collect_run_meta, git_state
 from staticlm.train.run import build_trainer, train
-from staticlm.train.trainer import is_log_spaced_save_step
+from staticlm.train.trainer import is_log_spaced_save_step, optimizer_state_metrics
 
 
 def _events(records: Path) -> list[dict[str, Any]]:
@@ -229,6 +230,35 @@ def test_uncommitted_patch_is_capped(tmp_path: Path) -> None:
     assert meta['git']['patch_truncated'] is False and len(patch) == meta['git']['patch_bytes']
 
 
+def test_optimizer_state_metrics_match_adam_state() -> None:
+    a, b = torch.nn.Parameter(torch.tensor([3.0, -4.0])), torch.nn.Parameter(torch.tensor([[12.0]]))
+    optimizer = torch.optim.AdamW([a, b], lr=0.1, betas=(0.5, 0.5), weight_decay=0.0)
+    assert optimizer_state_metrics(optimizer) == {}  # no state before the first step
+    (a.sum() + 2 * b.sum()).backward()
+    optimizer.step()
+
+    metrics = optimizer_state_metrics(optimizer)
+    # One step from zero: exp_avg = 0.5 * grad, exp_avg_sq = 0.5 * grad^2, with grad (1, 1) and (2).
+    assert metrics['optimizer/momentum_l1'] == pytest.approx(2.0)
+    assert metrics['optimizer/momentum_l2'] == pytest.approx(math.sqrt(1.5))
+    assert metrics['optimizer/momentum_abs_max'] == pytest.approx(1.0)
+    assert metrics['optimizer/variance_l1'] == pytest.approx(3.0)
+    assert metrics['optimizer/variance_abs_max'] == pytest.approx(2.0)
+    assert metrics['optimizer/variance_sqrt_l2'] == pytest.approx(math.sqrt(3.0))
+    weights = torch.cat([a.detach().flatten(), b.detach().flatten()])
+    assert metrics['optimizer/weight_l2'] == pytest.approx(weights.norm().item())
+    assert metrics['optimizer/weight_abs_max'] == pytest.approx(weights.abs().max().item())
+    assert len(metrics) == 12
+
+
+def test_optimizer_state_metrics_skip_other_optimizers() -> None:
+    weight = torch.nn.Parameter(torch.ones(2))
+    optimizer = torch.optim.SGD([weight], lr=0.1, momentum=0.9)
+    weight.sum().backward()
+    optimizer.step()
+    assert optimizer_state_metrics(optimizer) == {}
+
+
 def test_logged_metrics(train_config: dict[str, Any]) -> None:
     train_config['training'].update(
         max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, include_num_input_tokens_seen=True
@@ -242,6 +272,11 @@ def test_logged_metrics(train_config: dict[str, Any]) -> None:
     for e in train_logs:
         assert e['perplexity'] == pytest.approx(math.exp(e['loss']))
         assert e['param_norm'] > 0
+        assert e['batch_size'] == trainer.args.per_device_train_batch_size
+        assert e['consumed_samples'] == e['step'] * e['batch_size']
+        assert e['optimizer/weight_l2'] == pytest.approx(e['param_norm'], rel=1e-5)
+        assert e['optimizer/variance_sqrt_abs_max'] == pytest.approx(math.sqrt(e['optimizer/variance_abs_max']))
+        assert e['optimizer/momentum_l1'] > 0
         assert {'seconds_per_step', 'samples_per_second', 'tokens_per_second'} <= e.keys()
         assert 'max_memory_allocated_gib' not in e  # CPU run
     for e in eval_logs:
