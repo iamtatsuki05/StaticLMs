@@ -9,7 +9,7 @@
 3. `CONDITIONINGS` に登録する。
 4. テストを足す。`test_logits_do_not_depend_on_later_tokens` は `Conditioning` で parametrize しているので、新しい名前も自動で対象になる。これに加えて、そのモジュールが出すべきベクトルを確かめるテストを書く。
 
-enum に名前があれば、`ReScanConfig` と `ReScanArguments` はその名前を受け付けます。
+enum に名前があれば、`ReScanConfig` はその名前を受け付けます。
 
 ## 研究用のモデルに backbone を足す
 
@@ -21,7 +21,7 @@ enum に名前があれば、`ReScanConfig` と `ReScanArguments` はその名�
 
 ## 言語モデルで別の Transformer を使う
 
-言語モデルの Transformer は `text_config` に書いたものなので、新しいものに staticlm のコードは要りません。その config を `model_type` ごと `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
+言語モデルの Transformer は `text_config` に書いたものなので、新しいものに staticlm のコードは要りません。その config を、`model_type` と、既定値が 0 でない dropout の率もすべて含めて `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。双方向のモデル(たとえば `is_decoder: true` を付けない `bert`)を `StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られます。loss はほぼ 0 まで下がり、言語モデルにはなりません。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
 
 ## 言語モデルに入力の埋め込みを足す
 

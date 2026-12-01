@@ -7,16 +7,15 @@ staticlm は、複数 GPU での学習を Trainer とその integration に任�
 critical batch size を超えると、batch を大きくしても必要な step 数は減らなくなります。batch を大きくせずに学習を速くするには、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、各 GPU に分担させます。
 
 ```yaml
-training:
-  global_batch_size: 1024          # per_device_train_batch_size の代わり
-  gradient_accumulation_steps: 1
+global_batch_size: 1024          # per_device_train_batch_size の代わり
+gradient_accumulation_steps: 1
 ```
 
-staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(それを指定している設定をコマンドラインで上書きするときは `--training.per_device_train_batch_size=None` を足します)。`config/train/distributed.yaml` は、既定の設定を `global_batch_size: 1024` にしたものです。
+staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(`per_device_train_batch_size` は既定の 8 のままにしてください)。`config/train/distributed.yaml` は、既定の設定を `global_batch_size: 1024` にしたものです。
 
 データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm-train` を動かせば 1 プロセスです。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、データ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
-optimizer の 1 step あたりのトークン数 = `global_batch_size x max_position_embeddings` で、同梱の設定では GPU の枚数によらず 32,768 です。
+optimizer の 1 step あたりのトークン数 = `global_batch_size x block_size` で、同梱の設定では GPU の枚数によらず 32,768 です。
 
 ## 起動
 
@@ -36,7 +35,7 @@ sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,DATA_DIR=/path/to/data,
 
 ## データの読み込み
 
-学習データは終わりのない 1 本の窓の列です。accelerate には、これを複数のプロセスに配る方法が 2 つあり、`training.accelerator_config.dispatch_batches` で選びます。
+学習データは終わりのない 1 本の窓の列です。accelerate には、これを複数のプロセスに配る方法が 2 つあり、`accelerator_config.dispatch_batches` で選びます。
 
 - `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分の窓を読み、各 rank にその分を送る。
 - `false`: 各 rank が `IterableDatasetShard` を通して列の全体を読み、自分の分だけを残す。
@@ -68,17 +67,17 @@ extra を入れます(Linux と CUDA が必要です。DeepSpeed は macOS に�
 pip install 'staticlm[distributed]'
 ```
 
-設定は `training.deepspeed` で渡します。`config/train/ds_config/` に `ds_zero1.json`、`ds_zero2.json`、`ds_zero0_tp.json`(AutoTP)の例があります。
+設定は `deepspeed` で渡します。`config/train/ds_config/` に `ds_zero1.json`、`ds_zero2.json`、`ds_zero0_tp.json`(AutoTP)の例があります。
 
 ```bash
 torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
-    --training.deepspeed=config/train/ds_config/ds_zero1.json
+    --deepspeed config/train/ds_config/ds_zero1.json
 ```
 
-- **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `training.fp16` と `training.bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にし、文ベクトルの和も bfloat16 で計算します。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`training.bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。下の実測はこの autocast の設定で取ったもので、`"auto"` の設定ではまだ測っていません。
+- **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `fp16` と `bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にし、文ベクトルの和も bfloat16 で計算します。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。下の実測はこの autocast の設定で取ったもので、`"auto"` の設定ではまだ測っていません。
 - **optimizer と scheduler は Trainer のもの**: `optimizer` か `scheduler` の節がある設定はエラーです。DeepSpeed が自分のものを作り、`optim`、`lr_scheduler_type`、`custom_lr_scheduler`、`decay_all_parameters` を無視してしまうためです。batch size と勾配の clip は `"auto"` にしてあり、Trainer が値を入れます。
 - **DeepSpeed が入っていない**場合、`deepspeed` の指定は extra の名前を示すエラーになります。
-- **設定は `training.deepspeed` で渡します**。accelerate 側で DeepSpeed を選ぶ(`accelerate config`、`accelerate launch --use_deepspeed`)とエラーになります。この場合 Trainer に設定が渡らず、ここに書いた検査がどれも働かないためです。
+- **設定は `deepspeed` で渡します**。accelerate 側で DeepSpeed を選ぶ(`accelerate config`、`accelerate launch --use_deepspeed`)とエラーになります。この場合 Trainer に設定が渡らず、ここに書いた検査がどれも働かないためです。
 
 ### AutoTP
 
@@ -97,7 +96,7 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
 
 ## torch.compile
 
-`training.torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。GPU 1 枚では、既定の設定が 1.73 倍速くなり、最大メモリは半分になりました(下の表)。
+`torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。GPU 1 枚では、既定の設定が 1.73 倍速くなり、最大メモリは半分になりました(下の表)。
 
 ## 実測
 
@@ -123,8 +122,8 @@ dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、staticlm の
 
 どの run も、重み、static 埋め込みの表、optimizer の状態を float32 で持ち、行列積を `torch.autocast` のもとで bfloat16 で計算しました。DeepSpeed 自身の `bf16` は使っていません。autocast を有効にする方法は 2 通りです。
 
-- **Trainer の `bf16`**(GPU 1 枚と DDP の行): `config/train/distributed.yaml` の `training.bf16: true` です。DDP は float32 の勾配を all-reduce します。
-- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--training.bf16=False` を指定し、DeepSpeed の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です。測定時の例の設定はこの形でした([DeepSpeed](#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
+- **Trainer の `bf16`**(GPU 1 枚と DDP の行): `config/train/distributed.yaml` の `bf16: true` です。DDP は float32 の勾配を all-reduce します。
+- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--bf16 False` を指定し、DeepSpeed の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です。測定時の例の設定はこの形でした([DeepSpeed](#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
 
 forward と backward の autocast の設定は両方の組で同じです。ただし、組をまたいだ 2 行は、分け方のほかに 2 点が違います。step を動かす実行エンジン(DeepSpeed か Trainer の DDP か)と、ZeRO-1 と DDP の比較では勾配をやりとりするときの精度です。分け方だけの効果を見るなら同じ組の中で比べてください。組をまたいだ差には、この 3 つのどれもが効いている可能性があります。
 

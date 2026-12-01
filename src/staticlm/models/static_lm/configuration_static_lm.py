@@ -8,6 +8,7 @@ from staticlm.models.input_embeddings import InputEmbedding
 from staticlm.models.output_embeddings import OutputEmbedding
 
 DEFAULT_TEXT_CONFIG: dict[str, Any] = {
+    'model_type': 'gpt2',
     'n_embd': 256,
     'n_layer': 1,
     'n_head': 4,
@@ -16,6 +17,8 @@ DEFAULT_TEXT_CONFIG: dict[str, Any] = {
     'resid_pdrop': 0.0,
     'embd_pdrop': 0.0,
     'attn_pdrop': 0.0,
+    # Read only by GPT-2's classification heads, but stated so that the dict passes the rule on dropout fields.
+    'summary_first_dropout': 0.0,
     # `StaticLMModel` removes the Transformer's token table after building it: one row keeps the build small.
     'vocab_size': 1,
     'bos_token_id': None,
@@ -28,6 +31,11 @@ table and token id 50,256 as BOS and EOS)."""
 TEXT_CONFIG_FIELDS = ('hidden_size', 'num_hidden_layers', 'num_attention_heads', 'max_position_embeddings')
 
 
+def _is_dropout_field(name: str) -> bool:
+    # GPT-2 names its dropout rates `*_pdrop`; BERT, Llama, ModernBERT and others `*dropout*`.
+    return 'dropout' in name or name.endswith('pdrop')
+
+
 @strict
 class StaticLMConfig(PreTrainedConfig):
     """Configuration of `StaticLMModel` and `StaticLMForCausalLM`.
@@ -37,9 +45,10 @@ class StaticLMConfig(PreTrainedConfig):
     fields describe what staticlm adds around it. Defaults match the `minishlab/potion-base-8M` table.
 
     Attributes:
-        text_config: The Transformer's config, or a dict with its `model_type` (`gpt2` when left out) and fields.
-            `None` gives `GPT2Config(**DEFAULT_TEXT_CONFIG)`. A dict is passed as is, so a GPT-2 dict that leaves out
-            the dropout fields gets GPT-2's dropout of 0.1.
+        text_config: The Transformer's config, or a dict with its `model_type` and fields. `None` gives
+            `GPT2Config(**DEFAULT_TEXT_CONFIG)`. A dict without `model_type` is an error, and so is a dict that leaves
+            out a dropout field (`*dropout*` or `*_pdrop`) whose default for that `model_type` is not 0: GPT-2 and
+            BERT default to dropout 0.1, so their dicts must state each rate (0.0 for none).
         vocab_size: Number of rows in the static table and of output classes.
         embedding_size: Width of the static table.
         input_embedding: An `InputEmbedding` value: `learned` (the ordinary language model), or `static`,
@@ -48,7 +57,9 @@ class StaticLMConfig(PreTrainedConfig):
         output_embedding: An `OutputEmbedding` value: `learned` (a learned matrix) or `static` (scores against the
             fixed static rows through a learned map).
         static_model_name_or_path: Where the static table was read from. A record only: loading a saved model reads
-            the table from its weights.
+            the table from its weights. `staticlm-train` sets it.
+        static_model_revision: The Hub revision the static table was read at (`None`: the default branch). A record
+            only, set by `staticlm-train`.
     """
 
     model_type = 'static_lm'
@@ -62,6 +73,30 @@ class StaticLMConfig(PreTrainedConfig):
     input_embedding: str = InputEmbedding.LEARNED.value
     output_embedding: str = OutputEmbedding.LEARNED.value
     static_model_name_or_path: str | None = None
+    static_model_revision: str | None = None
+
+    def __post_init__(self, **kwargs: Any) -> None:
+        stated = None
+        if isinstance(self.text_config, dict):
+            if 'model_type' not in self.text_config:
+                raise ValueError(
+                    'text_config needs a model_type (for example "gpt2" or "bert") that names the Transformer'
+                )
+            stated = set(self.text_config)
+        super().__post_init__(**kwargs)
+        if stated is None:
+            return
+        text_config = self.get_text_config()
+        unstated = {
+            name: value
+            for name, value in type(text_config)().to_dict().items()
+            if _is_dropout_field(name) and name not in stated and value
+        }
+        if unstated:
+            raise ValueError(
+                f'text_config leaves out dropout fields whose {text_config.model_type} defaults are not 0: {unstated}. '
+                'State each one in text_config (0.0 for no dropout).'
+            )
 
     def validate_staticlm(self) -> None:
         """Reject values the model cannot be built from."""

@@ -17,13 +17,12 @@ from typing import Any
 
 import torch
 
-from staticlm.train.arguments import TrainConfig
+from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer
 
 
 def main(config_path: str, out_dir: str, num_batches: int) -> None:
-    config = TrainConfig.model_validate(json.loads(Path(config_path).read_text()))
-    trainer = build_trainer(config)
+    trainer = build_trainer(parse_arguments([config_path]))
     batches = []
     if num_batches:
         for batch in trainer.get_train_dataloader():

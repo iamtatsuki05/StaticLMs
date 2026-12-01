@@ -238,6 +238,28 @@ def test_generate_gives_the_same_tokens_with_and_without_the_cache(do_sample: bo
     assert tokens[True].shape == (3, 12) and torch.equal(tokens[True], tokens[False])
 
 
+def test_inputs_beyond_the_transformers_positions_are_refused() -> None:
+    model = make_model()  # n_positions=16
+    x = torch.randint(0, V, (2, 17))
+    logits(model, x[:, :16])
+    with pytest.raises(ValueError, match='needs 17 positions, but the Transformer has max_position_embeddings=16'):
+        logits(model, x)
+    with torch.no_grad():
+        cache = model(x[:, :16], use_cache=True).cache
+        with pytest.raises(ValueError, match='needs 17 positions'):
+            model(x[:, 16:], cache=cache)
+
+
+@pytest.mark.parametrize('use_cache', [True, False])
+def test_generate_stops_at_the_transformers_positions(use_cache: bool) -> None:
+    model = make_model()  # n_positions=16
+    prompt = torch.randint(0, V, (1, 1))
+    # The last token is drawn from position 15 and never read back, so 17 tokens fit.
+    assert model.generate(prompt, max_new_tokens=16, do_sample=False, use_cache=use_cache).shape == (1, 17)
+    with pytest.raises(ValueError, match='needs 17 positions'):
+        model.generate(prompt, max_new_tokens=17, do_sample=False, use_cache=use_cache)
+
+
 def test_generate_from_a_left_padded_prompt_ignores_the_padding() -> None:
     model = make_model('static', num_hidden_layers=2)
     prompt = torch.randint(1, V, (1, 4))
@@ -393,6 +415,34 @@ def test_config_rejects_unknown_embeddings() -> None:
 def test_config_rejects_transformer_fields_outside_text_config() -> None:
     with pytest.raises(StrictDataclassClassValidationError, match='belong in text_config'):
         AutoConfig.for_model('static_lm', num_hidden_layers=4)
+
+
+def test_config_needs_the_model_type_of_a_text_config_dict() -> None:
+    text_config = {name: value for name, value in gpt2().items() if name != 'model_type'}
+    with pytest.raises(ValueError, match='text_config needs a model_type'):
+        StaticLMConfig(text_config=text_config)
+
+
+@pytest.mark.parametrize(
+    ('text_config', 'unstated'),
+    [
+        ({'model_type': 'gpt2', 'n_embd': H, 'n_head': 2}, ['resid_pdrop', 'embd_pdrop', 'attn_pdrop']),
+        ({name: value for name, value in gpt2().items() if name != 'attn_pdrop'}, ['attn_pdrop']),
+        ({name: value for name, value in BERT.items() if name != 'hidden_dropout_prob'}, ['hidden_dropout_prob']),
+    ],
+)
+def test_config_refuses_a_text_config_dict_that_leaves_dropout_to_the_library(
+    text_config: dict[str, Any], unstated: list[str]
+) -> None:
+    with pytest.raises(ValueError, match='leaves out dropout fields') as error:
+        StaticLMConfig(text_config=text_config)
+    assert all(f"'{name}': 0.1" in str(error.value) for name in unstated)
+
+
+def test_config_takes_the_dropout_a_text_config_dict_states() -> None:
+    config = StaticLMConfig(text_config=gpt2() | {'resid_pdrop': 0.2})
+    text_config = config.get_text_config()
+    assert (text_config.resid_pdrop, text_config.embd_pdrop, text_config.attn_pdrop) == (0.2, 0.0, 0.0)
 
 
 def test_sentence_transformers_encodes_with_mean_pooling(tmp_path: Path) -> None:

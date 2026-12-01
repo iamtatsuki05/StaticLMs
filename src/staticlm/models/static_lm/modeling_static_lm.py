@@ -81,7 +81,18 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
         Returns:
             A `BaseModelOutputWithPast` whose `last_hidden_state` is `(B, T, H)`.
+
+        Raises:
+            ValueError: When a token would sit at or past the Transformer's `max_position_embeddings`. Unchecked, a
+                position embedding lookup would fail with an index error, or a device-side assert on CUDA.
         """
+        # The longest sequence of a padded batch has no padding, so its positions run up to this count.
+        positions = (cache.get_seq_length() if cache is not None else 0) + input_ids.shape[1]
+        limit = self.config.get_text_config().max_position_embeddings
+        if positions > limit:
+            raise ValueError(
+                f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
+            )
         out = self.text_model(
             inputs_embeds=self.input_embedding(input_ids, self.static_table),
             attention_mask=attention_mask,

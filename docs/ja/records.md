@@ -16,16 +16,16 @@
 
 | ファイル | 書く時点 | 内容 |
 |---|---|---|
-| `config.yaml` | 学習の開始時 | コマンドラインの上書きと検証を済ませた後の設定。`_token` で終わるキー(`training.hub_token` など)の値は、`TrainingArguments.to_dict` と同じく `<KEY>` に置き換える。`staticlm-train config.yaml` で同じ設定を再実行できる(token を使った run では token を渡し直す) |
+| `config.yaml` | 学習の開始時 | 与えられた引数。フラットな設定ファイルにコマンドラインの flag を重ね、`run_name` を指定しなかったときは既定の名前を加えたもの。`_token` で終わるキー(`hub_token` など)の値は、`TrainingArguments.to_dict` と同じく `<KEY>` に置き換える。フラットな引数ファイルなので、`staticlm-train <output_dir>/_staticlm/config.yaml` で同じ設定を再実行できる(token を使った run では token を渡し直す) |
 | `run_meta.json` | 学習の開始時 | コード、ソフトウェア、ハードウェア、起動の情報(下表) |
-| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` をバイト列のまま書く。`records.max_patch_bytes`(既定 1,000,000)で切り詰める |
+| `uncommitted.patch` | 学習の開始時。追跡中のファイルに未 commit の変更があるときだけ | `git diff HEAD --binary` をバイト列のまま書く。`run_records_max_patch_bytes`(既定 1,000,000)で切り詰める |
 | `progress.jsonl` | 開始、再開、checkpoint の保存、終了のたびに追記 | 1 行に 1 つの JSON |
 
 同じ `output_dir` に 2 回目に起動したとき(ふつうは再開)は `config.1.yaml`、`run_meta.1.json`、`uncommitted.1.patch`(その次は `.2`)に書くので、初回のファイルは上書きされません。2 回目の `progress.jsonl` の行には `"launch": 1` が付きます。
 
 ### `run_meta.json`
 
-| キー | 内容 | `records.exclude` で外す名前 |
+| キー | 内容 | `run_records_exclude` で外す名前 |
 |---|---|---|
 | `launch` | `output_dir` への初回の起動は 0、以降 1、2、... | 外せない |
 | `time` | UTC との差を付けたローカル時刻 | 外せない |
@@ -34,23 +34,22 @@
 | `versions` | `python`、`torch`、`cuda`(torch のビルドに使った CUDA の版)、`transformers`、`staticlm` | `versions` |
 | `gpus` | 見えている CUDA デバイスの `count` と `names` | `gpus` |
 | `hostname` | `socket.gethostname()` | `hostname` |
-| `environment` | `records.environment` に挙げた変数のうち、設定されているもの | `environment` |
+| `environment` | `run_records_environment` に挙げた変数のうち、設定されているもの | `environment` |
 | `command` | `sys.argv`。名前に `token`、`key`、`secret`、`password` を含むオプションの値は、`--name=value` と `--name value` のどちらの形でも `<MASKED>` に置き換える(パスにホームディレクトリが含まれることがある) | `command` |
 
 git の状態は、import した `staticlm` パッケージを含む checkout から読みます。`pip install -e` や `uv sync` で入れた場合は、このリポジトリそのものです。記録するのは、その checkout が staticlm のリポジトリであるとき(最上位に project 名が `staticlm` の `pyproject.toml` があり、パッケージが `src/staticlm` にあるとき)だけです。wheel として入れた場合(`pip install git+https://github.com/iamtatsuki05/staticlm.git` や `pip install staticlm`。`[tracking]` の有無は問わない)はパッケージが `site-packages` にあるので、git の情報は残らず `git` は `null` になります。仮想環境やホームディレクトリが別の git リポジトリの中にあっても同じです。
 
 集められなかった項目(staticlm の checkout の中で git が無い・失敗する、GPU の問い合わせが例外を出すなど)は `null` にして、その名前を警告で 1 回出します。学習は止めません。
 
-`environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、設定を読み込む時点でエラーにします。
+`environment` は許可リストで、挙げた名前以外の変数は読みません。既定のリストは `SLURM_JOB_ID`、`SLURM_JOB_NAME`、`SLURM_ARRAY_JOB_ID`、`SLURM_ARRAY_TASK_ID`、`SLURM_JOB_PARTITION`、`SLURM_JOB_NUM_NODES`、`SLURM_NTASKS`、`SLURM_GPUS_ON_NODE`、`SLURM_CPUS_PER_TASK`、`CUDA_VISIBLE_DEVICES`、`WORLD_SIZE`、`LOCAL_WORLD_SIZE` です。`TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`PASSWD`、`CREDENTIAL`、`AUTH` を含む名前は、引数を解析する時点でエラーにします。
 
 マシンの情報を残さないようにするには、次のように書きます。
 
 ```yaml
-records:
-  exclude: [hostname, command]
+run_records_exclude: [hostname, command]
 ```
 
-`records.enabled: false` にすると、これらのファイルを 1 つも書きません。
+`save_run_records: false`(または `--no_save_run_records`)にすると、これらのファイルを 1 つも書きません。
 
 ### `progress.jsonl`
 
@@ -88,9 +87,9 @@ DeepSpeed AutoTP では、Trainer 自身の `num_input_tokens_seen`(log、`train
 
 ## 対数間隔の checkpoint
 
-`training.log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。
+`log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。
 
 次の項目は `log_spaced_saves` と一緒に指定するとエラーになります。
 
-- `save_total_limit`: 対数間隔で残したい序盤の checkpoint を消してしまう。同梱の設定は `save_total_limit: 1` を指定しているので、その行を消すか `--training.save_total_limit=None` を渡す。
+- `save_total_limit`: 対数間隔で残したい序盤の checkpoint を消してしまう。同梱の設定は `save_total_limit: 1` を指定しているので、その行を消す。flag では `null` に戻せない。
 - `load_best_model_at_end` と `metric_for_best_model`: 評価で最良だった step はたいてい保存する step ではないので、Trainer が最良でない checkpoint を残したり読み込んだりする。

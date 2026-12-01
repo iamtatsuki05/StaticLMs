@@ -6,13 +6,13 @@
 
 - `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `staticlm.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
-- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `staticlm-train` は、解決済みの設定、`run_meta.json`、`progress.jsonl` を `<output_dir>/_staticlm/` に書く。[records.md](records.md) を参照。
+- `log`: 各 log に throughput、パラメータのノルム、perplexity、GPU メモリを足す。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する。また `staticlm-train` は、与えられた引数、`run_meta.json`、`progress.jsonl` を `<output_dir>/_staticlm/` に書く。[records.md](records.md) を参照。
 
-学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `max_position_embeddings` トークンの窓の、終わりのない列です。開始位置は、`[training.seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。`data.train_windows: epoch` にすると、代わりに `train_file` の重なりのない窓を、1 周ごとに新しいランダムな順で読みます。transformers の `run_clm.py` が block を読むのと同じです。dataloader の worker が 0 か 1 のときは、すべての窓を 1 回読み終えるまで同じトークンを 2 回読みません。worker が `W` 個のときは、worker ごとの周の境目が最大で `batch の大きさ x (W - 1)` 窓ほどずれます。1 周は `train_file のトークン数 / max_position_embeddings`(切り捨て)個の窓で、log される `consumed_samples` をそれで割ると epoch 数になります。どちらの列にも終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_position_embeddings` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスが別々の列を引くのではなく、1 本の列を分け合います。[distributed.md](distributed.md) を参照。
+学習データは、`train_file` の一様にランダムな位置(重複あり)から切り出した `block_size` トークン(既定ではモデルの `max_position_embeddings`)の窓の、終わりのない列です。開始位置は、`[seed, worker の番号]` を seed にした NumPy の乱数で決めます。seed の違う run どうしで、worker の乱数列が重なることはありません。`train_windows: epoch` にすると、代わりに `train_file` の重なりのない窓を、1 周ごとに新しいランダムな順で読みます。transformers の `run_clm.py` が block を読むのと同じです。dataloader の worker が 0 か 1 のときは、すべての窓を 1 回読み終えるまで同じトークンを 2 回読みません。worker が `W` 個のときは、worker ごとの周の境目が最大で `batch の大きさ x (W - 1)` 窓ほどずれます。1 周は `train_file のトークン数 / block_size`(切り捨て)個の窓で、log される `consumed_samples` をそれで割ると epoch 数になります。どちらの列にも終わりがないので `max_steps` の指定が必要です。optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスが別々の列を引くのではなく、1 本の列を分け合います。[distributed.md](distributed.md) を参照。
 
 ## 学習率の scheduler
 
-`training.lr_scheduler_type` で選びます。同梱の既定は WSD(warmup、stable、decay)です。
+`lr_scheduler_type` で選びます。同梱の既定は WSD(warmup、stable、decay)です。
 
 ```yaml
 lr_scheduler_type: warmup_stable_decay
@@ -30,15 +30,15 @@ lr_scheduler_type: cosine
 lr_scheduler_kwargs: {}
 ```
 
-コマンドラインなら `--training.lr_scheduler_type=cosine --training.lr_scheduler_kwargs='{}'` です。`linear`、`constant_with_warmup`、`cosine_with_min_lr` など、transformers のほかの scheduler も同じように選べます。
+コマンドラインなら `--lr_scheduler_type cosine --lr_scheduler_kwargs '{}'` です。`linear`、`constant_with_warmup`、`cosine_with_min_lr` など、transformers のほかの scheduler も同じように選べます。
 
-`custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは `--training.custom_lr_scheduler=None` を足します。
+`custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
 
 ## optimizer
 
 既定は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。
 
-`use_muon: true` にすると、2 つの optimizer で学習します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)は、語彙への射影を除くすべての `nn.Linear` と、GPT-2 の Transformer のすべての `Conv1D` の重みを更新します。attention と MLP の行列、入力の射影、`output_embedding: static` の写像です。残りは `optim` で指定した optimizer が更新します。埋め込みの表、語彙への射影、再帰層の重み、bias、LayerNorm の重みです。`muon_learning_rate`(既定 0.02)と `muon_momentum`(既定 0.95)は Muon の設定で、`weight_decay` は Muon の行列と、もう一方の optimizer で decay をかけるパラメータに使います。Muon は行列を 1 step ごとに `1 - muon_learning_rate x weight_decay` 倍するので、同じ `weight_decay` でも、Muon の行列にはもう一方の optimizer の `muon_learning_rate / learning_rate` 倍(0.02 と 1e-3 なら 20 倍)の強さでかかります。torch は Muon の学習率を、保存されている重みの行列ごとに `sqrt(max(1, 行数 / 列数))` 倍します。`muon_learning_rate` と log される値は、この補正をかける前のものです。GPT-2 の `Conv1D` は行列を転置して(入力 x 出力で)持つので、同じ形の研究用のモデルの `nn.Linear` とは倍率が違います。attention の `c_attn` は 1(`qkv` では `sqrt(3)`)、MLP の 1 つ目の行列は 1、2 つ目は 2 です(`nn.Linear` ではそれぞれ 2 と 1)。`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のどれかにしてください。1 つの schedule が両方の学習率を同じ係数で動かし(`reduce_lr_on_plateau` も使えますが、その場合 `muon_learning_rate` は log されません)、checkpoint は両方の状態を保存・復元します。`training.deepspeed` と一緒に指定するとエラーになり、`use_muon` の設定を変えて checkpoint から再開することもできません。
+`use_muon: true` にすると、2 つの optimizer で学習します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)は、語彙への射影を除くすべての `nn.Linear` と、GPT-2 の Transformer のすべての `Conv1D` の重みを更新します。attention と MLP の行列、入力の射影、`output_embedding: static` の写像です。残りは `optim` で指定した optimizer が更新します。埋め込みの表、語彙への射影、再帰層の重み、bias、LayerNorm の重みです。`muon_learning_rate`(既定 0.02)と `muon_momentum`(既定 0.95)は Muon の設定で、`weight_decay` は Muon の行列と、もう一方の optimizer で decay をかけるパラメータに使います。Muon は行列を 1 step ごとに `1 - muon_learning_rate x weight_decay` 倍するので、同じ `weight_decay` でも、Muon の行列にはもう一方の optimizer の `muon_learning_rate / learning_rate` 倍(0.02 と 1e-3 なら 20 倍)の強さでかかります。torch は Muon の学習率を、保存されている重みの行列ごとに `sqrt(max(1, 行数 / 列数))` 倍します。`muon_learning_rate` と log される値は、この補正をかける前のものです。GPT-2 の `Conv1D` は行列を転置して(入力 x 出力で)持つので、同じ形の研究用のモデルの `nn.Linear` とは倍率が違います。attention の `c_attn` は 1(`qkv` では `sqrt(3)`)、MLP の 1 つ目の行列は 1、2 つ目は 2 です(`nn.Linear` ではそれぞれ 2 と 1)。`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のどれかにしてください。1 つの schedule が両方の学習率を同じ係数で動かし(`reduce_lr_on_plateau` も使えますが、その場合 `muon_learning_rate` は log されません)、checkpoint は両方の状態を保存・復元します。`deepspeed` と一緒に指定するとエラーになり、`use_muon` の設定を変えて checkpoint から再開することもできません。
 
 ## batch size とメモリ
 
@@ -47,13 +47,13 @@ lr_scheduler_kwargs: {}
 - `gradient_accumulation_steps: k` は、`per_device_train_batch_size` 個の窓の micro-batch を `k` 回流してから optimizer の step を 1 回進めます。モデルの loss は同じ長さの窓の平均で、Trainer は micro-batch ごとの loss を `k` で割るので、`B/4` の micro-batch 4 回の蓄積は、`B` の batch 1 回と同じ勾配になります。同じ窓を SGD で学習してこれを確かめるテストがあります(重みの差は 1e-7 以内)。`max_steps`、`logging_steps`、`save_steps`、scheduler が数えるのは optimizer の step で、micro-batch ではありません。
 - `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。研究用のモデルでは Transformer の層が 1 つ以上必要で、`gru` と `lstm` の backbone や `num_hidden_layers: 0` ではエラーになります。
 
-- `global_batch_size: N`(`training` の下に書く staticlm のキー。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです。[distributed.md](distributed.md) を参照。
+- `global_batch_size: N`(staticlm の引数。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりの窓の数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` を既定(8)以外の値にした場合はエラーです。[distributed.md](distributed.md) を参照。
 
-optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x max_position_embeddings` で、`global_batch_size` を指定したときは `global_batch_size x max_position_embeddings` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
+optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、`global_batch_size` を指定したときは `global_batch_size x block_size` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
 
 ## 精度
 
-`bf16: true` のとき、forward は bf16 の autocast の中で計算します。重みと optimizer の状態は float32 のままで、loss は float32 の logits から計算します。`gru` と `lstm` の backbone は autocast を切り、float32 で計算します。同梱の `ds_config` の設定を `training.deepspeed` で使う場合は、代わりに DeepSpeed 自身の bf16 が働き、モデル全体を bfloat16 にします([distributed.md](distributed.md#deepspeed) を参照)。
+`bf16: true` のとき、forward は bf16 の autocast の中で計算します。重みと optimizer の状態は float32 のままで、loss は float32 の logits から計算します。`gru` と `lstm` の backbone は autocast を切り、float32 で計算します。同梱の `ds_config` の設定を `deepspeed` で使う場合は、代わりに DeepSpeed 自身の bf16 が働き、モデル全体を bfloat16 にします([distributed.md](distributed.md#deepspeed) を参照)。
 
 ## 評価
 
@@ -106,3 +106,5 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 ## Slurm
 
 `scripts/slurm/setup.sbatch` は pip で venv を作り(計算ノードに uv がなくても動く)、`scripts/slurm/train_eval.sbatch` は 1 つの設定で学習して評価します。どちらも作業ディレクトリ `$STATICLM_ROOT` から投入します。`$STATICLM_ROOT` には `code/`(このリポジトリ)、`venv/`、`outputs/`、`logs/` を置きます。具体的なコマンドは [reproduce.md](reproduce.md) にあります。
+
+ネットワークのない計算ノードは、static なモデル(`static_model_name_or_path` の表と tokenizer)を Hugging Face Hub のキャッシュから読みます。ジョブと同じ `HF_HOME` で、ネットワークのあるノードから先にダウンロードしておき(たとえば `hf download minishlab/potion-base-8M`。run で `static_model_revision` を固定するなら `--revision` も付ける)、ジョブは `HF_HUB_OFFLINE=1` で動かします。

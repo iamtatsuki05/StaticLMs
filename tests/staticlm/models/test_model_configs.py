@@ -1,5 +1,6 @@
-"""The shipped model configs (`config/model/*.json`) must build a model without dropout."""
+"""The shipped language model configs (`config/model/*.json` of `static_lm`) must build a model without dropout."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,10 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 
 CONFIG_DIR = Path(__file__).parents[3] / 'config' / 'model'
+LM_CONFIGS = [p for p in sorted(CONFIG_DIR.glob('*.json')) if json.loads(p.read_text())['model_type'] == 'static_lm']
 
 
-@pytest.mark.parametrize('path', sorted(CONFIG_DIR.glob('*.json')), ids=lambda p: p.name)
+@pytest.mark.parametrize('path', LM_CONFIGS, ids=lambda p: p.name)
 def test_model_config_builds_a_model(path: Path) -> None:
     config = AutoConfig.from_pretrained(path)
     assert isinstance(config, StaticLMConfig)

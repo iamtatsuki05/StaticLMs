@@ -39,7 +39,7 @@ MASK = '<MASKED>'
 
 
 class MetaField(StrEnum):
-    """Sections of `run_meta.json` that `records.exclude` can drop."""
+    """Sections of `run_meta.json` that `run_records_exclude` can drop."""
 
     GIT = 'git'
     VERSIONS = 'versions'
@@ -229,14 +229,15 @@ def _records_dir(args: TrainingArguments) -> Path:
 
 
 class RunRecordsCallback(TrainerCallback):
-    """Write the resolved config, `run_meta.json` and `progress.jsonl` into `<output_dir>/_staticlm/`.
+    """Write the arguments as given, `run_meta.json` and `progress.jsonl` into `<output_dir>/_staticlm/`.
 
     At train begin it writes `config.yaml`, `run_meta.json` and, if the checkout has uncommitted changes,
     `uncommitted.patch`. A later launch into the same directory (a resume) writes `config.1.yaml`,
     `run_meta.1.json`, ... instead. `progress.jsonl` gets one line per start, resume, checkpoint save and end.
 
     Args:
-        config: Resolved config to save as YAML. Values of keys ending in `_token` are masked.
+        config: The arguments as given (config file and flags, see `parse_arguments`), saved as a flat YAML file
+            that `staticlm-train` reads back. Values of keys ending in `_token` are masked.
         environment: Environment variable names to record.
         exclude: `run_meta.json` sections to leave out.
         max_patch_bytes: Longest `uncommitted.patch` to write.
@@ -254,7 +255,8 @@ class RunRecordsCallback(TrainerCallback):
         trackers: list[TrainerCallback] | None = None,
         tracker_extras: list[TrackerExtra] | None = None,
     ) -> None:
-        self.config = mask_secrets(config)
+        # argparse hands some flags over as str enums (`--debug`), which yaml.safe_dump refuses; JSON writes their value.
+        self.config = mask_secrets(json.loads(json.dumps(config)))
         self.environment = environment
         self.exclude = exclude
         self.max_patch_bytes = max_patch_bytes

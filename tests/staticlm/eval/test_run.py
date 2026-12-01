@@ -227,6 +227,19 @@ def test_generation_scores_flow_samples_and_the_oracle(tmp_path: Path) -> None:
     assert set(result['metrics']) == {'ce', 'gold/nll', 'gold/distinct'} | flow | oracle
 
 
+@pytest.mark.parametrize(('num_tokens', 'evaluator_positions'), [(9, 16), (8, 15)])
+def test_generation_longer_than_the_window_or_the_evaluator_is_refused(
+    tmp_path: Path, num_tokens: int, evaluator_positions: int
+) -> None:
+    _save_lm(tmp_path / 'evaluator', evaluator_positions)
+    _save_lm(tmp_path / 'model')
+    args = _generation_arguments(tmp_path, tmp_path / 'model')
+    assert args.generation is not None
+    args.generation.num_tokens = num_tokens
+    with pytest.raises(ValueError, match=f'prefix_length \\+ num_tokens is {8 + num_tokens}, but the windows hold 16'):
+        evaluate(args)
+
+
 def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
     _save_lm(tmp_path / 'model')
     ReScanDecoder(

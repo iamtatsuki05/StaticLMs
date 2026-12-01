@@ -1,20 +1,28 @@
 import logging
+import sys
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
-import fire
 import torch
-from transformers import default_data_collator, set_seed
+import transformers
+from transformers import (
+    AutoConfig,
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    PreTrainedModel,
+    default_data_collator,
+    set_seed,
+)
 
-from staticlm.common.utils.cli_utils import load_cli_config
-from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.data.window_dataset import ContiguousWindowDataset, EpochWindowDataset, RandomWindowDataset
-from staticlm.experimental import SpanLM
-from staticlm.models.static_table import load_static_table
-from staticlm.train.arguments import TrainConfig
-from staticlm.train.records import RunRecordsCallback
-from staticlm.train.tracking import check_trackers_installed, default_run_name, finish_wandb_run, tracking_environment
+from staticlm.experimental import Backbone, ReScanConfig, SpanLM
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlm.models.static_table import TableSource, load_static_table
+from staticlm.train.arguments import ModelArguments, ParsedArguments, parse_arguments
+from staticlm.train.distributed import autotp_size, load_deepspeed_config
+from staticlm.train.records import MetaField, RunRecordsCallback
+from staticlm.train.tracking import TrackerExtra, check_trackers_installed
 from staticlm.train.trainer import StaticLMTrainer
 
 logger = logging.getLogger(__name__)
@@ -24,80 +32,136 @@ FIT_WINDOWS = 256
 """Training windows handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
 
 
-def build_trainer(config: TrainConfig) -> StaticLMTrainer:
-    """Build the model, datasets and trainer described by `config`.
+def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> None:
+    # The loader turns any key into an attribute, so a misspelled field would silently keep its default.
+    unknown = config.to_dict().keys() - type(config)().to_dict().keys()
+    if unknown:
+        raise ValueError(f'{source} has keys that {type(config).__name__} lacks: {sorted(unknown)}')
 
-    Args:
-        config: Validated training configuration.
+
+def build_model(model_args: ModelArguments) -> PreTrainedModel:
+    """A new model holding the static table, from `config_name` (or the default config of `model_type`).
+
+    The table sets the config's `vocab_size` and `embedding_size`; `config_overrides` applies on top of the config and
+    `text_config_overrides` on top of a `static_lm` model's `text_config`. A `static_lm` config records where the table
+    came from.
+    """
+    table = load_static_table(
+        TableSource.MODEL2VEC,
+        model_args.static_model_name_or_path,
+        model_args.static_table_random_seed,
+        revision=model_args.static_model_revision,
+    )
+    if model_args.config_name is not None:
+        config = AutoConfig.from_pretrained(model_args.config_name)
+        _check_known_keys(config, model_args.config_name)
+        if isinstance(config, StaticLMConfig):
+            _check_known_keys(config.get_text_config(), f'text_config of {model_args.config_name}')
+    else:
+        config = AutoConfig.for_model(model_args.model_type)
+    if model_args.config_overrides is not None:
+        config.update_from_string(model_args.config_overrides)
+    if model_args.text_config_overrides is not None:
+        if not isinstance(config, StaticLMConfig):
+            raise ValueError(f'text_config_overrides needs a static_lm model, got model_type={config.model_type!r}')
+        config.get_text_config().update_from_string(model_args.text_config_overrides)
+    config.vocab_size, config.embedding_size = table.shape
+    if isinstance(config, StaticLMConfig):
+        config.static_model_name_or_path = model_args.static_model_name_or_path
+        config.static_model_revision = model_args.static_model_revision
+    config.validate()
+    model: PreTrainedModel = AutoModelForCausalLM.from_config(config, static_table=table)
+    return model
+
+
+def check_autotp(model: PreTrainedModel, deepspeed_config: dict[str, Any] | None) -> None:
+    """Reject DeepSpeed AutoTP for a model it has not been checked with or cannot split."""
+    tensor_parallel = autotp_size(deepspeed_config)
+    if tensor_parallel == 1:
+        return
+    config = model.config
+    if config.model_type != ReScanConfig.model_type:
+        raise ValueError(
+            f'DeepSpeed AutoTP has only been checked with the rescan decoder, not model_type={config.model_type!r}; '
+            'use DDP or ZeRO'
+        )
+    if config.backbone != Backbone.TRANSFORMER or config.num_hidden_layers == 0:
+        raise ValueError(
+            'DeepSpeed AutoTP splits the attention and MLP layers of Transformer blocks, but backbone='
+            f'{config.backbone!r} with num_hidden_layers={config.num_hidden_layers} has none; use DDP or ZeRO'
+        )
+    if config.num_attention_heads % tensor_parallel:
+        raise ValueError(
+            f'AutoTP gives each rank whole attention heads: num_attention_heads ({config.num_attention_heads}) must '
+            f'be divisible by tensor_parallel.autotp_size ({tensor_parallel})'
+        )
+
+
+def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
+    """Build the model, datasets and trainer described by `arguments`.
 
     Returns:
         A trainer ready for `train()`.
     """
-    args = config.training_arguments()
-    assert isinstance(args.report_to, list) and args.output_dir is not None  # both resolved by __post_init__
+    model_args, data_args, args, given = arguments
+    assert isinstance(args.report_to, list)  # resolved by __post_init__
     check_trackers_installed(args.report_to)
-    environment = tracking_environment(
-        args.report_to, args.output_dir, args.run_name, config.tracking.wandb_environment()
-    )
     set_seed(args.seed)
-    table = load_static_table(config.table.source, config.table.path, config.table.random_seed)
-    model = config.model.build(table)
+    model = build_model(model_args)
+    check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    logger.info(f'{config.model.model_dump(mode="json")}: {num_parameters} trainable parameters')
-    window_length = config.model.max_position_embeddings
-    window_dataset = EpochWindowDataset if config.data.train_windows == 'epoch' else RandomWindowDataset
-    train_dataset = window_dataset(config.data.train_file, window_length, seed=args.seed)
+    logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
+    window_length = model.config.get_text_config().max_position_embeddings
+    window_dataset = EpochWindowDataset if data_args.train_windows == 'epoch' else RandomWindowDataset
+    train_dataset = window_dataset(data_args.train_file, window_length, seed=args.seed)
     if isinstance(model, SpanLM):
         # A separate pass over the window stream; the Trainer's own iterator starts from the beginning again.
         model.fit_to_data(torch.stack([sample['input_ids'] for sample in islice(train_dataset, FIT_WINDOWS)]))
     eval_dataset = None
-    if config.data.eval_file is not None:
-        eval_dataset = ContiguousWindowDataset(config.data.eval_file, window_length, config.data.max_eval_windows)
+    if data_args.validation_file is not None:
+        eval_dataset = ContiguousWindowDataset(data_args.validation_file, window_length, data_args.max_eval_samples)
     trainer = StaticLMTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         data_collator=default_data_collator,
-        environment=environment,
+        # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
+        processing_class=AutoTokenizer.from_pretrained(
+            model_args.static_model_name_or_path, revision=model_args.static_model_revision
+        ),
     )
-    global_batch_size = config.training.get('global_batch_size')
-    if global_batch_size is not None and trainer.get_total_train_batch_size(args) != global_batch_size:
+    if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
         # nn.DataParallel.
         raise ValueError(
-            f'global_batch_size ({global_batch_size}) gave per_device_train_batch_size '
+            f'global_batch_size ({args.global_batch_size}) gave per_device_train_batch_size '
             f'{args.per_device_train_batch_size}, but the Trainer runs {trainer.get_total_train_batch_size(args)} '
             f'windows per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
             'accelerate launch'
         )
-    if config.records.enabled:
+    if args.save_run_records:
         trainer.add_callback(
             RunRecordsCallback(
-                config.model_dump(mode='json'),
-                config.records.environment,
-                config.records.exclude,
-                config.records.max_patch_bytes,
+                given,
+                args.run_records_environment,
+                [MetaField(section) for section in args.run_records_exclude],
+                args.run_records_max_patch_bytes,
                 trackers=trainer.callback_handler.callbacks,
-                tracker_extras=config.tracking.extra_run_meta,
+                tracker_extras=[TrackerExtra(extra) for extra in args.tracker_extra_run_meta],
             )
         )
     return trainer
 
 
-def train(config: TrainConfig) -> Path:
+def train(arguments: ParsedArguments) -> Path:
     """Train a model and save the final weights with `save_pretrained`.
-
-    Args:
-        config: Validated training configuration.
 
     Returns:
         Directory of the saved model (`<output_dir>/final`).
     """
-    trainer = build_trainer(config)
-    assert isinstance(trainer.args.report_to, list)  # resolved by __post_init__
-    with finish_wandb_run(trainer.args.report_to):
-        trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
+    trainer = build_trainer(arguments)
+    trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
     output_dir = trainer.args.output_dir
     assert output_dir is not None  # TrainingArguments fills in a default
     final_dir = Path(output_dir) / FINAL_DIR
@@ -106,16 +170,21 @@ def train(config: TrainConfig) -> Path:
     return final_dir
 
 
-def main(config_file_path: str | Path | None = None, **kwargs: Any) -> None:
-    """Train from a config file plus command-line overrides such as `--training.max_steps=50`.
-
-    Unless the config sets `training.run_name`, the run is named `<config file stem>_<date-time>_<job id>`.
-    """
-    raw = load_cli_config(config_file_path, **kwargs)
-    raw.setdefault('training', {}).setdefault('run_name', default_run_name(config_file_path))
-    train(TrainConfig.model_validate(raw))
-
-
-def cli() -> None:
-    configure_cli_logging()
-    fire.Fire(main)
+def main(argv: list[str] | None = None) -> None:
+    """`staticlm-train [CONFIG_FILE] [--flag value ...]`: train from a flat YAML/JSON file plus flags."""
+    arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
+    training_args = arguments.training_args
+    logging.basicConfig(
+        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
+        datefmt='%m/%d/%Y %H:%M:%S',
+        handlers=[logging.StreamHandler(sys.stdout)],
+    )
+    if training_args.should_log:
+        # The default of training_args.log_level is passive, so we set log level at info here to have that default.
+        transformers.utils.logging.set_verbosity_info()
+    log_level = training_args.get_process_log_level()
+    logging.getLogger('staticlm').setLevel(log_level)
+    transformers.utils.logging.set_verbosity(log_level)
+    transformers.utils.logging.enable_default_handler()
+    transformers.utils.logging.enable_explicit_format()
+    train(arguments)

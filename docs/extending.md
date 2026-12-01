@@ -9,7 +9,7 @@ Each extension point is a registry: write one class or function, add one dict en
 3. Add it to `CONDITIONINGS`.
 4. Add a case to `test_logits_do_not_depend_on_later_tokens` (it is parametrized over `Conditioning`, so it picks up the new member automatically) and a test of the vector your module should produce.
 
-`ReScanConfig` and `ReScanArguments` accept the new name as soon as the enum has it.
+`ReScanConfig` accepts the new name as soon as the enum has it.
 
 ## Add a backbone to the research models
 
@@ -21,7 +21,7 @@ Each extension point is a registry: write one class or function, add one dict en
 
 ## Use another Transformer in the language model
 
-The language model's Transformer is whatever `text_config` describes, so a new one needs no staticlm code: write its config, with its `model_type`, as `text_config`. The model must accept `inputs_embeds`, and for `generate` with a cache also `cache` and `use_cache`. Its type decides whether attention is causal. A model that transformers does not ship is registered the transformers way, with `AutoConfig.register` and `AutoModel.register`, before the config is read.
+The language model's Transformer is whatever `text_config` describes, so a new one needs no staticlm code: write its config, with its `model_type` and every dropout rate whose default is not 0, as `text_config`. The model must accept `inputs_embeds`, and for `generate` with a cache also `cache` and `use_cache`. Its type decides whether attention is causal. A bidirectional model (for example `bert` without `is_decoder: true`) under `StaticLMForCausalLM` sees the token each position is scored on: the loss falls toward zero and the result is not a language model. A model that transformers does not ship is registered the transformers way, with `AutoConfig.register` and `AutoModel.register`, before the config is read.
 
 ## Add an input embedding to the language model
 

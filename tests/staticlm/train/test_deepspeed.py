@@ -28,9 +28,9 @@ pytestmark = pytest.mark.skipif(
 
 def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
     config = copy.deepcopy(train_config)
-    np.random.default_rng(1).integers(0, 40, size=20000, dtype=np.uint16).tofile(config['data']['train_file'])
-    del config['training']['per_device_train_batch_size']
-    config['training'].update(
+    np.random.default_rng(1).integers(0, 40, size=20000, dtype=np.uint16).tofile(config['train_file'])
+    del config['per_device_train_batch_size']
+    config.update(
         global_batch_size=16,
         max_steps=6,
         logging_steps=1,
@@ -38,8 +38,8 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
         bf16=False,
         include_num_input_tokens_seen=True,
     )
-    config['data']['eval_file'] = None
-    config['records'] = {'enabled': False}
+    del config['validation_file']
+    config['save_run_records'] = False
     return config
 
 
@@ -51,11 +51,11 @@ def test_deepspeed_on_two_gpus_matches_one_gpu(
     train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str, dispatch_batches: bool
 ) -> None:
     config = _gpu_config(train_config)
-    config['training']['accelerator_config'] = {'dispatch_batches': dispatch_batches}
+    config['accelerator_config'] = {'dispatch_batches': dispatch_batches}
     single = run_workers(config, tmp_path / 'single', nproc=1, num_batches=0)[0]
 
     deepspeed = json.loads((CONFIG_DIR / 'train' / 'ds_config' / deepspeed_file).read_text())
-    config['training']['deepspeed'] = deepspeed
+    config['deepspeed'] = deepspeed
     ranks = run_workers(config, tmp_path / 'multi', nproc=2, num_batches=0)
 
     def losses(result: dict[str, Any]) -> list[float]:

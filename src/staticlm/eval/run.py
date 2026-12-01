@@ -260,6 +260,7 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
     model = AutoModelForCausalLM.from_pretrained(args.model_path, device_map=device).eval()
     check_arguments, per_window_metrics = METRICS[type(model)]
     check_arguments(args)
+    length = model.config.get_text_config().max_position_embeddings
     generation_metrics = None
     if args.generation is not None:
         if type(model) not in GENERATORS:
@@ -267,8 +268,15 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
         evaluator = AutoModelForCausalLM.from_pretrained(args.generation.evaluator_path, device_map=device).eval()
         if not isinstance(evaluator, StaticLMForCausalLM):
             raise ValueError(f'generation.evaluator_path must hold a static_lm model, got {type(evaluator).__name__}')
+        end = args.generation.prefix_length + args.generation.num_tokens
+        evaluator_length = evaluator.config.get_text_config().max_position_embeddings
+        if end > min(length, evaluator_length):
+            # The reference continuation comes from the same window, and the evaluator reads the whole of it.
+            raise ValueError(
+                f'generation.prefix_length + num_tokens is {end}, but the windows hold {length} tokens and the '
+                f'evaluator has max_position_embeddings={evaluator_length}'
+            )
         generation_metrics = partial(GENERATORS[type(model)], model, evaluator, gen=args.generation)
-    length = model.config.get_text_config().max_position_embeddings
     dataset = ContiguousWindowDataset(args.eval_file, length, args.max_windows)
     per_window: dict[str, list[torch.Tensor]] = {}
     for batch in DataLoader(dataset, batch_size=args.batch_size):
