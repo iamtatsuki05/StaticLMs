@@ -170,7 +170,7 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_hidden_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
 - The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
-- Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. staticlm's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).
+- staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [records.md](records.md#token-counts)).
 - The DeepSpeed tests (`tests/staticlm/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 
 ## The libraries' part and staticlm's

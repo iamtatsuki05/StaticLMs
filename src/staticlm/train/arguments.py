@@ -145,7 +145,8 @@ class StaticLMTrainingArguments(TrainingArguments):
     `prelim_cosine`) in place of `lr_scheduler_type`, `decay_all_parameters` applies weight decay to every
     parameter instead of skipping biases and LayerNorm weights, and `log_spaced_saves` saves checkpoints at
     llm-jp Megatron-LM's log-spaced steps instead of every `save_steps`. `use_muon` trains the weight matrices
-    with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
+    with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`. `logging_nan_inf_filter` defaults to
+    false, so that no step waits for the GPU to check its loss.
     """
 
     global_batch_size: int | None = field(
@@ -171,6 +172,16 @@ class StaticLMTrainingArguments(TrainingArguments):
         metadata={
             'help': 'Save at steps 1-9, every 10 to 90, every 100 to 9,900, then every 1,000, and at the last step, '
             'in place of every save_steps. Needs save_strategy=steps.'
+        },
+    )
+
+    logging_nan_inf_filter: bool = field(
+        default=False,
+        metadata={
+            'help': "The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step "
+            'checks its loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average '
+            'of the others, and leaves NaN or inf windows out of eval_loss. When false, a NaN or inf training loss '
+            'stops training at the next log.'
         },
     )
 

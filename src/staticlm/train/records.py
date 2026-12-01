@@ -265,12 +265,11 @@ class RunRecordsCallback(TrainerCallback):
         self.launch = 0
 
     def _progress(self, args: TrainingArguments, state: TrainerState, event: str, **extra: Any) -> None:
-        tokens = state.num_input_tokens_seen if args.include_num_input_tokens_seen != 'no' else None
         entry = {
             'event': event,
             'time': _now(),
             'step': state.global_step,
-            'num_input_tokens_seen': tokens,
+            'num_input_tokens_seen': state.num_input_tokens_seen,
             'job_id': os.environ.get('SLURM_JOB_ID'),
             'world_size': args.world_size,
             'launch': self.launch,

@@ -36,7 +36,6 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
         logging_steps=1,
         use_cpu=False,
         bf16=False,
-        include_num_input_tokens_seen=True,
     )
     del config['validation_file']
     config['save_run_records'] = False
@@ -66,6 +65,7 @@ def test_deepspeed_on_two_gpus_matches_one_gpu(
     for entry in (e for e in ranks[0]['log_history'] if 'samples_per_second' in e):
         assert entry['samples_per_second'] * entry['seconds_per_step'] == pytest.approx(16)
         assert entry['tokens_per_second'] * entry['seconds_per_step'] == pytest.approx(16 * 8)
+        assert entry['num_input_tokens_seen'] == entry['step'] * 16 * 8
     # The saved model is whole (AutoTP shards gathered) and holds the same weights.
     expected = ReScanDecoder.from_pretrained(tmp_path / 'single/final').state_dict()
     saved = ReScanDecoder.from_pretrained(tmp_path / 'multi/final').state_dict()

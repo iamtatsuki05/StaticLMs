@@ -1,11 +1,14 @@
 import math
 import time
+from collections.abc import Callable
 from typing import Any
 
 import torch
 from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from transformers.trainer_pt_utils import AcceleratorConfig
 
+from staticlm.data.window_dataset import EpochWindowDataset, RandomWindowDataset
 from staticlm.train.arguments import StaticLMTrainingArguments
 from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
 from staticlm.train.schedulers import build_custom_scheduler
@@ -31,6 +34,36 @@ class LogSpacedSaveCallback(TrainerCallback):
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
         control.should_save = is_log_spaced_save_step(state.global_step) or state.global_step >= state.max_steps
+
+
+class WindowTokenCounter(TrainerCallback):
+    """Keep `state.num_input_tokens_seen` at optimizer steps x windows per step x tokens per window.
+
+    Every training window has the same length, so the count follows from the step without reading the batch. The
+    Trainer's own count (`include_num_input_tokens_seen`) calls `.item()` at every step, which waits for the GPU.
+    Counted from the step, a resume restarts from the checkpoint's step, and the tensor-parallel ranks that share
+    a batch count it once.
+
+    Args:
+        tokens_per_step: Input tokens of one optimizer step over all data-parallel processes. Asked at every step,
+            because `auto_find_batch_size` can halve the batch.
+    """
+
+    def __init__(self, tokens_per_step: Callable[[], int]) -> None:
+        self.tokens_per_step = tokens_per_step
+
+    def _count(self, state: TrainerState) -> None:
+        state.num_input_tokens_seen = state.global_step * self.tokens_per_step()
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self._count(state)
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self._count(state)
 
 
 class StepTimer(TrainerCallback):
@@ -142,13 +175,33 @@ class StaticLMTrainer(Trainer):
     """`Trainer` with staticlm's optimizer and schedule options, extra logged metrics and log-spaced saves.
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
-    them to the `report_to` integrations, so every destination gets the same names.
+    them to the `report_to` integrations, so every destination gets the same names. Every log also gets
+    `num_input_tokens_seen`, counted by `WindowTokenCounter` unless `include_num_input_tokens_seen` turns on the
+    Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
     """
 
     args: StaticLMTrainingArguments
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        if self.args.include_num_input_tokens_seen == 'no':
+            dataset = self.train_dataset
+            if not isinstance(dataset, (RandomWindowDataset, EpochWindowDataset)):
+                raise TypeError(
+                    'staticlm counts input tokens as windows x window length, which needs a RandomWindowDataset or '
+                    f'EpochWindowDataset, got {type(dataset).__name__}; set include_num_input_tokens_seen to count '
+                    'them from the batches'
+                )
+            assert isinstance(self.args.accelerator_config, AcceleratorConfig)  # resolved by __post_init__
+            if self.args.accelerator_config.split_batches:
+                # The Trainer's total train batch size then counts every process's share as a whole batch.
+                raise ValueError(
+                    'staticlm counts input tokens from the total train batch size, which split_batches makes too '
+                    'large; set include_num_input_tokens_seen to count them from the batches'
+                )
+            window_length = dataset.window_length
+            # Added before the timer and the run records, which read the count in the same events.
+            self.add_callback(WindowTokenCounter(lambda: self.get_total_train_batch_size(self.args) * window_length))
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
         if self.args.log_spaced_saves:
@@ -193,6 +246,7 @@ class StaticLMTrainer(Trainer):
         return scheduler
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
+        logs['num_input_tokens_seen'] = self.state.num_input_tokens_seen
         if 'loss' in logs:
             logs.update(self.training_metrics(logs['loss']))
         if 'learning_rate' in logs and self.args.use_muon and self.optimizer is not None:
@@ -205,6 +259,16 @@ class StaticLMTrainer(Trainer):
         if 'eval_loss' in logs:
             logs['eval_perplexity'] = perplexity(logs['eval_loss'])
         super().log(logs, start_time)
+        # train_loss, logged after the last step, covers the steps after the last logging step.
+        loss = logs.get('loss', logs.get('train_loss'))
+        if loss is not None and not math.isfinite(loss):
+            # Without fp16's loss scaler, a non-finite loss has already made the weights non-finite, and the run
+            # would go on saving such checkpoints over the good ones (save_total_limit) until max_steps.
+            raise RuntimeError(
+                f'the training loss averaged over the steps up to {self.state.global_step} is {loss}; '
+                'resume from an earlier checkpoint, or set logging_nan_inf_filter: true to log such steps as the '
+                'average of the others and keep training'
+            )
 
     def training_metrics(self, loss: float) -> dict[str, float]:
         """Metrics for one logging interval of training, besides the Trainer's `loss`, `grad_norm` and `learning_rate`.
@@ -214,7 +278,7 @@ class StaticLMTrainer(Trainer):
 
         Returns:
             `perplexity`, `param_norm` and, if any step ran since the last log, `seconds_per_step`,
-            `samples_per_second` and (with `include_num_input_tokens_seen`) `tokens_per_second`. On CUDA also
+            `samples_per_second` and `tokens_per_second`. On CUDA also
             `max_memory_allocated_gib`, the peak since the previous log on this process's device. With an Adam
             or Muon optimizer also the values of `optimizer_state_metrics`, which `log` completes under `use_muon` with
             `muon_learning_rate` (the Trainer's `learning_rate` is then the other optimizer's). `batch_size` and `consumed_samples` count
@@ -238,10 +302,10 @@ class StaticLMTrainer(Trainer):
             metrics['seconds_per_step'] = seconds / steps
             metrics['samples_per_second'] = steps * batch_size / seconds
             if self.args.include_num_input_tokens_seen != 'no':
-                # num_input_tokens_seen adds up every process's batch, and the tensor-parallel ranks of one
+                # The Trainer's count adds up every process's batch, and the tensor-parallel ranks of one
                 # data-parallel group read the same batch.
-                ranks_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
-                metrics['tokens_per_second'] = tokens / ranks_per_batch / seconds
+                tokens //= self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
+            metrics['tokens_per_second'] = tokens / seconds
         if self.args.device.type == 'cuda':
             metrics['max_memory_allocated_gib'] = torch.cuda.max_memory_allocated(self.args.device) / 2**30
             torch.cuda.reset_peak_memory_stats(self.args.device)
