@@ -10,7 +10,8 @@ import torch
 from transformers import AutoTokenizer
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.data.language_modeling import DataArguments
+from staticlm.data.language_modeling import DataArguments, load_raw_dataset, tokenize_into_blocks
+from staticlm.data.packing import PackedCausalLMCollator
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.metrics import continuation_metrics
 from staticlm.eval.run import _lm_generation, evaluate
@@ -190,3 +191,29 @@ def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
     ).save_pretrained(tmp_path / 'evaluator')
     with pytest.raises(ValueError, match='must hold a static_lm model'):
         evaluate(*arguments)
+
+
+def test_packed_rows_are_scored_within_each_text(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path, max_eval_samples=None)
+    lines = np.random.default_rng(0).integers(FIRST_WORD_ID, 20, (60, 6))
+    write_text(tmp_path / 'valid.txt', [line[: 1 + i % 6] for i, line in enumerate(lines)])
+    data = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True)
+
+    result = evaluate(args, data)
+
+    assert result['packing_strategy'] == 'bfd' and result['packing_mask_document_starts'] is True
+    # Each row's ce is the training loss of that row alone: its texts' tokens but the first, within each text.
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
+    rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
+    model = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')
+    collate = PackedCausalLMCollator(tokenizer)
+    with torch.no_grad():
+        losses = [model(**collate([row])).loss.item() for row in rows]
+    assert result['num_blocks'] == len(losses)
+    assert result['metrics']['ce']['mean'] == pytest.approx(float(np.mean(losses)), rel=1e-5)
+
+
+def test_packing_refuses_generation(tmp_path: Path) -> None:
+    args, _ = _generation_arguments(tmp_path)
+    with pytest.raises(ValueError, match='generation continues one text from a block'):
+        evaluate(args, DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True))

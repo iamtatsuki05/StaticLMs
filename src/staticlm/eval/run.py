@@ -19,6 +19,7 @@ from staticlm.data.language_modeling import (
     resolve_block_size,
     tokenize_into_blocks,
 )
+from staticlm.data.packing import PackedCausalLMCollator
 from staticlm.eval.arguments import EvalArguments, parse_arguments
 from staticlm.eval.metrics import PerBlockMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
 from staticlm.experimental.evaluation import flow_generation, rescan_metrics, span_metrics
@@ -48,6 +49,20 @@ def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: Ev
     logits = model(batch).logits
     assert logits is not None
     yield 'ce', token_cross_entropy(logits[:, :-1], batch[:, 1:]).mean(dim=1)
+
+
+def _packed_causal_lm_metrics(model: StaticLMForCausalLM, batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
+    """`ce` of each packed row: the mean over the tokens its `labels` score, each predicted within its own text."""
+    logits = model(
+        batch['input_ids'], attention_mask=batch['attention_mask'], position_ids=batch['position_ids']
+    ).logits
+    assert logits is not None
+    labels = batch['labels'][:, 1:]
+    scored = labels != -100
+    losses = token_cross_entropy(logits[:, :-1], labels)  # 0 at the labels -100
+    # A row of one-token texts, whose only tokens start a text, has no scored token and no mean.
+    rows = scored.any(dim=1)
+    yield 'ce', losses.sum(dim=1)[rows] / scored.sum(dim=1)[rows]
 
 
 def _lm_generation(
@@ -135,17 +150,28 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
             )
         generation_metrics = partial(GENERATORS[type(model)], model, evaluator, args=args)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
+    collate_fn: Callable[..., dict[str, torch.Tensor]] = default_data_collator
+    if data_args.packing:
+        if type(model) is not StaticLMForCausalLM:
+            raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
+        if generation_metrics is not None:
+            raise ValueError('generation continues one text from a block, which a packed row is not; unset packing')
+        collate_fn = PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
     raw = load_raw_dataset(data_args, 'validation')
     dataset = first_blocks(
         tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
     )
     num_blocks = 0
     per_block: dict[str, list[torch.Tensor]] = {}
-    for batch in DataLoader(dataset, batch_size=args.per_device_eval_batch_size, collate_fn=default_data_collator):
-        input_ids = batch['input_ids'].to(device)
+    for batch in DataLoader(dataset, batch_size=args.per_device_eval_batch_size, collate_fn=collate_fn):
+        batch = {name: values.to(device) for name, values in batch.items()}
+        input_ids = batch['input_ids']
         num_blocks += len(input_ids)
         with _autocast(device, args.bf16):
-            metrics_of_batch = per_block_metrics(model, input_ids, args)
+            if data_args.packing:
+                metrics_of_batch = _packed_causal_lm_metrics(model, batch)
+            else:
+                metrics_of_batch = per_block_metrics(model, input_ids, args)
             if generation_metrics is not None:
                 metrics_of_batch = chain(metrics_of_batch, generation_metrics(input_ids))
             for name, values in metrics_of_batch:
@@ -166,6 +192,10 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
         'device': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu',
         'metrics': metrics,
     }
+    if data_args.packing:
+        # Packed rows are scored within each text, so their ce is not comparable with that of blocks.
+        result['packing_strategy'] = data_args.packing_strategy
+        result['packing_mask_document_starts'] = data_args.packing_mask_document_starts
     output_file = Path(args.output_file)
     output_file.parent.mkdir(parents=True, exist_ok=True)
     output_file.write_text(json.dumps(result, indent=2))
