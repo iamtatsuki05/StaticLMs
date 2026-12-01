@@ -33,9 +33,9 @@ A process that loads a saved model with the new name needs the same entry. `to_s
 
 ## Add an output layer to the language model
 
-1. In `src/staticlm/models/output_embeddings.py`, add a member to `OutputEmbedding`.
-2. Write an `nn.Module` with `__init__(self, vocab_size, embedding_size, hidden_size)` and `forward(self, hidden, static_table) -> (B, T, V)`.
-3. Add it to `OUTPUT_EMBEDDINGS`.
+1. In `src/staticlm/models/output_embeddings.py`, add a member to `OutputEmbedding`. Add it to `TABLE_OUTPUTS` if it reads the static rows (so a separate output table can serve it), and to `SMALL_OUTPUTS` if it takes `output_small_size`.
+2. Write an `nn.Module` with `__init__(self, vocab_size, embedding_size, hidden_size, small_size)`, `forward(self, hidden, static_table) -> (B, T, V)` and `cost() -> OutputCost`. `static_table` is the output table: the separate one when the config names it, else the input's, and `embedding_size` is its width. A parameter that `_init_weights` does not know, such as the learned table or the trained copy of the rows of `ProjectedOutput`, is initialized in `StaticLMHeadModel._init_weights`, which can read the output table as `self.output_table`. A variant of the projected output is usually a `functools.partial` of `ProjectedOutput`.
+3. Add it to `OUTPUT_EMBEDDINGS`. The test `test_registries_cover_every_name` fails until it is there.
 
 ## Add a head to the language model
 
@@ -43,7 +43,7 @@ A process that loads a saved model with the new name needs the same entry. `to_s
 
 1. In `src/staticlm/models/static_lm/modeling_static_lm.py`, write a `StaticLMPreTrainedModel` subclass named after the task, as transformers does (`StaticLMFor...`).
 2. In `__init__`, build `self.model = StaticLMModel(config, static_table)` and the head, then call `self.post_init()`. Keep the attribute name `model`: it is `base_model_prefix`, which lets `from_pretrained` load the body from a checkpoint of another head.
-3. In `forward`, read `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state` `(B, T, H)`, passing `**kwargs` on so that `StaticLMModel` takes the tokenizer's `token_type_ids`, and compute the loss with transformers' `self.loss_function`. The static table is `self.model.static_table`. Keep `accepts_loss_kwargs = False` unless the loss uses the Trainer's `num_items_in_batch`.
+3. In `forward`, read `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state` `(B, T, H)`, passing `**kwargs` on so that `StaticLMModel` takes the tokenizer's `token_type_ids`, and compute the loss with transformers' `self.loss_function`. The static table is `self.model.static_table`. A head built on `StaticLMHeadModel` gets `lm_head`, `output_table` and the separate output table from `_add_lm_head(config, output_static_table, hidden_size)`, called before `post_init`. Keep `accepts_loss_kwargs = False` unless the loss uses the Trainer's `num_items_in_batch`.
 4. Register the class with the matching `AutoModelFor...` class in `src/staticlm/__init__.py`.
 
 A task that needs to see later tokens, as masked language modeling does, needs a bidirectional `text_config` such as `bert`.

@@ -47,6 +47,31 @@ def test_muon_takes_linear_weights_but_not_the_vocabulary_projection(
     assert all(p.ndim == 2 for g in muon.param_groups for p in g['params'])
 
 
+@pytest.mark.parametrize(
+    'output', ['static_small,output_small_size=4', 'static_init', 'small_only,output_small_size=4']
+)
+def test_muon_takes_the_output_projection_but_not_the_vocabulary_tables(
+    train_config: dict[str, Any], parse: Parse, output: str
+) -> None:
+    config = _lm_config(train_config, parse)
+    config.model_args.config_overrides = f'input_embedding=static_small,output_embedding={output}'
+    trainer = build_trainer(config)
+    model = trainer.model
+    assert isinstance(model, nn.Module)
+
+    optimizer = trainer.create_optimizer()
+
+    assert isinstance(optimizer, ChainedOptimizer)
+    adam, muon = (
+        [id(p) for g in optimizer.optimizers[name].param_groups for p in g['params']] for name in ('adam', 'muon')
+    )
+    assert sorted(adam + muon) == sorted(id(p) for p in model.parameters() if p.requires_grad)
+    head = model.get_submodule('lm_head')
+    tables = [p for name, p in head.named_parameters() if name in ('small', 'rows_table')]
+    assert tables and all(id(p) in adam for p in [*tables, model.get_parameter('lm_head.bias')])
+    assert id(model.get_parameter('lm_head.proj.weight')) in muon
+
+
 def test_muon_run_trains_and_logs_both_optimizers(train_config: dict[str, Any], parse: Parse) -> None:
     config = _lm_config(train_config, parse, muon_learning_rate=0.01, custom_lr_scheduler=None, warmup_steps=4)
     trainer = build_trainer(config)

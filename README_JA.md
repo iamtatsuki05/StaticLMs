@@ -53,6 +53,7 @@ transformers の `run_clm.py` と同じく、どちらのコマンドも `datase
 staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline/final に保存する
 staticlm-train config/train/lm_static.yaml                    # 入力の埋め込みを static な表に固定する
 staticlm-train config/train/lm_static_tied.yaml               # 入力と出力の両方で static な表を固定する
+staticlm-train config/train/lm_output_static_2m.yaml          # 出力は potion-base-2M の幅 64 の行と照合する
 staticlm-train config/train/lm_span.yaml                      # 計画器 + 実現器
 staticlm-train config/train/lm_flow.yaml                      # flow matching のサンプラー + 実現器
 staticlm-eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
@@ -167,7 +168,7 @@ print(tokenizer.decode(decoded[0]))
 | `model_type` | `rescan`(デコーダ)、`static_lm`(言語モデル)、`span_lm`(二段の言語モデル) |
 | `plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle`、`flow` |
 | `input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
-| `output_embedding`(`static_lm`) | `learned`、`static` |
+| `output_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_init`、`small_only` |
 | `conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
 | `backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |
 | `lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |

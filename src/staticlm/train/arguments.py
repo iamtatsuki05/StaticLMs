@@ -66,6 +66,23 @@ class ModelArguments:
             'Not allowed with a local directory.'
         },
     )
+    output_static_model_name_or_path: str | None = field(
+        default=None,
+        metadata={
+            'help': 'model2vec model whose embedding matrix is a separate output table, scored against by '
+            'output_embedding=static, static_small or static_init in place of the input table (for example '
+            'minishlab/potion-base-2M beside minishlab/potion-base-8M). Its tokenizer must give every token the id '
+            "that static_model_name_or_path gives it. Sets the config's output_embedding_size. "
+            'static_table_random_seed does not apply to it.'
+        },
+    )
+    output_static_model_revision: str | None = field(
+        default=None,
+        metadata={
+            'help': 'Branch, tag or commit of output_static_model_name_or_path on the Hub. Not allowed with a local '
+            'directory.'
+        },
+    )
     config_name: str | None = field(
         default=None,
         metadata={'help': 'Model config JSON file (see config/model/). Its model_type picks the model class.'},

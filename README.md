@@ -53,6 +53,7 @@ As in transformers' `run_clm.py`, the commands read the text with `datasets` (`d
 staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
 staticlm-train config/train/lm_static.yaml                    # input embedding fixed to the static table
 staticlm-train config/train/lm_static_tied.yaml               # static table fixed at the input and the output
+staticlm-train config/train/lm_output_static_2m.yaml          # output scored against the 64-wide potion-base-2M rows
 staticlm-train config/train/lm_span.yaml                      # planner + realizer
 staticlm-train config/train/lm_flow.yaml                      # flow-matching sampler + realizer
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
@@ -167,7 +168,7 @@ print(tokenizer.decode(decoded[0]))
 | `model_type` | `rescan` (decoder), `static_lm` (language model), `span_lm` (two-stage language model) |
 | `plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle`, `flow` |
 | `input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
-| `output_embedding` (`static_lm`) | `learned`, `static` |
+| `output_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_init`, `small_only` |
 | `conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
 | `backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |
 | `lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |

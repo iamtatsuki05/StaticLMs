@@ -27,6 +27,7 @@ from staticlm.data.language_modeling import (
 )
 from staticlm.experimental import Backbone, ReScanConfig, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.models.static_table import TableSource, load_static_table
 from staticlm.train.arguments import ModelArguments, ParsedArguments, parse_arguments
 from staticlm.train.distributed import autotp_size, load_deepspeed_config
@@ -48,13 +49,38 @@ def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> Non
         raise ValueError(f'{source} has keys that {type(config).__name__} lacks: {sorted(unknown)}')
 
 
+def check_same_vocabulary(model_args: ModelArguments, rows: int, output_rows: int) -> None:
+    """Raise `ValueError` unless the output static model has the vocabulary of the input one: as many rows, and a
+    tokenizer that gives every token the same id."""
+    if output_rows != rows:
+        raise ValueError(
+            f'{model_args.output_static_model_name_or_path} has {output_rows} rows, but '
+            f'{model_args.static_model_name_or_path} has {rows}; the two tables must share one vocabulary'
+        )
+    vocabularies = [
+        AutoTokenizer.from_pretrained(name, revision=revision).get_vocab()
+        for name, revision in (
+            (model_args.static_model_name_or_path, model_args.static_model_revision),
+            (model_args.output_static_model_name_or_path, model_args.output_static_model_revision),
+        )
+    ]
+    differing = sorted(
+        t for t in vocabularies[0].keys() | vocabularies[1].keys() if len({v.get(t) for v in vocabularies}) > 1
+    )
+    if differing:
+        raise ValueError(
+            f'the tokenizers of {model_args.static_model_name_or_path} and {model_args.output_static_model_name_or_path} '
+            f'give {len(differing)} tokens different ids, for example {differing[:5]}'
+        )
+
+
 def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
     """A new model holding the static table, from `config_name` (or the default config of `model_type`): the
     `AutoModelForMaskedLM` model with `mlm`, else the `AutoModelForCausalLM` one.
 
     The table sets the config's `vocab_size` and `embedding_size`; `config_overrides` applies on top of the config and
     `text_config_overrides` on top of a `static_lm` model's `text_config`. A `static_lm` config records where the table
-    came from.
+    came from. A separate output table (`output_static_model_name_or_path`) sets `output_embedding_size` likewise.
     """
     table = load_static_table(
         TableSource.MODEL2VEC,
@@ -62,6 +88,16 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
         model_args.static_table_random_seed,
         revision=model_args.static_model_revision,
     )
+    output_table = None
+    if model_args.output_static_model_name_or_path is not None:
+        output_table = load_static_table(
+            TableSource.MODEL2VEC,
+            model_args.output_static_model_name_or_path,
+            revision=model_args.output_static_model_revision,
+        )
+        check_same_vocabulary(model_args, len(table), len(output_table))
+    elif model_args.output_static_model_revision is not None:
+        raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
     if model_args.config_name is not None:
         config = AutoConfig.from_pretrained(model_args.config_name)
         _check_known_keys(config, model_args.config_name)
@@ -76,12 +112,33 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
             raise ValueError(f'text_config_overrides needs a static_lm model, got model_type={config.model_type!r}')
         config.get_text_config().update_from_string(model_args.text_config_overrides)
     config.vocab_size, config.embedding_size = table.shape
+    tables = {'static_table': table}
     if isinstance(config, StaticLMConfig):
         config.static_model_name_or_path = model_args.static_model_name_or_path
         config.static_model_revision = model_args.static_model_revision
+        if output_table is not None:
+            width = output_table.shape[1]
+            if config.output_embedding_size not in (None, width):
+                raise ValueError(
+                    f'{model_args.output_static_model_name_or_path} has width {width}, but the model config states '
+                    f'output_embedding_size={config.output_embedding_size}'
+                )
+            config.output_embedding_size = width
+            config.output_static_model_name_or_path = model_args.output_static_model_name_or_path
+            config.output_static_model_revision = model_args.output_static_model_revision
+            tables['output_static_table'] = output_table
+        elif config.output_embedding_size is not None:
+            raise ValueError(
+                f'the model config states output_embedding_size={config.output_embedding_size}, a separate output '
+                'table, but output_static_model_name_or_path is not set'
+            )
+    elif output_table is not None:
+        raise ValueError(
+            f'output_static_model_name_or_path needs a static_lm model, got model_type={config.model_type!r}'
+        )
     config.validate()
     auto_class = AutoModelForMaskedLM if mlm else AutoModelForCausalLM
-    model: PreTrainedModel = auto_class.from_config(config, static_table=table)
+    model: PreTrainedModel = auto_class.from_config(config, **tables)
     return model
 
 
@@ -132,6 +189,8 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
+    if isinstance(model, StaticLMHeadModel):
+        logger.info(f'output layer: {model.output_cost()}')
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
     )

@@ -24,6 +24,8 @@ The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.ya
 |---|---|---|
 | `static_model_name_or_path` | required | model2vec model (Hub id such as `minishlab/potion-base-8M`, or a local directory with `model.safetensors`) whose embedding matrix is the static table. The table is scaled so that its median row norm is 1, and it sets the config's `vocab_size` and `embedding_size`. Its tokenizer is saved with the trained model. A node without network reads it from the Hub cache (`HF_HUB_OFFLINE=1`), so download it there first |
 | `static_model_revision` | `null` | Branch, tag or commit of `static_model_name_or_path` on the Hub, which pins the table and the tokenizer. An error with a local directory. A `static_lm` model records it and `static_model_name_or_path` in its config |
+| `output_static_model_name_or_path` | `null` | model2vec model whose embedding matrix is a separate output table: `output_embedding` `static`, `static_small` and `static_init` score against it instead of the input's table, for example `minishlab/potion-base-2M` beside `minishlab/potion-base-8M`. It must have as many rows as the input table, and its tokenizer must give every token the id that the input model's tokenizer gives it (both are read and compared), else it is an error. Its width sets the config's `output_embedding_size`; a model config that states another width is an error. A `static_lm` model only. `static_table_random_seed` does not replace it |
+| `output_static_model_revision` | `null` | Branch, tag or commit of `output_static_model_name_or_path` on the Hub. An error with a local directory, and without `output_static_model_name_or_path` |
 | `config_name` | `null` | Model config JSON. Its `model_type` picks the model, and a key the config class lacks is an error. The shipped ones, in `config/model/`, are the models of the shipped training configs |
 | `model_type` | `static_lm` | Model whose default config is used when `config_name` is not set: `static_lm`, `rescan` or `span_lm` |
 | `config_overrides` | `null` | Comma-separated `key=value` pairs applied to the config after it is loaded, for example `input_embedding=static,output_embedding=static`. It cannot reach into a `static_lm` model's `text_config`. Unlike `run_clm.py`, it also applies on top of `config_name`. A flag replaces the whole string from the file, so repeat the pairs you want to keep |
@@ -50,7 +52,9 @@ The model config fields:
 | Field | Default | Meaning |
 |---|---|---|
 | `input_embedding` | `learned` | `learned`, `static`, `static_small`, `static_unit`, `small_only` or `static_init` (see [architecture.md](architecture.md#language-model)) |
-| `output_embedding` | `learned` | `learned` or `static`, which scores against the fixed static rows |
+| `output_embedding` | `learned` | `learned`, `static`, `static_small`, `static_init` or `small_only` (see [architecture.md](architecture.md#language-model)) |
+| `output_small_size` | `0` | Width of the learned output table of `static_small` and `small_only` (the rank of `small_only`). Required by those two, 0 for the others |
+| `output_embedding_size` | `null` | Width of a separate output table (`output_static_model_name_or_path` sets it). `null` scores against the input's table. Only with `static`, `static_small` and `static_init` |
 | `text_config` | one GPT-2 layer | The Transformer's config, with its `model_type` and its own field names (GPT-2: `n_embd`, `n_layer`, `n_head`, `n_positions`). Its `max_position_embeddings` is the longest input and the default `block_size`. A dict must state each dropout field whose default is not 0 (see [architecture.md](architecture.md#language-model)). `n_layer: 0` is allowed |
 
 `model_type: span_lm` (two-stage language model, see [architecture.md](architecture.md#two-stage-language-model))

@@ -1,18 +1,22 @@
 import json
+import logging
 import math
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from datasets import Dataset
 from huggingface_hub.errors import StrictDataclassClassValidationError
-from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer
+from safetensors.numpy import save_file
+from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
 
 from staticlm import StaticLMForCausalLM
 from staticlm.experimental import ReScanDecoder, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm.models.static_table import TableSource, load_static_table
 from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer, main, train
 from tests.staticlm.train.conftest import Parse
@@ -270,6 +274,123 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
 def test_static_model_revision_is_refused_for_a_local_directory(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['static_model_revision'] = 'v1'
     with pytest.raises(ValueError, match="is a local directory, so revision='v1' cannot apply to it"):
+        build_trainer(parse(train_config))
+
+
+def _write_static_model(path: Path, width: int, vocab: list[str]) -> str:
+    """A local model2vec model: a `(len(vocab), width)` table and a BERT tokenizer over `vocab`."""
+    path.mkdir()
+    rows = np.random.default_rng(1).standard_normal((len(vocab), width)).astype(np.float32)
+    save_file({'embeddings': rows}, path / 'model.safetensors')
+    BertTokenizer(vocab={token: i for i, token in enumerate(vocab)}).save_pretrained(path)
+    return str(path)
+
+
+def _vocabulary(model_dir: str) -> list[str]:
+    vocab = AutoTokenizer.from_pretrained(model_dir).get_vocab()
+    return sorted(vocab, key=vocab.__getitem__)
+
+
+@pytest.mark.parametrize(
+    'config_overrides',
+    [
+        'output_embedding=static',
+        'output_embedding=static_small,output_small_size=4',
+        'output_embedding=static_init',
+    ],
+)
+def test_language_model_trains_and_reloads_with_a_separate_output_table(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, caplog: pytest.LogCaptureFixture, config_overrides: str
+) -> None:
+    output_model = _write_static_model(
+        tmp_path / 'output_model', 4, _vocabulary(train_config['static_model_name_or_path'])
+    )
+    train_config.update(
+        model_type='static_lm',
+        config_overrides=f'input_embedding=static_small,{config_overrides}',
+        text_config_overrides='n_embd=32,n_layer=1,n_positions=8',
+        output_static_model_name_or_path=output_model,
+        max_steps=100,
+    )
+    with caplog.at_level(logging.INFO, logger='staticlm'):
+        trainer = build_trainer(parse(train_config))
+    model = trainer.model
+    assert isinstance(model, StaticLMForCausalLM)
+    expected = load_static_table(TableSource.MODEL2VEC, output_model)
+    assert torch.equal(model.output_static_table, expected) and model.static_table.shape == (40, 8)
+    assert any(f'output layer: {model.output_cost()}' in message for message in caplog.messages)
+
+    trainer.train()
+    final_dir = Path(train_config['output_dir']) / 'final'
+    trainer.save_model(str(final_dir))
+
+    losses = _losses(trainer)
+    assert losses[-1] < losses[0] - 0.5
+    loaded = AutoModelForCausalLM.from_pretrained(final_dir)
+    assert isinstance(loaded, StaticLMForCausalLM)
+    assert torch.equal(loaded.output_static_table, expected) and not loaded.output_static_table.requires_grad
+    config = loaded.config
+    assert (config.output_embedding_size, config.output_static_model_name_or_path) == (4, output_model)
+
+
+@pytest.mark.parametrize(
+    ('change', 'message'),
+    [
+        ('rows', 'has 39 rows, but .* has 40; the two tables must share one vocabulary'),
+        ('ids', r"give 2 tokens different ids, for example \['w0', 'w1'\]"),
+    ],
+)
+def test_separate_output_table_must_share_the_vocabulary(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, change: str, message: str
+) -> None:
+    vocab = _vocabulary(train_config['static_model_name_or_path'])
+    if change == 'rows':
+        vocab = vocab[:-1]
+    else:
+        vocab[5], vocab[6] = vocab[6], vocab[5]
+    train_config.update(
+        model_type='static_lm',
+        config_overrides='output_embedding=static',
+        text_config_overrides='n_embd=32,n_positions=8',
+        output_static_model_name_or_path=_write_static_model(tmp_path / 'output_model', 4, vocab),
+    )
+    with pytest.raises(ValueError, match=message):
+        build_trainer(parse(train_config))
+
+
+@pytest.mark.parametrize(
+    ('model_config', 'given', 'message'),
+    [
+        ({'output_embedding': 'static', 'output_embedding_size': 6}, True, 'has width 4, but the model config states'),
+        ({'output_embedding': 'static', 'output_embedding_size': 4}, False, 'output_static_model_name_or_path is not'),
+        ({'output_embedding': 'small_only', 'output_small_size': 4}, True, 'reads no static rows'),
+        (None, True, "needs a static_lm model, got model_type='rescan'"),
+    ],
+)
+def test_separate_output_table_settings_are_checked(
+    train_config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    model_config: dict[str, Any] | None,
+    given: bool,
+    message: str,
+) -> None:
+    if model_config is not None:
+        del train_config['model_type'], train_config['config_overrides']
+        train_config['config_name'] = _write_lm_config(tmp_path / 'model.json')
+        config = json.loads((tmp_path / 'model.json').read_text()) | model_config
+        (tmp_path / 'model.json').write_text(json.dumps(config))
+    if given:
+        train_config['output_static_model_name_or_path'] = _write_static_model(
+            tmp_path / 'output_model', 4, _vocabulary(train_config['static_model_name_or_path'])
+        )
+    with pytest.raises((ValueError, StrictDataclassClassValidationError), match=message):
+        build_trainer(parse(train_config))
+
+
+def test_output_table_revision_needs_an_output_table(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config['output_static_model_revision'] = 'v1'
+    with pytest.raises(ValueError, match='output_static_model_revision needs output_static_model_name_or_path'):
         build_trainer(parse(train_config))
 
 
