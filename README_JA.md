@@ -25,6 +25,7 @@ staticlm は、static 埋め込み(model2vec)を土台にした小さな文生�
 pip install git+https://github.com/iamtatsuki05/staticlm.git
 pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # W&B と TensorBoard も入れる
 pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # DeepSpeed も入れる(Linux + CUDA)
+pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # model2vec も入れる(to_static_model 用)
 ```
 
 開発する場合:
@@ -141,6 +142,8 @@ model = StaticLMForMaskedLM(config, table).eval()
 inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_type_ids も含む
 logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t 自身を採点する
 ```
+
+`model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([docs/ja/training.md](docs/ja/training.md#トークンの行を-model2vec-に書き出す))。
 
 研究用のモデルも同じように使えます。`config/train/default.yaml` で学習したデコーダの例:
 

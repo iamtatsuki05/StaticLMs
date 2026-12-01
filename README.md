@@ -25,6 +25,7 @@ Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pr
 pip install git+https://github.com/iamtatsuki05/staticlm.git
 pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with W&B and TensorBoard
 pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with DeepSpeed (Linux + CUDA)
+pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with model2vec, for to_static_model
 ```
 
 For development:
@@ -141,6 +142,8 @@ model = StaticLMForMaskedLM(config, table).eval()
 inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_type_ids included
 logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 ```
+
+`model.to_static_model(tokenizer)` exports, for each token, the vector it contributes to the Transformer's input as a row of a model2vec `StaticModel`, which model2vec and sentence-transformers load ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#export-the-token-rows-to-model2vec)).
 
 The research models are used the same way. The decoder trained by `config/train/default.yaml`:
 

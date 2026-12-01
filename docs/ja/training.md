@@ -40,6 +40,28 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(こ�
 
 本体を読むとき、transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして報告しますが、本体はすべて読み込まれます。mean pooling は padding を除き、双方向の Transformer も padding には attention を向けないので、文の埋め込みは単独でも padding のある batch の中でも同じです。sentence-transformers は staticlm の依存には入っていないので、別に入れてください。このコード例のモジュールと padding を確かめるテストは、sentence-transformers があるときだけ動き(6.3.0 で確認)、ないときは skip されます。対照学習で埋め込みモデルをさらに学習する機能は、まだありません。
 
+### トークンの行を model2vec に書き出す
+
+`to_static_model(tokenizer, normalize=False)` は、`static_lm` のモデル(`StaticLMModel`、`StaticLMForCausalLM`、`StaticLMForMaskedLM`)のトークンの行を、[model2vec](https://github.com/MinishLab/model2vec) の `StaticModel` にします。`StaticModel` は、文をそのトークンの行の平均で埋め込み、Transformer を使いません。`model2vec` extra が必要です(`pip install 'staticlm[model2vec]'`)。
+
+```python
+import staticlm  # static_lm を Auto クラスに登録する
+from model2vec import StaticModel
+from transformers import AutoModel, AutoTokenizer
+
+model = AutoModel.from_pretrained('outputs/lm_baseline/final')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_baseline/model2vec')
+static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
+embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
+```
+
+保存先は専用のディレクトリにしてください。model2vec は自分の `config.json` を書くので、モデルの `config.json` が置き換わってしまいます。sentence-transformers は同じディレクトリを `StaticEmbedding` モジュールとして読み、`normalize=True` ならその後に `Normalize` を置きます(sentence-transformers 6.3.0 と model2vec 0.11.0 で確認)。
+
+`StaticModel` の行数は `vocab_size` で、tokenizer のトークン id ごとに 1 行です。トークン `x` の行は、`x` が Transformer の入力に寄与するベクトル、つまり `x` 単独を入れたときの入力の埋め込みの出力です([architecture.md](architecture.md#言語モデル) の表を参照)。幅はどの `input_embedding` でも Transformer の `hidden_size` です。`learned` では学習した行 `W_e[x]` になります。それ以外では学習した射影で、`static` なら `P E[x]`、`static_small` なら `P [E[x]; S[x]]`、`static_init` なら `P E'[x]`(学習済みコピーに `P` をかけたもの)です。そのため `static` でも、元の static な表ではなく学習した結果を書き出します。
+
+位置埋め込み(GPT-2)や、位置と token type の埋め込みと LayerNorm(BERT)は Transformer が入力の埋め込みの後で足すので、行に位置の情報は入りません。ここで書き出すのは行だけです。各トークンを Transformer 全体で埋め込む model2vec の蒸留とは違います。model2vec の `distill` extra(0.11.0)は transformers 5.4 より前を要求し、staticlm では使えません。
+
 ## 学習率の scheduler
 
 `lr_scheduler_type` で選びます。同梱の既定は WSD(warmup、stable、decay)です。

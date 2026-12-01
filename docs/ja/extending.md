@@ -29,7 +29,7 @@ enum に名前があれば、`ReScanConfig` はその名前を受け付けます
 2. `__init__(self, vocab_size, embedding_size, hidden_size)` と `forward(self, input_ids, static_table) -> (B, T, H)` を持つ `nn.Module` を書く。出力が Transformer の `inputs_embeds` になる。
 3. `INPUT_EMBEDDINGS` に足す。モデルのテストは `InputEmbedding` についてパラメータ化してあるので、自動で対象になる。
 
-新しい名前のモデルを保存したものを読むプロセスでも、同じ登録が必要です。
+新しい名前のモデルを保存したものを読むプロセスでも、同じ登録が必要です。`to_static_model` は、トークン 1 つだけを入れたときのモジュールの出力を、そのトークンの行として書き出します([training.md](training.md#トークンの行を-model2vec-に書き出す))。
 
 ## 言語モデルに出力層を足す
 

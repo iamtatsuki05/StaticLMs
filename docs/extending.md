@@ -29,7 +29,7 @@ The language model's Transformer is whatever `text_config` describes, so a new o
 2. Write an `nn.Module` with `__init__(self, vocab_size, embedding_size, hidden_size)` and `forward(self, input_ids, static_table) -> (B, T, H)`. Its output is the Transformer's `inputs_embeds`.
 3. Add it to `INPUT_EMBEDDINGS`. The model tests are parametrized over `InputEmbedding` and pick it up.
 
-A process that loads a saved model with the new name needs the same entry.
+A process that loads a saved model with the new name needs the same entry. `to_static_model` exports the module's output for each token alone as that token's row (see [training.md](training.md#export-the-token-rows-to-model2vec)).
 
 ## Add an output layer to the language model
 
