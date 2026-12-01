@@ -33,9 +33,9 @@ enum に名前があれば、`ReScanConfig` はその名前を受け付けます
 
 ## 言語モデルに出力層を足す
 
-1. `src/staticlm/models/output_embeddings.py` の `OutputEmbedding` に名前を足す。
-2. `__init__(self, vocab_size, embedding_size, hidden_size)` と `forward(self, hidden, static_table) -> (B, T, V)` を持つ `nn.Module` を書く。
-3. `OUTPUT_EMBEDDINGS` に足す。
+1. `src/staticlm/models/output_embeddings.py` の `OutputEmbedding` に名前を足す。static な行を読むなら `TABLE_OUTPUTS` に(出力用の別の表を使えるようになる)、`output_small_size` を使うなら `SMALL_OUTPUTS` にも足す。
+2. `__init__(self, vocab_size, embedding_size, hidden_size, small_size)`、`forward(self, hidden, static_table) -> (B, T, V)`、`cost() -> OutputCost` を持つ `nn.Module` を書く。`static_table` は出力の表で、config が別の表を指定していればそれ、なければ入力の表。`embedding_size` はその幅。static な行から始める行は、`ProjectedOutput` と同じく、`copy_static_rows(static_table)` が埋める学習するパラメータに置く。射影する出力層の変形は、多くの場合 `ProjectedOutput` の `functools.partial` で書ける。
+3. `OUTPUT_EMBEDDINGS` に足す。足すまでテスト `test_registries_cover_every_name` が失敗する。
 
 ## 言語モデルに head を足す
 
@@ -43,7 +43,7 @@ enum に名前があれば、`ReScanConfig` はその名前を受け付けます
 
 1. `src/staticlm/models/static_lm/modeling_static_lm.py` に、`StaticLMPreTrainedModel` の派生クラスを書く。名前は transformers と同じくタスクから付ける(`StaticLMFor...`)。
 2. `__init__` で `self.model = StaticLMModel(config, static_table)` と head を作り、`self.post_init()` を呼ぶ。属性名は `model` のままにする。これが `base_model_prefix` で、別の head の checkpoint から `from_pretrained` で本体を読めるのはこのため。
-3. `forward` で `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state`(`(B, T, H)`)を読み(`**kwargs` はそのまま渡す。tokenizer の `token_type_ids` は `StaticLMModel` が受け取る)、loss は transformers の `self.loss_function` で計算する。static 埋め込みの表は `self.model.static_table`。loss が Trainer の `num_items_in_batch` を使わないなら、`accepts_loss_kwargs = False` のままにする。
+3. `forward` で `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state`(`(B, T, H)`)を読み(`**kwargs` はそのまま渡す。tokenizer の `token_type_ids` は `StaticLMModel` が受け取る)、loss は transformers の `self.loss_function` で計算する。static 埋め込みの表は `self.model.static_table`。`StaticLMHeadModel` を継いだ head は、`post_init` の前に呼ぶ `_add_lm_head(config, output_static_table, hidden_size)` と後に呼ぶ `_copy_output_rows()` で、`lm_head`、`output_table`、出力用の別の表を得る。loss が Trainer の `num_items_in_batch` を使わないなら、`accepts_loss_kwargs = False` のままにする。
 4. `src/staticlm/__init__.py` で、対応する `AutoModelFor...` にクラスを登録する。
 
 masked language model のように後ろのトークンも見るタスクには、`bert` のような双方向の `text_config` が要ります。

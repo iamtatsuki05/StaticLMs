@@ -84,14 +84,43 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 `P` は `model.input_embedding.proj`(bias あり)、`S` は `model.input_embedding.small` です。static な行はモデルの固定したパラメータ `static_table` から読むので、学習で変わりません。例外は `static_init` で、自分の写し `model.input_embedding.rows_table` を読み、これを学習します。最初の step では `static` とまったく同じ計算になるので、2 つを比べると、表を初期値として使う効果と、固定することの影響を分けて見られます。写しには `learned` の表と同じく weight decay が掛かるので、`weight_decay > 0` のときは少しずつゼロに向かって縮みます。
 
-`output_embedding` は出力層を決めます。
+`output_embedding` は出力層を決めます。`learned` 以外の名前では、最後の状態を学習する写像 `Q` で行の幅に移し、同じ名前の `input_embedding` が読む行との内積を logits にします。
 
 | 名前 | 最後の状態 `h` からの logits | 学習するもの |
 |---|---|---|
 | `learned` | `W h + b`。学習する `V x H` の行列 | `W`、`b` |
 | `static` | `E (Q h) + b`。固定した static な行との内積 | `Q`(`H` から `D` へ、bias あり)、`b` |
+| `static_small` | `[E; S] (Q h) + b`。固定した行の横に、幅 `output_small_size` の学習する表 `S` を並べる | `Q`(`H` から `D + s` へ)、`S`、`b` |
+| `static_init` | `E' (Q h) + b`。`E'` はモデルを作るときに `E` から作る写し | `Q`、`E'`、`b` |
+| `small_only` | `S (Q h) + b`。幅 `output_small_size` の学習する表だけ。ランク `r = output_small_size` の学習する出力層 | `Q`(`H` から `r` へ)、`S`、`b` |
 
-`Q` は `lm_head.proj`、`b` は `lm_head.bias`(トークンごとに 1 つ)です。logits の大きさも `Q` が決めるので、温度のパラメータは別に持ちません。行は保存されているまま、長さもそのまま使います。
+`Q` は `lm_head.proj`、`S` は `lm_head.small`、`E'` は `lm_head.rows_table`、`b` は `lm_head.bias`(トークンごとに 1 つ)です。logits の大きさも `Q` が決めるので、温度のパラメータは別に持ちません。行は保存されているまま、長さもそのまま使います。`static_small` は `Q h` を 2 つに分けて `E (Q_E h) + S (Q_S h)` と計算するので、`V x (D + s)` の表を作りません。`small_only` は入力の `small_only` を出力側に置いたもので、行を固定するかどうかと次元 `r` を切り離して比べられます。`r = D` の `small_only` は `static` と同じ計算量で行を学習し、`static_init` は static な行を初期値にして学習します。`r = H` の `small_only` はもう低ランクではなく、学習する出力層を 2 つの行列の積に分けたものです。
+
+`output_small_size` は `static_small` と `small_only` では必須で、ほかの名前では 0 にします。bias `b` と `Q` の bias は、`static` と同じくどの名前でも持ちます。`Q` の bias はトークンごとの定数を足すだけで `b` でも表せますが、`D + s` 個しか増えません。
+
+初期化。Transformer の出力は LayerNorm(GPT-2 の `ln_f`、masked language model の `transform`)を通るので、各成分の大きさは 1 程度、`|h|` は `sqrt(H)` 程度です。`W` と `Q` は正規分布(標準偏差 0.02)から取るので、`learned` の logits の標準偏差は最初 `0.02 sqrt(H)`、`H = 256` で 0.32 です。static な行は長さの中央値が 1 なので、`static` と `static_init` も同じ大きさから始まります。`S` は正規分布(分散 `1 / s`)から取り、行の長さの期待値を static な行と同じ 1 にします。そのため `small_only` も同じ大きさから始まり、同じ長さの部分を 2 つ並べる `static_small` は `sqrt(2)` 倍から始まります。初期化した直後の測定値(GPT-2 4 層、幅 256、`V` = 29,528、potion-base-8M の行、ランダムなトークン 8 x 128)では、logits の標準偏差は `learned` が 0.320、`static` と `static_init` が 0.315、`small_only` が `r` = 64 / 128 / 256 で 0.325 / 0.321 / 0.329、`s` = 64 の `static_small` が 0.451 でした。BERT 4 層の `StaticLMForMaskedLM` では 0.313 から 0.328、`static_small` は 0.451 です。初期の loss はどの名前でも 10.33 から 10.39 で、ln V = 10.29 に近い値です。`S` を `nn.Embedding` と同じ正規分布(標準偏差 0.02)から取ると `small_only` は 3 から 6 分の 1 の大きさで始まるので、`S` は `_init_weights` が取り直さない素のパラメータにしています。
+
+**出力用の別の表。** static な行を読む出力層(`static`、`static_small`、`static_init`)は、入力とは別の表と照合できます。config で `output_embedding_size` を指定すると、head のモデルは 2 つ目の固定したパラメータ `output_static_table` `(V, output_embedding_size)` を持ちます。これは `static_table` と同じく保存・読み込みされ、読み込んだ後に固定し直され、`_init_weights` が値を取り直すこともありません。指定しなければ出力は入力の `model.static_table` を読み、state dict のキーも増えません。`staticlm-train` は `output_static_model_name_or_path` からこの表を読みます([configuration.md](configuration.md) を参照)。2 つの static なモデルは語彙が同じでなければなりません。表の行数が等しく、2 つの tokenizer がどのトークンにも同じ id を与えることを確かめ、違えば異なるトークンを示して `staticlm-train` が止まります。potion のモデル(potion-base-8M、4M、2M。幅は 256、128、64)は tokenizer が同じなので、`output_static_model_name_or_path: minishlab/potion-base-2M` とすると、入力は potion-base-8M の幅 256 の行のまま、出力は幅 64 の行を使います。`static_table_random_seed` で置き換わるのは入力の表だけです。
+
+出力層の計算量。`model.output_cost()` は、`lm_head` の学習するパラメータ数、照合する static な行の固定した値の数(別の表がなければ入力と共有)、位置ごとの積和の回数を返します。行の幅が `w` の出力層では `H x w + w x V`、`learned` では `H x V` で、bias は数えません。`staticlm-train` は学習するパラメータ数と並べてこれを log に出します。`H` = 256、`V` = 29,528、`s` = 64 では次のとおりです。
+
+| `output_embedding` | 表の幅 `D` | `s` または `r` | 学習する | 固定 | トークンあたりの積和 | `learned` との比 |
+|---|---|---|---|---|---|---|
+| `learned` | - | - | 7,588,696 | 0 | 7,559,168 | 1.00 |
+| `static` | 256 | - | 95,320 | 7,559,168 | 7,624,704 | 1.01 |
+| `static_init` | 256 | - | 7,654,488 | 0 | 7,624,704 | 1.01 |
+| `static_small` | 256 | 64 | 2,001,560 | 7,559,168 | 9,530,880 | 1.26 |
+| `static` | 128 | - | 62,424 | 3,779,584 | 3,812,352 | 0.50 |
+| `static_init` | 128 | - | 3,842,008 | 0 | 3,812,352 | 0.50 |
+| `static_small` | 128 | 64 | 1,968,664 | 3,779,584 | 5,718,528 | 0.76 |
+| `static` | 64 | - | 45,976 | 1,889,792 | 1,906,176 | 0.25 |
+| `static_init` | 64 | - | 1,935,768 | 0 | 1,906,176 | 0.25 |
+| `static_small` | 64 | 64 | 1,952,216 | 1,889,792 | 3,812,352 | 0.50 |
+| `small_only` | - | 256 | 7,654,488 | 0 | 7,624,704 | 1.01 |
+| `small_only` | - | 128 | 3,842,008 | 0 | 3,812,352 | 0.50 |
+| `small_only` | - | 64 | 1,935,768 | 0 | 1,906,176 | 0.25 |
+
+幅 128 や 64 の表は、出力用の別の表(potion-base-4M や 2M)か、入出力の両方にその幅の static なモデルを使ったものです。`static_init` の表は学習する写しで、元にした固定の表も一緒に保存されます。
 
 既定の Transformer(幅 256、1 層)と 29,528 x 256 の表での、学習するパラメータ数と全体のパラメータ数です(組み立てたモデルで数えた値。全体には固定の表 7,559,168 個を含みます)。
 
@@ -167,11 +196,11 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 
 ## Hugging Face との関係
 
-- `StaticLMConfig`(`model_type = "static_lm"`)、`ReScanConfig`(`"rescan"`)、`SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`StaticLMConfig` が持つのは、`text_config`(transformers のマルチモーダルのモデルと同じ形の下位の設定。`get_text_config()` がこれを返し、`generate` はこれを通して Transformer の設定を読みます)、`vocab_size` と `embedding_size`(static 埋め込みの表)、`input_embedding`、`output_embedding`、表の出所の記録である `static_model_name_or_path` と `static_model_revision`(`staticlm-train` が書き込む)です。`num_hidden_layers` のような Transformer の項目は `text_config` に書きます。上の階層に書くと config を拒否します。
+- `StaticLMConfig`(`model_type = "static_lm"`)、`ReScanConfig`(`"rescan"`)、`SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`StaticLMConfig` が持つのは、`text_config`(transformers のマルチモーダルのモデルと同じ形の下位の設定。`get_text_config()` がこれを返し、`generate` はこれを通して Transformer の設定を読みます)、`vocab_size` と `embedding_size`(static 埋め込みの表)、`input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`(出力用の別の表の幅。なければ `null`)、表の出所の記録である `static_model_name_or_path`、`static_model_revision`、`output_static_model_name_or_path`、`output_static_model_revision`(`staticlm-train` が書き込む)です。`num_hidden_layers` のような Transformer の項目は `text_config` に書きます。上の階層に書くと config を拒否します。
 - `import staticlm` で設定が `AutoConfig` に登録されます。`StaticLMModel` は `AutoModel` に、`StaticLMForCausalLM` は `AutoModelForCausalLM` に、`StaticLMForMaskedLM` は `AutoModelForMaskedLM` に登録されるので、どちらの checkpoint を `AutoModel.from_pretrained` で読んでも、sentence-transformers が想定するとおり出力層のないモデルになります。`ReScanDecoder` と `SpanLM` は `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。`staticlm-eval` はどのモデルも `AutoModelForCausalLM` で読みます。
-- どのモデルも static 埋め込みの表を固定したパラメータ `static_table` として持ちます(`models/modeling_utils.py` の `StaticTablePreTrainedModel`)。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`from_pretrained` が表の `requires_grad=False` を設定し直します。表を buffer ではなくパラメータにしているのは、DeepSpeed AutoTP の統合した保存(0.20.x)がパラメータしか集めないからです。
+- どのモデルも static 埋め込みの表を固定したパラメータ `static_table` として持ちます(`models/modeling_utils.py` の `StaticTablePreTrainedModel`)。出力用の別の表を持つ言語モデルの head は `output_static_table` も持ちます。名前が `static_table` で終わるパラメータが、こうした表です。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`from_pretrained` がそれぞれの表の `requires_grad=False` を設定し直します。表を buffer ではなくパラメータにしているのは、DeepSpeed AutoTP の統合した保存(0.20.x)がパラメータしか集めないからです。
 - `staticlm-train` は static なモデルの tokenizer をモデルと同じディレクトリに保存します。自分でモデルを作ったときは `tokenizer.save_pretrained(path)` で保存してください。`AutoTokenizer.from_pretrained(path)` で特殊トークンの id ごと読み直せます。`minishlab/potion-base-8M` では `[PAD]` が 0、`[CLS]` が 2、`[SEP]` が 3、`[MASK]` が 4 です。
-- 言語モデルの Transformer は自分の初期化を使います(GPT-2 では正規分布、標準偏差 0.02。各層の出力の射影は深さに応じて小さくする)。staticlm が足す層は transformers の既定で、行列と表は正規分布(標準偏差 0.02)、bias はゼロです。研究用のモデルは、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
+- 言語モデルの Transformer は自分の初期化を使います(GPT-2 では正規分布、標準偏差 0.02。各層の出力の射影は深さに応じて小さくする)。staticlm が足す層は transformers の既定で、行列と表は正規分布(標準偏差 0.02)、bias はゼロです。例外は出力層 `static_small` と `small_only` の学習する表 `S` で、分散 `1 / s` の正規分布から取ります([言語モデル](#言語モデル) を参照)。研究用のモデルは、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
 - `attn_implementation`(既定の `sdpa` か `eager`)は Transformer まで届きます。flash attention と flex attention は、対応する Transformer で確かめるまで拒否します。activation checkpointing は transformers のものを使います。
 
 ## パッケージの構成
