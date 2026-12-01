@@ -143,7 +143,7 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 ## Layout
 
 ```
-config/    data/, train/, eval/ YAML files, deepspeed/ JSON files
+config/    data/, train/, eval/ YAML files, train/ds_config/ DeepSpeed JSON files
 scripts/   data/, train/, eval/ entry points, tools/check_prelim_parity.py, slurm/*.sbatch
 src/staticlm/
   model/   configuration, model, backbones, conditioning, static table

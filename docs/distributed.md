@@ -68,23 +68,21 @@ Install the extra (Linux with CUDA; DeepSpeed does not install on macOS):
 pip install 'staticlm[distributed]'
 ```
 
-Pass a config with `training.deepspeed`. The examples in `config/deepspeed/` are `zero1.json`, `zero2.json` and `autotp.json`:
+Pass a config with `training.deepspeed`. The examples in `config/train/ds_config/` are `ds_zero1.json`, `ds_zero2.json` and `ds_zero0_tp.json` (AutoTP):
 
 ```bash
 torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
-    --training.deepspeed=config/deepspeed/zero1.json --training.bf16=False
+    --training.deepspeed=config/train/ds_config/ds_zero1.json
 ```
 
-Write `False` with a capital F: the command line reads Python literals, and `false` is a string.
-
-- **Precision.** The example configs set `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`, so `training.bf16` must be `False` (the Trainer reports a mismatch otherwise). DeepSpeed's own `bf16` mode casts the whole model to bfloat16, the static table included, and sums the sentence vector in bfloat16. Autocast keeps the weights and the table in float32 and runs the matrix products in bfloat16, as the Trainer does with `bf16: true`.
+- **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `training.fp16` and `training.bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included, and sums the sentence vector in bfloat16; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `training.bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The measurements below were taken with that autocast setting; the `"auto"` configs have not been measured.
 - **Optimizer and schedule stay the Trainer's.** A config with an `optimizer` or `scheduler` section is an error: DeepSpeed would build its own and ignore `optim`, `lr_scheduler_type`, `custom_lr_scheduler` and `decay_all_parameters`. Batch sizes and clipping are `"auto"`, so the Trainer fills them in.
 - **Without DeepSpeed installed**, a `deepspeed` setting is an error that names the extra.
 - **Pass the config with `training.deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
 
 ### AutoTP
 
-`config/deepspeed/autotp.json` splits each Transformer block over `tensor_parallel.autotp_size` GPUs with `partition_config`:
+`config/train/ds_config/ds_zero0_tp.json` splits each Transformer block over `tensor_parallel.autotp_size` GPUs with `partition_config`:
 
 | Parameter | Split | Effect |
 |---|---|---|
@@ -126,7 +124,7 @@ Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the
 Every run kept the weights, the static table and the optimizer state in float32 and ran the matrix products in bfloat16 under `torch.autocast`. None used DeepSpeed's own `bf16` mode. The runs reached autocast by two switches:
 
 - **Trainer `bf16`** (one GPU and DDP rows): `training.bf16: true` from `config/train/distributed.yaml`. DDP all-reduces float32 gradients.
-- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--training.bf16=False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, as in `config/deepspeed/` (see [DeepSpeed](#deepspeed) for why). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
+- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--training.bf16=False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, which the example configs used when these runs were made (see [DeepSpeed](#deepspeed)). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
 
 So both groups run the forward and backward passes under the same autocast setting, but a row of one group differs from a row of the other in two more ways than the split: the engine that runs the step (DeepSpeed or the Trainer's DDP) and, for ZeRO-1 against DDP, the precision of the gradient exchange. Compare within a group to see the effect of the split alone; a gap between groups may come from any of the three.
 
@@ -172,7 +170,7 @@ Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and
 - AutoTP gives each rank whole attention heads: `num_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
-- The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/deepspeed/autotp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
+- The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
 - Under AutoTP, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large. staticlm's `tokens_per_second` and `samples_per_second` count it once (see [records.md](records.md)).
 - The DeepSpeed tests (`tests/staticlm/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 

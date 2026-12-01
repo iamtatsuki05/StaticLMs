@@ -8,6 +8,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Changed
 
+- The DeepSpeed example configs moved from `config/deepspeed/` to `config/train/ds_config/` as `ds_zero1.json`, `ds_zero2.json` and `ds_zero0_tp.json` (before: `zero1.json`, `zero2.json`, `autotp.json`). They set `fp16` and `bf16` to `"auto"` instead of `torch_autocast`, so DeepSpeed follows `training.bf16`; with `bf16: true` the whole model, the static table included, is cast to bfloat16.
 - Training configs name the model in a required `model.architecture` field (`rescan` for the decoder); the shipped configs set it. `staticlm-eval` loads any registered model through `AutoModel` and picks the metrics by its class. The decoder shares its static-table and initialization code with the new model through the base class `StaticTableModel`. The parity references store the loss as `prelim_loss` and the model type in each config; the decoder's values are unchanged.
 - The project, the package and the commands are named `staticlm` (before: `rescan`). The run-record folder is `_staticlm/`, and `ReScanTrainer` / `ReScanTrainingArguments` are now `StaticLMTrainer` / `StaticLMTrainingArguments`. The decoder keeps its name (`ReScanConfig`, `ReScanDecoder`, `model_type = "rescan"`), so saved checkpoints load unchanged.
 

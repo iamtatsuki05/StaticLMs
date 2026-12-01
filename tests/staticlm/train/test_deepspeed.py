@@ -45,7 +45,7 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     ('deepspeed_file', 'dispatch_batches'),
-    [('zero1.json', True), ('zero2.json', True), ('autotp.json', True), ('autotp.json', False)],
+    [('ds_zero1.json', True), ('ds_zero2.json', True), ('ds_zero0_tp.json', True), ('ds_zero0_tp.json', False)],
 )
 def test_deepspeed_on_two_gpus_matches_one_gpu(
     train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str, dispatch_batches: bool
@@ -54,8 +54,7 @@ def test_deepspeed_on_two_gpus_matches_one_gpu(
     config['training']['accelerator_config'] = {'dispatch_batches': dispatch_batches}
     single = run_workers(config, tmp_path / 'single', nproc=1, num_batches=0)[0]
 
-    deepspeed = json.loads((CONFIG_DIR / 'deepspeed' / deepspeed_file).read_text())
-    deepspeed['torch_autocast'] = {'enabled': False}  # float32 on both sides, so the runs agree to rounding
+    deepspeed = json.loads((CONFIG_DIR / 'train' / 'ds_config' / deepspeed_file).read_text())
     config['training']['deepspeed'] = deepspeed
     ranks = run_workers(config, tmp_path / 'multi', nproc=2, num_batches=0)
 
