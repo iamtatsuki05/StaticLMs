@@ -139,7 +139,7 @@ The default is the Trainer's AdamW, which skips weight decay on biases and Layer
 The CPU queues the GPU work of the next step while the GPU still runs the current one, unless a step reads a value from the GPU. Two Trainer options read one at every step, so staticlm turns both off:
 
 - `logging_nan_inf_filter` checks every loss for NaN or inf. staticlm sets its default to `false` (the Trainer's is `true`). Training then stops at the next log after a NaN or infinite loss (see [records.md](records.md#a-nan-or-infinite-loss-stops-training)).
-- `include_num_input_tokens_seen` counts the tokens of every batch with `.item()`. The Trainer's default is `no`, and the shipped configs no longer set it. staticlm counts the tokens from the step instead, under the same names (see [records.md](records.md#token-counts)).
+- `include_num_input_tokens_seen` counts the tokens of every batch with `.item()`. The Trainer's default is `no`, and the shipped configs no longer set it. staticlm counts the tokens from the step instead, under the same names. It counts every batch as full, so the partial last batch of each epoch makes the count slightly too large; `dataloader_drop_last: true` makes it exact (see [records.md](records.md#token-counts)).
 
 Measured on an RTX 3090 with the Trainer, three alternating runs each: 442.5k tokens per second with both on, 450.6k with both off (+1.8%). Losses and weights stay bit-identical. To get the Trainer's behavior back, set `logging_nan_inf_filter: true` or `include_num_input_tokens_seen: true` in the config or as a flag.
 

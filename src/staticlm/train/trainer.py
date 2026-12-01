@@ -44,6 +44,9 @@ class BlockTokenCounter(TrainerCallback):
     Counted from the step, a resume restarts from the checkpoint's step, and the tensor-parallel ranks that share
     a batch count it once.
 
+    The count assumes that every batch is full. The last batch of an epoch holds the blocks left over and is counted
+    as a full batch, unless `dataloader_drop_last` drops it, which makes the count exact.
+
     Args:
         tokens_per_step: Input tokens of one optimizer step over all data-parallel processes. Asked at every step,
             because `auto_find_batch_size` can halve the batch.

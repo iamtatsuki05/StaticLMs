@@ -323,6 +323,21 @@ def test_token_counts_restart_from_the_checkpoint_step(train_config: dict[str, A
     assert [e['num_input_tokens_seen'] for e in resume_event] == [10 * TOKENS_PER_STEP]
 
 
+def test_token_count_is_exact_when_the_partial_batch_is_dropped(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    # 40 blocks in batches of 16 end each epoch with a batch of 8; dataloader_drop_last skips it.
+    train_config.update(max_train_samples=40, max_steps=6, dataloader_drop_last=True)
+    counted = build_trainer(parse(train_config))
+    counted.train()
+    train_config.update(output_dir=str(tmp_path / 'read'), include_num_input_tokens_seen='all')
+    read = build_trainer(parse(train_config))
+    read.train()
+
+    assert counted.state.epoch == 3
+    assert counted.state.num_input_tokens_seen == read.state.num_input_tokens_seen == 6 * TOKENS_PER_STEP
+
+
 def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str, Any], parse: Parse) -> None:
     # non_padding leaves out the [PAD] id 0 that the training text holds, so the two counts differ.
     Path(train_config['train_file']).write_text('w0 w1 [PAD] w2 w3\n' * 200)

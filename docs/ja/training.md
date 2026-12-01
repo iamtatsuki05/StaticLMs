@@ -139,7 +139,7 @@ lr_scheduler_kwargs: {}
 CPU は、GPU が今の step を計算している間に次の step の処理を GPU に積みます。ただし step の中で GPU 上の値を読むと、そこで GPU を待ちます。Trainer の次の 2 つの設定は毎 step 値を読むので、staticlm は両方を無効にしています。
 
 - `logging_nan_inf_filter` は毎 step の loss が NaN か inf かを確かめます。staticlm は既定値を `false` にしています(Trainer の既定は `true`)。NaN や無限大の loss が出ると、次の log で学習が止まります([records.md](records.md#nan-や無限大の-loss-で学習が止まる) を参照)。
-- `include_num_input_tokens_seen` は batch ごとのトークン数を `.item()` で数えます。Trainer の既定は `no` で、同梱の設定でも指定しなくなりました。staticlm は代わりに step からトークン数を数え、同じ名前で log します([records.md](records.md#トークン数) を参照)。
+- `include_num_input_tokens_seen` は batch ごとのトークン数を `.item()` で数えます。Trainer の既定は `no` で、同梱の設定でも指定しなくなりました。staticlm は代わりに step からトークン数を数え、同じ名前で log します。どの batch も満杯として数えるので、epoch の最後の半端な batch の分だけ値が少し多くなります。`dataloader_drop_last: true` にすると正確になります([records.md](records.md#トークン数) を参照)。
 
 RTX 3090 で Trainer を使い、交互に 3 回ずつ測った値は、両方有効で 442.5k トークン/秒、両方無効で 450.6k トークン/秒(+1.8%)でした。loss と重みはビット単位で同じです。Trainer の動作に戻すには、設定ファイルかフラグで `logging_nan_inf_filter: true` または `include_num_input_tokens_seen: true` を指定してください。
 
