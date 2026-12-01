@@ -1,6 +1,6 @@
 # Experiment tracking
 
-W&B and TensorBoard logging is the Trainer's `report_to` with transformers' integrations. staticlm adds three things: a run name, the extra metrics in both trackers under the same names, and a clear error when a tracker is missing.
+W&B and TensorBoard logging is the Trainer's `report_to` with transformers' integrations. staticlm adds its extra metrics, which reach both trackers under the same names.
 
 ## Install
 
@@ -8,7 +8,7 @@ W&B and TensorBoard logging is the Trainer's `report_to` with transformers' inte
 pip install 'staticlm[tracking]'   # wandb and tensorboard
 ```
 
-Without the extra, training and the tests work as before. Setting `report_to: wandb` or `report_to: tensorboard` without the package stops before training with an error that names the extra. `uv sync` installs both for development.
+Without the extra, training and the tests work as before. Setting `report_to: wandb` or `report_to: tensorboard` without the package stops before training, when the Trainer is built, with transformers' error that names the missing package. `uv sync` installs both for development.
 
 ## Turn it on
 
@@ -26,9 +26,7 @@ staticlm-train config/train/default.yaml --report_to wandb
 
 ## Run name
 
-`staticlm-train` names the run `<config file stem>_<YYYYmmdd-HHMMSS>_<job id>`, for example `default_20261130-090507_12345`. The job id is `SLURM_JOB_ID`, or `local` outside Slurm. Set `run_name` to choose the name yourself. The name is the W&B run name. TensorBoard does not use it: it writes to the Trainer's default directory, `<output_dir>/runs/<date-time>_<hostname>/`, unless `TENSORBOARD_LOGGING_DIR` is set. A resumed run is a new launch with a new name; put the launches of one experiment in the same W&B group (`WANDB_RUN_GROUP`).
-
-`parse_arguments` sets the same default name, so `train(parse_arguments([...]))` from Python names the run the same way.
+`run_name` is the W&B run name; without it, W&B picks one. TensorBoard does not use it: it writes to the Trainer's default directory, `<output_dir>/runs/<date-time>_<hostname>/`, unless `TENSORBOARD_LOGGING_DIR` is set. A resumed run is a new W&B run; put the launches of one experiment in the same W&B group (`WANDB_RUN_GROUP`).
 
 ## W&B settings
 

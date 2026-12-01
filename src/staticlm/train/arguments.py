@@ -27,7 +27,6 @@ from staticlm.train.distributed import (
     per_device_batch_size,
 )
 from staticlm.train.schedulers import CUSTOM_SCHEDULERS
-from staticlm.train.tracking import default_run_name
 
 CONFIG_FILE_SUFFIXES = ('.yaml', '.yml', '.json')
 
@@ -337,14 +336,14 @@ def check_value_types(parser: HfArgumentParser, given: dict[str, Any]) -> None:
             raise ValueError(message)
 
 
-def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | None, dict[str, Any]]:
+def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
     """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
 
     `CONFIG_FILE` is a flat YAML or JSON mapping from argument name to value. Flags override its values. An unknown
     key or flag is an error, and so is a value whose type is not its field's (see `check_value_types`).
 
     Returns:
-        The config file (`None` without one) and the arguments as given, without the defaults.
+        The arguments as given, without the defaults.
     """
     config_file = argv[0] if argv and argv[0].endswith(CONFIG_FILE_SUFFIXES) else None
     given: dict[str, Any] = {}
@@ -363,20 +362,16 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | Non
             action.default, action.required = argparse.SUPPRESS, False
     given |= vars(parser.parse_args(argv))
     check_value_types(parser, given)
-    return config_file, given
+    return given
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them.
-
-    Unless `run_name` is given, the run is named `<config file stem>_<date-time>_<job id>`.
-    """
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them."""
     parser = HfArgumentParser(
         [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
     )
-    config_file, given = read_arguments(parser, argv)
+    given = read_arguments(parser, argv)
     if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
         raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
-    given.setdefault('run_name', default_run_name(config_file))
     model_args, data_args, training_args = parser.parse_dict(given)
     return ParsedArguments(model_args, data_args, training_args)

@@ -1,11 +1,8 @@
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from staticlm.train import tracking
-from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer
 from tests.staticlm.train.conftest import Parse
 
@@ -18,7 +15,6 @@ TRACKING_VARIABLES = (
     'WANDB_MODE',
     'WANDB_API_KEY',
     'TENSORBOARD_LOGGING_DIR',
-    'SLURM_JOB_ID',
 )
 EXTRA_METRICS = ('perplexity', 'param_norm', 'seconds_per_step', 'samples_per_second', 'tokens_per_second')
 
@@ -40,36 +36,9 @@ def _tracked_config(train_config: dict[str, Any], report_to: str | list[str]) ->
         eval_strategy='steps',
         eval_steps=10,
         report_to=report_to,
-        run_name='tiny_20261130-120000_local',
+        run_name='tiny',
     )
     return train_config
-
-
-def test_default_run_name_uses_config_stem_time_and_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    now = datetime(2026, 11, 30, 9, 5, 7)
-    assert tracking.default_run_name('config/train/default.yaml', now) == 'default_20261130-090507_local'
-    monkeypatch.setenv('SLURM_JOB_ID', '4242')
-    assert tracking.default_run_name(None, now) == 'staticlm_20261130-090507_4242'
-
-
-def test_the_run_is_named_unless_the_arguments_name_it(
-    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv('SLURM_JOB_ID', '77')
-    from_file = parse(train_config).training_args.run_name  # the file is train.yaml
-    assert from_file is not None and from_file.startswith('train_') and from_file.endswith('_77')
-    from_flags = parse_arguments([f'--{key}={value}' for key, value in train_config.items()])
-    assert from_flags.training_args.run_name is not None and from_flags.training_args.run_name.startswith('staticlm_')
-    assert parse(train_config, '--run_name', 'mine').training_args.run_name == 'mine'
-
-
-def test_missing_tracker_package_names_the_extra(
-    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(tracking.importlib.util, 'find_spec', lambda name: None)
-    train_config['report_to'] = ['tensorboard']
-    with pytest.raises(ImportError, match=r'staticlm\[tracking\]'):
-        build_trainer(parse(train_config))
 
 
 def test_tensorboard_events_carry_the_extra_metrics(
@@ -112,7 +81,7 @@ def test_wandb_offline_run_gets_settings_and_metrics(
             'staticlm-test',
             'tiny',
             ('a', 'b'),
-            'tiny_20261130-120000_local',
+            'tiny',
         )
         assert {f'train/{name}' for name in EXTRA_METRICS} | {'eval/perplexity'} <= set(run.summary.keys())
     finally:

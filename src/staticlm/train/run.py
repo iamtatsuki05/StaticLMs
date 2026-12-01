@@ -31,7 +31,6 @@ from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.models.static_table import TableSource, load_static_table
 from staticlm.train.arguments import ModelArguments, ParsedArguments, parse_arguments
 from staticlm.train.distributed import autotp_size, load_deepspeed_config
-from staticlm.train.tracking import check_trackers_installed
 from staticlm.train.trainer import StaticLMTrainer
 
 logger = logging.getLogger(__name__)
@@ -181,8 +180,6 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         A trainer ready for `train()`.
     """
     model_args, data_args, args = arguments
-    assert isinstance(args.report_to, list)  # resolved by __post_init__
-    check_trackers_installed(args.report_to)
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     check_autotp(model, load_deepspeed_config(args.deepspeed))

@@ -1,6 +1,6 @@
 # 実験の追跡
 
-W&B と TensorBoard への記録は、Trainer の `report_to` と transformers の integration に任せています。staticlm が足すのは、run の名前、追加の指標を両方に同じ名前で載せること、tracker が入っていないときの分かりやすいエラー、の 3 つです。
+W&B と TensorBoard への記録は、Trainer の `report_to` と transformers の integration に任せています。staticlm が足すのは追加の指標で、両方の tracker に同じ名前で載ります。
 
 ## インストール
 
@@ -8,7 +8,7 @@ W&B と TensorBoard への記録は、Trainer の `report_to` と transformers �
 pip install 'staticlm[tracking]'   # wandb と tensorboard
 ```
 
-extra を入れなくても、学習とテストはこれまでどおり動きます。パッケージがないまま `report_to: wandb` や `report_to: tensorboard` を指定した場合は、学習を始める前に extra の名前を示すエラーで止まる仕様です。開発環境では `uv sync` で両方が入ります。
+extra を入れなくても、学習とテストはこれまでどおり動きます。パッケージがないまま `report_to: wandb` や `report_to: tensorboard` を指定した場合は、学習を始める前、Trainer を作る時点で、足りないパッケージを示す transformers のエラーで止まります。開発環境では `uv sync` で両方が入ります。
 
 ## 有効にする
 
@@ -26,9 +26,7 @@ staticlm-train config/train/default.yaml --report_to wandb
 
 ## run の名前
 
-`staticlm-train` は run に `<設定ファイルの stem>_<YYYYmmdd-HHMMSS>_<job ID>` という名前を付けます。たとえば `default_20261130-090507_12345` です。job ID は `SLURM_JOB_ID` で、Slurm の外では `local` になります。自分で決めるときは `run_name` を指定します。この名前は W&B の run 名で、TensorBoard では使われません。TensorBoard の書き込み先は、`TENSORBOARD_LOGGING_DIR` を設定していなければ Trainer の既定のディレクトリ `<output_dir>/runs/<日時>_<ホスト名>/` です。再開した run は新しい起動として別の名前になるので、1 つの実験の起動は同じ W&B の group(`WANDB_RUN_GROUP`)にまとめてください。
-
-`parse_arguments` も同じ既定の名前を付けるので、Python から `train(parse_arguments([...]))` と呼んでも run の名前は同じ規則で決まります。
+`run_name` は W&B の run 名で、指定しなければ W&B が名前を付けます。TensorBoard では使われません。TensorBoard の書き込み先は、`TENSORBOARD_LOGGING_DIR` を設定していなければ Trainer の既定のディレクトリ `<output_dir>/runs/<日時>_<ホスト名>/` です。再開した run は W&B では別の run になるので、1 つの実験の起動は同じ W&B の group(`WANDB_RUN_GROUP`)にまとめてください。
 
 ## W&B の指定
 
