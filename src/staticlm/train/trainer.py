@@ -50,8 +50,8 @@ class BlockTokenCounter(TrainerCallback):
 
     Args:
         tokens_per_step: Input tokens of one optimizer step over all data-parallel processes. Asked at every step,
-            because `auto_find_batch_size` can halve the batch. Packed rows differ in length, so for them it is the
-            mean over the training rows: the count is exact after whole epochs and an estimate in between.
+            because `auto_find_batch_size` can halve the batch. Packed rows differ in length, so for them it takes
+            the mean length of the training rows: an estimate at each step whose errors cancel over an epoch.
     """
 
     def __init__(self, tokens_per_step: Callable[[], float]) -> None:

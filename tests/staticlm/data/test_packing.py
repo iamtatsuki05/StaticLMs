@@ -54,7 +54,7 @@ def _segments(row: dict[str, Any]) -> list[list[int]]:
 def test_bfd_puts_each_document_whole_in_one_row(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     lines = _documents(tmp_path / 'valid.txt')
     documents = [[CLS, *line, SEP] for line in lines]
-    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True)
+    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True, packing_strategy='bfd')
 
     rows = list(_rows(args, tokenizer, 8))
 
@@ -67,7 +67,7 @@ def test_bfd_puts_each_document_whole_in_one_row(tmp_path: Path, tokenizer: Bert
 
 def test_bfd_split_keeps_every_token(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     lines = _documents(tmp_path / 'valid.txt')
-    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True, packing_strategy='bfd_split')
+    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True)
 
     rows = list(_rows(args, tokenizer, 8))
 
@@ -85,7 +85,7 @@ def test_packing_logs_the_tokens_cut_off(
     tmp_path: Path, tokenizer: BertTokenizer, caplog: pytest.LogCaptureFixture
 ) -> None:
     write_text(tmp_path / 'valid.txt', [[5] * 4, [6] * 10])  # 6 and 12 tokens with [CLS] and [SEP]
-    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True)
+    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True, packing_strategy='bfd')
 
     with caplog.at_level(logging.INFO, logger='staticlm'):
         _rows(args, tokenizer, 8)
@@ -103,10 +103,10 @@ def test_rows_are_cached_apart_from_blocks_and_by_strategy(tmp_path: Path, token
         return [entry['filename'] for entry in rows.cache_files]
 
     blocks = cache_files()
-    bfd = cache_files(packing=True)
-    split = cache_files(packing=True, packing_strategy='bfd_split')
+    split = cache_files(packing=True)
+    bfd = cache_files(packing=True, packing_strategy='bfd')
     assert len({tuple(blocks), tuple(bfd), tuple(split)}) == 3
-    assert cache_files(packing=True) == bfd
+    assert cache_files(packing=True) == split
     # Read back from the cache, each still holds what it was made with.
     assert _rows(DataArguments(validation_file=str(tmp_path / 'valid.txt')), tokenizer, 8).column_names == [
         'input_ids'
@@ -125,8 +125,8 @@ def test_packed_rows_take_no_labels(tmp_path: Path, tokenizer: BertTokenizer) ->
     ('fields', 'message'),
     [
         ({'packing': True, 'streaming': True}, 'packing needs the whole dataset'),
-        ({'packing': True, 'packing_strategy': 'wrapped'}, r"packing_strategy must be one of \['bfd', 'bfd_split'\]"),
-        ({'packing_strategy': 'bfd_split'}, 'packing_strategy applies only with packing=true'),
+        ({'packing': True, 'packing_strategy': 'wrapped'}, r"packing_strategy must be one of \['bfd_split', 'bfd'\]"),
+        ({'packing_strategy': 'bfd'}, 'packing_strategy applies only with packing=true'),
         ({'packing_mask_document_starts': False}, 'packing_mask_document_starts applies only with packing=true'),
     ],
 )

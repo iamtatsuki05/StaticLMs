@@ -201,7 +201,7 @@ def test_packed_rows_are_scored_within_each_text(tmp_path: Path) -> None:
 
     result = evaluate(args, data)
 
-    assert result['packing_strategy'] == 'bfd' and result['packing_mask_document_starts'] is True
+    assert result['packing_strategy'] == 'bfd_split' and result['packing_mask_document_starts'] is True
     # Each row's ce is the training loss of that row alone: its texts' tokens but the first, within each text.
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
     rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)

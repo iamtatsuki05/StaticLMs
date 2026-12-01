@@ -99,10 +99,11 @@ class DataArguments:
         },
     )
     packing_strategy: str = field(
-        default='bfd',
+        default='bfd_split',
         metadata={
-            'help': f'Packing strategy of trl.data_utils.pack_dataset, from {list(PACKING_STRATEGIES)}: bfd cuts a '
-            'text longer than block_size to block_size, bfd_split packs the rest of it as further texts.'
+            'help': f'Packing strategy of trl.data_utils.pack_dataset, from {list(PACKING_STRATEGIES)}: bfd_split '
+            'packs the rest of a text longer than block_size as further texts, bfd cuts it off (48 percent of the '
+            'tokens of FineWeb at block_size 512).'
         },
     )
     packing_mask_document_starts: bool = field(

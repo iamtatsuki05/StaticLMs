@@ -28,9 +28,10 @@ logger = logging.getLogger(__name__)
 
 SEQ_LENGTHS = 'seq_lengths'
 """Column of the packed rows that holds the lengths of their documents."""
-PACKING_STRATEGIES = ('bfd', 'bfd_split')
-"""`trl.data_utils.pack_dataset` strategies that keep the documents apart: `bfd` cuts a document longer than a row to
-the row, `bfd_split` packs the rest of it as further documents."""
+PACKING_STRATEGIES = ('bfd_split', 'bfd')
+"""`trl.data_utils.pack_dataset` strategies that keep the documents apart: `bfd_split` packs the rest of a document
+longer than a row as further documents, `bfd` cuts it off. trl's third, `wrapped`, cuts the concatenation as
+`group_texts` does without packing."""
 
 
 def _token_count(rows: Dataset) -> int:
@@ -42,7 +43,7 @@ def pack_documents(documents: Dataset, block_size: int, strategy: str, map_kwarg
     """Pack tokenized documents (`input_ids` alone) into rows of at most `block_size` tokens.
 
     Each row holds `input_ids` and `seq_lengths`, the lengths of its documents in order. Documents are packed within
-    each `datasets.map` batch of 1,000. Logs how many tokens `bfd` cut off.
+    each `datasets.map` batch of 1,000. Logs how many tokens `bfd` cut off and how full the rows are.
     """
     from trl.data_utils import pack_dataset
 
