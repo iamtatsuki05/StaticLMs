@@ -40,6 +40,28 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that 
 
 When it loads the body, transformers reports the masked language model's head (`transform.*`, `lm_head.*`) as unexpected weights; the body itself loads in full. Mean pooling skips padding, and a bidirectional Transformer does not attend to it, so a sentence gets the same embedding alone and in a padded batch. sentence-transformers is not a dependency of staticlm; install it yourself. The tests that check this snippet's modules and the padding run only where it is installed (checked with 6.3.0), so the test suite skips them otherwise. staticlm does not yet train the encoder further with a contrastive loss.
 
+### Export the token rows to model2vec
+
+`to_static_model(tokenizer, normalize=False)` turns the token rows of any `static_lm` model (`StaticLMModel`, `StaticLMForCausalLM` or `StaticLMForMaskedLM`) into a [model2vec](https://github.com/MinishLab/model2vec) `StaticModel`. It embeds a text as the mean of its tokens' rows, without the Transformer. It needs the `model2vec` extra (`pip install 'staticlm[model2vec]'`):
+
+```python
+import staticlm  # registers static_lm with the Auto classes
+from model2vec import StaticModel
+from transformers import AutoModel, AutoTokenizer
+
+model = AutoModel.from_pretrained('outputs/lm_baseline/final')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_baseline/model2vec')
+static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
+embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
+```
+
+Save it in a directory of its own: model2vec writes its own `config.json`, which would replace the model's. sentence-transformers loads the same directory as a `StaticEmbedding` module, followed by `Normalize` when `normalize=True` (checked with sentence-transformers 6.3.0 and model2vec 0.11.0).
+
+The `StaticModel` has `vocab_size` rows, one per token id of the tokenizer. The row of token `x` is the vector `x` contributes to the Transformer's input: the input embedding's output for `x` alone (see the table in [architecture.md](architecture.md#language-model)). Its width is the Transformer's `hidden_size` for every `input_embedding`. For `learned` the row is the learned row `W_e[x]`. For the other modes it is a trained projection: `P E[x]` for `static`, `P [E[x]; S[x]]` for `static_small` and `P E'[x]` for `static_init` (the trained copy, then `P`). So even `static` exports something trained, not the static table it was built from.
+
+The Transformer adds the position embeddings (GPT-2) or the position and token-type embeddings and LayerNorm (BERT) after the input embedding, so the rows hold no position. This exports rows only. It is not model2vec's distillation, which embeds each token with the whole Transformer: model2vec's `distill` extra (0.11.0) requires transformers older than 5.4, which staticlm cannot use.
+
 ## Learning-rate schedules
 
 Set `lr_scheduler_type`. The shipped default is WSD (warmup, stable, decay):

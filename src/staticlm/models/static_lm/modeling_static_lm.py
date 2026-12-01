@@ -1,10 +1,10 @@
 import inspect
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
-from transformers import AutoModel, GenerationMixin
+from transformers import AutoModel, GenerationMixin, PreTrainedTokenizerFast
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
@@ -15,7 +15,13 @@ from staticlm.models.modeling_utils import StaticTablePreTrainedModel
 from staticlm.models.output_embeddings import OUTPUT_EMBEDDINGS, OutputEmbedding
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 
+if TYPE_CHECKING:
+    from model2vec import StaticModel
+
 logger = logging.getLogger(__name__)
+
+EXPORT_ROWS = 4096
+"""Token ids per input embedding call in `to_static_model`, which bounds its memory at large vocabularies."""
 
 
 class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
@@ -32,6 +38,39 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
     # Lets `attn_implementation='sdpa'` or `'eager'` reach the Transformer. Flash and flex attention are refused
     # until they have been checked with a Transformer that supports them.
     _supports_sdpa = True
+
+    def to_static_model(self, tokenizer: PreTrainedTokenizerFast, normalize: bool = False) -> 'StaticModel':
+        """The model's token rows as a model2vec `StaticModel`, which embeds a text as the mean of its rows.
+
+        One row per token id, `vocab_size` rows of width `hidden_size`: the vector each token contributes to the
+        Transformer's input, the output of the input embedding for that token alone. For `learned` that is the
+        learned row; for the other modes, the projection of the token's static row, small row or both. The
+        Transformer adds positions after that, so no position is in the rows. Save the result with
+        `save_pretrained` in a directory of its own: its `config.json` is model2vec's, not the model's.
+
+        Args:
+            tokenizer: The model's tokenizer, with one token per row.
+            normalize: model2vec's `normalize`: scale each text embedding to length 1.
+
+        Returns:
+            The `StaticModel`.
+
+        Raises:
+            ValueError: The tokenizer's vocabulary is not `vocab_size` tokens.
+            ImportError: model2vec is not installed.
+        """
+        try:
+            from model2vec import StaticModel
+        except ImportError as error:
+            raise ImportError("to_static_model needs model2vec: pip install 'staticlm[model2vec]'") from error
+        model = self.base_model
+        assert isinstance(model, StaticLMModel)
+        ids = torch.arange(self.config.vocab_size, device=model.static_table.device)
+        with torch.no_grad():
+            rows = torch.cat(
+                [model.input_embedding(batch[None], model.static_table)[0] for batch in ids.split(EXPORT_ROWS)]
+            )
+        return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
 
 class StaticLMModel(StaticLMPreTrainedModel):
