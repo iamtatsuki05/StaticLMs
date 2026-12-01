@@ -81,7 +81,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `max_eval_samples` | `null` | `validation_file` の先頭から取る窓の数 |
 | `train_windows` | `random` | `random`: ランダムな位置から重複を許して窓を取る。`epoch`: 重ならない窓を、パスごとに新しい順に並べて読む |
 | `mlm` | `false` | 因果言語モデルの代わりに、config の masked language model(`AutoModelForMaskedLM`。双方向の `text_config` 向け)を、`DataCollatorForLanguageModeling` でマスクした窓で学習する。`rescan` と `span_lm` ではエラー。[training.md](training.md#masked-language-model) を参照 |
-| `mlm_probability` | 0.15 | `mlm` で予測するトークンの割合。そのうち 80% を `[MASK]`、10% をランダムなトークンにし、10% は残す。特殊トークンは選ばない。`mlm: true` なしではエラー |
+| `mlm_probability` | 0.15 | `mlm` で予測するトークンの割合。そのうち 80% を `[MASK]`、10% をランダムなトークンにし、10% は残す。特殊トークンは選ばない。`mlm: true` なしで 0.15 以外を指定するとエラー |
 
 ### 学習の引数(`StaticLMTrainingArguments`)
 

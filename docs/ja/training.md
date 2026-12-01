@@ -19,7 +19,7 @@ staticlm-train config/train/mlm_static.yaml
 staticlm-train config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
 ```
 
-窓は言語モデルと同じです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。窓には `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。マスクは窓を読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。`mlm: true` なしで `mlm_probability` を指定するとエラーになります。masked language model のない `rescan` と `span_lm` で `mlm: true` を指定してもエラーです。
+窓は言語モデルと同じです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。窓には `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。マスクは窓を読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。masked language model のない `rescan` と `span_lm` で `mlm: true` を指定してもエラーです。
 
 `config/train/mlm_static.yaml` は、幅 256 の BERT の層 1 つ(`config/model/mlm_static.json`)を static な入力で学習します。幅、窓、トークン数、schedule は `lm_static.yaml` と同じです。BERT の config には、言語モデルと同じく `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 と書き(BERT の既定値は 0.1)、`type_vocab_size: 1` にしています。staticlm は `token_type_ids` を読まないので、BERT はどの位置にも 1 行目の token type を足し、2 行目は学習されないからです。
 
@@ -38,7 +38,7 @@ embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 2
 encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(このディレクトリ) で読み直せる
 ```
 
-本体を読むとき、transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして報告しますが、本体はすべて読み込まれます。mean pooling は padding を除き、双方向の Transformer も padding には attention を向けないので、文の埋め込みは単独でも padding のある batch の中でも同じです(どちらもテストで確かめています)。sentence-transformers は staticlm の依存には入っていないので、別に入れてください(6.3.0 で確認)。対照学習で埋め込みモデルをさらに学習する機能は、まだありません。
+本体を読むとき、transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして報告しますが、本体はすべて読み込まれます。mean pooling は padding を除き、双方向の Transformer も padding には attention を向けないので、文の埋め込みは単独でも padding のある batch の中でも同じです。sentence-transformers は staticlm の依存には入っていないので、別に入れてください。このコード例のモジュールと padding を確かめるテストは、sentence-transformers があるときだけ動き(6.3.0 で確認)、ないときは skip されます。対照学習で埋め込みモデルをさらに学習する機能は、まだありません。
 
 ## 学習率の scheduler
 

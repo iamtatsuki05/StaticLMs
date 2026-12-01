@@ -203,7 +203,8 @@ def test_sentence_transformers_encodes_a_masked_lm_checkpoint_independent_of_pad
     model = make_model('bert', 'static_small')
     (model if saved == 'masked_lm' else model.model).save_pretrained(tmp_path)
     tokenizer.save_pretrained(tmp_path)
-    encoder = SentenceTransformer(modules=[modules.Transformer(str(tmp_path)), modules.Pooling(H, 'mean')])
+    body = modules.Transformer(str(tmp_path))
+    encoder = SentenceTransformer(modules=[body, modules.Pooling(body.get_embedding_dimension(), 'mean')])
     short, long = 'a cat', 'the cat sat on a mat'
 
     alone = encoder.encode([short])
