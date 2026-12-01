@@ -121,8 +121,8 @@ class DataTrainingArguments:
     mlm_probability: float = field(
         default=0.15,
         metadata={
-            'help': 'Share of tokens to predict when mlm is set; the collator turns 80% of them into [MASK], 10% into '
-            'a random token and leaves 10%. Special tokens are never chosen.'
+            'help': 'Share of tokens to predict when mlm is set; the collator turns 80 percent of them into [MASK], 10 '
+            'percent into a random token and leaves 10 percent. Special tokens are never chosen.'
         },
     )
 
