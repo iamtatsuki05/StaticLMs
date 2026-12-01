@@ -1,6 +1,6 @@
 # 設定
 
-`staticlm-train` は transformers の example script `run_clm.py` と同じ形で引数を受け取ります。3 つの dataclass を `HfArgumentParser` で読み、引数名は `TrainingArguments` と `run_clm.py` に揃えてあります。`staticlm-eval` と `staticlm-prepare` も同じ形で、それぞれ 1 つの dataclass に読みます。
+`staticlm-train` は transformers の example script `run_clm.py` と同じ形で引数を受け取ります。3 つの dataclass を `HfArgumentParser` で読み、引数名は `TrainingArguments` と `run_clm.py` に揃えてあります。`staticlm-eval` も同じ形で 2 つの dataclass に読み、そのうち 1 つは `staticlm-train` と共通のデータの引数です。
 
 ## 学習(`staticlm-train`)
 
@@ -55,7 +55,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `output_embedding` | `learned` | `learned`、`static`、`static_small`、`static_init`、`small_only`([architecture.md](architecture.md#言語モデル) を参照) |
 | `output_small_size` | `0` | `static_small` と `small_only` の出力層が学習する表の幅(`small_only` ではランク)。この 2 つでは必須で、ほかでは 0 |
 | `output_embedding_size` | `null` | 出力用の別の表の幅(`output_static_model_name_or_path` が設定する)。`null` なら入力の表と照合する。`static`、`static_small`、`static_init` でだけ使える |
-| `text_config` | GPT-2 の層 1 つ | Transformer の config。`model_type` と、その Transformer 自身の項目名で書く(GPT-2 なら `n_embd`、`n_layer`、`n_head`、`n_positions`)。その `max_position_embeddings` が窓の長さになる。dict では、既定値が 0 でない dropout の項目をすべて書く([architecture.md](architecture.md#言語モデル) を参照)。`n_layer: 0` も使える |
+| `text_config` | GPT-2 の層 1 つ | Transformer の config。`model_type` と、その Transformer 自身の項目名で書く(GPT-2 なら `n_embd`、`n_layer`、`n_head`、`n_positions`)。その `max_position_embeddings` が入力の最大長で、`block_size` の既定値にもなる。dict では、既定値が 0 でない dropout の項目をすべて書く([architecture.md](architecture.md#言語モデル) を参照)。`n_layer: 0` も使える |
 
 `model_type: span_lm`(二段の言語モデル。[architecture.md](architecture.md#二段の言語モデル) を参照)
 
@@ -65,7 +65,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `num_hidden_layers` | 1 | realizer の層数。`0` も使える |
 | `planner_layers` | 4 | planner の層数。`0` も使える |
 | `num_attention_heads` | 4 | attention の head 数 |
-| `max_position_embeddings` | 512 | 窓の長さ。`span_length` の倍数 |
+| `max_position_embeddings` | 512 | 入力の最大長で、`block_size` の既定値。どちらも `span_length` の倍数にする |
 | `span_length` | 8 | span あたりのトークン数。4 以上 |
 | `conditioning` | `residual` | `raw` か `residual`。span の中で適用する |
 | `plan` | `joint` | `joint`、`detach`、`free`、`oracle`、`flow` |
@@ -78,13 +78,24 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 ### データの引数(`DataTrainingArguments`)
 
+名前と既定値は transformers の `run_clm.py` と `run_mlm.py`(v4.55.0)に揃えています。テキストがブロックになるまでの手順と、それらの script との違いは [training.md](training.md#データ) にあります。`dataset_name` か `train_file` のどちらかが必要です。validation の split は、Trainer が評価するとき(`eval_strategy`)だけ読みます。
+
 | 引数 | 既定値 | 意味 |
 |---|---|---|
-| `train_file` | 必須 | `staticlm-prepare` が書いた uint16 の `.bin` |
-| `validation_file` | `null` | 学習中の `eval_strategy` に使う `.bin`(省略可) |
-| `max_eval_samples` | `null` | `validation_file` の先頭から取る窓の数 |
-| `train_windows` | `random` | `random`: ランダムな位置から重複を許して窓を取る。`epoch`: 重ならない窓を、パスごとに新しい順に並べて読む |
-| `mlm` | `false` | 因果言語モデルの代わりに、config の masked language model(`AutoModelForMaskedLM`。双方向の `text_config` 向け)を、`DataCollatorForLanguageModeling` でマスクした窓で学習する。`rescan` と `span_lm` ではエラー。[training.md](training.md#masked-language-model) を参照 |
+| `train_file` | `null` | 学習に使うテキストのファイル。形式は `validation_file` と同じ |
+| `dataset_name` | `null` | `datasets.load_dataset` に渡す dataset。`Salesforce/wikitext` のような Hub の id、またはローカルのディレクトリ。`train_file` や `validation_file` と一緒に指定するとエラー |
+| `dataset_config_name` | `null` | その configuration。例: `wikitext-103-raw-v1` |
+| `validation_file` | `null` | 採点に使うテキストのファイル。`.txt`(1 行が 1 テキスト)、`.csv`、`.json`、`.parquet`(`text` 列、なければ最初の列)で、ローカルか `hf://`。拡張子は `train_file` と揃える |
+| `validation_split_percentage` | 5 | validation の split(または `validation_file`)がないとき、train の split の先頭のこの割合(%)を validation に回し、学習には使わない(1 から 99) |
+| `keep_linebreaks` | `true` | `.txt` の改行を残す(どちらでも 1 行が 1 テキスト) |
+| `add_special_tokens` | `true` | `run_clm.py` と同じく、各テキストの前後に tokenizer の特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を付ける。`false` では本文のトークンだけを残す(同梱の WikiText-103 の設定。予備実験と同じ)。モデルは学習したときと同じ設定で採点する |
+| `block_size` | モデルの値 | ブロックあたりのトークン数。既定値は、モデルの Transformer の `max_position_embeddings` で、それを超えてはいけない |
+| `max_eval_samples` | `null` | validation の split の先頭のこの数のブロックだけを採点する |
+| `streaming` | `false` | `datasets` のキャッシュを使わず、読みながらトークン化する。validation の split がある data が必要。このとき学習はブロックをファイルの順に読み、`max_steps` が必要 |
+| `preprocessing_num_workers` | `null` | `datasets.map` のプロセス数(`streaming` とは併用しない) |
+| `overwrite_cache` | `false` | `datasets` のキャッシュを読まずにトークン化し直す(`streaming` とは併用しない) |
+| `max_train_samples` | `null` | 先頭のこの数のブロックだけで学習する |
+| `mlm` | `false` | 因果言語モデルの代わりに、config の masked language model(`AutoModelForMaskedLM`。双方向の `text_config` 向け)を、`DataCollatorForLanguageModeling` でマスクしたブロックで学習する。`rescan` と `span_lm` ではエラー。[training.md](training.md#masked-language-model) を参照 |
 | `mlm_probability` | 0.15 | `mlm` で予測するトークンの割合。そのうち 80% を `[MASK]`、10% をランダムなトークンにし、10% は残す。特殊トークンは選ばない。`mlm: true` なしで 0.15 以外を指定するとエラー |
 
 ### 学習の引数(`StaticLMTrainingArguments`)
@@ -93,7 +104,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 | 引数 | 既定値 | 意味 |
 |---|---|---|
-| `global_batch_size` | `null` | 全プロセス合計の、optimizer の 1 step あたりの窓の数。`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れないとき、`per_device_train_batch_size` を既定値以外にしたとき、`auto_find_batch_size` と併用したときはエラー([distributed.md](distributed.md) を参照) |
+| `global_batch_size` | `null` | 全プロセス合計の、optimizer の 1 step あたりのブロックの数。`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れないとき、`per_device_train_batch_size` を既定値以外にしたとき、`auto_find_batch_size` と併用したときはエラー([distributed.md](distributed.md) を参照) |
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
 | `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp の Megatron-LM と同じ対数間隔(1-9、10 から 90 まで 10 ごと、100 から 9,900 まで 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要で、`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
@@ -113,47 +124,44 @@ list の引数は、1 つの flag のあとに値を並べます: `--run_records
 
 W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORBOARD_LOGGING_DIR` など)から設定を読みます([tracking.md](tracking.md) を参照)。
 
-## 評価とデータの準備
+## 評価(`staticlm-eval`)
 
-`staticlm-eval` と `staticlm-prepare` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML か JSON のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。どちらのコマンドも、staticlm の INFO のログを標準出力に出します。
+`staticlm-eval` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML か JSON のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。staticlm の INFO のログは標準出力に出します。
 
-### 評価(`staticlm-eval`)
+デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
-デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml` を参照してください。モデルの型は保存した `config.json` から読みます。
+データの引数は、`staticlm-train` のものから `train_file`、`max_train_samples`、`mlm`、`mlm_probability` を除いたものです。`dataset_name` か `validation_file` のどちらかが必要です。
+
+| 引数 | 既定値 | 意味 |
+|---|---|---|
+| `dataset_name` | `null` | `datasets.load_dataset` に渡す dataset。`Salesforce/wikitext` のような Hub の id、またはローカルのディレクトリ。`train_file` や `validation_file` と一緒に指定するとエラー |
+| `dataset_config_name` | `null` | その configuration。例: `wikitext-103-raw-v1` |
+| `validation_file` | `null` | 採点に使うテキストのファイル。`.txt`(1 行が 1 テキスト)、`.csv`、`.json`、`.parquet`(`text` 列、なければ最初の列)で、ローカルか `hf://`。拡張子は `train_file` と揃える |
+| `validation_split_percentage` | 5 | validation の split(または `validation_file`)がないとき、train の split の先頭のこの割合(%)を validation に回し、学習には使わない(1 から 99) |
+| `keep_linebreaks` | `true` | `.txt` の改行を残す(どちらでも 1 行が 1 テキスト) |
+| `add_special_tokens` | `true` | `run_clm.py` と同じく、各テキストの前後に tokenizer の特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を付ける。`false` では本文のトークンだけを残す(同梱の WikiText-103 の設定。予備実験と同じ)。モデルは学習したときと同じ設定で採点する |
+| `block_size` | モデルの値 | ブロックあたりのトークン数。既定値は、モデルの Transformer の `max_position_embeddings` で、それを超えてはいけない |
+| `max_eval_samples` | `null` | validation の split の先頭のこの数のブロックだけを採点する |
+| `streaming` | `false` | `datasets` のキャッシュを使わず、読みながらトークン化する。validation の split がある data が必要。このとき学習はブロックをファイルの順に読み、`max_steps` が必要 |
+| `preprocessing_num_workers` | `null` | `datasets.map` のプロセス数(`streaming` とは併用しない) |
+| `overwrite_cache` | `false` | `datasets` のキャッシュを読まずにトークン化し直す(`streaming` とは併用しない) |
+
+そのほかの引数:
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
 | `model_name_or_path` | 必須 | `save_pretrained` で保存したディレクトリ、または Hub の id |
-| `validation_file` | 必須 | uint16 の `.bin` |
 | `output_file` | 必須 | 結果の JSON |
-| `max_eval_samples` | 4000 | `validation_file` の先頭から取る、`max_position_embeddings` トークンの窓の数 |
-| `per_device_eval_batch_size` | 256 | 1 回の forward に入れる窓の数 |
+| `per_device_eval_batch_size` | 256 | 1 回の forward に入れるブロックの数 |
 | `bf16` | `true` | CUDA で bf16 の autocast を使う。CPU では無視する |
 | `noise_ratios` | `[]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルではエラーになる |
 | `greedy` | `false` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルではエラーになる |
 | `bootstrap_samples` | 1000 | 95% 区間の bootstrap の回数 |
 | `seed` | 0 | ノイズ、サンプリング、bootstrap の seed |
 | `evaluator_name_or_path` | `null` | 生成した続きを採点する、保存した `static_lm` のモデル。指定すると言語モデルは続きも生成する([training.md](training.md#生成の質) を参照)。これを指定せずに下の 4 つの引数を指定するとエラーになる |
-| `prefix_length` | 256 | 窓ごとの prompt のトークン数(`span_lm` では `span_length` の倍数) |
+| `prefix_length` | 256 | ブロックごとの prompt のトークン数(`span_lm` では `span_length` の倍数) |
 | `max_new_tokens` | 64 | 生成するトークン数(`span_lm` では `span_length` の倍数) |
 | `temperatures` | `[1.0, 0.7]` | `static_lm` のサンプリングの温度 |
 | `flow_steps` | `[32, 8]` | `plan: flow` の `span_lm` での flow のサンプラーの Euler のステップ数 |
 
 リストは 1 つのフラグのあとに値を並べます(`--temperatures 1.0 0.7`)。空のリストはファイルにしか書けません(`noise_ratios: []`)。研究用モデルの指標(`noise_ratios`、`greedy`、span の指標、flow の生成)は `staticlm.experimental.evaluation` にあります。
-
-### データの準備(`staticlm-prepare`)
-
-`config/data/wikitext103_potion8m.yaml` を参照してください。`data_files` と `splits` は対応表なので、設定ファイルでしか指定できません。
-
-| 項目 | 既定値 | 意味 |
-|---|---|---|
-| `output_dir` | 必須 | `table.npy` と `<split>.bin` の出力先 |
-| `static_model` | `minishlab/potion-base-8M` | tokenizer と表を取る model2vec のモデル |
-| `dataset_name`、`dataset_config` | WikiText-103 raw | `datasets.load_dataset` に渡す |
-| `data_files` | `null` | ローカルのコーパスを使うときの `data_files`(例: `dataset_name: text` と組み合わせる) |
-| `splits` | train / valid / test | 出力ファイル名と dataset の split の対応 |
-| `text_column` | `text` | 本文の列 |
-| `batch_size` | 20000 | tokenizer に 1 回で渡す行数 |
-| `add_special_tokens` | `false` | tokenizer が各テキストの前後に付ける特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を残す。transformers の `run_clm.py` と同じ扱いで、文書の始まりと終わりに印が付く。本文に同じ文字列が書かれていると同じトークンになる |
-
-空行は捨てます。トークン id は special token なしでコーパスの順に連結するので、窓は行の境目をまたぐことがあります。

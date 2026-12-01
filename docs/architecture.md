@@ -1,6 +1,6 @@
 # Architecture
 
-staticlm has one main model and two research models. The language model (`StaticLMForCausalLM`) is a Hugging Face Transformer (GPT-2 unless its config names another) fed with a learned or a fixed static input embedding, and predicts each token of a long window from the tokens before it. The masked language model (`StaticLMForMaskedLM`) puts the same input embedding in front of a bidirectional Transformer (BERT, ModernBERT) and predicts masked tokens; its trained body is a sentence encoder. The research models are in `staticlm.experimental`. The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. This page describes the data shapes and the models. For how to train them, see [training.md](training.md).
+staticlm has one main model and two research models. The language model (`StaticLMForCausalLM`) is a Hugging Face Transformer (GPT-2 unless its config names another) fed with a learned or a fixed static input embedding, and predicts each token of a long block of text from the tokens before it. The masked language model (`StaticLMForMaskedLM`) puts the same input embedding in front of a bidirectional Transformer (BERT, ModernBERT) and predicts masked tokens; its trained body is a sentence encoder. The research models are in `staticlm.experimental`. The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. This page describes the data shapes and the models. For how to train them, see [training.md](training.md).
 
 ## Data shapes
 
@@ -54,7 +54,7 @@ The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 li
 
 ## Language model
 
-`StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long windows (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
+`StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long blocks (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
 
 ```
 inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
@@ -63,7 +63,7 @@ logits        = lm_head(hidden, E)                       # see output_embedding
 loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # transformers' ForCausalLMLoss shifts the labels
 ```
 
-`logits[:, t]` predicts token `t + 1`, as in every transformers causal language model, so the first token of a window is read but not scored. There is no BOS position. `forward` takes `input_ids`, `attention_mask`, `cache`, `use_cache`, `labels` and further keyword arguments for the Transformer, and returns a `CausalLMOutputWithPast`.
+`logits[:, t]` predicts token `t + 1`, as in every transformers causal language model, so the first token of a block is read but not scored. There is no BOS position. `forward` takes `input_ids`, `attention_mask`, `cache`, `use_cache`, `labels` and further keyword arguments for the Transformer, and returns a `CausalLMOutputWithPast`.
 
 `text_config` is any transformers config whose model accepts `inputs_embeds`. The default is a GPT-2 with the shape of the preliminary experiment's model: one pre-LayerNorm layer of width 256 with 4 heads, an exact-GELU MLP of width 1,024, learned position embeddings for 512 positions, and no dropout (`DEFAULT_TEXT_CONFIG` in `configuration_static_lm.py`). A `text_config` dict must name its `model_type`, and must state every dropout field (`*dropout*`, `*_pdrop`) whose default for that type is not 0, so that a dict never trains with a library's dropout by accident: GPT-2 and BERT default to 0.1, so their dicts state each rate (0.0 for none). Whether attention is causal follows from the model type: `gpt2` or `llama` is causal, `bert` attends both ways, and staticlm has no switch for it. A bidirectional Transformer (for example `bert` without `is_decoder: true`) belongs in [`StaticLMForMaskedLM`](#masked-language-model). Under `StaticLMForCausalLM` it sees the token each position is scored on, so its loss drops toward zero (0.02 after 300 steps on random tokens, where chance is ln 50 = 3.9; measured) and the model is not a language model. `StaticLMForCausalLM` logs a warning when an attention module of its Transformer declares `is_causal = False`, but does not refuse the model: transformers has no config field that tells the two apart (`is_decoder` is `False` for the causal GPT-NeoX and absent from the bidirectional ModernBERT), and a Transformer need not define `is_causal`. `StaticLMModel` removes the Transformer's own token table (`set_input_embeddings(None)`), because the input embedding replaces it. It also builds the Transformer without its pooling layer when the class takes `add_pooling_layer` (BERT, RoBERTa): nothing reads the pooler's output, so it would be a trained parameter without a gradient, which DDP rejects.
 
@@ -139,7 +139,7 @@ A `static_init` model stores the table twice, the frozen one and the trained cop
 
 ## Masked language model
 
-`StaticLMForMaskedLM` is the encoder made of the same parts as the language model, for a bidirectional Transformer in `text_config` (`bert`, `modernbert`, ...). Training masks a share of each window's tokens and scores each chosen position on its original token (see [training.md](training.md#masked-language-model)):
+`StaticLMForMaskedLM` is the encoder made of the same parts as the language model, for a bidirectional Transformer in `text_config` (`bert`, `modernbert`, ...). Training masks a share of each block's tokens and scores each chosen position on its original token (see [training.md](training.md#masked-language-model)):
 
 ```
 hidden = StaticLMModel(input_ids, attention_mask).last_hidden_state   # (B, T, H); every position reads every other
@@ -153,11 +153,11 @@ The dense layer, GELU and LayerNorm before `lm_head` (`transform`) follow the ma
 
 The trained body is the sentence encoder. `AutoModel.from_pretrained` on a masked language model checkpoint gives `StaticLMModel`, which sentence-transformers loads; see [training.md](training.md#use-as-a-sentence-encoder).
 
-The input embedding treats `[MASK]` like any other token. `learned`, `static_small`, `small_only` and `static_init` give it a trained row (its own row, a learned 64-wide row next to the fixed one, or a trained copy of the static row). `static` and `static_unit` read its fixed static row, so a masked position enters the Transformer as `P E[mask]`, and only `P` learns to read it. In `minishlab/potion-base-8M` that row is short (norm 0.14, against a median of 1) and far from every ordinary token (largest cosine 0.38), but almost equal to the `[SEP]` row (cosine 0.999, distance 0.019). At initialization with `static`, the BERT layers receive `[MASK]` and `[SEP]` at the same position as vectors with cosine 0.9999 (0.987 with `static_small`). This matters only when the windows contain `[SEP]`, which `staticlm-prepare` writes only with `add_special_tokens: true`: then a masked position looks almost like a document boundary. A short run did not separate the two: on wikitext-2 windows with `[SEP]` (1% of the tokens), one BERT layer of width 128 after 600 steps had a masked-token loss of 7.27 with the potion row and 7.24 with a random row of length 1 in its place, and 7.32 for both at the positions shown as `[MASK]` (one seed, early in training). All values in this paragraph are measured. For an encoder trained on `[SEP]`-separated documents, `static_small` and `static_init` avoid the question, because their mask row is trained.
+The input embedding treats `[MASK]` like any other token. `learned`, `static_small`, `small_only` and `static_init` give it a trained row (its own row, a learned 64-wide row next to the fixed one, or a trained copy of the static row). `static` and `static_unit` read its fixed static row, so a masked position enters the Transformer as `P E[mask]`, and only `P` learns to read it. In `minishlab/potion-base-8M` that row is short (norm 0.14, against a median of 1) and far from every ordinary token (largest cosine 0.38), but almost equal to the `[SEP]` row (cosine 0.999, distance 0.019). At initialization with `static`, the BERT layers receive `[MASK]` and `[SEP]` at the same position as vectors with cosine 0.9999 (0.987 with `static_small`). This matters only when the blocks contain `[SEP]`, which they do with `add_special_tokens: true` (the default; the shipped WikiText-103 configs set it to `false`): then a masked position looks almost like a document boundary. A short run did not separate the two: on wikitext-2 windows with `[SEP]` (1% of the tokens), one BERT layer of width 128 after 600 steps had a masked-token loss of 7.27 with the potion row and 7.24 with a random row of length 1 in its place, and 7.32 for both at the positions shown as `[MASK]` (one seed, early in training). All values in this paragraph are measured. For an encoder trained on `[SEP]`-separated documents, `static_small` and `static_init` avoid the question, because their mask row is trained.
 
 ## Two-stage language model
 
-`SpanLM` is experiment A of the preliminary study (`sd.py --mode span` and `--mode planner`). The window is cut into spans of `K = span_length` tokens (8 in the shipped config). A planner predicts a vector for each span from the spans before it, and a realizer emits the span's tokens given that vector.
+`SpanLM` is experiment A of the preliminary study (`sd.py --mode span` and `--mode planner`). The block is cut into spans of `K = span_length` tokens (8 in the shipped config). A planner predicts a vector for each span from the spans before it, and a realizer emits the span's tokens given that vector.
 
 | Name | Shape | Meaning |
 |---|---|---|
@@ -167,7 +167,7 @@ The input embedding treats `[MASK]` like any other token. `learned`, `static_sma
 
 The planner (`SpanPlanner`) summarizes every span (its content and order vectors, the reversed order vector, and the small learned embeddings of its tokens, summed and of its last 4 tokens), shifts the summaries right behind a learned BOS vector, runs a `TransformerBackbone` over spans, and `plan_head` turns each output into a predicted span vector. Span `s` sees spans `0 .. s-1` only.
 
-The realizer is a causal Transformer over the whole window whose input at each position adds the span vector of its span, projected as in the decoder: `content_conditioning` is the decoder's `raw` or `residual` module applied within the span, the order part has its own projection (with `residual`, scaled per offset by a learned `exp(log_scale[k])`, initialized to `gamma^-k`), and `offset_embedding` marks the position inside the span.
+The realizer is a causal Transformer over the whole block whose input at each position adds the span vector of its span, projected as in the decoder: `content_conditioning` is the decoder's `raw` or `residual` module applied within the span, the order part has its own projection (with `residual`, scaled per offset by a learned `exp(log_scale[k])`, initialized to `gamma^-k`), and `offset_embedding` marks the position inside the span.
 
 `plan` decides which span vector the realizer gets and how the planner learns:
 
@@ -179,7 +179,7 @@ The realizer is a causal Transformer over the whole window whose input at each p
 | `oracle` | the true span vector (no planner), with `plan_noise` during training | cross-entropy |
 | `flow` | the true span vector, with `plan_noise` during training | cross-entropy + `plan_loss_weight` x flow-matching loss of the flow head |
 
-The regression loss is the squared error summed over each half of the vector and averaged over spans. `planner_only: true` drops the realizer and trains the planner on the regression loss alone (`sd.py --mode planner`). With `plan: flow` (experiment B, the prototype's `flow.py`), `FlowHead` learns to sample the span vector instead of predicting it. The vector is standardized with `flow.code_mean` and `flow.code_std`, which `fit_to_data` sets from 256 training windows before training and which are saved with the weights. A path `z_t = (1 - t) noise + t z` runs from Gaussian noise to the standardized vector, and a residual MLP (4 blocks of width 1,024) predicts its velocity `z - noise` from `z_t`, the planner context and sinusoidal features of `t`. `generate(prompt, num_spans, flow_steps)` samples each next span vector with Euler steps and decodes the span greedily; `decode_spans` decodes given vectors. `flow_unconditional: true` gives the head no context (no planner), the baseline for its loss.
+The regression loss is the squared error summed over each half of the vector and averaged over spans. `planner_only: true` drops the realizer and trains the planner on the regression loss alone (`sd.py --mode planner`). With `plan: flow` (experiment B, the prototype's `flow.py`), `FlowHead` learns to sample the span vector instead of predicting it. The vector is standardized with `flow.code_mean` and `flow.code_std`, which `fit_to_data` sets from 256 training blocks before training (drawn with `seed`) and which are saved with the weights. A path `z_t = (1 - t) noise + t z` runs from Gaussian noise to the standardized vector, and a residual MLP (4 blocks of width 1,024) predicts its velocity `z - noise` from `z_t`, the planner context and sinusoidal features of `t`. `generate(prompt, num_spans, flow_steps)` samples each next span vector with Euler steps and decodes the span greedily; `decode_spans` decodes given vectors. `flow_unconditional: true` gives the head no context (no planner), the baseline for its loss.
 
 With `plan: oracle` or `flow`, a position sees the span vector of its own span, which holds the span's later tokens: that is the point of the oracle runs, so only predicted plans keep the model causal. Generation with `flow` reads only sampled vectors and earlier tokens.
 
@@ -216,7 +216,7 @@ src/staticlm/
     rescan/     configuration_rescan.py, modeling_rescan.py, conditioning.py
     span_lm/    configuration_span_lm.py, modeling_span_lm.py
     evaluation.py their staticlm-eval metrics
-  data/         prepare.py (tokenize, write table.npy and .bin), window_dataset.py
+  data/         language_modeling.py (datasets.load_dataset, tokenize, group_texts into blocks)
   train/        arguments.py, schedulers.py, trainer.py, records.py, tracking.py, run.py
   eval/         arguments.py, metrics.py, run.py
 ```

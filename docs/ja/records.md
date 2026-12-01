@@ -70,14 +70,14 @@ run_records_exclude: [hostname, command]
 |---|---|
 | `perplexity` | `exp(loss)` |
 | `param_norm` | 学習するすべてのパラメータの L2 ノルム(固定した静的テーブルは含めない) |
-| `batch_size` | optimizer の 1 step あたりの窓の数。データ並列の全プロセスの合計(Trainer の全体の batch) |
-| `consumed_samples` | そこまでに学習した窓の数。`global_step x batch_size`。batch の大きさ、accumulation の step 数、プロセス数を変えて再開した後は正しくない |
+| `batch_size` | optimizer の 1 step あたりのブロックの数。データ並列の全プロセスの合計(Trainer の全体の batch) |
+| `consumed_samples` | そこまでに学習したブロックの数。`global_step x batch_size`。batch の大きさ、accumulation の step 数、プロセス数を変えて再開した後は正しくない |
 | `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | optimizer が Adam の状態を持つすべてのパラメータにわたる 12 個の値。二次モーメントの推定(`exp_avg_sq`)、その平方根、一次モーメントの推定(`exp_avg`)、重みのそれぞれについて、L2 ノルム、L1 ノルム、絶対値の最大。llm-jp 版 Megatron-LM が `optimizer/...` として log する値で、W&B では `train/optimizer/...` と表示される。これらの状態を持たないパラメータは含めない。DeepSpeed の ZeRO と AutoTP では、このプロセスが持つ分のパラメータだけの値になる |
 | `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}` | `use_muon` のとき。Muon の momentum buffer と、Muon が更新する行列についての同じ 3 つのノルム。このとき上の `variance`、`momentum`、`weight` は、もう一方の optimizer のパラメータだけの値になる |
 | `muon_learning_rate` | `use_muon` のとき。Trainer の `learning_rate`(もう一方の optimizer のもの)と同じ step での Muon の学習率。torch が行列ごとにかける `sqrt(max(1, 行数 / 列数))` 倍の補正の前の値 |
-| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint までの窓の列を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
-| `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step`。AutoTP の rank どうしは同じ batch を読むので 1 つとして数える |
-| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計で、AutoTP の rank は 1 つとして数える。`samples_per_second x` 窓の長さ |
+| `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint より前に読んだ batch を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
+| `samples_per_second` | 間隔内の 1 秒あたりのブロックの数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step`。AutoTP の rank どうしは同じ batch を読むので 1 つとして数える |
+| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計で、AutoTP の rank は 1 つとして数える。`samples_per_second x block_size` |
 | `num_input_tokens_seen` | ここまでに学習した入力トークン数。評価と最後の log を含むすべての log に付く。[トークン数](#トークン数) を参照 |
 | `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |
 | `eval_perplexity` | `exp(eval_loss)`。評価のたびに log する |
@@ -86,7 +86,9 @@ run_records_exclude: [hostname, command]
 
 ### トークン数
 
-学習の窓はどれもモデルの `max_position_embeddings` と同じ長さなので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x 窓の長さ` です。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log、`trainer_state.json`、`progress.jsonl` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。DeepSpeed AutoTP では rank が 1 つの batch を共有し、その batch を 1 回だけ数えます。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
+学習のブロックはどれも同じ長さ `block_size` なので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x block_size` です。`block_size` は学習の dataset の `input_ids` の feature から読みます。この feature は、`staticlm.data.language_modeling` が作るとおり全ブロックに共通の長さを宣言しています(`List(Value('int32'), length=block_size)`。`streaming` でも同じ)。長さが 1 つに決まらない dataset はエラーになり、そのメッセージは `include_num_input_tokens_seen` を案内します。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log、`trainer_state.json`、`progress.jsonl` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。DeepSpeed AutoTP では rank が 1 つの batch を共有し、その batch を 1 回だけ数えます。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
+
+この数え方は、どの batch も満杯だと仮定しています。epoch の最後の batch は残りのブロックだけを持ち、`batch_size` より少ないのに、満杯の batch として数えます。そのため、数えた値は epoch ごとに 1 batch 未満だけ実際より多くなります。同梱の設定では 0.03% 未満です(推定。どの設定も 10,000 step 以上を学習し、その間に始まる epoch は 3 つ以下です)。一方で、40 個のブロックを 16 個ずつの batch で 6 step 学習すると 20% 多くなります。正確な値が必要なときは、最後の batch を読み飛ばす `dataloader_drop_last: true` にするか(数えた値が Trainer の値と一致することをテストで確かめています)、Trainer 自身の数え方を使ってください。
 
 Trainer 自身の数え方を使わないのは、micro-batch ごとに `.item()` を呼び、そのたびに CPU が GPU を待つからです([GPU を待つ step](training.md#gpu-を待つ-step) を参照)。Trainer の数え方を使うには `include_num_input_tokens_seen: true`(または `non_padding`)にします。このとき staticlm は数えず、log、`trainer_state.json`、`progress.jsonl` の `num_input_tokens_seen` には Trainer の値が入ります。`tokens_per_second` は間隔内の Trainer の値を秒で割ったものになり、学習の各 log に Trainer の `train_runtime` と `train_tokens_per_second` も付きます。AutoTP では、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は全 rank の batch を足すので、学習したトークン数の `autotp_size` 倍になります。staticlm の `tokens_per_second` はその分を割っています。
 
@@ -96,7 +98,7 @@ staticlm は `logging_nan_inf_filter: false` にしています(Trainer の既�
 
 この確認は、Trainer が `logging_steps` ごとにすでに平均している loss を読むだけなので、待ちは増えません。有限のまま大きくなる loss は検出しません。それには `loss`、`grad_norm`、`optimizer/*` のノルムを見てください。
 
-`logging_nan_inf_filter: true` にすると、Trainer は NaN や無限大の step の loss を、その間隔のそれまでの step の平均で置き換え、学習は `max_steps` まで続きます。評価でも NaN や無限大の窓を `eval_loss` から除きます。重みが NaN になると以降の step はすべて NaN になり、log される `loss` は `0.0`(`perplexity` は 1.0)、`grad_norm` は NaN になります。fp16 で loss scaler にそのような step を飛ばさせて学習を続けたい場合は `true` にしてください。
+`logging_nan_inf_filter: true` にすると、Trainer は NaN や無限大の step の loss を、その間隔のそれまでの step の平均で置き換え、学習は `max_steps` まで続きます。評価でも NaN や無限大のブロックを `eval_loss` から除きます。重みが NaN になると以降の step はすべて NaN になり、log される `loss` は `0.0`(`perplexity` は 1.0)、`grad_norm` は NaN になります。fp16 で loss scaler にそのような step を飛ばさせて学習を続けたい場合は `true` にしてください。
 
 ## 対数間隔の checkpoint
 

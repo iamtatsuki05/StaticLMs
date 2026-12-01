@@ -16,6 +16,7 @@ import pytest
 import torch
 
 from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
+from tests.staticlm.text_data import FIRST_WORD_ID, write_text
 from tests.staticlm.train.distributed_worker import run_workers
 
 CONFIG_DIR = Path(__file__).parents[3] / 'config'
@@ -28,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 
 def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
     config = copy.deepcopy(train_config)
-    np.random.default_rng(1).integers(0, 40, size=20000, dtype=np.uint16).tofile(config['train_file'])
+    write_text(Path(config['train_file']), np.random.default_rng(1).integers(FIRST_WORD_ID, 40, (200, 100)))
     del config['per_device_train_batch_size']
     config.update(
         global_batch_size=16,
@@ -61,7 +62,7 @@ def test_deepspeed_on_two_gpus_matches_one_gpu(
         return [entry['loss'] for entry in result['log_history'] if 'loss' in entry]
 
     assert losses(ranks[0]) == pytest.approx(losses(single), abs=1e-4)
-    # Throughput counts the 16 windows of a step once, also when the AutoTP ranks all read them.
+    # Throughput counts the 16 blocks of a step once, also when the AutoTP ranks all read them.
     for entry in (e for e in ranks[0]['log_history'] if 'samples_per_second' in e):
         assert entry['samples_per_second'] * entry['seconds_per_step'] == pytest.approx(16)
         assert entry['tokens_per_second'] * entry['seconds_per_step'] == pytest.approx(16 * 8)

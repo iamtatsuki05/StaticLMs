@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from datasets import Dataset
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
@@ -401,6 +402,13 @@ def test_separate_output_table_settings_are_checked(
         build_trainer(parse(train_config))
 
 
+def test_tokenizer_must_have_a_token_per_row_of_the_static_table(train_config: dict[str, Any], parse: Parse) -> None:
+    static_model = Path(train_config['static_model_name_or_path'])
+    save_file({'embeddings': np.zeros((39, 8), dtype=np.float32)}, static_model / 'model.safetensors')
+    with pytest.raises(ValueError, match='has 40 tokens, but its static table has 39 rows'):
+        build_trainer(parse(train_config))
+
+
 def test_output_table_revision_needs_an_output_table(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['output_static_model_revision'] = 'v1'
     with pytest.raises(ValueError, match='output_static_model_revision needs output_static_model_name_or_path'):
@@ -437,11 +445,96 @@ def test_span_option_combinations_are_checked_with_the_config(train_config: dict
         build_trainer(parse(train_config))
 
 
-def test_flow_standardization_is_fitted_on_training_windows(train_config: dict[str, Any], parse: Parse) -> None:
+def test_span_model_blocks_must_hold_whole_spans(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(model_type='span_lm', config_overrides=SPAN_MODEL, block_size=6)
+    with pytest.raises(ValueError, match=r'block_size 6 must be a multiple of the span_length of the model \(4\)'):
+        build_trainer(parse(train_config))
+
+
+def test_flow_standardization_is_fitted_on_training_blocks(train_config: dict[str, Any], parse: Parse) -> None:
     train_config.update(model_type='span_lm', config_overrides='max_position_embeddings=8,span_length=4,plan=flow')
     trainer = build_trainer(parse(train_config))
     model = trainer.model
     assert isinstance(model, SpanLM)
-    # The training file repeats 0..39, so every window's spans have the same few vectors: not the zero/one default.
+    # The training text repeats one line, so every block's spans have the same few vectors: not the zero/one default.
     assert not torch.equal(model.flow.code_mean, torch.zeros_like(model.flow.code_mean))
     assert not torch.equal(model.flow.code_std, torch.ones_like(model.flow.code_std))
+
+
+def _recorded_blocks(trainer: Any) -> list[tuple[int, ...]]:
+    """Run `trainer.train()` and return every block its data loader handed to the model, in order."""
+    seen: list[tuple[int, ...]] = []
+    collate = trainer.data_collator
+
+    def record(features: list[dict[str, Any]]) -> dict[str, Any]:
+        batch = collate(features)
+        seen.extend(tuple(row) for row in batch['input_ids'].tolist())
+        return batch
+
+    trainer.data_collator = record
+    trainer.train()
+    return seen
+
+
+def test_one_epoch_reads_every_block_once_in_a_shuffled_order(train_config: dict[str, Any], parse: Parse) -> None:
+    del train_config['max_steps']
+    train_config['num_train_epochs'] = 1
+    trainer = build_trainer(parse(train_config))
+    assert isinstance(trainer.train_dataset, Dataset)
+    blocks = [tuple(block['input_ids']) for block in trainer.train_dataset]
+
+    seen = _recorded_blocks(trainer)
+
+    assert len(blocks) == 999 and trainer.state.global_step == 63  # 999 blocks of 8 in batches of 16
+    assert sorted(seen) == sorted(blocks) and seen != blocks
+
+
+def test_max_train_samples_and_block_size_cut_the_training_data(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(max_train_samples=5, block_size=4)
+    trainer = build_trainer(parse(train_config))
+    assert isinstance(trainer.train_dataset, Dataset)
+    assert [block['input_ids'] for block in trainer.train_dataset] == [
+        [2, 5, 6, 7],
+        [8, 9, 10, 11],
+        [12, 13, 14, 15],
+        [16, 17, 18, 19],
+        [20, 21, 22, 23],
+    ]
+
+
+def test_training_from_a_dataset_directory_with_streaming(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    # A directory of train/validation files is a dataset_name to datasets.load_dataset.
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'train.txt').rename(tmp_path / 'data' / 'train.txt')
+    (tmp_path / 'valid.txt').rename(tmp_path / 'data' / 'validation.txt')
+    del train_config['train_file'], train_config['validation_file']
+    train_config.update(dataset_name=str(tmp_path / 'data'), streaming=True, eval_strategy='steps', eval_steps=20)
+    trainer = build_trainer(parse(train_config))
+    trainer.train()
+
+    assert trainer.state.num_input_tokens_seen == 40 * 16 * 8
+    assert [entry['step'] for entry in trainer.state.log_history if 'eval_loss' in entry] == [20, 40]
+
+
+@pytest.mark.parametrize(
+    ('key', 'value', 'error'),
+    [
+        ('train_windows', 'epoch', r"not used by the HfArgumentParser: \['train_windows'\]"),
+        ('train_file', 'data/train.bin', r"train\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"),
+        ('validation_file', 'data/valid.bin', r'valid\.bin must end in one of'),
+        ('dataset_name', 'Salesforce/wikitext', 'set dataset_name or data files, not both'),
+    ],
+)
+def test_the_old_data_settings_are_rejected(
+    train_config: dict[str, Any], parse: Parse, key: str, value: str, error: str
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        parse(train_config | {key: value})
+
+
+def test_training_data_is_required(train_config: dict[str, Any], parse: Parse) -> None:
+    del train_config['train_file'], train_config['validation_file']
+    with pytest.raises(ValueError, match='set dataset_name or train_file'):
+        parse(train_config)

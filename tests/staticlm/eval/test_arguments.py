@@ -4,33 +4,52 @@ from typing import Any
 import pytest
 import yaml
 
+from staticlm.data.language_modeling import DataArguments
 from staticlm.eval.arguments import EvalArguments, parse_arguments
 
-REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.bin', 'output_file': 'eval.json'}
+REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.txt', 'output_file': 'eval.json'}
 EVALUATOR = {'evaluator_name_or_path': 'evaluator'}
 
 
-def _parse(tmp_path: Path, config: dict[str, Any], *flags: str) -> EvalArguments:
+def _parse(tmp_path: Path, config: dict[str, Any], *flags: str) -> tuple[EvalArguments, DataArguments]:
     path = tmp_path / 'eval.yaml'
     path.write_text(yaml.safe_dump(config))
     return parse_arguments([str(path), *flags])
 
 
 def test_flags_override_the_config_file(tmp_path: Path) -> None:
-    args = _parse(
+    args, data = _parse(
         tmp_path, REQUIRED | EVALUATOR | {'max_eval_samples': 10, 'temperatures': [1.0]}, '--temperatures', '2', '0.5'
     )
-    assert (args.max_eval_samples, args.temperatures) == (10, [2.0, 0.5])
+    assert (data.max_eval_samples, args.temperatures) == (10, [2.0, 0.5])
 
 
 def test_flags_alone_need_no_config_file() -> None:
-    args = parse_arguments([f'--{name}={value}' for name, value in REQUIRED.items()])
+    args, data = parse_arguments([f'--{name}={value}' for name, value in REQUIRED.items()])
     assert (args.model_name_or_path, args.noise_ratios, args.greedy, args.evaluator_name_or_path) == (
         'model',
         [],
         False,
         None,
     )
+    assert (data.validation_file, data.max_eval_samples, data.block_size) == ('valid.txt', None, None)
+
+
+def test_a_dataset_name_replaces_the_validation_file() -> None:
+    flags = ['--model_name_or_path=model', '--output_file=eval.json', '--dataset_name=Salesforce/wikitext']
+    data = parse_arguments([*flags, '--dataset_config_name=wikitext-103-raw-v1'])[1]
+    assert (data.dataset_name, data.dataset_config_name, data.validation_file) == (
+        'Salesforce/wikitext',
+        'wikitext-103-raw-v1',
+        None,
+    )
+    with pytest.raises(ValueError, match='set dataset_name or validation_file'):
+        parse_arguments(flags[:2])
+
+
+def test_a_token_file_of_the_old_pipeline_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"valid\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"):
+        _parse(tmp_path, REQUIRED | {'validation_file': 'valid.bin'})
 
 
 def test_keys_of_the_nested_layout_are_rejected(tmp_path: Path) -> None:
@@ -41,14 +60,16 @@ def test_keys_of_the_nested_layout_are_rejected(tmp_path: Path) -> None:
         _parse(tmp_path, old)
 
 
-@pytest.mark.parametrize('flag', ['--eval_file=valid.bin', '--generation.prefix_length=8', '--max_windows=4'])
+@pytest.mark.parametrize(
+    'flag', ['--eval_file=valid.bin', '--generation.prefix_length=8', '--max_windows=4', '--train_windows=epoch']
+)
 def test_old_flags_are_rejected(tmp_path: Path, flag: str) -> None:
     with pytest.raises(SystemExit):
         _parse(tmp_path, REQUIRED, flag)
 
 
 def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> None:
-    args = _parse(tmp_path, REQUIRED | EVALUATOR | {'temperatures': [1, 2], 'noise_ratios': [1]})
+    args = _parse(tmp_path, REQUIRED | EVALUATOR | {'temperatures': [1, 2], 'noise_ratios': [1]})[0]
     assert [f'sample_t{t}' for t in args.temperatures] == ['sample_t1.0', 'sample_t2.0']
     assert args.noise_ratios == [1.0]
 
@@ -63,13 +84,14 @@ def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> No
         {'max_new_tokens': 1},
         {'prefix_length': 0},
         {'max_eval_samples': 0},
+        {'block_size': 0},
         {'per_device_eval_batch_size': 0},
         {'bootstrap_samples': 0},
     ],
 )
-def test_bad_settings_are_rejected(overrides: dict[str, Any]) -> None:
+def test_bad_settings_are_rejected(tmp_path: Path, overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
-        EvalArguments(**REQUIRED | overrides)
+        _parse(tmp_path, REQUIRED | overrides)
 
 
 @pytest.mark.parametrize(

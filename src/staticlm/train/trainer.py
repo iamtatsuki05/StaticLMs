@@ -4,11 +4,11 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
+from datasets import List
 from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 from transformers.trainer_pt_utils import AcceleratorConfig
 
-from staticlm.data.window_dataset import EpochWindowDataset, RandomWindowDataset
 from staticlm.train.arguments import StaticLMTrainingArguments
 from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
 from staticlm.train.schedulers import build_custom_scheduler
@@ -36,13 +36,16 @@ class LogSpacedSaveCallback(TrainerCallback):
         control.should_save = is_log_spaced_save_step(state.global_step) or state.global_step >= state.max_steps
 
 
-class WindowTokenCounter(TrainerCallback):
-    """Keep `state.num_input_tokens_seen` at optimizer steps x windows per step x tokens per window.
+class BlockTokenCounter(TrainerCallback):
+    """Keep `state.num_input_tokens_seen` at optimizer steps x blocks per step x tokens per block.
 
-    Every training window has the same length, so the count follows from the step without reading the batch. The
+    Every training block has the same length, so the count follows from the step without reading the batch. The
     Trainer's own count (`include_num_input_tokens_seen`) calls `.item()` at every step, which waits for the GPU.
     Counted from the step, a resume restarts from the checkpoint's step, and the tensor-parallel ranks that share
     a batch count it once.
+
+    The count assumes that every batch is full. The last batch of an epoch holds the blocks left over and is counted
+    as a full batch, unless `dataloader_drop_last` drops it, which makes the count exact.
 
     Args:
         tokens_per_step: Input tokens of one optimizer step over all data-parallel processes. Asked at every step,
@@ -71,7 +74,7 @@ class StepTimer(TrainerCallback):
 
     Each step is timed from the end of the previous step (or the end of the evaluation or save that followed it),
     so data loading counts and evaluation does not. The clock starts at the first step of a launch, not at train
-    begin, so start-up and, on a resume, replaying the window stream up to the checkpoint do not count.
+    begin, so start-up and, on a resume, skipping the blocks read before the checkpoint do not count.
     """
 
     def __init__(self) -> None:
@@ -176,7 +179,7 @@ class StaticLMTrainer(Trainer):
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names. Every log also gets
-    `num_input_tokens_seen`, counted by `WindowTokenCounter` unless `include_num_input_tokens_seen` turns on the
+    `num_input_tokens_seen`, counted by `BlockTokenCounter` unless `include_num_input_tokens_seen` turns on the
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
     """
 
@@ -185,12 +188,13 @@ class StaticLMTrainer(Trainer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         if self.args.include_num_input_tokens_seen == 'no':
-            dataset = self.train_dataset
-            if not isinstance(dataset, (RandomWindowDataset, EpochWindowDataset)):
+            features = getattr(self.train_dataset, 'features', None) or {}
+            input_ids = features.get('input_ids')
+            if not isinstance(input_ids, List) or input_ids.length < 1:
                 raise TypeError(
-                    'staticlm counts input tokens as windows x window length, which needs a RandomWindowDataset or '
-                    f'EpochWindowDataset, got {type(dataset).__name__}; set include_num_input_tokens_seen to count '
-                    'them from the batches'
+                    'staticlm counts input tokens as blocks x block_size, which needs a datasets dataset whose '
+                    f'input_ids feature has one length, as staticlm.data.language_modeling makes it; got {input_ids!r}. '
+                    'Set include_num_input_tokens_seen to count them from the batches'
                 )
             assert isinstance(self.args.accelerator_config, AcceleratorConfig)  # resolved by __post_init__
             if self.args.accelerator_config.split_batches:
@@ -199,9 +203,9 @@ class StaticLMTrainer(Trainer):
                     'staticlm counts input tokens from the total train batch size, which split_batches makes too '
                     'large; set include_num_input_tokens_seen to count them from the batches'
                 )
-            window_length = dataset.window_length
+            block_size = input_ids.length
             # Added before the timer and the run records, which read the count in the same events.
-            self.add_callback(WindowTokenCounter(lambda: self.get_total_train_batch_size(self.args) * window_length))
+            self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * block_size))
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
         if self.args.log_spaced_saves:
@@ -282,7 +286,7 @@ class StaticLMTrainer(Trainer):
             `max_memory_allocated_gib`, the peak since the previous log on this process's device. With an Adam
             or Muon optimizer also the values of `optimizer_state_metrics`, which `log` completes under `use_muon` with
             `muon_learning_rate` (the Trainer's `learning_rate` is then the other optimizer's). `batch_size` and `consumed_samples` count
-            windows over all data-parallel processes.
+            blocks over all data-parallel processes.
         """
         assert self.model is not None
         with torch.no_grad():

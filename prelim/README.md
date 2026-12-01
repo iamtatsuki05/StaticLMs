@@ -5,7 +5,7 @@ The throwaway scripts of the preliminary study that staticlm was extracted from.
 - `sd.py`: one training and evaluation run. `--mode direct` is the plain language model (`StaticLM`), `--mode planner` and `--mode span` are the two-stage model (`SpanLM`); `--mode span --plan true` with one span is the decoder (`ReScanDecoder`).
 - `flow.py`: samples the span vector with flow matching and decodes it (`SpanLM` with `plan: flow`). It imports `sd.py` from its own directory.
 - `plan_upper.py`: an upper bound for a deterministic plan, from samples of a trained language model. Not ported to staticlm.
-- `prep_data.py`: tokenizes WikiText-103 and writes the static table (`staticlm-prepare` writes the same files). It needs `pyarrow`, which staticlm does not depend on.
+- `prep_data.py`: tokenizes WikiText-103 and writes the static table (the `staticlm-prepare` command of earlier versions wrote the same files; see [docs/reproduce.md](../docs/reproduce.md)). It needs `pyarrow`, which staticlm does not depend on.
 - `summarize.py`: turns the per-run JSON files into Markdown tables.
 
 The only changes from the code that produced the preliminary numbers are formatting and lint fixes (context managers for files, `itertools.pairwise`, unused names). [docs/reproduce.md](../docs/reproduce.md) lists how each prototype model maps to a staticlm model.

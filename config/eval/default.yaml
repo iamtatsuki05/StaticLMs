@@ -1,6 +1,8 @@
-# Dev-set scoring used for every reported number: the first 4,000 windows of valid.bin.
+# Dev-set scoring used for every reported number: the first 4,000 blocks of the WikiText-103 validation split.
 model_name_or_path: outputs/default/final
-validation_file: data/wikitext103_potion8m/valid.bin
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false  # as the model was trained (config/train/)
 output_file: outputs/default/eval.json
 max_eval_samples: 4000
 per_device_eval_batch_size: 256
