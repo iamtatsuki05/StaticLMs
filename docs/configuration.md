@@ -96,6 +96,9 @@ Keyword arguments of `StaticLMTrainingArguments`, which is `transformers.Trainin
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
 | `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [records.md](records.md)) |
+| `use_muon` | `false` | Train the `nn.Linear` weight matrices (all but the vocabulary projection) with `torch.optim.Muon` and the rest with `optim` |
+| `muon_learning_rate` | `0.02` | Peak learning rate of Muon |
+| `muon_momentum` | `0.95` | Momentum of Muon |
 | `global_batch_size` | `null` | Windows per optimizer step over all processes, in place of `per_device_train_batch_size`, which becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, or set together with `per_device_train_batch_size`, is an error (see [distributed.md](distributed.md)) |
 
 DeepSpeed AutoTP (`tensor_parallel.autotp_size` above 1) has only been checked with `architecture: rescan` and is an error for the others; DDP and ZeRO are not restricted by architecture.

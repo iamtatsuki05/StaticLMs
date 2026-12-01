@@ -38,6 +38,8 @@ or on the command line: `--training.lr_scheduler_type=cosine --training.lr_sched
 
 The default is the Trainer's AdamW, which skips weight decay on biases and LayerNorm weights. `config/train/prelim_repro.yaml` matches the preliminary experiment instead: `optim: adamw_torch`, betas (0.9, 0.95), `weight_decay: 0.01` on every parameter (`decay_all_parameters: true`), gradient clipping at 1.0.
 
+`use_muon: true` trains with two optimizers. [Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html) (`torch.optim.Muon`) updates the weight of every `nn.Linear` except the projection to the vocabulary: the attention and MLP matrices, the input projection and the map of `output_embedding: static`. The optimizer named by `optim` updates the rest: embedding tables, the vocabulary projection, recurrent weights, biases and LayerNorm weights. `muon_learning_rate` (default 0.02) and `muon_momentum` (default 0.95) are Muon's; `weight_decay` applies to Muon's matrices and to the other optimizer's decayed parameters. One schedule scales both learning rates, and checkpoints save and restore both states. It is an error together with `training.deepspeed`, and a checkpoint cannot be resumed with a different `use_muon` setting.
+
 ## Batch size and memory
 
 The first two settings are the Trainer's own; staticlm only makes the model support checkpointing. The third is staticlm's.

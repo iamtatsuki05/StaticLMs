@@ -38,6 +38,8 @@ lr_scheduler_kwargs: {}
 
 既定は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。
 
+`use_muon: true` にすると、2 つの optimizer で学習します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)は、語彙への射影を除くすべての `nn.Linear` の重みを更新します。attention と MLP の行列、入力の射影、`output_embedding: static` の写像です。残りは `optim` で指定した optimizer が更新します。埋め込みの表、語彙への射影、再帰層の重み、bias、LayerNorm の重みです。`muon_learning_rate`(既定 0.02)と `muon_momentum`(既定 0.95)は Muon の設定で、`weight_decay` は Muon の行列と、もう一方の optimizer で decay をかけるパラメータに使います。1 つの schedule が両方の学習率を同じ係数で動かし、checkpoint は両方の状態を保存・復元します。`training.deepspeed` と一緒に指定するとエラーになり、`use_muon` の設定を変えて checkpoint から再開することもできません。
+
 ## batch size とメモリ
 
 最初の 2 つは Trainer の機能で、staticlm はモデルが checkpointing に対応するようにしただけです。3 つ目は staticlm の設定です。

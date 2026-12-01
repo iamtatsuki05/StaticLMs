@@ -57,7 +57,7 @@ W&B は自分でもシステムの情報(ホスト、ユーザー名、git の�
 | 項目 | W&B | TensorBoard |
 |---|---|---|
 | Trainer の指標(`loss`、`grad_norm`、`learning_rate`、`eval_loss` など) | `train/<名前>`、`eval/<名前>` | 同じ名前 |
-| staticlm の指標(`perplexity`、`param_norm`、`seconds_per_step`、`samples_per_second`、`tokens_per_second`、`max_memory_allocated_gib`、`eval_perplexity`) | `train/<名前>`、`eval/perplexity` | 同じ名前 |
+| staticlm の指標(`perplexity`、`param_norm`、`seconds_per_step`、`samples_per_second`、`tokens_per_second`、`max_memory_allocated_gib`、`batch_size`、`consumed_samples`、`optimizer/*`、`muon_learning_rate`、`eval_perplexity`) | `train/<名前>`、`eval/perplexity` | 同じ名前 |
 | `TrainingArguments` | run の config | テキスト `args` |
 | モデルの config | run の config | テキスト `model_config` |
 | `run_meta.json` の一部(下記) | run の config のキー `run_meta` | テキスト `run_meta` |

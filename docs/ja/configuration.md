@@ -96,6 +96,9 @@ staticlm-train config/train/default.yaml --model.conditioning=raw --training.max
 | `custom_lr_scheduler` | `null` | transformers にない scheduler(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` も指定するとエラーになる |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
 | `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp 版 Megatron-LM と同じ対数間隔の step(1〜9、90 までは 10 ごと、9,900 までは 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要。`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([records.md](records.md) を参照) |
+| `use_muon` | `false` | `nn.Linear` の重みの行列(語彙への射影を除く)を `torch.optim.Muon` で、残りを `optim` で学習する |
+| `muon_learning_rate` | `0.02` | Muon の学習率の最大値 |
+| `muon_momentum` | `0.95` | Muon の momentum |
 | `global_batch_size` | `null` | 全プロセス合計の optimizer 1 step あたりの窓の数。`per_device_train_batch_size` の代わりに使い、`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラー([distributed.md](distributed.md) を参照) |
 
 DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 より大きい場合)は `architecture: rescan` でしか確かめていないので、ほかではエラーにします。DDP と ZeRO はモデルで制限しません。

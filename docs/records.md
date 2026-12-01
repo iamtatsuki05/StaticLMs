@@ -71,6 +71,11 @@ At every `logging_steps`, `StaticLMTrainer.log` adds these to the Trainer's `los
 |---|---|
 | `perplexity` | `exp(loss)` |
 | `param_norm` | L2 norm of all trained parameters (the frozen static table is left out) |
+| `batch_size` | Windows per optimizer step over all data-parallel processes (the Trainer's total train batch size) |
+| `consumed_samples` | Windows trained on so far: `global_step x batch_size`. Wrong after a resume that changes the batch size, the accumulation steps or the number of processes |
+| `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | Twelve values over every parameter the optimizer holds Adam state for: the L2 norm, the L1 norm and the largest absolute entry of the second-moment estimate (`exp_avg_sq`), its square root, the first-moment estimate (`exp_avg`) and the weights. These are the values llm-jp Megatron-LM logs as `optimizer/...`; W&B shows them as `train/optimizer/...`. Left out for parameters without these states. Under DeepSpeed ZeRO and AutoTP they cover only the part of the parameters this process holds |
+| `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}` | With `use_muon`: the same three norms of Muon's momentum buffer and of the matrices Muon updates. The `variance`, `momentum` and `weight` values above then cover only the parameters of the other optimizer |
+| `muon_learning_rate` | With `use_muon`: Muon's learning rate at the step of the Trainer's `learning_rate`, which is the other optimizer's |
 | `seconds_per_step` | Wall time per optimizer step over the logging interval. Data loading counts; evaluation and checkpoint saving do not. The clock starts at the first step of each launch, so start-up and, on a resume, replaying the window stream up to the checkpoint do not count (nor does the data loading of that first step) |
 | `samples_per_second` | Windows per second over the interval, all processes together: the Trainer's total batch (`per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps`) / `seconds_per_step`. AutoTP ranks share a batch, so they count once |
 | `tokens_per_second` | Input tokens per second over the interval, all processes together, AutoTP ranks counted once. Needs `include_num_input_tokens_seen` |
