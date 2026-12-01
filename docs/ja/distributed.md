@@ -75,8 +75,6 @@ torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/dis
     --training.deepspeed=config/train/ds_config/ds_zero1.json
 ```
 
-`False` は大文字の F で書いてください。コマンドラインは Python のリテラルとして読むので、`false` は文字列になります。
-
 - **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `training.fp16` と `training.bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にし、文ベクトルの和も bfloat16 で計算します。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`training.bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。下の実測はこの autocast の設定で取ったもので、`"auto"` の設定ではまだ測っていません。
 - **optimizer と scheduler は Trainer のもの**: `optimizer` か `scheduler` の節がある設定はエラーです。DeepSpeed が自分のものを作り、`optim`、`lr_scheduler_type`、`custom_lr_scheduler`、`decay_all_parameters` を無視してしまうためです。batch size と勾配の clip は `"auto"` にしてあり、Trainer が値を入れます。
 - **DeepSpeed が入っていない**場合、`deepspeed` の指定は extra の名前を示すエラーになります。
