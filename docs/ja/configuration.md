@@ -8,7 +8,54 @@
 staticlm-train [CONFIG_FILE] [--引数 値 ...]
 ```
 
-`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)か JSON(`.json`)で、引数名から値への対応を書きます。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。flag は引数の型に変換されます。ファイルの値は変換せず、型が合わなければその引数名を示すエラーになるので、数値は `1.0e-3` のように書き(YAML は `1e-3` を文字列として読むため)、`false` は引用符なしで、list は角括弧で書いてください。float の引数には int も書けますが、bool は数値として受け付けません。bool、int、float、str とその `| None`、それらの list と dict 以外の型の引数は、そのまま渡します。enum の名前や `dict | str` を受ける `TrainingArguments` の項目(`lr_scheduler_type`、`optim`、`save_strategy`、`report_to`、`lr_scheduler_kwargs`、`deepspeed` など)がこれに当たります。`staticlm-train --help` で全引数と既定値を一覧できます。
+`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のファイルで、引数名から値への対応を書きます。どの形式で読むかは拡張子で決まります。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。形式として読めないファイルも、ファイル名を示すエラーになります。flag は引数の型に変換されます。ファイルの値は変換せず、型が合わなければその引数名を示すエラーになるので、`false` は引用符なしで、list は角括弧で書いてください。float の引数には int も書けますが、bool は数値として受け付けません。bool、int、float、str とその `| None`、それらの list と dict 以外の型の引数は、そのまま渡します。enum の名前や `dict | str` を受ける `TrainingArguments` の項目(`lr_scheduler_type`、`optim`、`save_strategy`、`report_to`、`lr_scheduler_kwargs`、`deepspeed` など)がこれに当たります。`staticlm-train --help` で全引数と既定値を一覧できます。
+
+同じ内容なら、3 つの形式のどれで書いても同じ引数になります。次の 3 つのファイルも同じ引数になります。形式によって読み方が違う値は次のとおりです。
+
+- YAML が指数のある数値を float として読むのは、小数点と符号付きの指数の両方があるときだけです。`1e-3` や `1.0e3` は文字列になるので、`1.0e-3` と書いてください。JSON と TOML は `1e-3` を数値として読みます。
+- TOML には null がありません。既定値のままにするキーは書かないでください。
+- YAML と TOML は `2026-12-02` のような引用符のない日付を日付として読み、文字列の引数ではエラーになります。引用符で囲んでください。
+- `lr_scheduler_kwargs` のような dict の引数は、YAML では mapping、JSON では object、TOML では table か inline table で書きます。
+
+```yaml
+static_model_name_or_path: minishlab/potion-base-8M
+config_name: config/model/rescan.json
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+output_dir: outputs/small
+learning_rate: 1.0e-3
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 3000
+  decay_type: linear
+```
+
+```json
+{
+  "static_model_name_or_path": "minishlab/potion-base-8M",
+  "config_name": "config/model/rescan.json",
+  "dataset_name": "Salesforce/wikitext",
+  "dataset_config_name": "wikitext-103-raw-v1",
+  "output_dir": "outputs/small",
+  "learning_rate": 1e-3,
+  "lr_scheduler_type": "warmup_stable_decay",
+  "lr_scheduler_kwargs": {"num_decay_steps": 3000, "decay_type": "linear"}
+}
+```
+
+```toml
+static_model_name_or_path = "minishlab/potion-base-8M"
+config_name = "config/model/rescan.json"
+dataset_name = "Salesforce/wikitext"
+dataset_config_name = "wikitext-103-raw-v1"
+output_dir = "outputs/small"
+learning_rate = 1e-3
+lr_scheduler_type = "warmup_stable_decay"
+
+[lr_scheduler_kwargs]
+num_decay_steps = 3000
+decay_type = "linear"
+```
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -16,7 +63,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 `python scripts/train/train.py ...` も同じコマンドです。logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
-同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、複数 GPU は `distributed.yaml` です。
+同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `distributed.yaml` です。
 
 ### モデルの引数(`ModelArguments`)
 
@@ -91,13 +138,16 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `keep_linebreaks` | `true` | `.txt` の改行を残す(どちらでも 1 行が 1 テキスト) |
 | `add_special_tokens` | `true` | `run_clm.py` と同じく、各テキストの前後に tokenizer の特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を付ける。`false` では本文のトークンだけを残す(同梱の WikiText-103 の設定。予備実験と同じ)。モデルは学習したときと同じ設定で採点する |
 | `block_size` | モデルの値 | ブロックあたりのトークン数。既定値は、モデルの Transformer の `max_position_embeddings` で、それを超えてはいけない |
-| `max_eval_samples` | `null` | validation の split の先頭のこの数のブロックだけを採点する |
+| `max_eval_samples` | `null` | validation の split の先頭のこの数のブロックだけを採点する。`packing` では先頭の行で、先頭の batch の長いテキストから順に入っている |
 | `streaming` | `false` | `datasets` のキャッシュを使わず、読みながらトークン化する。validation の split がある data が必要。このとき学習はブロックをファイルの順に読み、`max_steps` が必要 |
 | `preprocessing_num_workers` | `null` | `datasets.map` のプロセス数(`streaming` とは併用しない) |
 | `overwrite_cache` | `false` | `datasets` のキャッシュを読まずにトークン化し直す(`streaming` とは併用しない) |
-| `max_train_samples` | `null` | 先頭のこの数のブロックだけで学習する |
+| `max_train_samples` | `null` | 先頭のこの数のブロックだけで学習する。`packing` では先頭の行で、先頭の batch の長いテキストから順に入っている |
 | `mlm` | `false` | 因果言語モデルの代わりに、config の masked language model(`AutoModelForMaskedLM`。双方向の `text_config` 向け)を、`DataCollatorForLanguageModeling` でマスクしたブロックで学習する。`rescan` と `span_lm` ではエラー。[training.md](training.md#masked-language-model) を参照 |
 | `mlm_probability` | 0.15 | `mlm` で予測するトークンの割合。そのうち 80% を `[MASK]`、10% をランダムなトークンにし、10% は残す。特殊トークンは選ばない。`mlm: true` なしで 0.15 以外を指定するとエラー |
+| `packing` | `false` | ブロックの代わりに、テキストを丸ごと `block_size` トークン以下の行に詰め、各トークンが自分のテキストだけに attention を向けるようにする。trl 1.19 以降(`pip install 'staticlm[packing]'`)と、全層が全体に attention を向ける `static_lm` のモデル(GPT-2、BERT。ModernBERT は不可)が必要。`streaming` とは併用しない。[training.md](training.md#packing) を参照 |
+| `packing_strategy` | `bfd_split` | `bfd_split` は `block_size` より長いテキストの残りを別のテキストとして詰め(位置は 0 から、前の断片は見えない)、`bfd` は切り捨てる。`packing` のときだけ |
+| `packing_mask_document_starts` | `true` | 各テキストの先頭のトークンを因果言語モデルの loss から外す。`packing` のときだけで、`mlm` とは併用しない |
 
 ### 学習の引数(`StaticLMTrainingArguments`)
 
@@ -122,7 +172,7 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 
 ## 評価(`staticlm-eval`)
 
-`staticlm-eval` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML か JSON のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。staticlm の INFO のログは標準出力に出します。
+`staticlm-eval` は `staticlm-train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。staticlm の INFO のログは標準出力に出します。
 
 デコーダは `config/eval/default.yaml`、言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
@@ -137,10 +187,13 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 | `keep_linebreaks` | `true` | `.txt` の改行を残す(どちらでも 1 行が 1 テキスト) |
 | `add_special_tokens` | `true` | `run_clm.py` と同じく、各テキストの前後に tokenizer の特殊トークン(potion の tokenizer では `[CLS]` と `[SEP]`)を付ける。`false` では本文のトークンだけを残す(同梱の WikiText-103 の設定。予備実験と同じ)。モデルは学習したときと同じ設定で採点する |
 | `block_size` | モデルの値 | ブロックあたりのトークン数。既定値は、モデルの Transformer の `max_position_embeddings` で、それを超えてはいけない |
-| `max_eval_samples` | `null` | validation の split の先頭のこの数のブロックだけを採点する |
+| `max_eval_samples` | `null` | validation の split の先頭のこの数のブロックだけを採点する。`packing` では先頭の行で、先頭の batch の長いテキストから順に入っている |
 | `streaming` | `false` | `datasets` のキャッシュを使わず、読みながらトークン化する。validation の split がある data が必要。このとき学習はブロックをファイルの順に読み、`max_steps` が必要 |
 | `preprocessing_num_workers` | `null` | `datasets.map` のプロセス数(`streaming` とは併用しない) |
 | `overwrite_cache` | `false` | `datasets` のキャッシュを読まずにトークン化し直す(`streaming` とは併用しない) |
+| `packing` | `false` | ブロックの代わりに、テキストを丸ごと詰めた行を採点する。各トークンは自分のテキストの中だけで採点する。`ce` は行ごとの平均の平均で、ブロックの `ce` とは比べられない。`streaming` と生成とは併用しない。[training.md](training.md#packing) を参照 |
+| `packing_strategy` | `bfd_split` | 学習と同じ。`packing` のときだけ |
+| `packing_mask_document_starts` | `true` | 学習と同じく、各テキストの先頭のトークンを採点しない。`packing` のときだけ |
 
 そのほかの引数:
 

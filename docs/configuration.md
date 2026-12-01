@@ -8,7 +8,54 @@
 staticlm-train [CONFIG_FILE] [--argument value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error that names it. Flags are converted to the argument's type. Values in the file are not converted: a value of the wrong type is an error that names the argument, so write `1.0e-3` (YAML reads `1e-3` as a string), `false` without quotes, and a list in brackets. An int is accepted where a float is expected; a bool is never a number. Arguments whose type is not bool, int, float, str, their `| None` forms or a list or dict of them are passed as given, as the `TrainingArguments` fields that take an enum name or `dict | str` (`lr_scheduler_type`, `optim`, `save_strategy`, `report_to`, `lr_scheduler_kwargs`, `deepspeed`, ...). `staticlm-train --help` lists every argument with its default.
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type. Values in the file are not converted: a value of the wrong type is an error that names the argument, so write `false` without quotes and a list in brackets. An int is accepted where a float is expected; a bool is never a number. Arguments whose type is not bool, int, float, str, their `| None` forms or a list or dict of them are passed as given, as the `TrainingArguments` fields that take an enum name or `dict | str` (`lr_scheduler_type`, `optim`, `save_strategy`, `report_to`, `lr_scheduler_kwargs`, `deepspeed`, ...). `staticlm-train --help` lists every argument with its default.
+
+The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
+
+- YAML reads a number with an exponent as a float only with a decimal point and a signed exponent: write `1.0e-3`, since YAML reads `1e-3` and `1.0e3` as strings. JSON and TOML read `1e-3` as a number.
+- TOML has no null. Leave a key out to keep its default.
+- YAML and TOML read an unquoted date such as `2026-12-02` as a date, which is an error for a string argument. Quote it.
+- A dict argument such as `lr_scheduler_kwargs` is a mapping in YAML, an object in JSON, and a table or an inline table in TOML.
+
+```yaml
+static_model_name_or_path: minishlab/potion-base-8M
+config_name: config/model/rescan.json
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+output_dir: outputs/small
+learning_rate: 1.0e-3
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 3000
+  decay_type: linear
+```
+
+```json
+{
+  "static_model_name_or_path": "minishlab/potion-base-8M",
+  "config_name": "config/model/rescan.json",
+  "dataset_name": "Salesforce/wikitext",
+  "dataset_config_name": "wikitext-103-raw-v1",
+  "output_dir": "outputs/small",
+  "learning_rate": 1e-3,
+  "lr_scheduler_type": "warmup_stable_decay",
+  "lr_scheduler_kwargs": {"num_decay_steps": 3000, "decay_type": "linear"}
+}
+```
+
+```toml
+static_model_name_or_path = "minishlab/potion-base-8M"
+config_name = "config/model/rescan.json"
+dataset_name = "Salesforce/wikitext"
+dataset_config_name = "wikitext-103-raw-v1"
+output_dir = "outputs/small"
+learning_rate = 1e-3
+lr_scheduler_type = "warmup_stable_decay"
+
+[lr_scheduler_kwargs]
+num_decay_steps = 3000
+decay_type = "linear"
+```
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -16,7 +63,7 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 
 `python scripts/train/train.py ...` is the same command. Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
 
-The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `distributed.yaml` for multi-GPU runs.
+The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for packing; `distributed.yaml` for multi-GPU runs.
 
 ### Model arguments (`ModelArguments`)
 
@@ -91,13 +138,16 @@ The names and defaults of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0).
 | `keep_linebreaks` | `true` | Keep the line breaks of `.txt` files (each line is one text either way) |
 | `add_special_tokens` | `true` | Put the tokenizer's special tokens around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as `run_clm.py` does. `false` keeps the text tokens only (the shipped WikiText-103 configs, as in the preliminary experiment). Score a model with the setting it was trained with |
 | `block_size` | model's | Tokens per block. Defaults to, and must not exceed, the `max_position_embeddings` of the model's Transformer |
-| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split |
+| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split. With `packing`, the first rows, which hold the longest texts of the first batches |
 | `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
 | `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
 | `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
-| `max_train_samples` | `null` | Train only on the first this many blocks |
+| `max_train_samples` | `null` | Train only on the first this many blocks. With `packing`, the first rows, which hold the longest texts of the first batches |
 | `mlm` | `false` | Train the config's masked language model (`AutoModelForMaskedLM`, for a bidirectional `text_config`) on blocks masked by `DataCollatorForLanguageModeling`, instead of the causal language model. An error for `rescan` and `span_lm`. See [training.md](training.md#masked-language-model) |
 | `mlm_probability` | 0.15 | Share of tokens to predict with `mlm`; 80% of them become `[MASK]`, 10% a random token, 10% stay. Special tokens are never chosen. A value other than 0.15 without `mlm: true` is an error |
+| `packing` | `false` | Pack whole texts into rows of at most `block_size` tokens, in which a token attends only to its own text, instead of blocks. Needs trl 1.19 or later (`pip install 'staticlm[packing]'`) and a `static_lm` model with full attention in every layer (GPT-2, BERT; not ModernBERT); not with `streaming`. See [training.md](training.md#packing) |
+| `packing_strategy` | `bfd_split` | `bfd_split` packs the rest of a text longer than `block_size` as further texts, each from position 0 and without the pieces before it; `bfd` cuts it off. Only with `packing` |
+| `packing_mask_document_starts` | `true` | Leave the first token of each text out of the causal language model loss. Only with `packing`; not with `mlm` |
 
 ### Training arguments (`StaticLMTrainingArguments`)
 
@@ -122,7 +172,7 @@ W&B and TensorBoard take their settings from their own environment variables (`W
 
 ## Evaluation (`staticlm-eval`)
 
-`staticlm-eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML or JSON file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs INFO from staticlm to standard output.
+`staticlm-eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs INFO from staticlm to standard output.
 
 See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the language models, `config/eval/lm_generation.yaml` for generation quality and `config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
@@ -137,10 +187,13 @@ The data arguments are those of `staticlm-train` without `train_file`, `max_trai
 | `keep_linebreaks` | `true` | Keep the line breaks of `.txt` files (each line is one text either way) |
 | `add_special_tokens` | `true` | Put the tokenizer's special tokens around every text (`[CLS]` and `[SEP]` for the potion tokenizers), as `run_clm.py` does. `false` keeps the text tokens only (the shipped WikiText-103 configs, as in the preliminary experiment). Score a model with the setting it was trained with |
 | `block_size` | model's | Tokens per block. Defaults to, and must not exceed, the `max_position_embeddings` of the model's Transformer |
-| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split |
+| `max_eval_samples` | `null` | Score only the first this many blocks of the validation split. With `packing`, the first rows, which hold the longest texts of the first batches |
 | `streaming` | `false` | Read and tokenize while iterating, without the `datasets` cache. Needs data with a validation split. Training then reads the blocks in file order and needs `max_steps` |
 | `preprocessing_num_workers` | `null` | Processes for `datasets.map` (not with `streaming`) |
 | `overwrite_cache` | `false` | Tokenize again instead of reading the `datasets` cache (not with `streaming`) |
+| `packing` | `false` | Score packed rows of whole texts, each token within its own text, instead of blocks: `ce` is the mean of the rows' means, not comparable with the `ce` of blocks. Not with `streaming` or generation. See [training.md](training.md#packing) |
+| `packing_strategy` | `bfd_split` | As in training. Only with `packing` |
+| `packing_mask_document_starts` | `true` | As in training: leave the first token of each text unscored. Only with `packing` |
 
 The other arguments:
 

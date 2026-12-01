@@ -63,7 +63,7 @@ logits        = lm_head(hidden, E)                       # see output_embedding
 loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # transformers' ForCausalLMLoss shifts the labels
 ```
 
-`logits[:, t]` predicts token `t + 1`, as in every transformers causal language model, so the first token of a block is read but not scored. There is no BOS position. `forward` takes `input_ids`, `attention_mask`, `cache`, `use_cache`, `labels` and further keyword arguments for the Transformer, and returns a `CausalLMOutputWithPast`.
+`logits[:, t]` predicts token `t + 1`, as in every transformers causal language model, so the first token of a block is read but not scored. There is no BOS position. `forward` takes `input_ids`, `attention_mask`, `cache`, `use_cache`, `labels` and further keyword arguments for the Transformer, and returns a `CausalLMOutputWithPast`. For packed rows, `document_ids` replace `attention_mask` and `position_ids` (see [training.md](training.md#packing)).
 
 `text_config` is any transformers config whose model accepts `inputs_embeds`. The default is a GPT-2 with the shape of the preliminary experiment's model: one pre-LayerNorm layer of width 256 with 4 heads, an exact-GELU MLP of width 1,024, learned position embeddings for 512 positions, and no dropout (`DEFAULT_TEXT_CONFIG` in `configuration_static_lm.py`). A `text_config` dict must name its `model_type`, and must state every dropout field (`*dropout*`, `*_pdrop`) whose default for that type is not 0, so that a dict never trains with a library's dropout by accident: GPT-2 and BERT default to 0.1, so their dicts state each rate (0.0 for none). Whether attention is causal follows from the model type: `gpt2` or `llama` is causal, `bert` attends both ways, and staticlm has no switch for it. A bidirectional Transformer (for example `bert` without `is_decoder: true`) belongs in [`StaticLMForMaskedLM`](#masked-language-model). Under `StaticLMForCausalLM` it sees the token each position is scored on, so its loss drops toward zero (0.02 after 300 steps on random tokens, where chance is ln 50 = 3.9; measured) and the model is not a language model. `StaticLMForCausalLM` logs a warning when an attention module of its Transformer declares `is_causal = False`, but does not refuse the model: transformers has no config field that tells the two apart (`is_decoder` is `False` for the causal GPT-NeoX and absent from the bidirectional ModernBERT), and a Transformer need not define `is_causal`. `StaticLMModel` removes the Transformer's own token table (`set_input_embeddings(None)`), because the input embedding replaces it. It also builds the Transformer without its pooling layer when the class takes `add_pooling_layer` (BERT, RoBERTa): nothing reads the pooler's output, so it would be a trained parameter without a gradient, which DDP rejects.
 
@@ -149,7 +149,7 @@ logits = lm_head(LayerNorm(GELU(dense(hidden))), E)                  # (B, T, V)
 loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # transformers' ForMaskedLMLoss
 ```
 
-`logits[:, t]` predicts token `t` itself, and the labels are not shifted. `forward` takes `input_ids`, `attention_mask`, `position_ids`, `labels` and further keyword arguments for `StaticLMModel` (which accepts the tokenizer's `token_type_ids` without reading them), and returns a `MaskedLMOutput`. `input_embedding` and `output_embedding` are the choices of the language model, and the output layer is `lm_head` here too, so `use_muon` leaves a learned vocabulary matrix to the other optimizer in both models.
+`logits[:, t]` predicts token `t` itself, and the labels are not shifted. `forward` takes `input_ids`, `attention_mask`, `position_ids`, `labels` and further keyword arguments for `StaticLMModel` (which accepts the tokenizer's `token_type_ids` without reading them, and `document_ids` for packed rows), and returns a `MaskedLMOutput`. `input_embedding` and `output_embedding` are the choices of the language model, and the output layer is `lm_head` here too, so `use_muon` leaves a learned vocabulary matrix to the other optimizer in both models.
 
 The dense layer, GELU and LayerNorm before `lm_head` (`transform`) follow the masked language model heads of transformers: BERT's `BertPredictionHeadTransform`, RoBERTa's `RobertaLMHead` and ModernBERT's `ModernBertPredictionHead` all put them there. With them, the hidden states that a sentence encoder pools need not be the input of the vocabulary scores themselves. Unlike those heads, the activation and the LayerNorm do not follow the Transformer's config: exact GELU and PyTorch's `eps=1e-5` for every `text_config`.
 
@@ -218,7 +218,7 @@ src/staticlm/
     rescan/     configuration_rescan.py, modeling_rescan.py, conditioning.py
     span_lm/    configuration_span_lm.py, modeling_span_lm.py
     evaluation.py their staticlm-eval metrics
-  data/         language_modeling.py (datasets.load_dataset, tokenize, group_texts into blocks)
-  train/        arguments.py, schedulers.py, trainer.py, tracking.py, run.py
+  data/         language_modeling.py (datasets.load_dataset, tokenize, group_texts into blocks), packing.py
+  train/        arguments.py, distributed.py, optimizers.py, schedulers.py, trainer.py, run.py
   eval/         arguments.py, metrics.py, run.py
 ```

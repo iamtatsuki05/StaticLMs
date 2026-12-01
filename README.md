@@ -17,7 +17,7 @@ Two research models are in `staticlm.experimental`:
 - **ReScan decoder** (`ReScanDecoder`, `model_type: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
 - **Two-stage language model** (`SpanLM`, `model_type: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
 
-Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModelForCausalLM` or, for the masked language model, `AutoModelForMaskedLM` (the body of either also with `AutoModel`), and trains with `transformers.Trainer`. Every run is described by one YAML file.
+Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModelForCausalLM` or, for the masked language model, `AutoModelForMaskedLM` (the body of either also with `AutoModel`), and trains with `transformers.Trainer`. Every run is described by one config file in YAML, JSON or TOML.
 
 ## Install
 
@@ -26,6 +26,7 @@ pip install git+https://github.com/iamtatsuki05/staticlm.git
 pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with W&B and TensorBoard
 pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with DeepSpeed (Linux + CUDA)
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with model2vec, for to_static_model
+pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with trl, for packing
 ```
 
 For development:
@@ -59,6 +60,7 @@ staticlm-train config/train/lm_flow.yaml                      # flow-matching sa
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 staticlm-train config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
+staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # the same, each document packed whole (needs trl)
 staticlm-eval config/eval/lm_fineweb.yaml                     # dev cross-entropy on a held-out FineWeb file
 ```
 
@@ -73,13 +75,13 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
 
 Each command is also available as a script, for example `uv run python scripts/train/train.py config/train/default.yaml`.
 
-If you installed with `pip` only, write your own YAML files and pass their paths. `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
+If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
 staticlm-train path/to/train.yaml
 ```
 
-Or skip the YAML files and use the Python API below.
+Or skip the config files and use the Python API below.
 
 ## Python API
 
@@ -204,8 +206,8 @@ scripts/   train/, eval/ entry points, tools/check_prelim_parity.py
 src/staticlm/
   models/        the language model (static_lm/), input and output embeddings, static table
   experimental/  research models: rescan/ (decoder, conditioning), span_lm/ (two-stage language model), their backbones
-  data/          text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py
-  train/         arguments, schedules, Trainer subclass, tracking, distributed checks, train()
+  data/          text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py, and packed rows
+  train/         arguments, schedules, Trainer subclass, optimizers, distributed checks, train()
   eval/          metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese

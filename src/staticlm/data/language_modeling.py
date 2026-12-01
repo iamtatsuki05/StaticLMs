@@ -1,8 +1,9 @@
 """Text cut into blocks of tokens, as transformers' `run_clm.py` and `run_mlm.py` (v4.55.0) prepare it.
 
 The texts are read with `datasets.load_dataset`, tokenized with the model's tokenizer (which puts its special tokens
-around every text), concatenated and cut into blocks of `block_size` tokens (`group_texts`). Both `datasets.map`
-steps cache their result in the `datasets` cache (`HF_DATASETS_CACHE`), except with `streaming`.
+around every text), concatenated and cut into blocks of `block_size` tokens (`group_texts`), or with `packing`, packed
+whole into rows of at most `block_size` tokens (`staticlm.data.packing`). Both `datasets.map` steps cache their result
+in the `datasets` cache (`HF_DATASETS_CACHE`), except with `streaming`.
 """
 
 from dataclasses import dataclass, field
@@ -12,6 +13,9 @@ from typing import Any, Literal
 
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
 from transformers import PreTrainedTokenizerBase
+from transformers.utils.versions import require_version
+
+from staticlm.data.packing import PACKING_STRATEGIES, TRL_REQUIREMENT, pack_documents
 
 type Split = Literal['train', 'validation']
 type TextDataset = Dataset | IterableDataset
@@ -71,7 +75,11 @@ class DataArguments:
         },
     )
     max_eval_samples: int | None = field(
-        default=None, metadata={'help': 'Score only this many blocks, the first ones of the validation data.'}
+        default=None,
+        metadata={
+            'help': 'Score only this many blocks, the first ones of the validation data. With packing, the first '
+            'rows, which hold the longest texts of the first batches of 1,000 texts.'
+        },
     )
     streaming: bool = field(
         default=False,
@@ -85,6 +93,30 @@ class DataArguments:
     )
     overwrite_cache: bool = field(
         default=False, metadata={'help': 'Tokenize and group again instead of reading the datasets cache.'}
+    )
+    packing: bool = field(
+        default=False,
+        metadata={
+            'help': 'Pack whole texts into rows of at most block_size tokens instead of cutting their concatenation '
+            'into blocks, and let a token attend only to the tokens of its own text. Needs trl '
+            "1.19 or later (pip install 'staticlm[packing]') and a static_lm model whose Transformer attends to the "
+            'whole sequence in every layer (GPT-2, BERT; not ModernBERT).'
+        },
+    )
+    packing_strategy: str = field(
+        default='bfd_split',
+        metadata={
+            'help': f'Packing strategy of trl.data_utils.pack_dataset, from {list(PACKING_STRATEGIES)}: bfd_split '
+            'packs the rest of a text longer than block_size as further texts, bfd cuts it off (48 percent of the '
+            'tokens of FineWeb at block_size 512).'
+        },
+    )
+    packing_mask_document_starts: bool = field(
+        default=True,
+        metadata={
+            'help': 'With packing, leave the first token of every text out of the causal language model loss, '
+            'instead of scoring the last token of the text before it on predicting it.'
+        },
     )
 
     def __post_init__(self) -> None:
@@ -105,6 +137,24 @@ class DataArguments:
             raise ValueError(
                 'streaming tokenizes while iterating, so preprocessing_num_workers and overwrite_cache do not apply'
             )
+        self._check_packing()
+
+    def _check_packing(self) -> None:
+        if not self.packing:
+            for name in ('packing_strategy', 'packing_mask_document_starts'):
+                if getattr(self, name) != getattr(DataArguments, name):
+                    raise ValueError(f'{name} applies only with packing=true')
+            return
+        if self.packing_strategy not in PACKING_STRATEGIES:
+            raise ValueError(
+                f'packing_strategy must be one of {list(PACKING_STRATEGIES)}, got {self.packing_strategy!r}'
+            )
+        if self.streaming:
+            raise ValueError('packing needs the whole dataset to pack, so it cannot be combined with streaming')
+        try:
+            require_version(TRL_REQUIREMENT)
+        except ImportError as error:
+            raise ImportError(f"packing needs {TRL_REQUIREMENT}: pip install 'staticlm[packing]'") from error
 
     def data_files(self) -> dict[str, str]:
         """The files given, by split."""
@@ -184,7 +234,11 @@ def tokenize_into_blocks(
     """Tokenize every non-empty text of `raw` and cut the tokens into blocks of `block_size` (`group_texts`).
 
     Each block holds `input_ids` and, with `labels`, `labels`, both declared as lists of exactly `block_size` ids.
+    With `args.packing`, the texts are packed instead (`staticlm.data.packing.pack_documents`): each row holds
+    `input_ids` and `seq_lengths`, and the packed collators make the labels.
     """
+    if args.packing and labels:
+        raise ValueError('packed rows hold no labels: the packed collators make the labels')
     # A stream may learn its columns only from its first row.
     column_names = list(raw.features or next(iter(raw)))
     text_column_name = 'text' if 'text' in column_names else column_names[0]
@@ -210,6 +264,9 @@ def tokenize_into_blocks(
     if not args.streaming:
         map_kwargs = {'num_proc': args.preprocessing_num_workers, 'load_from_cache_file': not args.overwrite_cache}
     tokenized = raw.map(tokenize_function, batched=True, remove_columns=column_names, **map_kwargs)
+    if args.packing:
+        assert isinstance(tokenized, Dataset)  # packing refuses streaming
+        return pack_documents(tokenized, block_size, args.packing_strategy, map_kwargs)
     return tokenized.map(
         partial(group_texts, block_size=block_size, labels=labels), batched=True, features=features, **map_kwargs
     )

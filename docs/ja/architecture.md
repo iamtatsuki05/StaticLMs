@@ -63,7 +63,7 @@ logits        = lm_head(hidden, E)                       # 出力層は output_e
 loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # ラベルは transformers の ForCausalLMLoss がずらす
 ```
 
-transformers の因果言語モデルと同じく `logits[:, t]` はトークン `t + 1` を予測するので、ブロックの最初のトークンは読むだけで採点しません。BOS の位置はありません。`forward` は `input_ids`、`attention_mask`、`cache`、`use_cache`、`labels` と、Transformer に渡すそのほかのキーワード引数を受け取り、`CausalLMOutputWithPast` を返します。
+transformers の因果言語モデルと同じく `logits[:, t]` はトークン `t + 1` を予測するので、ブロックの最初のトークンは読むだけで採点しません。BOS の位置はありません。`forward` は `input_ids`、`attention_mask`、`cache`、`use_cache`、`labels` と、Transformer に渡すそのほかのキーワード引数を受け取り、`CausalLMOutputWithPast` を返します。packing した行では、`attention_mask` と `position_ids` の代わりに `document_ids` を渡します([training.md](training.md#packing) を参照)。
 
 `text_config` には、`inputs_embeds` を受け取るモデルなら transformers のどの config でも書けます。既定は予備実験のモデルと同じ形の GPT-2 で、幅 256、4 head の Pre-LayerNorm の層 1 つ、幅 1,024 の厳密な GELU の MLP、512 位置の学習する位置埋め込み、dropout なしです(`configuration_static_lm.py` の `DEFAULT_TEXT_CONFIG`)。`text_config` を dict で書くときは `model_type` が必要です。また、その種類での既定値が 0 でない dropout の項目(`*dropout*`、`*_pdrop`)はすべて書く必要があり、書かないとエラーになります。ライブラリの dropout で知らないうちに学習しないためです。GPT-2 と BERT の既定値は 0.1 なので、それぞれの率を書きます(dropout なしなら 0.0)。attention が因果かどうかはモデルの種類で決まります。`gpt2` や `llama` は因果、`bert` は双方向で、staticlm には切り替えの項目はありません。双方向の Transformer(たとえば `is_decoder: true` を付けない `bert`)は [`StaticLMForMaskedLM`](#masked-language-model) で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られるので、loss はほぼ 0 まで下がり(ランダムなトークン列で 300 step 後に 0.02。偶然の水準は ln 50 = 3.9。実測)、言語モデルになりません。`StaticLMForCausalLM` は、Transformer の attention のモジュールが `is_causal = False` を宣言していると警告を log に出しますが、モデルは拒否しません。transformers には因果か双方向かを区別する config の項目がなく(`is_decoder` は因果の GPT-NeoX では `False` で、双方向の ModernBERT には存在しない)、`is_causal` を定義しない Transformer もありうるからです。入力埋め込みが置き換えるので、`StaticLMModel` は Transformer 自身のトークンの表を外します(`set_input_embeddings(None)`)。また、クラスが `add_pooling_layer` を受け取る Transformer(BERT、RoBERTa)は pooling の層なしで作ります。pooler の出力はどこからも読まれないので、勾配の来ない学習するパラメータになり、DDP がそれを拒否するからです。
 
@@ -149,7 +149,7 @@ logits = lm_head(LayerNorm(GELU(dense(hidden))), E)                  # (B, T, V)
 loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # transformers の ForMaskedLMLoss
 ```
 
-`logits[:, t]` はトークン `t` 自身を予測し、ラベルはずらしません。`forward` は `input_ids`、`attention_mask`、`position_ids`、`labels` と、`StaticLMModel` に渡すそのほかのキーワード引数(tokenizer の `token_type_ids` は受け取るが読まない)を受け取り、`MaskedLMOutput` を返します。`input_embedding` と `output_embedding` は言語モデルと同じ選択肢で、出力層もここで `lm_head` という名前です。そのため `use_muon` は、どちらのモデルでも学習する語彙の行列をもう一方の optimizer に任せます。
+`logits[:, t]` はトークン `t` 自身を予測し、ラベルはずらしません。`forward` は `input_ids`、`attention_mask`、`position_ids`、`labels` と、`StaticLMModel` に渡すそのほかのキーワード引数(tokenizer の `token_type_ids` は受け取るが読まない。packing した行の `document_ids` も受け取る)を受け取り、`MaskedLMOutput` を返します。`input_embedding` と `output_embedding` は言語モデルと同じ選択肢で、出力層もここで `lm_head` という名前です。そのため `use_muon` は、どちらのモデルでも学習する語彙の行列をもう一方の optimizer に任せます。
 
 `lm_head` の前の dense 層、GELU、LayerNorm(`transform`)は、transformers の masked language model の head にならったものです。BERT の `BertPredictionHeadTransform`、RoBERTa の `RobertaLMHead`、ModernBERT の `ModernBertPredictionHead` は、どれもこの位置にこれらを置いています。これがあるので、文埋め込みモデルが pooling する hidden states そのものを語彙の採点の入力にしなくて済みます。これらの head と違い、活性化関数と LayerNorm は Transformer の config に従いません。どの `text_config` でも厳密な GELU と PyTorch の `eps=1e-5` です。
 
@@ -218,7 +218,7 @@ src/staticlm/
     rescan/     configuration_rescan.py、modeling_rescan.py、conditioning.py
     span_lm/    configuration_span_lm.py、modeling_span_lm.py
     evaluation.py それらの staticlm-eval の指標
-  data/         language_modeling.py(datasets.load_dataset、トークン化、group_texts でブロックにまとめる)
-  train/        arguments.py、schedulers.py、trainer.py、tracking.py、run.py
+  data/         language_modeling.py(datasets.load_dataset、トークン化、group_texts でブロックにまとめる)、packing.py
+  train/        arguments.py、distributed.py、optimizers.py、schedulers.py、trainer.py、run.py
   eval/         arguments.py、metrics.py、run.py
 ```

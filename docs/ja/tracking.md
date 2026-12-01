@@ -8,7 +8,7 @@ W&B と TensorBoard への記録は、Trainer の `report_to` と transformers �
 pip install 'staticlm[tracking]'   # wandb と tensorboard
 ```
 
-extra を入れなくても、学習とテストはこれまでどおり動きます。パッケージがないまま `report_to: wandb` や `report_to: tensorboard` を指定した場合は、学習を始める前、Trainer を作る時点で、足りないパッケージを示す transformers のエラーで止まります。開発環境では `uv sync` で両方が入ります。
+extra を入れなくても、学習とテストはこれまでどおり動きます。パッケージがないまま `report_to: wandb` や `report_to: tensorboard` を指定した場合は、足りないパッケージを示す transformers のエラーで止まります。止まるのは、モデルを作り、テキストをトークン化したあと、Trainer を作る時点で、最初の step より前です。開発環境では `uv sync` で両方が入ります。
 
 ## 有効にする
 

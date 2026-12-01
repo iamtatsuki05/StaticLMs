@@ -8,7 +8,7 @@ W&B and TensorBoard logging is the Trainer's `report_to` with transformers' inte
 pip install 'staticlm[tracking]'   # wandb and tensorboard
 ```
 
-Without the extra, training and the tests work as before. Setting `report_to: wandb` or `report_to: tensorboard` without the package stops before training, when the Trainer is built, with transformers' error that names the missing package. `uv sync` installs both for development.
+Without the extra, training and the tests work as before. Setting `report_to: wandb` or `report_to: tensorboard` without the package stops with transformers' error that names the missing package. It comes when the Trainer is built, after the model is built and the text tokenized, before the first step. `uv sync` installs both for development.
 
 ## Turn it on
 
