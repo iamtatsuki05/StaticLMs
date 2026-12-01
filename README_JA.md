@@ -58,7 +58,7 @@ staticlm-eval config/eval/lm_generation.yaml                  # 生成した文�
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 ```
 
-ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で変えます。
+ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
 
 ```bash
 staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
@@ -93,7 +93,7 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-モデルを新しく作る場合は、Transformer を `text_config` で渡します(`inputs_embeds` を受け取る transformers のモデルならどれでもよい。`DEFAULT_TEXT_CONFIG` は幅 256、1 層、dropout なしの GPT-2)。
+モデルを新しく作る場合は、Transformer を `text_config` で渡します(`inputs_embeds` を受け取る transformers のモデルならどれでもよい。`DEFAULT_TEXT_CONFIG` は幅 256、1 層、dropout なしの GPT-2)。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので言語モデルになりません。
 
 ```python
 from transformers import AutoTokenizer

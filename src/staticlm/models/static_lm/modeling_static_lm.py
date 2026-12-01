@@ -144,6 +144,7 @@ class StaticLMForCausalLM(StaticLMPreTrainedModel, GenerationMixin):
         cache: Cache | None = None,
         use_cache: bool | None = None,
         labels: torch.Tensor | None = None,
+        token_type_ids: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> CausalLMOutputWithPast:
         """Score the next token at every position.
@@ -156,6 +157,8 @@ class StaticLMForCausalLM(StaticLMPreTrainedModel, GenerationMixin):
             use_cache: Return the cache.
             labels: `(B, T)` ids, usually `input_ids`. The loss shifts them: `logits[:, t]` is scored against
                 `labels[:, t + 1]`. `-100` is ignored.
+            token_type_ids: Not read (see `StaticLMModel.forward`). Named here so that `generate` accepts the
+                tokenizer's full output, as in `model.generate(**tokenizer(text, return_tensors='pt'))`.
             **kwargs: Passed to `StaticLMModel`.
 
         Returns:

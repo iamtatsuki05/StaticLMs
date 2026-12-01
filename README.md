@@ -58,7 +58,7 @@ staticlm-eval config/eval/lm_generation.yaml                  # generated text s
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 ```
 
-Command-line flags override the values in the file. Fields of the model config go through `--config_overrides`:
+Command-line flags override the values in the file. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
 
 ```bash
 staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
@@ -93,7 +93,7 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-To build a model from scratch, give the Transformer as `text_config` (any transformers model that accepts `inputs_embeds`; `DEFAULT_TEXT_CONFIG` is a one-layer GPT-2 of width 256 without dropout):
+To build a model from scratch, give the Transformer as `text_config` (any transformers model that accepts `inputs_embeds`; `DEFAULT_TEXT_CONFIG` is a one-layer GPT-2 of width 256 without dropout). A dict names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a language model:
 
 ```python
 from transformers import AutoTokenizer

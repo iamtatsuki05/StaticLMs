@@ -211,7 +211,12 @@ def test_tokenizer_saved_with_the_model_loads_with_its_special_tokens(tmp_path: 
     ids = {name: getattr(loaded, f'{name}_token_id') for name in ('pad', 'unk', 'cls', 'sep', 'mask')}
     assert ids == {'pad': 0, 'unk': 1, 'cls': 2, 'sep': 3, 'mask': 4}
     assert loaded('the cat sat')['input_ids'] == tokenizer('the cat sat')['input_ids'] == [2, 5, 6, 7, 3]
-    assert isinstance(AutoModelForCausalLM.from_pretrained(tmp_path), StaticLMForCausalLM)
+    model = AutoModelForCausalLM.from_pretrained(tmp_path)
+    assert isinstance(model, StaticLMForCausalLM)
+    # The tokenizer's output includes token_type_ids, which generate must accept.
+    prompt = loaded('the cat sat', add_special_tokens=False, return_tensors='pt')
+    assert 'token_type_ids' in prompt
+    assert model.generate(**prompt, max_new_tokens=2, do_sample=False).shape == (1, 5)
 
 
 def test_cache_gives_the_logits_of_a_full_pass() -> None:
