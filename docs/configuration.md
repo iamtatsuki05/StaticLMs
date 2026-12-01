@@ -8,7 +8,56 @@
 staticlm-train [CONFIG_FILE] [--argument value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`) or JSON (`.json`) file that maps argument names to values. Flags on the command line override its values. A key or flag that is no argument is an error that names it. Flags are converted to the argument's type. Values in the file are not converted: a value of the wrong type is an error that names the argument, so write `1.0e-3` (YAML reads `1e-3` as a string), `false` without quotes, and a list in brackets. An int is accepted where a float is expected; a bool is never a number. Arguments whose type is not bool, int, float, str, their `| None` forms or a list or dict of them are passed as given, as the `TrainingArguments` fields that take an enum name or `dict | str` (`lr_scheduler_type`, `optim`, `save_strategy`, `report_to`, `lr_scheduler_kwargs`, `deepspeed`, ...). `staticlm-train --help` lists every argument with its default.
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type. Values in the file are not converted: a value of the wrong type is an error that names the argument, so write `false` without quotes and a list in brackets. An int is accepted where a float is expected; a bool is never a number. Arguments whose type is not bool, int, float, str, their `| None` forms or a list or dict of them are passed as given, as the `TrainingArguments` fields that take an enum name or `dict | str` (`lr_scheduler_type`, `optim`, `save_strategy`, `report_to`, `lr_scheduler_kwargs`, `deepspeed`, ...). `staticlm-train --help` lists every argument with its default.
+
+The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
+
+- YAML reads a number without a decimal point, such as `1e-3`, as a string: write `1.0e-3`. JSON and TOML read `1e-3` as a number.
+- TOML has no null. Leave a key out to keep its default.
+- TOML reads an unquoted date such as `2026-12-02` as a date, which is an error for a string argument. Quote it.
+- A dict argument such as `lr_scheduler_kwargs` is a mapping in YAML, an object in JSON, and a table or an inline table in TOML.
+
+```yaml
+static_model_name_or_path: minishlab/potion-base-8M
+config_name: config/model/rescan.json
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+output_dir: outputs/small
+learning_rate: 1.0e-3
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 3000
+  decay_type: linear
+```
+
+```json
+{
+  "static_model_name_or_path": "minishlab/potion-base-8M",
+  "config_name": "config/model/rescan.json",
+  "dataset_name": "Salesforce/wikitext",
+  "dataset_config_name": "wikitext-103-raw-v1",
+  "output_dir": "outputs/small",
+  "learning_rate": 1e-3,
+  "lr_scheduler_type": "warmup_stable_decay",
+  "lr_scheduler_kwargs": {"num_decay_steps": 3000, "decay_type": "linear"}
+}
+```
+
+```toml
+static_model_name_or_path = "minishlab/potion-base-8M"
+config_name = "config/model/rescan.json"
+dataset_name = "Salesforce/wikitext"
+dataset_config_name = "wikitext-103-raw-v1"
+output_dir = "outputs/small"
+learning_rate = 1e-3
+lr_scheduler_type = "warmup_stable_decay"
+
+[lr_scheduler_kwargs]
+num_decay_steps = 3000
+decay_type = "linear"
+```
+
+Whatever the format of the file, `<output_dir>/_staticlm/config.yaml` records the arguments as given in YAML ([records.md](records.md)).
 
 ```bash
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
@@ -127,7 +176,7 @@ W&B and TensorBoard take their settings from their own environment variables (`W
 
 ## Evaluation (`staticlm-eval`)
 
-`staticlm-eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML or JSON file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs INFO from staticlm to standard output.
+`staticlm-eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs INFO from staticlm to standard output.
 
 See `config/eval/default.yaml` for the decoder, `config/eval/lm.yaml` for the language models, `config/eval/lm_generation.yaml` for generation quality and `config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 

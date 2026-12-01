@@ -1,12 +1,13 @@
 """Arguments of `staticlm-train`, in the form of transformers' `run_clm.py`: three dataclasses read by `HfArgumentParser`.
 
-`parse_arguments` reads an optional flat YAML or JSON file whose keys are the dataclass fields, then the command-line
-flags, which take precedence.
+`parse_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
+command-line flags, which take precedence.
 """
 
 import argparse
 import json
 import os
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -35,6 +36,7 @@ CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
     '.yml': yaml.safe_load,
     '.json': json.loads,
+    '.toml': tomllib.loads,
 }
 """How `read_arguments` reads a config file, by its suffix."""
 YAML_SUFFIXES = ('.yaml', '.yml')
@@ -401,9 +403,9 @@ def check_value_types(parser: HfArgumentParser, given: dict[str, Any], yaml_file
 def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | None, dict[str, Any]]:
     """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
 
-    `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`) or JSON (`.json`) mapping from argument name to value, read by
-    its suffix. Flags override its values. A file the format cannot parse, an unknown key or flag, and a value whose
-    type is not its field's (see `check_value_types`) are errors.
+    `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) mapping from argument name to
+    value, read by its suffix. Flags override its values. A file the format cannot parse, an unknown key or flag, and
+    a value whose type is not its field's (see `check_value_types`) are errors.
 
     Returns:
         The config file (`None` without one) and the arguments as given, without the defaults.
@@ -414,7 +416,7 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> tuple[str | Non
     if config_file is not None:
         try:
             given = CONFIG_FILE_LOADERS[suffix](Path(config_file).read_text(encoding='utf-8'))
-        except (yaml.YAMLError, json.JSONDecodeError) as error:
+        except (yaml.YAMLError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
             raise ValueError(f'cannot parse {config_file}: {error}') from error
         if not isinstance(given, dict):
             raise TypeError(f'{config_file} must hold a mapping of argument names to values')

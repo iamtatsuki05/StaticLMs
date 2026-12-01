@@ -5,9 +5,10 @@ from typing import Any
 import pytest
 
 from staticlm.train.arguments import parse_arguments
+from tests.staticlm.config_files import to_toml
 from tests.staticlm.train.conftest import Parse
 
-SUFFIXES = ['.yaml', '.json']
+SUFFIXES = ['.yaml', '.json', '.toml']
 
 
 @pytest.mark.parametrize('suffix', SUFFIXES)
@@ -30,7 +31,7 @@ def test_a_file_value_of_the_wrong_type_is_an_error(
         parse(train_config | {key: value}, suffix=suffix)
 
 
-@pytest.mark.parametrize(('suffix', 'hinted'), [('.yaml', True), ('.json', False)])
+@pytest.mark.parametrize(('suffix', 'hinted'), [('.yaml', True), ('.json', False), ('.toml', False)])
 def test_only_a_yaml_file_gets_the_yaml_number_hint(
     train_config: dict[str, Any], parse: Parse, suffix: str, hinted: bool
 ) -> None:
@@ -50,9 +51,12 @@ def test_ints_are_floats_and_undecided_types_pass_as_before(train_config: dict[s
     ('suffix', 'write'),
     [
         ('.json', lambda config: json.dumps(config)[:-1] + ', "learning_rate": 1e-3}'),
+        ('.toml', lambda config: to_toml(config) + 'learning_rate = 1e-3\n'),
     ],
 )
-def test_json_reads_1e_3_as_a_number(train_config: dict[str, Any], tmp_path: Path, suffix: str, write: Any) -> None:
+def test_json_and_toml_read_1e_3_as_a_number(
+    train_config: dict[str, Any], tmp_path: Path, suffix: str, write: Any
+) -> None:
     del train_config['learning_rate']
     path = tmp_path / f'train{suffix}'
     path.write_text(write(train_config))
@@ -79,9 +83,28 @@ def test_dict_arguments_read_the_same_in_every_format(train_config: dict[str, An
     assert parse(config, suffix=suffix).training_args.lr_scheduler_kwargs == kwargs
 
 
+def test_a_toml_inline_table_is_a_dict(train_config: dict[str, Any], tmp_path: Path) -> None:
+    del train_config['custom_lr_scheduler']
+    path = tmp_path / 'train.toml'
+    path.write_text(
+        to_toml(train_config)
+        + 'lr_scheduler_type = "warmup_stable_decay"\n'
+        + 'lr_scheduler_kwargs = {num_decay_steps = 3, decay_type = "linear"}\n'
+    )
+    kwargs = parse_arguments([str(path)]).training_args.lr_scheduler_kwargs
+    assert kwargs == {'num_decay_steps': 3, 'decay_type': 'linear'}
+
+
+def test_a_toml_date_is_not_a_string(train_config: dict[str, Any], tmp_path: Path) -> None:
+    path = tmp_path / 'train.toml'
+    path.write_text(to_toml(train_config) + 'run_name = 2026-12-02\n')
+    with pytest.raises(ValueError, match=r'run_name must be str \| None, got datetime\.date'):
+        parse_arguments([str(path)])
+
+
 @pytest.mark.parametrize(
     ('name', 'text'),
-    [('train.yaml', 'max_steps: [1\n'), ('train.json', '{"max_steps": 1,}')],
+    [('train.yaml', 'max_steps: [1\n'), ('train.json', '{"max_steps": 1,}'), ('train.toml', 'max_steps = \n')],
 )
 def test_a_syntax_error_names_the_file(tmp_path: Path, name: str, text: str) -> None:
     path = tmp_path / name

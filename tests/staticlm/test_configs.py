@@ -51,17 +51,17 @@ def test_eval_configs_parse(path: Path) -> None:
     arguments.parse_arguments([str(path)])
 
 
-@pytest.mark.parametrize('suffix', ['.json'])
+@pytest.mark.parametrize('suffix', ['.json', '.toml'])
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train').glob('*.yaml')), ids=lambda p: p.name)
-def test_train_configs_parse_the_same_as_json(path: Path, suffix: str, tmp_path: Path) -> None:
+def test_train_configs_parse_the_same_as_json_and_toml(path: Path, suffix: str, tmp_path: Path) -> None:
     converted = write_config(tmp_path / path.with_suffix(suffix).name, yaml.safe_load(path.read_text()))
     flags = ['--bf16', 'false', '--use_cpu', 'true', '--run_name', 'run']
     assert parse_arguments([str(converted), *flags]) == parse_arguments([str(path), *flags])
 
 
-@pytest.mark.parametrize('suffix', ['.json'])
+@pytest.mark.parametrize('suffix', ['.json', '.toml'])
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)
-def test_eval_configs_parse_the_same_as_json(path: Path, suffix: str, tmp_path: Path) -> None:
+def test_eval_configs_parse_the_same_as_json_and_toml(path: Path, suffix: str, tmp_path: Path) -> None:
     converted = write_config(tmp_path / path.with_suffix(suffix).name, yaml.safe_load(path.read_text()))
     assert arguments.parse_arguments([str(converted)]) == arguments.parse_arguments([str(path)])
 
