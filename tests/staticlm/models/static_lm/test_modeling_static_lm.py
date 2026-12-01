@@ -6,6 +6,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
+from safetensors.torch import load_file, save_file
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GPT2Config
 
 from staticlm import InputEmbedding, OutputEmbedding, StaticLMConfig, StaticLMForCausalLM, StaticLMModel
@@ -655,6 +656,28 @@ def test_a_body_checkpoint_does_not_load_into_a_model_with_a_separate_output_tab
         StaticLMForCausalLM.from_pretrained(tmp_path, output_loading_info=output_loading_info)
 
 
+def test_a_checkpoint_without_the_input_table_is_refused_without_the_hint_for_a_body(tmp_path: Path) -> None:
+    model = make_output_model('static')
+    model.save_pretrained(tmp_path)
+    weights = load_file(tmp_path / 'model.safetensors')
+    del weights['model.static_table']
+    save_file(weights, tmp_path / 'model.safetensors', metadata={'format': 'pt'})
+
+    with pytest.raises(ValueError, match=r"has no \['model.static_table'\]") as error:
+        StaticLMForCausalLM.from_pretrained(tmp_path)
+    assert 'output_static_table' not in str(error.value)
+
+
+def test_a_table_of_another_shape_is_refused_even_when_mismatched_sizes_are_ignored(tmp_path: Path) -> None:
+    make_output_model('static').save_pretrained(tmp_path)
+    wider = make_config(input_embedding='static_small', output_embedding='static')
+    wider.embedding_size = D + 1
+
+    # transformers would leave the table at zero and report it as reinitialized.
+    with pytest.raises(ValueError, match=r"has no \['model.static_table'\] of the shape"):
+        StaticLMForCausalLM.from_pretrained(tmp_path, config=wider, ignore_mismatched_sizes=True)
+
+
 @pytest.mark.parametrize('output_loading_info', [False, True])
 def test_from_pretrained_returns_what_transformers_returns(tmp_path: Path, output_loading_info: bool) -> None:
     make_output_model('static_2nd_table').save_pretrained(tmp_path)
@@ -748,6 +771,78 @@ def test_output_static_unit_adds_no_key_so_a_checkpoint_loads_with_or_without_it
     reloaded = StaticLMForCausalLM.from_pretrained(tmp_path / 'unit').eval()
     assert reloaded.config.output_static_unit
     torch.testing.assert_close(logits(reloaded, x), logits(unit, x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('output_embedding', ['static_unit', 'static_small_unit_2nd_table'])
+def test_load_state_dict_scales_the_rows_it_loads(output_embedding: str) -> None:
+    model = make_output_model(output_embedding)
+    x = torch.randint(0, V, (2, T))
+    assert isinstance(model.config, StaticLMConfig)
+    # Built without tables, as for loading weights afterwards: the tables and the scaled rows start at zero.
+    empty = StaticLMForCausalLM(model.config).eval()
+
+    empty.load_state_dict(model.state_dict())
+
+    stored = empty.output_static_table if '2nd_table' in output_embedding else empty.static_table
+    assert torch.equal(empty.output_table, F.normalize(stored, dim=-1))
+    torch.testing.assert_close(logits(empty, x), logits(model, x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('output_embedding', ['learned', 'static_init', 'small_only'])
+def test_a_model_refuses_output_static_unit_that_bypassed_the_config_check(
+    tmp_path: Path, output_embedding: str
+) -> None:
+    model = make_output_model(output_embedding)
+    model.save_pretrained(tmp_path)
+    # from_pretrained sets keyword arguments on the loaded config without running its checks.
+    with pytest.raises(ValueError, match='output_static_unit scales the fixed'):
+        StaticLMForCausalLM.from_pretrained(tmp_path, output_static_unit=True)
+    config = model.config
+    assert isinstance(config, StaticLMConfig)
+    config.output_static_unit = True
+    with pytest.raises(ValueError, match='output_static_unit scales the fixed'):
+        StaticLMForCausalLM(config, torch.randn(V, D))
+
+
+def test_a_unit_checkpoint_loads_as_staticlm_eval_loads_it(tmp_path: Path) -> None:
+    model = make_output_model('static_small_unit_2nd_table')
+    model.save_pretrained(tmp_path)
+    x = torch.randint(0, V, (2, T))
+
+    loaded = AutoModelForCausalLM.from_pretrained(
+        tmp_path, config=AutoConfig.from_pretrained(tmp_path), device_map='cpu'
+    ).eval()
+
+    assert torch.equal(loaded.output_table, F.normalize(loaded.output_static_table, dim=-1))
+    torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+
+
+def test_a_row_of_length_zero_scores_its_bias_alone() -> None:
+    table = torch.randn(V, D)
+    table[3] = 0
+    model = make_output_model('static_unit', table=table)
+    x = torch.randint(0, V, (2, T))
+    head = model.lm_head
+    assert isinstance(head, ProjectedOutput)
+    with torch.no_grad():
+        head.bias.normal_()
+
+    assert torch.equal(model.output_table[3], torch.zeros(D))
+    out = logits(model, x)
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out[..., 3], head.bias[3].expand(2, T))
+
+
+def test_ddp_does_not_broadcast_the_unit_rows(tmp_path: Path) -> None:
+    model = make_output_model('static_unit')
+    torch.distributed.init_process_group('gloo', init_method=f'file://{tmp_path / "store"}', rank=0, world_size=1)
+    try:
+        ddp = torch.nn.parallel.DistributedDataParallel(model)
+        # Every rank fills the rows from the same frozen table; the parameters are synchronized as before.
+        assert 'output_unit_table' in dict(model.named_buffers())
+        assert 'output_unit_table' not in ddp.named_module_buffers
+    finally:
+        torch.distributed.destroy_process_group()
 
 
 @pytest.mark.parametrize('output_embedding', ['static_init', 'static_init_2nd_table'])

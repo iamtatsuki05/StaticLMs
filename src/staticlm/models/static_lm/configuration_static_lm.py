@@ -64,11 +64,13 @@ class StaticLMConfig(PreTrainedConfig):
             `output_static_table` beside the input's `static_table`. `None` (the default) scores against the input's
             table. Only for the output layers that read static rows (`static`, `static_small`, `static_init`).
         output_static_unit: Score against the fixed static rows scaled to length 1 (the rows the input `static_unit`
-            reads) instead of the stored rows. For `static`, `logits[v] = (P h) . E[v] / max(|E[v]|, 1e-12) + b[v]`,
-            with the learned map `P` and bias `b` of `ProjectedOutput`; `static_small` then scales these rows by
-            `1 / sqrt(2)` as it does the stored ones. Only for the output layers that score against the fixed rows
-            (`static`, `static_small`). The head models scale the rows when they are built or loaded and hold them as
-            the buffer `output_unit_table`, which is not saved.
+            reads) instead of the stored rows. For `static`, `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`,
+            with the learned map `Q` (`lm_head.proj`) and the bias `b` (`lm_head.bias`); `static_small` then scales
+            these rows by `1 / sqrt(2)` as it does the stored ones. Only for the output layers that score against the
+            fixed rows (`static`, `static_small`). The head models scale the rows when they are built, loaded with
+            `from_pretrained` or given weights with `load_state_dict`, and hold them as the buffer
+            `output_unit_table`, which is not saved. Changing a table in place, or loading weights into the body
+            `model.model` alone, leaves the scaled rows as they were.
         static_model_name_or_path: Where the static table was read from. A record only: loading a saved model reads
             the table from its weights. `staticlm-train` sets it.
         static_model_revision: The Hub revision the static table was read at (`None`: the default branch). A record

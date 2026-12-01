@@ -1,6 +1,6 @@
 import inspect
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import torch
 import torch.nn.functional as F
@@ -196,6 +196,8 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     model: StaticLMModel
     output_static_table: torch.Tensor
     output_unit_table: torch.Tensor
+    # Every rank fills it from the same frozen table, so DDP need not broadcast its V x D values at every step.
+    _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('output_unit_table',)
 
     @property
     def static_table(self) -> torch.Tensor:
@@ -205,16 +207,22 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         """Build the output layer `lm_head` of a head model, and hold its separate output table if the config has one.
 
         Call before `post_init`, whose `_init_weights` starts the trained rows of `lm_head`.
+
+        Raises:
+            ValueError: The config breaks a rule of `StaticLMConfig.validate_staticlm`, which `from_pretrained`
+                keyword arguments and attribute assignments skip.
         """
+        config.validate_staticlm()
         if config.output_embedding_size is not None:
             self._register_static_table(config, output_static_table, prefix='output_')
         elif output_static_table is not None:
             raise ValueError('output_static_table was given, but config.output_embedding_size is None')
         if config.output_static_unit:
-            # Scaled once by `_init_weights` rather than in every forward pass, which would add a pass over the (V, D)
-            # table to each generated token. Not saved, so from_pretrained counts it as missing and runs
-            # `_init_weights` again after loading the tables.
+            # Scaled once rather than in every forward pass, which would add a pass over the (V, D) table to each
+            # generated token. Not saved: from_pretrained rebuilds a buffer that is not saved after loading the
+            # weights and fills it through `_init_weights`, and load_state_dict runs the hook.
             self.register_buffer('output_unit_table', torch.empty_like(self._stored_output_table), persistent=False)
+            self.register_load_state_dict_post_hook(_scale_output_rows)
         self.lm_head = OUTPUT_EMBEDDINGS[OutputEmbedding(config.output_embedding)](
             config.vocab_size, self.output_table.shape[1], hidden_size, config.output_small_size
         )
@@ -227,9 +235,9 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             if module.small is not None:
                 init.normal_(module.small, std=module.row_scale * module.small.shape[1] ** -0.5)
             if module.rows_table is not None:
-                init.copy_(module.rows_table, self.output_table)
+                init.copy_(module.rows_table, self._stored_output_table)
         if module is self and self.config.output_static_unit:
-            init.copy_(self.output_unit_table, F.normalize(self._stored_output_table, dim=-1))
+            _scale_output_rows(self)
 
     @property
     def _stored_output_table(self) -> torch.Tensor:
@@ -248,6 +256,16 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     def output_cost(self) -> OutputCost:
         """Trained and frozen parameters and per-token multiply-accumulates of the output layer `lm_head`."""
         return self.lm_head.cost()
+
+
+def _scale_output_rows(model: nn.Module, incompatible_keys: object = None) -> None:
+    """Fill `output_unit_table` from the output table, with every row scaled to length 1 (0 stays 0).
+
+    Also the load_state_dict post hook of a model with `output_static_unit`, which ignores `incompatible_keys`.
+    """
+    assert isinstance(model, StaticLMHeadModel)
+    with torch.no_grad():
+        model.output_unit_table.copy_(F.normalize(model._stored_output_table, dim=-1))
 
 
 class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
