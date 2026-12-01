@@ -71,6 +71,11 @@ records:
 |---|---|
 | `perplexity` | `exp(loss)` |
 | `param_norm` | 学習するすべてのパラメータの L2 ノルム(固定した静的テーブルは含めない) |
+| `batch_size` | optimizer の 1 step あたりの窓の数。データ並列の全プロセスの合計(Trainer の全体の batch) |
+| `consumed_samples` | そこまでに学習した窓の数。`global_step x batch_size`。batch の大きさ、accumulation の step 数、プロセス数を変えて再開した後は正しくない |
+| `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | optimizer が Adam の状態を持つすべてのパラメータにわたる 12 個の値。二次モーメントの推定(`exp_avg_sq`)、その平方根、一次モーメントの推定(`exp_avg`)、重みのそれぞれについて、L2 ノルム、L1 ノルム、絶対値の最大。llm-jp 版 Megatron-LM が `optimizer/...` として log する値で、W&B では `train/optimizer/...` と表示される。これらの状態を持たないパラメータは含めない。DeepSpeed の ZeRO と AutoTP では、このプロセスが持つ分のパラメータだけの値になる |
+| `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}` | `use_muon` のとき。Muon の momentum buffer と、Muon が更新する行列についての同じ 3 つのノルム。このとき上の `variance`、`momentum`、`weight` は、もう一方の optimizer のパラメータだけの値になる |
+| `muon_learning_rate` | `use_muon` のとき。Trainer の `learning_rate`(もう一方の optimizer のもの)と同じ step での Muon の学習率。torch が行列ごとにかける `sqrt(max(1, 行数 / 列数))` 倍の補正の前の値 |
 | `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint までの窓の列を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
 | `samples_per_second` | 間隔内の 1 秒あたりの窓の数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step`。AutoTP の rank どうしは同じ batch を読むので 1 つとして数える |
 | `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計で、AutoTP の rank は 1 つとして数える。`include_num_input_tokens_seen` が必要 |

@@ -1,0 +1,109 @@
+from collections.abc import Callable
+from typing import Any
+
+import torch
+from torch import nn
+
+ADAM = 'adam'
+MUON = 'muon'
+
+
+class ChainedOptimizer(torch.optim.Optimizer):
+    """Several optimizers stepped together, each over its own parameters.
+
+    `param_groups` holds the member optimizers' own group dicts, so a learning-rate scheduler built on this
+    optimizer scales every member's learning rate by the same factor.
+
+    Args:
+        optimizers: Member optimizers by name. The first one's first group is the one the Trainer reports as
+            `learning_rate`.
+    """
+
+    def __init__(self, optimizers: dict[str, torch.optim.Optimizer]) -> None:
+        self.optimizers = optimizers
+        # Some schedules read `defaults['lr']`; it is the rate the Trainer reports as `learning_rate`.
+        super().__init__(self._member_groups(), {'lr': self._member_groups()[0]['lr']})
+        self.param_groups = self._member_groups()
+
+    def _member_groups(self) -> list[dict[str, Any]]:
+        return [group for optimizer in self.optimizers.values() for group in optimizer.param_groups]
+
+    def step(self, closure: Callable[[], float] | None = None) -> float | None:  # type: ignore[override]
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        for optimizer in self.optimizers.values():
+            optimizer.step()
+        return loss
+
+    def state_dict(self) -> dict[str, Any]:
+        return {name: optimizer.state_dict() for name, optimizer in self.optimizers.items()}
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        if state_dict.keys() != self.optimizers.keys():
+            raise ValueError(
+                f'the saved optimizer state is for {sorted(state_dict)}, this run uses {sorted(self.optimizers)}; '
+                'a checkpoint cannot be resumed with a different use_muon setting'
+            )
+        for name, optimizer in self.optimizers.items():
+            optimizer.load_state_dict(state_dict[name])
+        # Loading replaces the members' group dicts (accelerate reloads the state when it wraps the optimizer),
+        # and a scheduler must keep writing `lr` into the dicts the members read.
+        self.param_groups = self._member_groups()
+
+
+def muon_parameter_names(model: nn.Module) -> list[str]:
+    """Names of the trained weight matrices Muon updates: every `nn.Linear` weight except the vocabulary projection.
+
+    Embedding tables, the projection to the vocabulary (`model.lm_head` when it is an `nn.Linear`), recurrent
+    weights, biases and normalization weights stay with the Trainer's optimizer, as in the Muon reference setups.
+    """
+    names = []
+    for module_name, module in model.named_modules():
+        if not isinstance(module, nn.Linear) or module is getattr(model, 'lm_head', None):
+            continue
+        if module.weight.requires_grad:
+            names.append(f'{module_name}.weight')
+    return names
+
+
+def build_muon_optimizer(
+    model: nn.Module,
+    other_cls: type[torch.optim.Optimizer],
+    other_kwargs: dict[str, Any],
+    decay_names: list[str],
+    weight_decay: float,
+    muon_learning_rate: float,
+    muon_momentum: float,
+) -> ChainedOptimizer:
+    """Muon for the weight matrices of `muon_parameter_names`, `other_cls` for every other trained parameter.
+
+    Args:
+        model: Model to train.
+        other_cls: Optimizer class for the parameters Muon does not take (the Trainer's `optim`).
+        other_kwargs: Its keyword arguments, including the learning rate.
+        decay_names: Parameters that get weight decay under `other_cls`.
+        weight_decay: Decoupled weight decay, for Muon's matrices and for `decay_names`.
+        muon_learning_rate: Peak learning rate of Muon.
+        muon_momentum: Momentum of Muon.
+
+    Raises:
+        ValueError: The model has no weight matrix for Muon.
+    """
+    muon_names = set(muon_parameter_names(model))
+    if not muon_names:
+        raise ValueError('use_muon needs at least one trained nn.Linear weight besides the vocabulary projection')
+    trained = {name: p for name, p in model.named_parameters() if p.requires_grad}
+    others = {name: p for name, p in trained.items() if name not in muon_names}
+    groups = [
+        {'params': [p for name, p in others.items() if name in decay_names], 'weight_decay': weight_decay},
+        {'params': [p for name, p in others.items() if name not in decay_names], 'weight_decay': 0.0},
+    ]
+    muon = torch.optim.Muon(
+        [trained[name] for name in sorted(muon_names)],
+        lr=muon_learning_rate,
+        momentum=muon_momentum,
+        weight_decay=weight_decay,
+    )
+    return ChainedOptimizer({ADAM: other_cls([g for g in groups if g['params']], **other_kwargs), MUON: muon})
