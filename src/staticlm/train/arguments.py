@@ -7,6 +7,7 @@ import torch
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from transformers import TrainingArguments
 from transformers.trainer_utils import SaveStrategy, SchedulerType
+from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
 from staticlm.model.backbones import Backbone
@@ -320,6 +321,10 @@ class TrainConfig(BaseModel):
         return StaticLMTrainingArguments(**training)
 
 
+MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
+"""Values of `optim` that `use_muon` can pair with Muon."""
+
+
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
     """`TrainingArguments` with four additions.
@@ -364,6 +369,10 @@ class StaticLMTrainingArguments(TrainingArguments):
     def __post_init__(self) -> None:
         if self.use_muon and self.deepspeed is not None:
             raise ValueError('use_muon cannot be combined with training.deepspeed, which wraps a single optimizer')
+        if self.use_muon and self.muon_learning_rate <= 0:
+            raise ValueError(f'muon_learning_rate must be positive, got {self.muon_learning_rate}')
+        if self.use_muon and not 0 <= self.muon_momentum < 1:
+            raise ValueError(f'muon_momentum must be in [0, 1), got {self.muon_momentum}')
         if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
             raise ValueError(
                 'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
@@ -374,6 +383,12 @@ class StaticLMTrainingArguments(TrainingArguments):
             assert deepspeed_config is not None
             check_deepspeed_config(deepspeed_config)
         super().__post_init__()
+        if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
+            # The others take the model or build their own parameter groups, which the split would bypass.
+            raise ValueError(
+                f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
+                f'{OptimizerNames(self.optim).value!r}'
+            )
         if self.log_spaced_saves and self.save_strategy != SaveStrategy.STEPS:
             raise ValueError(
                 f'log_spaced_saves needs save_strategy=steps, got {SaveStrategy(self.save_strategy).value!r}'

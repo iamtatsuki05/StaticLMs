@@ -21,7 +21,8 @@ class ChainedOptimizer(torch.optim.Optimizer):
 
     def __init__(self, optimizers: dict[str, torch.optim.Optimizer]) -> None:
         self.optimizers = optimizers
-        super().__init__(self._member_groups(), {})
+        # Some schedules read `defaults['lr']`; it is the rate the Trainer reports as `learning_rate`.
+        super().__init__(self._member_groups(), {'lr': self._member_groups()[0]['lr']})
         self.param_groups = self._member_groups()
 
     def _member_groups(self) -> list[dict[str, Any]]:

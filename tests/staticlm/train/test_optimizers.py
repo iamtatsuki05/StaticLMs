@@ -93,3 +93,23 @@ def test_muon_rejects_deepspeed(train_config: dict[str, Any], tmp_path: Any) -> 
     train_config['training'].update(use_muon=True, deepspeed=str(path))
     with pytest.raises(ValueError, match='use_muon'):
         TrainConfig.model_validate(train_config).training_arguments()
+
+
+@pytest.mark.parametrize(
+    'training',
+    [{'muon_learning_rate': 0.0}, {'muon_momentum': 1.5}, {'optim': 'adagrad'}],
+)
+def test_muon_settings_are_checked(train_config: dict[str, Any], training: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match='muon'):
+        _lm_config(train_config, **training).training_arguments()
+
+
+@pytest.mark.parametrize('scheduler', ['polynomial', 'reduce_lr_on_plateau'])
+def test_muon_runs_with_schedules_that_read_optimizer_defaults(train_config: dict[str, Any], scheduler: str) -> None:
+    training = {'max_steps': 6, 'custom_lr_scheduler': None, 'lr_scheduler_type': scheduler, 'logging_steps': 2}
+    if scheduler == 'reduce_lr_on_plateau':
+        training.update(eval_strategy='steps', eval_steps=2)
+    trainer = build_trainer(_lm_config(train_config, **training))
+    trainer.train()
+    logs = [e for e in trainer.state.log_history if 'loss' in e]
+    assert len(logs) == 3 and all(('muon_learning_rate' in e) == (scheduler == 'polynomial') for e in logs)

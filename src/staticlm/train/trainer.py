@@ -177,7 +177,7 @@ class StaticLMTrainer(Trainer):
             return super().create_optimizer(model)
         opt_model = self.model if model is None else model
         assert opt_model is not None
-        other_cls, other_kwargs = self.get_optimizer_cls_and_kwargs(self.args, model)
+        other_cls, other_kwargs = self.get_optimizer_cls_and_kwargs(self.args)
         self.optimizer = build_muon_optimizer(
             opt_model,
             other_cls,
@@ -212,7 +212,9 @@ class StaticLMTrainer(Trainer):
             # The Trainer reports the first group's rate for the step it just took; one schedule factor scales
             # every group, so Muon's rate for that step follows from the two peak rates.
             first, muon = self.optimizer.param_groups[0], self.optimizer.param_groups[-1]
-            logs['muon_learning_rate'] = logs['learning_rate'] * muon['initial_lr'] / first['initial_lr']
+            # reduce_lr_on_plateau keeps no initial_lr; the metric is then left out.
+            if first.get('initial_lr') and 'initial_lr' in muon:
+                logs['muon_learning_rate'] = logs['learning_rate'] * muon['initial_lr'] / first['initial_lr']
         if 'eval_loss' in logs:
             logs['eval_perplexity'] = perplexity(logs['eval_loss'])
         super().log(logs, start_time)
