@@ -4,11 +4,12 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
-from datasets import List
+from datasets import Dataset, List
 from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 from transformers.trainer_pt_utils import AcceleratorConfig
 
+from staticlm.data.packing import SEQ_LENGTHS, mean_row_length
 from staticlm.train.arguments import StaticLMTrainingArguments
 from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
 from staticlm.train.schedulers import build_custom_scheduler
@@ -49,14 +50,15 @@ class BlockTokenCounter(TrainerCallback):
 
     Args:
         tokens_per_step: Input tokens of one optimizer step over all data-parallel processes. Asked at every step,
-            because `auto_find_batch_size` can halve the batch.
+            because `auto_find_batch_size` can halve the batch. Packed rows differ in length, so for them it takes
+            the mean length of the training rows: an estimate at each step whose errors cancel over an epoch.
     """
 
-    def __init__(self, tokens_per_step: Callable[[], int]) -> None:
+    def __init__(self, tokens_per_step: Callable[[], float]) -> None:
         self.tokens_per_step = tokens_per_step
 
     def _count(self, state: TrainerState) -> None:
-        state.num_input_tokens_seen = state.global_step * self.tokens_per_step()
+        state.num_input_tokens_seen = round(state.global_step * self.tokens_per_step())
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
@@ -187,10 +189,11 @@ class StaticLMTrainer(Trainer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        features = getattr(self.train_dataset, 'features', None) or {}
+        packed = SEQ_LENGTHS in features
         if self.args.include_num_input_tokens_seen == 'no':
-            features = getattr(self.train_dataset, 'features', None) or {}
             input_ids = features.get('input_ids')
-            if not isinstance(input_ids, List) or input_ids.length < 1:
+            if not packed and (not isinstance(input_ids, List) or input_ids.length < 1):
                 raise TypeError(
                     'staticlm counts input tokens as blocks x block_size, which needs a datasets dataset whose '
                     f'input_ids feature has one length, as staticlm.data.language_modeling makes it; got {input_ids!r}. '
@@ -203,9 +206,10 @@ class StaticLMTrainer(Trainer):
                     'staticlm counts input tokens from the total train batch size, which split_batches makes too '
                     'large; set include_num_input_tokens_seen to count them from the batches'
                 )
-            block_size = input_ids.length
+            assert isinstance(self.train_dataset, Dataset) or not packed  # packing refuses streaming
+            tokens_per_block = mean_row_length(self.train_dataset) if packed else input_ids.length
             # Added before the timer and the run records, which read the count in the same events.
-            self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * block_size))
+            self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * tokens_per_block))
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
         if self.args.log_spaced_saves:

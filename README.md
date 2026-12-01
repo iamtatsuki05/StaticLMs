@@ -26,6 +26,7 @@ pip install git+https://github.com/iamtatsuki05/staticlm.git
 pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with W&B and TensorBoard
 pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with DeepSpeed (Linux + CUDA)
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with model2vec, for to_static_model
+pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with trl, for packing
 ```
 
 For development:
@@ -59,6 +60,7 @@ staticlm-train config/train/lm_flow.yaml                      # flow-matching sa
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 staticlm-train config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
+staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # the same, each document packed whole (needs trl)
 staticlm-eval config/eval/lm_fineweb.yaml                     # dev cross-entropy on a held-out FineWeb file
 ```
 

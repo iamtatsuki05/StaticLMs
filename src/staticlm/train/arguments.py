@@ -132,7 +132,11 @@ class DataTrainingArguments(DataArguments):
         },
     )
     max_train_samples: int | None = field(
-        default=None, metadata={'help': 'Train only on this many blocks, the first ones of the training data.'}
+        default=None,
+        metadata={
+            'help': 'Train only on this many blocks, the first ones of the training data. With packing, the first '
+            'rows, which hold the longest texts of the first batches of 1,000 texts.'
+        },
     )
     mlm: bool = field(
         default=False,
@@ -157,6 +161,8 @@ class DataTrainingArguments(DataArguments):
             raise ValueError(f'max_train_samples must be positive, got {self.max_train_samples}')
         if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
             raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
+        if self.mlm and not self.packing_mask_document_starts:
+            raise ValueError('packing_mask_document_starts applies only to a causal language model, not with mlm=true')
 
     def data_files(self) -> dict[str, str]:
         files = super().data_files()

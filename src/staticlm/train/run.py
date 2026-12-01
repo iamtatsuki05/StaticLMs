@@ -12,8 +12,10 @@ from transformers import (
     AutoModelForCausalLM,
     AutoModelForMaskedLM,
     AutoTokenizer,
+    DataCollator,
     DataCollatorForLanguageModeling,
     PreTrainedModel,
+    PreTrainedTokenizerBase,
     default_data_collator,
     set_seed,
 )
@@ -25,11 +27,12 @@ from staticlm.data.language_modeling import (
     resolve_block_size,
     tokenize_into_blocks,
 )
+from staticlm.data.packing import PackedCausalLMCollator, PackedMaskedLMCollator
 from staticlm.experimental import Backbone, ReScanConfig, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.models.static_table import TableSource, load_static_table
-from staticlm.train.arguments import ModelArguments, ParsedArguments, parse_arguments
+from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
 from staticlm.train.distributed import autotp_size, load_deepspeed_config
 from staticlm.train.records import MetaField, RunRecordsCallback
 from staticlm.train.tracking import TrackerExtra, check_trackers_installed
@@ -175,6 +178,20 @@ def fit_sample(train_dataset: TextDataset, seed: int) -> torch.Tensor:
     return torch.tensor([block['input_ids'] for block in shuffled.take(FIT_BLOCKS)])
 
 
+def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingArguments) -> DataCollator:
+    """The collator of the blocks, or of the packed rows with `packing`."""
+    if data_args.packing:
+        if data_args.mlm:
+            return PackedMaskedLMCollator(tokenizer, data_args.mlm_probability)
+        return PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
+    if data_args.mlm:
+        # The blocks hold no special_tokens_mask, so the collator finds [CLS], [SEP], [UNK] and the other special
+        # tokens through the tokenizer and never masks them. run_mlm.py keeps the tokenizer's special_tokens_mask,
+        # which marks only the [CLS] and [SEP] it adds, so [UNK] and a [MASK] written in the text could be masked.
+        return DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
+    return default_data_collator
+
+
 def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     """Build the model, datasets and trainer described by `arguments`.
 
@@ -186,6 +203,10 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     check_trackers_installed(args.report_to)
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
+    if data_args.packing:
+        if not isinstance(model, StaticLMHeadModel):
+            raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
+        model.model.check_packing()  # before tokenizing, not at the first step
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
@@ -199,14 +220,20 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
             f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
         )
+    # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
+    data_collator = build_collator(tokenizer, data_args)
     block_size = resolve_block_size(
         data_args.block_size,
         model.config.get_text_config().max_position_embeddings,
         model.config.span_length if isinstance(model, SpanLM) else 1,
     )
-    # labels as in run_clm.py; for run_mlm.py's masked language model the collator makes them.
+    # labels as in run_clm.py; for run_mlm.py's masked language model and for packed rows the collator makes them.
     blocks = partial(
-        tokenize_into_blocks, tokenizer=tokenizer, block_size=block_size, args=data_args, labels=not data_args.mlm
+        tokenize_into_blocks,
+        tokenizer=tokenizer,
+        block_size=block_size,
+        args=data_args,
+        labels=not (data_args.mlm or data_args.packing),
     )
     with args.main_process_first(desc='tokenizing and grouping the texts'):
         train_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'train')), data_args.max_train_samples)
@@ -215,19 +242,15 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             eval_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'validation')), data_args.max_eval_samples)
     if isinstance(model, SpanLM):
         model.fit_to_data(fit_sample(train_dataset, args.seed))
+    if data_args.packing:
+        # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
+        args.remove_unused_columns = False
     trainer = StaticLMTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
-        # The blocks hold no special_tokens_mask, so the collator finds [CLS], [SEP], [UNK] and the other special
-        # tokens through the tokenizer and never masks them. run_mlm.py keeps the tokenizer's special_tokens_mask,
-        # which marks only the [CLS] and [SEP] it adds, so [UNK] and a [MASK] written in the text could be masked.
-        data_collator=(
-            DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
-            if data_args.mlm
-            else default_data_collator
-        ),
+        data_collator=data_collator,
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
         processing_class=tokenizer,
     )
