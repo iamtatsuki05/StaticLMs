@@ -10,6 +10,11 @@ from pydantic import ValidationError
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.eval.run import EvalArguments, GenerationArguments, _continuation_metrics, _lm_generation, evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+
+
+def _text_config(max_position_embeddings: int = 16) -> dict[str, Any]:
+    return DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': max_position_embeddings}
 
 
 def test_evaluate_writes_every_metric_with_intervals(tmp_path: Path) -> None:
@@ -51,9 +56,7 @@ def test_evaluate_writes_every_metric_with_intervals(tmp_path: Path) -> None:
 
 def _lm_arguments(tmp_path: Path, **overrides: Any) -> EvalArguments:
     torch.manual_seed(0)
-    config = StaticLMConfig(
-        vocab_size=20, embedding_size=4, hidden_size=16, num_hidden_layers=1, max_position_embeddings=16
-    )
+    config = StaticLMConfig(vocab_size=20, embedding_size=4, text_config=_text_config())
     StaticLMForCausalLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
     np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
     fields: dict[str, Any] = {
@@ -74,6 +77,13 @@ def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
 
     assert result['num_windows'] == 10 and result['window_length'] == 16
     assert set(result['metrics']) == {'ce'}
+    # The windows' mean cross-entropy is the model's own next-token loss on them.
+    windows = torch.from_numpy(np.fromfile(tmp_path / 'valid.bin', dtype=np.uint16)[:160].astype(np.int64)).view(
+        10, 16
+    )
+    with torch.no_grad():
+        loss = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')(windows, labels=windows).loss
+    assert result['metrics']['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
 
 
 @pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])
@@ -120,9 +130,7 @@ def test_evaluate_scores_a_span_model(tmp_path: Path, overrides: dict[str, Any],
 def _save_lm(path: Path, max_position_embeddings: int = 16) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(
-            vocab_size=20, embedding_size=4, hidden_size=16, max_position_embeddings=max_position_embeddings
-        ),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=_text_config(max_position_embeddings)),
         torch.randn(20, 4),
     ).save_pretrained(path)
 
@@ -145,6 +153,23 @@ def _generation_arguments(tmp_path: Path, model_path: Path) -> EvalArguments:
     )  # fmt: skip
 
 
+def test_continuation_nll_is_the_evaluator_loss_on_the_new_tokens() -> None:
+    torch.manual_seed(0)
+    evaluator = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=_text_config()), torch.randn(20, 4)
+    ).eval()
+    gen = GenerationArguments(evaluator_path='unused', prefix_length=8, num_tokens=8)
+    tokens = torch.randint(0, 20, (4, 16))
+    labels = tokens.clone()
+    labels[:, :8] = -100
+
+    metrics = dict(_continuation_metrics('gold', tokens, tokens, evaluator, gen))
+
+    with torch.no_grad():
+        loss = evaluator(tokens, labels=labels).loss
+    torch.testing.assert_close(metrics['gold/nll'].mean(), loss)
+
+
 def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
     _save_lm(tmp_path / 'evaluator')
     _save_lm(tmp_path / 'model')
@@ -160,7 +185,7 @@ def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
 def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
     # More tokens than transformers' default top_k=50, so a truncated distribution would draw other tokens.
     vocab_size, prefix, new = 97, 8, 8
-    config = StaticLMConfig(vocab_size=vocab_size, embedding_size=4, hidden_size=16, max_position_embeddings=16)
+    config = StaticLMConfig(vocab_size=vocab_size, embedding_size=4, text_config=_text_config())
     torch.manual_seed(0)
     model, evaluator = (StaticLMForCausalLM(config, torch.randn(vocab_size, 4)).eval() for _ in range(2))
     batch = torch.randint(0, vocab_size, (4, prefix + new))
@@ -174,7 +199,7 @@ def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
         tokens = batch[:, :prefix]
         for _ in range(new):
             with torch.no_grad():
-                scores = model(torch.cat([tokens, tokens.new_zeros(4, 1)], dim=1)).logits[:, -1]
+                scores = model(tokens).logits[:, -1]
             tokens = torch.cat([tokens, torch.multinomial(torch.softmax(scores / temperature, dim=-1), 1)], dim=1)
         for name, value in _continuation_metrics(f'sample_t{temperature}', tokens, batch, evaluator, gen):
             torch.testing.assert_close(metrics[name], value, rtol=0, atol=0)
@@ -200,6 +225,19 @@ def test_generation_scores_flow_samples_and_the_oracle(tmp_path: Path) -> None:
     flow |= {f'flow{steps}/recode_cos_{part}' for steps in (4, 2) for part in 'co'}
     oracle = {f'oracle/{m}' for m in ('nll', 'distinct', 'match_gold')}
     assert set(result['metrics']) == {'ce', 'gold/nll', 'gold/distinct'} | flow | oracle
+
+
+@pytest.mark.parametrize(('num_tokens', 'evaluator_positions'), [(9, 16), (8, 15)])
+def test_generation_longer_than_the_window_or_the_evaluator_is_refused(
+    tmp_path: Path, num_tokens: int, evaluator_positions: int
+) -> None:
+    _save_lm(tmp_path / 'evaluator', evaluator_positions)
+    _save_lm(tmp_path / 'model')
+    args = _generation_arguments(tmp_path, tmp_path / 'model')
+    assert args.generation is not None
+    args.generation.num_tokens = num_tokens
+    with pytest.raises(ValueError, match=f'prefix_length \\+ num_tokens is {8 + num_tokens}, but the windows hold 16'):
+        evaluate(args)
 
 
 def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:

@@ -7,16 +7,15 @@ staticlm trains on several GPUs through the Trainer and its integrations. DDP co
 Past the critical batch size, a larger batch no longer buys fewer steps. To train faster without growing the batch, fix the windows per optimizer step over all processes and let each GPU take a share:
 
 ```yaml
-training:
-  global_batch_size: 1024          # in place of per_device_train_batch_size
-  gradient_accumulation_steps: 1
+global_batch_size: 1024          # in place of per_device_train_batch_size
+gradient_accumulation_steps: 1
 ```
 
-staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (on the command line, add `--training.per_device_train_batch_size=None` to override a config that sets it). `config/train/distributed.yaml` is the default recipe with `global_batch_size: 1024`.
+staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `config/train/distributed.yaml` is the default recipe with `global_batch_size: 1024`.
 
 The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm-train` run is one process. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the count is 1 (`autotp_size` must equal `WORLD_SIZE`). After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
-Tokens per optimizer step = `global_batch_size x max_position_embeddings` = 32,768 with the shipped configs, on any number of GPUs.
+Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the shipped configs, on any number of GPUs.
 
 ## Launching
 
@@ -36,7 +35,7 @@ sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,DATA_DIR=/path/to/data,
 
 ## Data loading
 
-The training set is one endless window stream. accelerate offers two ways to hand it to several processes, chosen with `training.accelerator_config.dispatch_batches`:
+The training set is one endless window stream. accelerate offers two ways to hand it to several processes, chosen with `accelerator_config.dispatch_batches`:
 
 - `true` (accelerate's default for an iterable dataset): rank 0 reads the windows of every rank and sends each rank its slice.
 - `false`: every rank reads the whole stream through `IterableDatasetShard` and keeps only its slice.
@@ -68,17 +67,17 @@ Install the extra (Linux with CUDA; DeepSpeed does not install on macOS):
 pip install 'staticlm[distributed]'
 ```
 
-Pass a config with `training.deepspeed`. The examples in `config/train/ds_config/` are `ds_zero1.json`, `ds_zero2.json` and `ds_zero0_tp.json` (AutoTP):
+Pass a config with `deepspeed`. The examples in `config/train/ds_config/` are `ds_zero1.json`, `ds_zero2.json` and `ds_zero0_tp.json` (AutoTP):
 
 ```bash
 torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
-    --training.deepspeed=config/train/ds_config/ds_zero1.json
+    --deepspeed config/train/ds_config/ds_zero1.json
 ```
 
-- **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `training.fp16` and `training.bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included, and sums the sentence vector in bfloat16; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `training.bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The measurements below were taken with that autocast setting; the `"auto"` configs have not been measured.
+- **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `fp16` and `bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included, and sums the sentence vector in bfloat16; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The measurements below were taken with that autocast setting; the `"auto"` configs have not been measured.
 - **Optimizer and schedule stay the Trainer's.** A config with an `optimizer` or `scheduler` section is an error: DeepSpeed would build its own and ignore `optim`, `lr_scheduler_type`, `custom_lr_scheduler` and `decay_all_parameters`. Batch sizes and clipping are `"auto"`, so the Trainer fills them in.
 - **Without DeepSpeed installed**, a `deepspeed` setting is an error that names the extra.
-- **Pass the config with `training.deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
+- **Pass the config with `deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
 
 ### AutoTP
 
@@ -97,7 +96,7 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 
 ## torch.compile
 
-`training.torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. On one GPU it made the default recipe 1.73 times faster and halved the peak memory (table below).
+`torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. On one GPU it made the default recipe 1.73 times faster and halved the peak memory (table below).
 
 ## Measurements
 
@@ -123,8 +122,8 @@ Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the
 
 Every run kept the weights, the static table and the optimizer state in float32 and ran the matrix products in bfloat16 under `torch.autocast`. None used DeepSpeed's own `bf16` mode. The runs reached autocast by two switches:
 
-- **Trainer `bf16`** (one GPU and DDP rows): `training.bf16: true` from `config/train/distributed.yaml`. DDP all-reduces float32 gradients.
-- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--training.bf16=False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, which the example configs used when these runs were made (see [DeepSpeed](#deepspeed)). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
+- **Trainer `bf16`** (one GPU and DDP rows): `bf16: true` from `config/train/distributed.yaml`. DDP all-reduces float32 gradients.
+- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--bf16 False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, which the example configs used when these runs were made (see [DeepSpeed](#deepspeed)). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
 
 So both groups run the forward and backward passes under the same autocast setting, but a row of one group differs from a row of the other in two more ways than the split: the engine that runs the step (DeepSpeed or the Trainer's DDP) and, for ZeRO-1 against DDP, the precision of the gradient exchange. Compare within a group to see the effect of the split alone; a gap between groups may come from any of the three.
 

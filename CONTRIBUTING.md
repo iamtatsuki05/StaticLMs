@@ -20,7 +20,7 @@ sh scripts/build_docs.sh    # docs only, into docs/_build/html
 
 CI runs the same tox environments, one job each: `py` on Python 3.12, 3.13, 3.14 and 3.15, and `lint` and `docs` on 3.12. `uv run tox -e lint` runs one of them locally.
 
-The docs build fails on any Sphinx warning. A change to the model must keep the match with the preliminary prototype within 1e-5 (`tests/staticlm/models/test_prelim_parity.py`, and `scripts/tools/check_prelim_parity.py` when the prototype is at hand; see `docs/reproduce.md`).
+The docs build fails on any Sphinx warning. A change to a research model (`staticlm.experimental`) must keep the match with the preliminary prototype within 1e-5 (`tests/staticlm/experimental/test_prelim_parity.py`, and `scripts/tools/check_prelim_parity.py` when the prototype is at hand; see `docs/reproduce.md`).
 
 The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and are skipped elsewhere.
 

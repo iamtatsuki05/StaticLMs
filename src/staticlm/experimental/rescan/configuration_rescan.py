@@ -1,12 +1,12 @@
 from huggingface_hub.dataclasses import strict
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
+from staticlm.experimental.backbones import Backbone
 from staticlm.experimental.rescan.conditioning import Conditioning
-from staticlm.models.backbones import Backbone
 
 
 @strict
-class ReScanConfig(PretrainedConfig):
+class ReScanConfig(PreTrainedConfig):
     """Configuration of a `ReScanDecoder`.
 
     Defaults match the `minishlab/potion-base-8M` table (29,528 rows of width 256) and the

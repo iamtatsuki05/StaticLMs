@@ -1,50 +1,37 @@
 # The lightest language model: the static table fixed at the input and at the output.
 # The output layer scores against the fixed static rows through a learned map, so only that map, the per-token
-# bias, the input projection and the Transformer are trained (1,082,712 values for this config, against
-# 16,069,464 for lm_baseline.yaml).
-# model.input_embedding: static_init trains a copy of the rows instead (8,641,880 trained values).
-# model.output_embedding: learned gives back the ordinary output layer.
-# For longer training, raise training.max_steps and training.lr_scheduler_kwargs.num_decay_steps together.
-model:
-  architecture: static_lm
-  input_embedding: static
-  output_embedding: static
-  hidden_size: 256
-  num_hidden_layers: 1
-  num_attention_heads: 4
-  max_position_embeddings: 512
+# bias, the input projection and the Transformer are trained (1,082,456 values for this config, against
+# 16,069,208 for lm_baseline.yaml).
+# --config_overrides input_embedding=static_init trains a copy of the rows instead (8,641,624 trained values).
+# --config_overrides output_embedding=learned gives back the ordinary output layer.
+# For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
+config_name: config/model/lm_static_tied.json
+static_model_name_or_path: minishlab/potion-base-8M
+train_file: data/wikitext103_potion8m/train.bin
 
-table:
-  source: npy
-  path: data/wikitext103_potion8m/table.npy
-
-data:
-  train_file: data/wikitext103_potion8m/train.bin
-
-training:
-  output_dir: outputs/lm_static_tied
-  seed: 0
-  max_steps: 10000
-  # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-  # x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
-  per_device_train_batch_size: 64
-  learning_rate: 1.0e-3
-  adam_beta1: 0.9
-  adam_beta2: 0.95
-  weight_decay: 0.01
-  max_grad_norm: 1.0
-  # warmup 3%, stable 67%, decay 30% (cosine to 0). The stable length is what is left over.
-  lr_scheduler_type: warmup_stable_decay
-  warmup_steps: 0.03
-  lr_scheduler_kwargs:
-    num_decay_steps: 3000
-    decay_type: cosine
-    min_lr_ratio: 0.0
-  bf16: true
-  logging_steps: 250
-  include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
-  save_strategy: steps
-  save_steps: 2000
-  save_total_limit: 1  # remove (or --training.save_total_limit=None) to use log_spaced_saves
-  dataloader_num_workers: 4
-  report_to: none
+output_dir: outputs/lm_static_tied
+seed: 0
+max_steps: 10000
+# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
+# x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+per_device_train_batch_size: 64
+learning_rate: 1.0e-3
+adam_beta1: 0.9
+adam_beta2: 0.95
+weight_decay: 0.01
+max_grad_norm: 1.0
+# warmup 3%, stable 67%, decay 30% (cosine to 0). The stable length is what is left over.
+lr_scheduler_type: warmup_stable_decay
+warmup_steps: 0.03
+lr_scheduler_kwargs:
+  num_decay_steps: 3000
+  decay_type: cosine
+  min_lr_ratio: 0.0
+bf16: true
+logging_steps: 250
+include_num_input_tokens_seen: true  # tokens_per_second and num_input_tokens_seen in logs
+save_strategy: steps
+save_steps: 2000
+save_total_limit: 1  # remove to use log_spaced_saves
+dataloader_num_workers: 4
+report_to: none

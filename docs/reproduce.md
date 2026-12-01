@@ -7,16 +7,17 @@ staticlm was extracted from a one-file prototype (`prelim/sd.py`, kept in this r
 `scripts/tools/check_prelim_parity.py` imports `sd.py`, builds its models, randomizes every weight, copies the weights into the matching staticlm model, and compares logits and loss on one batch in float32:
 
 - the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
-- the language model: `Direct` (`--mode direct`) against `StaticLMForCausalLM`, for the five `--in_table` values and 0 and 2 layers;
 - the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM`, and `flow.py` against `SpanLM` with `plan: flow` (see below).
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-    --output tests/staticlm/models/data/prelim_parity.npz \
-    --lm_output tests/staticlm/models/data/prelim_lm_parity.npz
+    --output tests/staticlm/experimental/data/prelim_rescan_parity.npz \
+    --span_output tests/staticlm/experimental/data/prelim_span_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exactly (0.0), all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/models/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/experimental/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+
+The language model (`StaticLMForCausalLM`) is no longer checked against `Direct`. Its Transformer is now a transformers model (GPT-2 by default), and it follows transformers in its initialization, in how the labels are shifted and in having no BOS position, so the same weights no longer give `Direct`'s logits. Its numbers are to be measured again (section 3).
 
 ### Option mapping
 
@@ -48,34 +49,23 @@ All 15 decoder cases agree within 4.8e-7, all 10 language model cases agree exac
 | `out.*` | `lm_head.*` |
 | `Eu`, `gk`, `Ecz`, `Wo.weight`, `log_s` | not used on this path; dropped |
 
-### Language model
+### Language model settings
 
-| `sd.py --mode direct` | staticlm (`model.architecture: static_lm`) |
+The training settings of `sd.py --mode direct` map as follows. The model is not the same (see above).
+
+| `sd.py --mode direct` | staticlm (`model_type: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
-| `--layers N` | `num_hidden_layers: N` |
-| `--T 512` | `max_position_embeddings: 512` |
+| `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
+| `--T 512` | `text_config.n_positions: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `max_windows: 480`, `batch_size: 16` in `config/eval/lm.yaml` |
-
-| `sd.py` `Direct` | `StaticLMForCausalLM` |
-|---|---|
-| `emb.weight` | `static_lm.input_embedding.embedding.weight` |
-| `small.weight` | `static_lm.input_embedding.small.weight` |
-| `proj.*` | `static_lm.input_embedding.proj.*` |
-| `bos` | `static_lm.input_embedding.bos` |
-| `E` (the table with a zero BOS row) | not stored; the rows are read from `static_lm.static_table`, and BOS gets a zero row |
-| `stack.pos.weight` | `static_lm.backbone.position_embedding.weight` (only when `num_hidden_layers > 0`) |
-| `stack.blocks.{i}.*`, `stack.norm.*` | `static_lm.backbone.layers.{i}.*`, `static_lm.backbone.norm.*`, renamed as for `real.*` above |
-| `out.*` | `lm_head.*` |
-
-`static_unit` scales each row of the stored table to length 1, where `sd.py` scales the rows of the raw table. The directions are the same; in float32 the two can differ by rounding (about 1e-7).
 
 ### Two-stage language model
 
 The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for every `--plan` (`joint`, `detach`, `free`, `true`), `--cond` and `--target` with one realizer layer, plus `--plan true --noise 0.3` (both targets), `--mode planner` (both targets), a realizer with 0 layers, and `--lam 0.5 --gamma 0.85`: 22 cases, all within 3.6e-7 (most exactly 0.0). The noise cases run both models in training mode right after the same `torch.manual_seed`, so they draw the same noise.
 
-| `sd.py --mode span` / `--mode planner` | staticlm (`model.architecture: span_lm`) |
+| `sd.py --mode span` / `--mode planner` | staticlm (`model_type: span_lm`) |
 |---|---|
 | `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
 | `--mode planner` | `planner_only: true` (with `plan: joint`) |
@@ -83,7 +73,7 @@ The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for eve
 | `--target co/c` | `target: content_order/content` |
 | `--K`, `--gamma`, `--lam`, `--noise` | `span_length`, `gamma`, `plan_loss_weight`, `plan_noise` |
 | `--plan_layers`, `--layers` | `planner_layers`, `num_hidden_layers` |
-| `--table random` | `table.random_seed` |
+| `--table random` | `static_table_random_seed` |
 
 | `sd.py` `Span` | `SpanLM` |
 |---|---|
@@ -103,7 +93,7 @@ Differences that do not change the outputs: `sd.py` always predicts both halves 
 
 `flow.py` trains a `Span` realizer with `--plan true` (noise 0.3) and a separate `PlanFlow` (its own planner and the velocity MLP); `SpanLM` with `plan: flow` is both in one model. The check builds them with `--K 4 --T 16 --plan_layers 1 --layers 1` for `--code co` and `c`, each with and without `--uncond`, sets `PlanFlow`'s standardization from the batch, and compares: the training loss (realizer cross-entropy on the noisy true plan plus the flow loss, in training mode after the same seed, so the plan noise, the times and the path noise are the same draws), the standardization computed by `fit_to_data`, the planner context of every span, and one 4-step sample from the same context and seed. All four cases agree exactly (0.0 on every quantity). The flow head's MLP is randomized with standard deviation 0.3 / sqrt(fan-in) so its outputs stay of order one, and the context columns of its input layer are then scaled up 30 times: at the plain scale the context moves the flow loss by only about 1e-3, so the loss comparison alone would not catch a miswired context. With the scaling, the conditional and unconditional cases differ in loss by 0.17 to 0.53, and every planner weight changes the loss by more than 1e-4.
 
-These cases are not stored in `prelim_lm_parity.npz`: the 1,024-wide MLP would add about 30 MB per case. CI covers the flow model with behaviour tests only; run the script against `flow.py` after changing `FlowHead`.
+These cases are not stored in `prelim_span_parity.npz`: the 1,024-wide MLP would add about 30 MB per case. CI covers the flow model with behaviour tests only; run the script against `flow.py` after changing `FlowHead`.
 
 | `flow.py` | staticlm (`plan: flow`) |
 |---|---|
@@ -128,7 +118,7 @@ The dev cross-entropy and the generation numbers of the language model configs (
 
 ## 2. Same corpus, same token files
 
-`staticlm-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs pass `--data.train_file` pointing at `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
+`staticlm-prepare config/data/wikitext103_potion8m.yaml` writes `valid.bin`, `test.bin` and `table.npy` that are byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs set `train_file` to `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
 
 ## 3. Same settings, same dev cross-entropy
 
@@ -144,9 +134,9 @@ export STATICLM_ROOT=$R DATA_DIR=$DATA
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # after the setup job has finished:
 for c in residual raw; do
-  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--model.conditioning=$c \
+  sbatch --export=ALL,CONFIG=config/train/prelim_repro.yaml,NAME=prelim_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
     code/scripts/slurm/train_eval.sbatch
-  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--model.conditioning=$c \
+  sbatch --export=ALL,CONFIG=config/train/default.yaml,NAME=wsd_$c,TRAIN_ARGS=--config_overrides=conditioning=$c \
     code/scripts/slurm/train_eval.sbatch
 done
 ```

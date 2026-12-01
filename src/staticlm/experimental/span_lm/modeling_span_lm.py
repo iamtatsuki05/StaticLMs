@@ -7,6 +7,8 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.utils import ModelOutput
 
+from staticlm.experimental.backbones import TransformerBackbone
+from staticlm.experimental.base import ExperimentalPreTrainedModel
 from staticlm.experimental.rescan.conditioning import Conditioning, build_conditioning
 from staticlm.experimental.rescan.modeling_rescan import add_relative_noise
 from staticlm.experimental.span_lm.configuration_span_lm import (
@@ -16,9 +18,9 @@ from staticlm.experimental.span_lm.configuration_span_lm import (
     PlanTarget,
     SpanLMConfig,
 )
-from staticlm.models.backbones import TransformerBackbone
-from staticlm.models.input_embeddings import SMALL_EMBEDDING_DIM
-from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
+
+SMALL_EMBEDDING_DIM = 64
+"""Width of the planner's small learned table, as in the preliminary experiment."""
 
 PLANNER_TAIL = 4
 """Tokens at the end of each span whose small embeddings the planner reads one by one."""
@@ -207,10 +209,10 @@ class FlowHead(nn.Module):
         return z * self.code_std + self.code_mean
 
 
-class SpanLM(StaticLMPreTrainedModel):
+class SpanLM(ExperimentalPreTrainedModel):
     """Two-stage language model: a planner predicts a vector for each span of `K` tokens, a realizer emits them.
 
-    The realizer is a causal Transformer over the whole window, like `StaticLMForCausalLM`, whose input at each position also
+    The realizer is a causal Transformer over the whole window whose input at each position also
     carries the span vector of the position's span, projected per position as in `ReScanDecoder` (`raw` or
     `residual` within the span) plus an offset embedding for the position inside the span. `config.plan` decides
     whether that vector is the planner's prediction or the true one. With `flow`, the realizer reads the true vector

@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from torch.utils.data import DataLoader
-from transformers import AutoModel
+from transformers import AutoModelForCausalLM, PreTrainedModel
 
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
@@ -28,7 +28,7 @@ from staticlm.eval.metrics import (
 from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
 from staticlm.experimental.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource
 from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMPreTrainedModel
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 logger = logging.getLogger(__name__)
 
@@ -136,10 +136,17 @@ def _check_decoder_options(args: EvalArguments) -> None:
         )
 
 
-def _lm_metrics(model: StaticLMForCausalLM | SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+def _lm_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
     logits = model(batch).logits
     assert logits is not None
     yield 'ce', token_cross_entropy(logits, batch).mean(dim=1)
+
+
+def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+    # `logits[:, t]` predicts token `t + 1`, so the first token of each window is not scored.
+    logits = model(batch).logits
+    assert logits is not None
+    yield 'ce', token_cross_entropy(logits[:, :-1], batch[:, 1:]).mean(dim=1)
 
 
 def _span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
@@ -168,7 +175,7 @@ def _continuation_metrics(
         logits = evaluator(tokens[:, :end]).logits
     assert logits is not None
     new = slice(gen.prefix_length, end)
-    yield f'{label}/nll', token_cross_entropy(logits[:, new], tokens[:, new]).mean(dim=1)
+    yield f'{label}/nll', token_cross_entropy(logits[:, gen.prefix_length - 1 : end - 1], tokens[:, new]).mean(dim=1)
     yield f'{label}/distinct', distinct_ratio(tokens[:, new])
     if label != 'gold':
         yield f'{label}/match_gold', (tokens[:, new] == reference[:, new]).float().mean(dim=1)
@@ -220,7 +227,7 @@ def _flow_generation(
     yield from _continuation_metrics('oracle', model.decode_spans(prompt, true_codes), batch, evaluator, gen)
 
 
-GENERATORS: dict[type[StaticLMPreTrainedModel], Callable[..., PerWindowMetrics]] = {
+GENERATORS: dict[type[PreTrainedModel], Callable[..., PerWindowMetrics]] = {
     StaticLMForCausalLM: _lm_generation,
     SpanLM: _flow_generation,
 }
@@ -228,11 +235,9 @@ GENERATORS: dict[type[StaticLMPreTrainedModel], Callable[..., PerWindowMetrics]]
 
 
 # Model class -> (check of the arguments, per-window metrics). A metric function yields `(name, (B,) values)`.
-METRICS: dict[
-    type[StaticLMPreTrainedModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]
-] = {
+METRICS: dict[type[PreTrainedModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]] = {
     ReScanDecoder: (lambda args: None, _rescan_metrics),
-    StaticLMForCausalLM: (_check_decoder_options, _lm_metrics),
+    StaticLMForCausalLM: (_check_decoder_options, _causal_lm_metrics),
     SpanLM: (_check_decoder_options, _span_metrics),
 }
 
@@ -252,18 +257,26 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     torch.manual_seed(args.seed)
-    model = AutoModel.from_pretrained(args.model_path, device_map=device).eval()
+    model = AutoModelForCausalLM.from_pretrained(args.model_path, device_map=device).eval()
     check_arguments, per_window_metrics = METRICS[type(model)]
     check_arguments(args)
+    length = model.config.get_text_config().max_position_embeddings
     generation_metrics = None
     if args.generation is not None:
         if type(model) not in GENERATORS:
             raise ValueError(f'generation scores language models, not {type(model).__name__}')
-        evaluator = AutoModel.from_pretrained(args.generation.evaluator_path, device_map=device).eval()
+        evaluator = AutoModelForCausalLM.from_pretrained(args.generation.evaluator_path, device_map=device).eval()
         if not isinstance(evaluator, StaticLMForCausalLM):
             raise ValueError(f'generation.evaluator_path must hold a static_lm model, got {type(evaluator).__name__}')
+        end = args.generation.prefix_length + args.generation.num_tokens
+        evaluator_length = evaluator.config.get_text_config().max_position_embeddings
+        if end > min(length, evaluator_length):
+            # The reference continuation comes from the same window, and the evaluator reads the whole of it.
+            raise ValueError(
+                f'generation.prefix_length + num_tokens is {end}, but the windows hold {length} tokens and the '
+                f'evaluator has max_position_embeddings={evaluator_length}'
+            )
         generation_metrics = partial(GENERATORS[type(model)], model, evaluator, gen=args.generation)
-    length = model.config.max_position_embeddings
     dataset = ContiguousWindowDataset(args.eval_file, length, args.max_windows)
     per_window: dict[str, list[torch.Tensor]] = {}
     for batch in DataLoader(dataset, batch_size=args.batch_size):

@@ -1,0 +1,17 @@
+{
+  "model_type": "span_lm",
+  "hidden_size": 256,
+  "num_hidden_layers": 1,
+  "planner_layers": 4,
+  "num_attention_heads": 4,
+  "max_position_embeddings": 512,
+  "span_length": 8,
+  "conditioning": "residual",
+  "plan": "joint",
+  "target": "content_order",
+  "gamma": 0.7,
+  "plan_loss_weight": 1.0,
+  "plan_noise": 0.0,
+  "planner_only": false,
+  "flow_unconditional": false
+}

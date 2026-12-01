@@ -1,4 +1,4 @@
-"""Logits and loss must match the preliminary `sd.py` references stored by `scripts/tools/check_prelim_parity.py`."""
+"""The research models must match the preliminary `sd.py` references stored by `scripts/tools/check_prelim_parity.py`."""
 
 import json
 from pathlib import Path
@@ -23,8 +23,8 @@ def _cases(filename: str) -> dict[str, dict[str, np.ndarray]]:
     return cases
 
 
-RESCAN_CASES = _cases('prelim_parity.npz')
-LM_CASES = _cases('prelim_lm_parity.npz')
+RESCAN_CASES = _cases('prelim_rescan_parity.npz')
+SPAN_CASES = _cases('prelim_span_parity.npz')
 
 
 def _configs(cases: dict[str, dict[str, np.ndarray]]) -> list[dict[str, Any]]:
@@ -43,17 +43,9 @@ def test_rescan_reference_covers_all_backbones_and_conditionings() -> None:
     assert {c['conditioning'] for c in configs} == {'raw', 'show_rows', 'residual'}
 
 
-def test_lm_reference_covers_every_input_embedding() -> None:
-    configs = [c for c in _configs(LM_CASES) if c['model_type'] == 'static_lm']
-    assert {(c['input_embedding'], c['num_hidden_layers']) for c in configs} == {
-        (name, layers)
-        for name in ('learned', 'static', 'static_small', 'static_unit', 'small_only')
-        for layers in (0, 2)
-    }
-
-
-def test_lm_reference_covers_every_span_option() -> None:
-    configs = [c for c in _configs(LM_CASES) if c['model_type'] == 'span_lm']
+def test_span_reference_covers_every_span_option() -> None:
+    configs = _configs(SPAN_CASES)
+    assert {c['model_type'] for c in configs} == {'span_lm'}
     assert {(c['plan'], c['conditioning'], c['target']) for c in configs} >= {
         (plan, conditioning, target)
         for plan in ('joint', 'detach', 'free', 'oracle')
@@ -64,7 +56,7 @@ def test_lm_reference_covers_every_span_option() -> None:
     assert any(c['plan_noise'] > 0 for c in configs) and any(c['num_hidden_layers'] == 0 for c in configs)
 
 
-@pytest.mark.parametrize('case', [*RESCAN_CASES.values(), *LM_CASES.values()], ids=[*RESCAN_CASES, *LM_CASES])
+@pytest.mark.parametrize('case', [*RESCAN_CASES.values(), *SPAN_CASES.values()], ids=[*RESCAN_CASES, *SPAN_CASES])
 def test_logits_and_loss_match_prelim(case: dict[str, np.ndarray]) -> None:
     model = AutoModel.from_config(AutoConfig.for_model(**json.loads(str(case['config'])))).eval()
     state = {key.removeprefix('state/'): torch.from_numpy(v) for key, v in case.items() if key.startswith('state/')}

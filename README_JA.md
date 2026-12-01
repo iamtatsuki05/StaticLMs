@@ -9,14 +9,14 @@
 
 staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
 
-- **言語モデル**(`StaticLMForCausalLM`、`model.architecture: static_lm`): 長い窓を読む通常の因果言語モデルです。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
+- **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): 長い窓を読む通常の因果言語モデルです。Transformer には Hugging Face のどのモデル(既定は GPT-2)でも使え、`inputs_embeds` から入力を渡します。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
 
 研究用のモデルが 2 つ、`staticlm.experimental` に入っています。
 
-- **ReScan デコーダ**(`ReScanDecoder`、`model.architecture: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
-- **二段の言語モデル**(`SpanLM`、`model.architecture: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
+- **ReScan デコーダ**(`ReScanDecoder`、`model_type: rescan`): 文ベクトル(文中のトークンの static 埋め込みの和)から元の文を生成します。文ベクトルで条件づけた小さな因果モデル(Transformer、GRU、LSTM)です。`residual` の条件づけでは、位置 `t` に「ベクトルのうち、それまでに出したトークンでまだ説明されていない部分」を渡します。
+- **二段の言語モデル**(`SpanLM`、`model_type: span_lm`): 計画器が続く数トークンの和のベクトルを予測し、浅い実現器がそのトークンを出します(実験 A)。`plan: flow` では、ベクトルを予測する代わりに flow matching でサンプルします(実験 B)。
 
-どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModel` からの読み込み(言語モデルは `AutoModelForCausalLM` からも)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
+どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModelForCausalLM` からの読み込み(言語モデルの本体は `AutoModel` からも)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、YAML ファイル 1 つにまとまっています。
 
 ## インストール
 
@@ -58,16 +58,16 @@ staticlm-eval config/eval/lm_generation.yaml                  # 生成した文�
 staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
 ```
 
-設定の値はコマンドラインから上書きできます。入れ子の項目はドットでつなぎます。
+ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
 
 ```bash
-staticlm-train config/train/default.yaml --model.conditioning=raw --training.lr_scheduler_type=cosine \
-    --training.lr_scheduler_kwargs='{}' --training.output_dir=outputs/raw_cosine
+staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
+    --lr_scheduler_kwargs '{}' --output_dir outputs/raw_cosine
 ```
 
 どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
 
-`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-prepare`、`staticlm-train`、`staticlm-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`table.path` と `data.train_file` を手元のファイルに書き換えます。
+`pip` だけで入れた場合は、YAML を自分で用意してそのパスを渡します。`staticlm-prepare`、`staticlm-train`、`staticlm-eval` はどれも YAML を 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`train_file` を手元のトークンのファイルに書き換えます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm-train path/to/train.yaml
@@ -78,32 +78,41 @@ YAML を使わずに、下の Python API から使うこともできます。
 ## Python から使う
 
 ```python
-import torch
-from huggingface_hub import hf_hub_download
-from tokenizers import Tokenizer
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
-import staticlm  # AutoConfig / AutoModel / AutoModelForCausalLM に登録される
+import staticlm  # Auto のクラスに登録される
 
-tokenizer = Tokenizer.from_file(hf_hub_download('minishlab/potion-base-8M', 'tokenizer.json'))
+tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
 model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline/final').eval()
-ids = torch.tensor([tokenizer.encode('the cat sat on', add_special_tokens=False).ids])
+# add_special_tokens=False にしないと、プロンプトの末尾に新しい文書の始まりを表す [SEP] が付く
+ids = tokenizer('the cat sat on', add_special_tokens=False, return_tensors='pt').input_ids
 
-out = model(ids, labels=ids)  # out.loss。out.logits[:, t] が ids[:, t] を予測する
-generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0.7)  # transformers の generate
-print(tokenizer.decode(generated[0].tolist()))
+out = model(ids, labels=ids)  # out.loss。out.logits[:, t] が ids[:, t + 1] を予測する
+# transformers の generate。top_k=0 で、確率の高い 50 トークンだけでなく softmax 全体からサンプルする
+generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0.7, top_k=0)
+print(tokenizer.decode(generated[0]))
 ```
 
-モデルを新しく作る場合:
+モデルを新しく作る場合は、Transformer を `text_config` で渡します(`inputs_embeds` を受け取る transformers のモデルならどれでもよい。`DEFAULT_TEXT_CONFIG` は幅 256、1 層、dropout なしの GPT-2)。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので言語モデルになりません。
 
 ```python
-from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
+from transformers import AutoTokenizer
 
-table = load_static_table('model2vec', 'minishlab/potion-base-8M')
+from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+
+name = 'minishlab/potion-base-8M'
+table = load_static_table('model2vec', name)
 config = StaticLMConfig(
-    vocab_size=table.shape[0], embedding_size=table.shape[1], input_embedding='static', num_hidden_layers=1
+    vocab_size=table.shape[0],
+    embedding_size=table.shape[1],
+    input_embedding='static',
+    static_model_name_or_path=name,
+    text_config=DEFAULT_TEXT_CONFIG | {'n_layer': 4},
 )
 model = StaticLMForCausalLM(config, table)
+model.save_pretrained('my_model')  # static 埋め込みの表も重みと一緒に保存される
+AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
 
 研究用のモデルも同じように使えます。`config/train/default.yaml` で学習したデコーダの例:
@@ -112,25 +121,27 @@ model = StaticLMForCausalLM(config, table)
 from transformers import AutoModel
 
 model = AutoModel.from_pretrained('outputs/default/final').eval()  # staticlm.experimental.ReScanDecoder
-ids = torch.tensor([tokenizer.encode('the cat sat on the mat', add_special_tokens=False).ids])
+ids = tokenizer('the cat sat on the mat', add_special_tokens=False, return_tensors='pt').input_ids
 
 z = model.sentence_embedding(ids)  # (1, 256): static 埋め込みの和
 decoded = model.generate(z, num_tokens=ids.shape[1])  # ベクトルだけから greedy に生成する
-print(tokenizer.decode(decoded[0].tolist()))
+print(tokenizer.decode(decoded[0]))
 ```
 
 ## 選べるもの
 
+`model_type` とその下のモデルの項目は、モデルの config の JSON(`config/model/*.json`)か `config_overrides` で指定します。最後の 2 行は学習の引数です。
+
 | 設定 | 値 |
 |---|---|
-| `model.architecture` | `rescan`(デコーダ)、`static_lm`(言語モデル)、`span_lm`(二段の言語モデル) |
-| `model.plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle`、`flow` |
-| `model.input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
-| `model.output_embedding`(`static_lm`) | `learned`、`static` |
-| `model.conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
-| `model.backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |
-| `training.lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
-| `training.custom_lr_scheduler` | `prelim_cosine`(`lr_scheduler_type` の代わりに使う) |
+| `model_type` | `rescan`(デコーダ)、`static_lm`(言語モデル)、`span_lm`(二段の言語モデル) |
+| `plan`(`span_lm`) | `joint`、`detach`、`free`、`oracle`、`flow` |
+| `input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
+| `output_embedding`(`static_lm`) | `learned`、`static` |
+| `conditioning`(`rescan`) | `raw`(ベクトルだけ)、`show_rows`(ベクトルと直前のトークンの埋め込み)、`residual`(ベクトルから出したトークンの埋め込みを引いたもの) |
+| `backbone`(`rescan`) | `transformer`(0 層以上)、`gru`、`lstm` |
+| `lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
+| `custom_lr_scheduler` | `prelim_cosine`(`lr_scheduler_type` の代わりに使う) |
 
 ## 文書
 
@@ -141,7 +152,7 @@ print(tokenizer.decode(decoded[0].tolist()))
 - [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値
-- [拡張](docs/ja/extending.md): 条件づけ、backbone、scheduler の足し方
+- [拡張](docs/ja/extending.md): 別の Transformer、入力と出力の埋め込み、head、条件づけ、backbone、scheduler の足し方
 - [ドキュメントのサイトとリリース](docs/ja/release.md): ドキュメントのビルド、GitHub Pages、PyPI の Trusted Publishing、リリースの手順
 
 英語版は [docs/](docs/) にあります。
@@ -161,8 +172,8 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 config/    data/、train/、eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
 scripts/   data/、train/、eval/ の入口、tools/check_prelim_parity.py、slurm/*.sbatch
 src/staticlm/
-  models/        言語モデル(static_lm/)、backbone、入力と出力の埋め込み、static 埋め込みの表
-  experimental/  研究用のモデル: rescan/(デコーダ、条件づけ)、span_lm/(二段の言語モデル)
+  models/        言語モデル(static_lm/)、入力と出力の埋め込み、static 埋め込みの表
+  experimental/  研究用のモデル: rescan/(デコーダ、条件づけ)、span_lm/(二段の言語モデル)、その backbone
   data/          コーパスの前処理、窓の Dataset
   train/         引数、scheduler、Trainer の派生、run の記録、追跡、分散学習の検査、train()
   eval/          指標、evaluate()
