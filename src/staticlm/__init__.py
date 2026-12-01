@@ -12,7 +12,7 @@ from staticlm.models.static_lm import (
     StaticLMModel,
     StaticLMPreTrainedModel,
 )
-from staticlm.models.static_table import TableSource, load_static_table
+from staticlm.models.static_table import load_static_table
 
 __version__ = version('staticlm')
 
@@ -29,7 +29,6 @@ __all__ = [
     'StaticLMForMaskedLM',
     'StaticLMModel',
     'StaticLMPreTrainedModel',
-    'TableSource',
     '__version__',
     'load_static_table',
 ]

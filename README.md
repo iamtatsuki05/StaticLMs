@@ -110,7 +110,7 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
 name = 'minishlab/potion-base-8M'
-table = load_static_table('model2vec', name)
+table = load_static_table(name)
 config = StaticLMConfig(
     vocab_size=table.shape[0],
     embedding_size=table.shape[1],

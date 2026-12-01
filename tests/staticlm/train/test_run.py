@@ -16,7 +16,7 @@ from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokeni
 from staticlm import StaticLMForCausalLM
 from staticlm.experimental import ReScanDecoder, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from staticlm.models.static_table import TableSource, load_static_table
+from staticlm.models.static_table import load_static_table
 from staticlm.train.run import build_trainer, main, train
 from tests.staticlm.train.conftest import Parse
 
@@ -322,7 +322,7 @@ def test_language_model_trains_and_reloads_with_a_separate_output_table(
         trainer = build_trainer(parse(train_config))
     model = trainer.model
     assert isinstance(model, StaticLMForCausalLM)
-    expected = load_static_table(TableSource.MODEL2VEC, output_model)
+    expected = load_static_table(output_model)
     assert torch.equal(model.output_static_table, expected) and model.static_table.shape == (40, 8)
     assert any(f'output layer: {model.output_cost()}' in message for message in caplog.messages)
 
