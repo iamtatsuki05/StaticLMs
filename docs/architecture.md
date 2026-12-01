@@ -6,7 +6,7 @@ staticlm has one main model and two research models. The language model (`Static
 
 | Name | Shape | Meaning |
 |---|---|---|
-| static table `E` | `(V, D)` float32 | One row per token, scaled so the median row norm is 1. Stored in the model as the frozen parameter `static_table` (`requires_grad=False`, never trained) and saved with the weights. In the dtype of the rest of the model: float32 as built, or the `dtype` given to `from_pretrained`. |
+| static table `E` | `(V, D)` | One row per token, scaled so the median row norm is 1. Stored in the model as the frozen parameter `static_table` (`requires_grad=False`, never trained) and saved with the weights. In the dtype of the rest of the model: float32 as built, or the `dtype` given to `from_pretrained`. |
 | `input_ids` | `(B, T)` long | The sentence to reconstruct (the targets). |
 | `labels` | `(B, T)` long | Usually equal to `input_ids`. `-100` is ignored by the loss. |
 | sentence vector `z` | `(B, D)` float32 | `E[input_ids].sum(1)` by default. You can pass your own as `sentence_embedding`. |
