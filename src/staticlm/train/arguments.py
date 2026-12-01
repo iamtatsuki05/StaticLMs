@@ -93,7 +93,7 @@ class ModelArguments:
 
 @dataclass
 class DataTrainingArguments:
-    """Token files the training and evaluation windows are read from."""
+    """Token files the training and evaluation windows are read from, and whether the windows are masked."""
 
     train_file: str = field(metadata={'help': '.bin file of uint16 token ids (written by staticlm-prepare).'})
     validation_file: str | None = field(
@@ -109,10 +109,26 @@ class DataTrainingArguments:
             'non-overlapping windows in a new random order each pass.'
         },
     )
+    mlm: bool = field(
+        default=False,
+        metadata={
+            'help': 'Train a masked language model (AutoModelForMaskedLM, for a bidirectional Transformer such as '
+            'bert) on windows masked by DataCollatorForLanguageModeling, instead of a causal language model.'
+        },
+    )
+    mlm_probability: float = field(
+        default=0.15,
+        metadata={
+            'help': 'Share of tokens to predict when mlm is set; the collator turns 80% of them into [MASK], 10% into '
+            'a random token and leaves 10%. Special tokens are never chosen.'
+        },
+    )
 
     def __post_init__(self) -> None:
         if self.train_windows not in ('random', 'epoch'):
             raise ValueError(f"train_windows must be 'random' or 'epoch', got {self.train_windows!r}")
+        if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
+            raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
         if self.max_eval_samples is not None and self.max_eval_samples < 1:
             raise ValueError(f'max_eval_samples must be positive, got {self.max_eval_samples}')
 
