@@ -210,6 +210,6 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ## Slurm
 
-`scripts/slurm/setup.sbatch` は pip で venv を作り(計算ノードに uv がなくても動く)、`scripts/slurm/train_eval.sbatch` は 1 つの設定で学習し、`EVAL_CONFIG`(既定は `config/eval/default.yaml`)で評価します。どちらも作業ディレクトリ `$STATICLM_ROOT` から投入します。`$STATICLM_ROOT` には `code/`(このリポジトリ)、`venv/`、`outputs/`、`logs/` を置きます。具体的なコマンドは [reproduce.md](reproduce.md) にあります。
+`scripts/slurm/setup.sbatch` は pip で venv を作り(計算ノードに uv がなくても動く)、`scripts/slurm/train_eval.sbatch` は 1 つの設定で学習し、`EVAL_CONFIG` で評価します。`EVAL_CONFIG` に既定値はありません。学習と同じコーパスを同じ `add_special_tokens` と `block_size` で読む評価の設定を指定してください(たとえば `config/train/default.yaml` には `config/eval/default.yaml`、`config/train/lm_baseline.yaml` には `config/eval/lm.yaml`、`config/train/lm_baseline_fineweb.yaml` には `config/eval/lm_fineweb.yaml`)。指定しないと、スクリプトはすぐに終了します。どちらも作業ディレクトリ `$STATICLM_ROOT` から投入します。`$STATICLM_ROOT` には `code/`(このリポジトリ)、`venv/`、`outputs/`、`logs/` を置きます。具体的なコマンドは [reproduce.md](reproduce.md) にあります。
 
 ネットワークのない計算ノードは、データをローカルのファイルか `datasets` のキャッシュから([キャッシュとオフラインのノード](#キャッシュとオフラインのノード) を参照)、static なモデル(`static_model_name_or_path` の表と tokenizer。指定していれば `output_static_model_name_or_path` も)を Hugging Face Hub のキャッシュから読みます。static なモデルは、ジョブと同じ `HF_HOME` で、ネットワークのあるノードから先にダウンロードしておき(たとえば `hf download minishlab/potion-base-8M`。run で `static_model_revision` を固定するなら `--revision` も付ける)、ジョブは `HF_HUB_OFFLINE=1` で動かします。

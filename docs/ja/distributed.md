@@ -29,7 +29,8 @@ accelerate launch --num_processes=4 scripts/train/train.py config/train/distribu
 Slurm では、`scripts/slurm/train_eval_multi_gpu.sbatch` が、割り当てられた GPU の数だけプロセスを `torchrun` で起動して学習し、その後に評価します。同じ種類の GPU を 1 ノードで確保してください。
 
 ```bash
-sbatch --gres=gpu:a100:4 --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,NAME=ddp4 \
+sbatch --gres=gpu:a100:4 \
+    --export=ALL,STATICLM_ROOT=$PWD,CONFIG=config/train/distributed.yaml,EVAL_CONFIG=config/eval/default.yaml,NAME=ddp4 \
     code/scripts/slurm/train_eval_multi_gpu.sbatch
 ```
 

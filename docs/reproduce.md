@@ -132,7 +132,7 @@ On a Slurm cluster, with this repository checked out in `$R/code` and the `datas
 
 ```bash
 cd $R
-export STATICLM_ROOT=$R HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
+export STATICLM_ROOT=$R HF_DATASETS_CACHE=/path/to/scratch/hf_datasets EVAL_CONFIG=config/eval/default.yaml
 sbatch --export=ALL,PYTHON=/path/to/python3.12 code/scripts/slurm/setup.sbatch
 # after the setup job has finished:
 for c in residual raw; do
