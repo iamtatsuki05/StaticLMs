@@ -204,7 +204,7 @@ class StaticLMTrainer(Trainer):
                     'large; set include_num_input_tokens_seen to count them from the batches'
                 )
             block_size = input_ids.length
-            # Added before the timer and the run records, which read the count in the same events.
+            # Added before the timer, which reads the count in the same events.
             self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * block_size))
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)

@@ -39,7 +39,6 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
         bf16=False,
     )
     del config['validation_file']
-    config['save_run_records'] = False
     return config
 
 

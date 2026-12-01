@@ -1,4 +1,3 @@
-import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -8,7 +7,6 @@ import pytest
 from staticlm.train import tracking
 from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer
-from staticlm.train.tracking import TrackerExtra
 from tests.staticlm.train.conftest import Parse
 
 TRACKING_VARIABLES = (
@@ -22,7 +20,6 @@ TRACKING_VARIABLES = (
     'TENSORBOARD_LOGGING_DIR',
     'SLURM_JOB_ID',
 )
-SENT_RUN_META = {'world_size', 'git', 'versions', 'gpus'}
 EXTRA_METRICS = ('perplexity', 'param_norm', 'seconds_per_step', 'samples_per_second', 'tokens_per_second')
 
 
@@ -75,70 +72,24 @@ def test_missing_tracker_package_names_the_extra(
         build_trainer(parse(train_config))
 
 
-def test_tensorboard_events_carry_the_extra_metrics_and_records(
+def test_tensorboard_events_carry_the_extra_metrics(
     train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip('tensorboard')
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
     config = _tracked_config(train_config, 'tensorboard')
-    config['hub_token'] = 'hf_FAKE_SECRET'
     run_dir = Path(config['output_dir']) / 'runs' / config['run_name']
     monkeypatch.setenv('TENSORBOARD_LOGGING_DIR', str(run_dir))
-    monkeypatch.setattr('sys.argv', ['staticlm-train', 'cfg.yaml', '--hub_token=hf_FAKE_SECRET'])
     build_trainer(parse(config)).train()
 
     events = EventAccumulator(str(run_dir), size_guidance={'tensors': 0, 'scalars': 0})
     events.Reload()
     scalars = set(events.Tags()['scalars'])
     assert {f'train/{name}' for name in EXTRA_METRICS} | {'train/loss', 'eval/loss', 'eval/perplexity'} <= scalars
-    texts = {
-        tag.removesuffix('/text_summary'): b''.join(e.tensor_proto.string_val[0] for e in events.Tensors(tag)).decode()
-        for tag in events.Tags()['tensors']
-    }
-    assert {'run_meta', 'staticlm_config'} <= texts.keys()
-    assert not any('FAKE' in text for text in texts.values())
-    meta = json.loads(texts['run_meta'].removeprefix('```json\n').removesuffix('\n```'))
-    assert set(meta) == SENT_RUN_META and set(meta['git']) == {'commit', 'dirty'}
-    local = json.loads((Path(config['output_dir']) / '_staticlm' / 'run_meta.json').read_text())
-    assert {'hostname', 'command', 'environment'} <= local.keys()
 
 
-def test_tracker_run_meta_adds_only_the_listed_extras() -> None:
-    meta = {
-        'launch': 0,
-        'time': 't',
-        'world_size': 2,
-        'git': {'commit': 'c', 'dirty': True, 'untracked': ['notes.txt'], 'patch': 'uncommitted.patch'},
-        'versions': {'staticlm': '0'},
-        'gpus': {'count': 0, 'names': []},
-        'hostname': 'node',
-        'environment': {'SLURM_JOB_ID': '1'},
-        'command': ['staticlm-train'],
-    }
-    assert tracking.tracker_run_meta(meta, []) == {
-        'world_size': 2,
-        'git': {'commit': 'c', 'dirty': True},
-        'versions': {'staticlm': '0'},
-        'gpus': {'count': 0, 'names': []},
-    }
-    extras = [TrackerExtra.COMMAND, TrackerExtra.HOSTNAME, TrackerExtra.ENVIRONMENT, TrackerExtra.GIT_UNTRACKED]
-    sent = tracking.tracker_run_meta(meta, extras)
-    assert sent['git'] == {'commit': 'c', 'dirty': True, 'untracked': ['notes.txt']}
-    assert (sent['hostname'], sent['command'], sent['environment']) == (
-        'node',
-        ['staticlm-train'],
-        {'SLURM_JOB_ID': '1'},
-    )
-    assert tracking.tracker_run_meta({'world_size': 1, 'git': None}, extras) == {'world_size': 1, 'git': None}
-
-
-def test_unknown_tracker_extras_are_rejected(train_config: dict[str, Any], parse: Parse) -> None:
-    with pytest.raises(ValueError, match='no_such_item'):
-        parse(train_config, '--tracker_extra_run_meta', 'hostname', 'no_such_item')
-
-
-def test_wandb_offline_run_gets_settings_metrics_and_records(
+def test_wandb_offline_run_gets_settings_and_metrics(
     train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wandb = pytest.importorskip('wandb')
@@ -163,8 +114,6 @@ def test_wandb_offline_run_gets_settings_metrics_and_records(
             ('a', 'b'),
             'tiny_20261130-120000_local',
         )
-        assert set(run.config['run_meta']) == SENT_RUN_META
-        assert run.config['staticlm_config']['config_overrides'] == train_config['config_overrides']
         assert {f'train/{name}' for name in EXTRA_METRICS} | {'eval/perplexity'} <= set(run.summary.keys())
     finally:
         wandb.finish()

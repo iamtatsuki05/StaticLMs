@@ -178,8 +178,7 @@ print(tokenizer.decode(decoded[0]))
 
 - [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/architecture.md): data shapes, forward pass, conditioning modes, registries
 - [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md): every config field
-- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, metrics, result schema
-- [Run records and metrics](https://github.com/iamtatsuki05/staticlm/blob/main/docs/records.md): files written to `<output_dir>/_staticlm/`, logged metrics, log-spaced checkpoints
+- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, log-spaced checkpoints, result schema
 - [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/tracking.md): W&B and TensorBoard, run names, offline mode
 - [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
 - [Reproduction](https://github.com/iamtatsuki05/staticlm/blob/main/docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
@@ -206,7 +205,7 @@ src/staticlm/
   models/        the language model (static_lm/), input and output embeddings, static table
   experimental/  research models: rescan/ (decoder, conditioning), span_lm/ (two-stage language model), their backbones
   data/          text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py
-  train/         arguments, schedules, Trainer subclass, run records, tracking, distributed checks, train()
+  train/         arguments, schedules, Trainer subclass, tracking, distributed checks, train()
   eval/          metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese

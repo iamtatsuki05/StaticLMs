@@ -182,7 +182,6 @@ def test_ddp_splits_the_global_batch_without_duplicates(
         accelerator_config={'dispatch_batches': dispatch_batches},
     )
     del train_config['validation_file']
-    train_config['save_run_records'] = False
 
     monkeypatch.delenv('WORLD_SIZE', raising=False)
     single = build_trainer(parse(copy.deepcopy(train_config)))

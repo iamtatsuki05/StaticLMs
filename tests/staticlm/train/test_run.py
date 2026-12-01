@@ -17,7 +17,6 @@ from staticlm import StaticLMForCausalLM
 from staticlm.experimental import ReScanDecoder, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.models.static_table import TableSource, load_static_table
-from staticlm.train.arguments import parse_arguments
 from staticlm.train.run import build_trainer, main, train
 from tests.staticlm.train.conftest import Parse
 
@@ -194,8 +193,7 @@ def test_unknown_flags_are_rejected(train_config: dict[str, Any], parse: Parse) 
 def test_flags_override_the_config_file(train_config: dict[str, Any], parse: Parse) -> None:
     arguments = parse(train_config, '--max_steps', '7', '--per_device_train_batch_size', '8')
     assert (arguments.training_args.max_steps, arguments.training_args.per_device_train_batch_size) == (7, 8)
-    assert arguments.given['max_steps'] == 7 and arguments.given['per_device_train_batch_size'] == 8
-    assert arguments.given['learning_rate'] == train_config['learning_rate']
+    assert arguments.training_args.learning_rate == train_config['learning_rate']
 
 
 def test_invalid_model_config_values_are_rejected(train_config: dict[str, Any], parse: Parse) -> None:
@@ -209,12 +207,6 @@ def test_misspelled_model_config_keys_are_rejected(train_config: dict[str, Any],
     train_config['config_name'] = str(tmp_path / 'model.json')
     with pytest.raises(ValueError, match=r"lacks: \['num_hidden_layer'\]"):
         build_trainer(parse(train_config))
-
-
-def test_records_accept_enum_valued_flags(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['max_steps'] = 1
-    records = train(parse(train_config, '--debug', 'underflow_overflow')).parent / '_staticlm'
-    assert parse_arguments([str(records / 'config.yaml')]).training_args.debug == ['underflow_overflow']
 
 
 @pytest.mark.parametrize(

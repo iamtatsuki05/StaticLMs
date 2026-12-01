@@ -163,7 +163,7 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
-- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([records.md](records.md#トークン数) を参照)。
+- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](training.md#トークン数) を参照)。
 - DeepSpeed のテスト(`tests/staticlm/train/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
 
 ## ライブラリに任せたものと staticlm が持つもの

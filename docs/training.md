@@ -6,7 +6,7 @@ Training runs on `transformers.Trainer`. staticlm adds no loop of its own: check
 
 - `create_scheduler` builds the schedule named by `custom_lr_scheduler` from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (currently `prelim_cosine`).
 - `get_decay_parameter_names` returns every parameter when `decay_all_parameters: true`.
-- `log` adds throughput, the input token count, parameter norm, perplexity and GPU memory to every log, and raises when the logged training loss is NaN or infinite. `log_spaced_saves: true` saves checkpoints at log-spaced steps. `staticlm-train` also writes the arguments as given, `run_meta.json` and `progress.jsonl` into `<output_dir>/_staticlm/`. See [records.md](records.md).
+- `log` adds throughput, the input token count, parameter norm, perplexity and GPU memory to every log, and raises when the logged training loss is NaN or infinite. See [Logged metrics](#logged-metrics). `log_spaced_saves: true` saves checkpoints at log-spaced steps (see [Log-spaced checkpoints](#log-spaced-checkpoints)).
 
 One optimizer step sees `per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps x block_size` tokens (32,768 with the shipped configs on one GPU; see [Batch size and memory](#batch-size-and-memory)). With several GPUs, each process reads its own share of every batch; see [distributed.md](distributed.md).
 
@@ -30,7 +30,7 @@ Where staticlm differs from `run_clm.py` and `run_mlm.py`:
 - Files may be `.parquet` (FineWeb), and `dataset_name` together with a file is an error instead of the file being ignored. `train_file` and `validation_file` are read each on its own, so a run that does not evaluate does not read the validation file.
 - `streaming` needs data with a validation split (a `validation_file`, or a dataset that has one) and is an error otherwise. `run_clm.py` holds out a stream's rows by their index, which every dataloader worker counts from 0 over its own shards, so training and `staticlm-eval` would hold out different rows.
 - Only the splits a run uses are tokenized: the train split, and the validation split when the Trainer evaluates (`eval_strategy`). `run_clm.py` tokenizes every split.
-- The blocks are stored as lists of exactly `block_size` int32 ids. The token count of the logs relies on that length (see [records.md](records.md#token-counts)).
+- The blocks are stored as lists of exactly `block_size` int32 ids. The token count of the logs relies on that length (see [Token counts](#token-counts)).
 
 The dropped remainders depend on how the texts fall into batches of 1,000 (and on `preprocessing_num_workers`, which splits the texts into that many contiguous shards). On average a batch drops half a block. For FineWeb's file of 1,048,581 documents (about 706M tokens) that is about 1,049 batches x 256 = 270k tokens, or 0.04% of the tokens (estimated; a sample of the first 20,000 documents dropped 320 tokens per batch on average). The old pipeline cut one concatenation of the whole file and dropped fewer than 512 tokens.
 
@@ -138,8 +138,8 @@ The default is the Trainer's AdamW, which skips weight decay on biases and Layer
 
 The CPU queues the GPU work of the next step while the GPU still runs the current one, unless a step reads a value from the GPU. Two Trainer options read one at every step, so staticlm turns both off:
 
-- `logging_nan_inf_filter` checks every loss for NaN or inf. staticlm sets its default to `false` (the Trainer's is `true`). Training then stops at the next log after a NaN or infinite loss (see [records.md](records.md#a-nan-or-infinite-loss-stops-training)).
-- `include_num_input_tokens_seen` counts the tokens of every batch with `.item()`. The Trainer's default is `no`, and the shipped configs no longer set it. staticlm counts the tokens from the step instead, under the same names. It counts every batch as full, so the partial last batch of each epoch makes the count slightly too large; `dataloader_drop_last: true` makes it exact (see [records.md](records.md#token-counts)).
+- `logging_nan_inf_filter` checks every loss for NaN or inf. staticlm sets its default to `false` (the Trainer's is `true`). Training then stops at the next log after a NaN or infinite loss (see [A NaN or infinite loss stops training](#a-nan-or-infinite-loss-stops-training)).
+- `include_num_input_tokens_seen` counts the tokens of every batch with `.item()`. The Trainer's default is `no`, and the shipped configs no longer set it. staticlm counts the tokens from the step instead, under the same names. It counts every batch as full, so the partial last batch of each epoch makes the count slightly too large; `dataloader_drop_last: true` makes it exact (see [Token counts](#token-counts)).
 
 Measured on an RTX 3090 with the Trainer, three alternating runs each: 442.5k tokens per second with both on, 450.6k with both off (+1.8%). Losses and weights stay bit-identical. To get the Trainer's behavior back, set `logging_nan_inf_filter: true` or `include_num_input_tokens_seen: true` in the config or as a flag.
 
@@ -157,6 +157,53 @@ Tokens per optimizer step = `per_device_train_batch_size x data-parallel process
 ## Precision
 
 With `bf16: true` the forward pass runs under bf16 autocast; weights and optimizer state stay float32, and the loss is computed from float32 logits. The `gru` and `lstm` backbones switch autocast off and run in float32. Under `deepspeed` with the shipped `ds_config` files, DeepSpeed's own bf16 mode applies instead and casts the whole model to bfloat16; see [distributed.md](distributed.md#deepspeed).
+
+## Logged metrics
+
+At every `logging_steps`, `StaticLMTrainer.log` adds these to the Trainer's `loss`, `grad_norm` and `learning_rate`. They are added before the Trainer copies the values into `log_history` and passes them to the `report_to` integrations, so every destination gets the same names.
+
+| Name | Meaning |
+|---|---|
+| `perplexity` | `exp(loss)` |
+| `param_norm` | L2 norm of all trained parameters (the frozen static table is left out) |
+| `batch_size` | Blocks per optimizer step over all data-parallel processes (the Trainer's total train batch size) |
+| `consumed_samples` | Blocks trained on so far: `global_step x batch_size`. Wrong after a resume that changes the batch size, the accumulation steps or the number of processes |
+| `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | Twelve values over every parameter the optimizer holds Adam state for: the L2 norm, the L1 norm and the largest absolute entry of the second-moment estimate (`exp_avg_sq`), its square root, the first-moment estimate (`exp_avg`) and the weights. These are the values llm-jp Megatron-LM logs as `optimizer/...`; W&B shows them as `train/optimizer/...`. Left out for parameters without these states. Under DeepSpeed ZeRO and AutoTP they cover only the part of the parameters this process holds |
+| `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}` | With `use_muon`: the same three norms of Muon's momentum buffer and of the matrices Muon updates. The `variance`, `momentum` and `weight` values above then cover only the parameters of the other optimizer |
+| `muon_learning_rate` | With `use_muon`: Muon's learning rate at the step of the Trainer's `learning_rate`, which is the other optimizer's. It is the rate before torch's per-matrix scaling by `sqrt(max(1, rows / columns))` |
+| `seconds_per_step` | Wall time per optimizer step over the logging interval. Data loading counts; evaluation and checkpoint saving do not. The clock starts at the first step of each launch, so start-up and, on a resume, skipping the batches read before the checkpoint do not count (nor does the data loading of that first step) |
+| `samples_per_second` | Blocks per second over the interval, all processes together: the Trainer's total batch (`per_device_train_batch_size x data-parallel processes x gradient_accumulation_steps`) / `seconds_per_step`. AutoTP ranks share a batch, so they count once |
+| `tokens_per_second` | Input tokens per second over the interval, all processes together, AutoTP ranks counted once: `samples_per_second x block_size` |
+| `num_input_tokens_seen` | Input tokens trained on so far, in every log (evaluation and the final log included). See [Token counts](#token-counts) |
+| `max_memory_allocated_gib` | Peak `torch.cuda.max_memory_allocated` on this process's GPU since the previous log. Absent on CPU |
+| `eval_perplexity` | `exp(eval_loss)`, logged with each evaluation |
+
+`samples_per_second` and `tokens_per_second` are per interval, unlike the Trainer's `train_tokens_per_second`, which averages from the start of the launch.
+
+### Token counts
+
+Every training block has the same length, `block_size`, so staticlm counts tokens from the step: `num_input_tokens_seen = global_step x batch_size x block_size`. It reads `block_size` from the training dataset's `input_ids` feature, which declares one length for every block (`List(Value('int32'), length=block_size)`, as `staticlm.data.language_modeling` builds it, `streaming` included); a dataset without one length is an error that points to `include_num_input_tokens_seen`. `batch_size` is the Trainer's total train batch size (`per_device_train_batch_size x gradient_accumulation_steps x data-parallel processes`). No step reads the batch or waits for the GPU. staticlm writes this count to `state.num_input_tokens_seen`, so the logs and `trainer_state.json` show the same number. Gradient accumulation and DDP change `batch_size`, not the formula. On a resume the count starts again from the checkpoint's step. Like `consumed_samples`, the count assumes that every launch of a run used the same `batch_size`. `global_batch_size` keeps it fixed when the number of GPUs changes. Under DeepSpeed AutoTP the ranks share one batch, and the count includes that batch once. `accelerator_config.split_batches: true` is an error with this count, because the Trainer's total train batch size then counts each process's share as a whole batch.
+
+The count assumes that every batch is full. The last batch of an epoch holds the blocks left over, fewer than `batch_size`, but is counted as a full one, so the count runs ahead by less than one batch per epoch: under 0.03% with the shipped configs (estimated: they start at most 3 epochs in 10,000 steps or more), but 20% for 40 blocks in batches of 16 trained for 6 steps. For an exact count, set `dataloader_drop_last: true`, which skips that last batch (a test checks the count against the Trainer's), or use the Trainer's own count.
+
+staticlm does not use the Trainer's own count because it calls `.item()` after every micro-batch, which makes the CPU wait for the GPU (see [Steps that wait for the GPU](#steps-that-wait-for-the-gpu)). To use the Trainer's count, set `include_num_input_tokens_seen: true` (or `non_padding`). staticlm then does not count, and the Trainer's number fills `num_input_tokens_seen` in the logs and `trainer_state.json`. `tokens_per_second` is then the Trainer's count per second over the interval, and every training log also gets the Trainer's `train_runtime` and `train_tokens_per_second`. Under AutoTP the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` add up the batch of every rank, so they are `autotp_size` times the tokens trained on. staticlm's `tokens_per_second` divides that out.
+
+### A NaN or infinite loss stops training
+
+staticlm sets `logging_nan_inf_filter: false` (the Trainer's default is `true`). A NaN or infinite loss at any step then makes the logged `loss` of that interval NaN or infinite. `StaticLMTrainer.log` passes that log to `log_history` and the trackers, and then raises `RuntimeError`. When checkpoints are saved at logging steps, as in the shipped configs, the run stops before the checkpoint of that step is saved, so `save_total_limit` does not delete the last good checkpoint. A checkpoint saved between two logs can hold NaN weights: with a `save_steps` that is not a multiple of `logging_steps`, with `log_spaced_saves`, or at the last step when `max_steps` is not a multiple of `logging_steps`. A NaN after the last log makes the final `train_loss` NaN, and training stops at that log, before `staticlm-train` saves `final/`. Without fp16's loss scaler, one such step makes the weights NaN, and training could not recover. Resume from the last checkpoint, for example with a lower `learning_rate`.
+
+The check reads the loss that the Trainer already averages at each `logging_steps`, so it adds no wait. It does not catch a loss that grows but stays finite. Watch `loss`, `grad_norm` and the `optimizer/*` norms for that.
+
+With `logging_nan_inf_filter: true`, the Trainer replaces a NaN or infinite step loss with the mean of the earlier steps of the interval, training goes on until `max_steps`, and evaluation leaves NaN or infinite blocks out of `eval_loss`. Once the weights are NaN, every step is NaN, and the logged `loss` is `0.0` (`perplexity` 1.0) while `grad_norm` is NaN. Set it to `true` with fp16 if you want the loss scaler to skip such steps and keep training.
+
+## Log-spaced checkpoints
+
+`log_spaced_saves: true` saves at the steps llm-jp's Megatron-LM uses: 1 to 9, every 10 up to 90, every 100 up to 9,900, then every 1,000, plus the last step. It replaces the `save_steps` rule, so `save_steps` is not used, and it needs `save_strategy: steps`.
+
+These options are errors together with `log_spaced_saves`:
+
+- `save_total_limit`: it deletes the early, densely spaced checkpoints that log-spaced saving is for. The shipped configs set `save_total_limit: 1`, so remove that line. A flag cannot set it back to `null`.
+- `load_best_model_at_end` and `metric_for_best_model`: the best evaluation step is usually not a saved step, so the Trainer would keep or load a checkpoint that is not the best.
 
 ## Evaluation
 

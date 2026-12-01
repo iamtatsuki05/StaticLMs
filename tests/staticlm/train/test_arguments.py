@@ -13,7 +13,7 @@ from tests.staticlm.train.conftest import Parse
         ('seed', '3', 'seed must be int'),
         ('max_steps', True, 'max_steps must be int'),
         ('weight_decay', False, 'weight_decay must be float'),
-        ('run_records_exclude', 'hostname', r'run_records_exclude must be list\[str\]'),
+        ('label_names', 'labels', r'label_names must be list\[str\] \| None'),
         ('static_table_random_seed', 1.5, r'static_table_random_seed must be int \| None'),
     ],
 )
@@ -29,3 +29,18 @@ def test_ints_are_floats_and_undecided_types_pass_as_before(train_config: dict[s
     del config['custom_lr_scheduler']
     args = parse(config).training_args
     assert (args.learning_rate, args.lr_scheduler_kwargs, args.save_strategy) == (1, {}, 'steps')
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        'save_run_records',
+        'run_records_exclude',
+        'run_records_environment',
+        'run_records_max_patch_bytes',
+        'tracker_extra_run_meta',
+    ],
+)
+def test_removed_run_record_arguments_are_unknown_keys(train_config: dict[str, Any], parse: Parse, key: str) -> None:
+    with pytest.raises(ValueError, match=rf"keys not used by the HfArgumentParser: \['{key}'\]"):
+        parse(train_config | {key: False})

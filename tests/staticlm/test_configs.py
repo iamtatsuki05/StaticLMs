@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import yaml
 from transformers import SchedulerType
 
 from staticlm import StaticLMForMaskedLM
@@ -18,7 +19,7 @@ CONFIG_DIR = Path(__file__).parents[2] / 'config'
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train').glob('*.yaml')), ids=lambda p: p.name)
 def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     arguments = parse_arguments([str(path), '--bf16', 'false', '--use_cpu', 'true'])
-    assert 'output_dir' in arguments.given
+    assert 'output_dir' in yaml.safe_load(path.read_text())
     # Both would make every step wait for the GPU (docs/training.md).
     assert arguments.training_args.include_num_input_tokens_seen == 'no'
     assert arguments.training_args.logging_nan_inf_filter is False
