@@ -1,0 +1,218 @@
+import logging
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+import torch.nn.functional as F
+from transformers import AutoModel, AutoModelForMaskedLM, BertTokenizer
+
+from staticlm import InputEmbedding, StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm.train.optimizers import ADAM, MUON, build_muon_optimizer
+
+V, D, H, T = 23, 8, 16, 6
+MASK = 4
+BERT = {
+    'model_type': 'bert',
+    'hidden_size': H,
+    'num_hidden_layers': 2,
+    'num_attention_heads': 2,
+    'intermediate_size': 4 * H,
+    'max_position_embeddings': 16,
+    'vocab_size': 1,
+    'hidden_dropout_prob': 0.0,
+    'attention_probs_dropout_prob': 0.0,
+}
+MODERNBERT = {
+    'model_type': 'modernbert',
+    'hidden_size': H,
+    'num_hidden_layers': 2,
+    'num_attention_heads': 2,
+    'intermediate_size': 2 * H,
+    'max_position_embeddings': 16,
+    # The body's token table is built before staticlm removes it, so its padding row must exist.
+    'vocab_size': 1,
+    'pad_token_id': 0,
+    'bos_token_id': None,
+    'eos_token_id': None,
+    'cls_token_id': None,
+    'sep_token_id': None,
+}
+BODIES = {'bert': BERT, 'modernbert': MODERNBERT}
+
+
+def make_model(
+    body: str = 'bert', input_embedding: str = 'static', output_embedding: str = 'learned'
+) -> StaticLMForMaskedLM:
+    torch.manual_seed(0)
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding=input_embedding,
+        output_embedding=output_embedding,
+        text_config=BODIES[body],
+    )
+    return StaticLMForMaskedLM(config, torch.randn(V, D)).eval()
+
+
+def masked(x: torch.Tensor, positions: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+    """`x` with `[MASK]` at `positions`, and labels that hold the original ids there and -100 elsewhere."""
+    inputs, labels = x.clone(), torch.full_like(x, -100)
+    inputs[:, positions], labels[:, positions] = MASK, x[:, positions]
+    return inputs, labels
+
+
+def logits(model: StaticLMForMaskedLM, x: torch.Tensor, **kwargs: Any) -> torch.Tensor:
+    with torch.no_grad():
+        out = model(x, **kwargs).logits
+    assert out is not None
+    return out
+
+
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_loss_is_cross_entropy_over_the_masked_positions(body: str) -> None:
+    model = make_model(body)
+    inputs, labels = masked(torch.randint(5, V, (3, T)), [1, 4])
+
+    with torch.no_grad():
+        out = model(inputs, labels=labels)
+
+    assert out.logits is not None and out.loss is not None
+    assert out.logits.shape == (3, T, V)
+    expected = F.cross_entropy(out.logits[:, [1, 4]].reshape(-1, V), labels[:, [1, 4]].reshape(-1))
+    torch.testing.assert_close(out.loss, expected)
+
+
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_masked_lm_attends_both_ways_and_ignores_padding(body: str) -> None:
+    model = make_model(body)
+    x = torch.randint(5, V, (2, T))
+    later_changed = x.clone()
+    later_changed[:, 4:] = (later_changed[:, 4:] + 1) % V
+    mask = torch.tensor([[1, 1, 1, 1, 0, 0]] * 2)
+
+    # Every position, the first included, reads the later tokens.
+    assert not torch.allclose(logits(model, x)[:, 0], logits(model, later_changed)[:, 0])
+    # Behind the attention mask, the later tokens are padding and change nothing.
+    torch.testing.assert_close(
+        logits(model, x, attention_mask=mask)[:, :4], logits(model, later_changed, attention_mask=mask)[:, :4]
+    )
+
+
+@pytest.mark.parametrize('checkpointing', [False, True])
+@pytest.mark.parametrize('input_embedding', [e.value for e in InputEmbedding])
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_every_trained_parameter_gets_a_gradient(body: str, input_embedding: str, checkpointing: bool) -> None:
+    # With activation checkpointing the Trainer runs DDP with find_unused_parameters=False, which fails on a
+    # trained parameter without a gradient (BERT's pooler, before staticlm left it out).
+    model = make_model(body, input_embedding).train()
+    if checkpointing:
+        model.gradient_checkpointing_enable()
+    inputs, labels = masked(torch.randint(5, V, (2, T)), [0, 3])
+
+    loss = model(inputs, labels=labels, attention_mask=torch.ones_like(inputs)).loss
+    assert loss is not None
+    loss.backward()
+
+    assert [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None] == []
+    assert not any('pooler' in name for name, _ in model.named_parameters())
+
+
+@pytest.mark.parametrize('output_embedding', ['learned', 'static'])
+def test_muon_split_covers_every_trained_parameter_once(output_embedding: str) -> None:
+    model = make_model(output_embedding=output_embedding)
+
+    optimizer = build_muon_optimizer(model, torch.optim.AdamW, {'lr': 1e-3}, [], 0.0, 0.02, 0.95)
+
+    members = {
+        name: [id(p) for group in member.param_groups for p in group['params']]
+        for name, member in optimizer.optimizers.items()
+    }
+    together = members[ADAM] + members[MUON]
+    assert len(together) == len(set(together))
+    assert set(together) == {id(p) for p in model.parameters() if p.requires_grad}
+    assert id(model.model.static_table) not in together
+    # A matrix over the vocabulary stays with AdamW; the static output's map to the table width goes to Muon.
+    output_matrix = model.lm_head.weight if output_embedding == 'learned' else model.lm_head.proj.weight
+    assert (id(output_matrix) in members[ADAM]) == (output_embedding == 'learned')
+
+
+@pytest.mark.parametrize('input_embedding', ['static', 'static_init', 'learned'])
+def test_save_and_load_keep_logits_and_auto_classes_give_the_models(tmp_path: Path, input_embedding: str) -> None:
+    model = make_model('bert', input_embedding)
+    x = torch.randint(0, V, (2, T))
+    model.save_pretrained(tmp_path)
+
+    loaded = AutoModelForMaskedLM.from_pretrained(tmp_path).eval()
+    body = AutoModel.from_pretrained(tmp_path).eval()
+
+    assert type(loaded) is StaticLMForMaskedLM and type(body) is StaticLMModel
+    for other in (loaded, body):
+        assert not other.static_table.requires_grad and torch.equal(other.static_table, model.static_table)
+    torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+    with torch.no_grad():
+        torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
+
+
+def test_token_type_ids_are_not_read() -> None:
+    model = make_model()
+    x = torch.randint(0, V, (2, T))
+    torch.testing.assert_close(logits(model, x, token_type_ids=torch.ones_like(x)), logits(model, x), rtol=0, atol=0)
+
+
+def test_a_seeded_masked_lm_lowers_the_loss() -> None:
+    model = make_model('bert', 'static_small').train()
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2)
+    # A repeating pattern: every masked token follows from its neighbours.
+    x = torch.arange(T).repeat(8, 1) + 5
+    inputs, labels = masked(x, [2, 3])
+    losses = []
+    for _ in range(30):
+        optimizer.zero_grad()
+        loss = model(inputs, labels=labels).loss
+        assert loss is not None
+        loss.backward()
+        optimizer.step()
+        losses.append(loss.item())
+    assert losses[-1] < 0.5 * losses[0]
+
+
+def test_causal_model_warns_about_a_bidirectional_transformer(caplog: pytest.LogCaptureFixture) -> None:
+    def build(text_config: dict[str, Any]) -> None:
+        StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D, text_config=text_config))
+
+    with caplog.at_level(logging.WARNING, logger='staticlm'):
+        build(DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_head': 2, 'n_positions': 16})
+        build(BERT | {'is_decoder': True})
+        assert caplog.messages == []
+        build(BERT)
+    assert len(caplog.messages) == 1 and 'use StaticLMForMaskedLM' in caplog.messages[0]
+
+
+@pytest.mark.parametrize('saved', ['masked_lm', 'body'])
+def test_sentence_transformers_encodes_a_masked_lm_checkpoint_independent_of_padding(
+    tmp_path: Path, saved: str
+) -> None:
+    modules = pytest.importorskip('sentence_transformers.sentence_transformer.modules')
+    from sentence_transformers import SentenceTransformer
+
+    vocab = ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', 'the', 'cat', 'sat', 'on', 'a', 'mat']
+    tokenizer = BertTokenizer(vocab={token: i for i, token in enumerate(vocab)})
+    model = make_model('bert', 'static_small')
+    (model if saved == 'masked_lm' else model.model).save_pretrained(tmp_path)
+    tokenizer.save_pretrained(tmp_path)
+    encoder = SentenceTransformer(modules=[modules.Transformer(str(tmp_path)), modules.Pooling(H, 'mean')])
+    short, long = 'a cat', 'the cat sat on a mat'
+
+    alone = encoder.encode([short])
+    batched = encoder.encode([short, long])  # `short` is padded to the length of `long`
+
+    with torch.no_grad():
+        states = model.model(tokenizer(short, return_tensors='pt')['input_ids']).last_hidden_state
+    assert batched.shape == (2, H)
+    # The encoder is the trained body: the mean of its hidden states, wherever the checkpoint came from.
+    np.testing.assert_allclose(alone[0], states.mean(1)[0].numpy(), rtol=0, atol=1e-6)
+    np.testing.assert_allclose(batched[0], alone[0], rtol=0, atol=1e-6)
+    assert not np.allclose(batched[0], batched[1])
