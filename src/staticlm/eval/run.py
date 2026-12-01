@@ -25,11 +25,10 @@ from staticlm.eval.metrics import (
     quarter_means,
     token_cross_entropy,
 )
-from staticlm.model.base import StaticTableModel
-from staticlm.model.configuration_span_lm import REGRESSED_PLANS, PlanSource
-from staticlm.model.modeling_rescan import ReScanDecoder
-from staticlm.model.modeling_span_lm import SpanLM
-from staticlm.model.modeling_static_lm import StaticLM
+from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
+from staticlm.experimental.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource
+from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMPreTrainedModel
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +71,7 @@ class EvalArguments(BaseModel):
 
     Attributes:
         model_path: Directory written by `save_pretrained`, or a Hub id.
-        eval_file: `.bin` token file. Windows of `max_positions` tokens are taken from its start.
+        eval_file: `.bin` token file. Windows of `max_position_embeddings` tokens are taken from its start.
         output_file: Where to write the JSON result.
         max_windows: Number of windows to score.
         batch_size: Windows per forward pass.
@@ -137,7 +136,7 @@ def _check_decoder_options(args: EvalArguments) -> None:
         )
 
 
-def _lm_metrics(model: StaticLM | SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
+def _lm_metrics(model: StaticLMForCausalLM | SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerWindowMetrics:
     logits = model(batch).logits
     assert logits is not None
     yield 'ce', token_cross_entropy(logits, batch).mean(dim=1)
@@ -152,7 +151,7 @@ def _span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> Pe
     spans = batch.view(batch.shape[0], -1, model.config.span_length)
     codes = model.span_codes(spans)
     predicted, target = model.predict_plan(spans, codes).float(), model.target_code(codes)
-    D = model.config.static_dim
+    D = model.config.embedding_size
     yield 'cos_c', F.cosine_similarity(predicted[..., :D], target[..., :D], dim=-1).mean(dim=1)
     if model.with_order:
         yield 'cos_o', F.cosine_similarity(predicted[..., D:], target[..., D:], dim=-1).mean(dim=1)
@@ -161,7 +160,7 @@ def _span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> Pe
 
 
 def _continuation_metrics(
-    label: str, tokens: torch.Tensor, reference: torch.Tensor, evaluator: StaticLM, gen: GenerationArguments
+    label: str, tokens: torch.Tensor, reference: torch.Tensor, evaluator: StaticLMForCausalLM, gen: GenerationArguments
 ) -> PerWindowMetrics:
     end = gen.prefix_length + gen.num_tokens
     # The evaluator scores in float32 even under bf16, as flow.py's nll() did outside autocast.
@@ -176,18 +175,20 @@ def _continuation_metrics(
 
 
 def _lm_generation(
-    model: StaticLM, evaluator: StaticLM, batch: torch.Tensor, gen: GenerationArguments
+    model: StaticLMForCausalLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, gen: GenerationArguments
 ) -> PerWindowMetrics:
     yield from _continuation_metrics('gold', batch, batch, evaluator, gen)
     for temperature in gen.temperatures:
-        tokens = model.sample(batch[:, : gen.prefix_length], gen.num_tokens, temperature)
+        tokens = model.generate(
+            batch[:, : gen.prefix_length], max_new_tokens=gen.num_tokens, do_sample=True, temperature=temperature
+        )
         yield from _continuation_metrics(f'sample_t{temperature}', tokens, batch, evaluator, gen)
 
 
 def _flow_generation(
-    model: SpanLM, evaluator: StaticLM, batch: torch.Tensor, gen: GenerationArguments
+    model: SpanLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, gen: GenerationArguments
 ) -> PerWindowMetrics:
-    K, D = model.config.span_length, model.config.static_dim
+    K, D = model.config.span_length, model.config.embedding_size
     if model.plan_source != PlanSource.FLOW or gen.num_tokens % K or gen.prefix_length % K:
         raise ValueError(
             f'generation from a span_lm model needs plan=flow and prefix_length and num_tokens that are multiples of '
@@ -214,17 +215,19 @@ def _flow_generation(
     yield from _continuation_metrics('oracle', model.decode_spans(prompt, true_codes), batch, evaluator, gen)
 
 
-GENERATORS: dict[type[StaticTableModel], Callable[..., PerWindowMetrics]] = {
-    StaticLM: _lm_generation,
+GENERATORS: dict[type[StaticLMPreTrainedModel], Callable[..., PerWindowMetrics]] = {
+    StaticLMForCausalLM: _lm_generation,
     SpanLM: _flow_generation,
 }
 """Model class -> generation metrics `(model, evaluator, batch, generation arguments)`."""
 
 
 # Model class -> (check of the arguments, per-window metrics). A metric function yields `(name, (B,) values)`.
-METRICS: dict[type[StaticTableModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]] = {
+METRICS: dict[
+    type[StaticLMPreTrainedModel], tuple[Callable[[EvalArguments], None], Callable[..., PerWindowMetrics]]
+] = {
     ReScanDecoder: (lambda args: None, _rescan_metrics),
-    StaticLM: (_check_decoder_options, _lm_metrics),
+    StaticLMForCausalLM: (_check_decoder_options, _lm_metrics),
     SpanLM: (_check_decoder_options, _span_metrics),
 }
 
@@ -252,10 +255,10 @@ def evaluate(args: EvalArguments) -> dict[str, Any]:
         if type(model) not in GENERATORS:
             raise ValueError(f'generation scores language models, not {type(model).__name__}')
         evaluator = AutoModel.from_pretrained(args.generation.evaluator_path, device_map=device).eval()
-        if not isinstance(evaluator, StaticLM):
+        if not isinstance(evaluator, StaticLMForCausalLM):
             raise ValueError(f'generation.evaluator_path must hold a static_lm model, got {type(evaluator).__name__}')
         generation_metrics = partial(GENERATORS[type(model)], model, evaluator, gen=args.generation)
-    length = model.config.max_positions
+    length = model.config.max_position_embeddings
     dataset = ContiguousWindowDataset(args.eval_file, length, args.max_windows)
     per_window: dict[str, list[torch.Tensor]] = {}
     for batch in DataLoader(dataset, batch_size=args.batch_size):

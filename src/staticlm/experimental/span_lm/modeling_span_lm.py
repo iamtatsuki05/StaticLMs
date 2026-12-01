@@ -7,12 +7,18 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.utils import ModelOutput
 
-from staticlm.model.backbones import TransformerBackbone
-from staticlm.model.base import StaticTableModel
-from staticlm.model.conditioning import Conditioning, build_conditioning
-from staticlm.model.configuration_span_lm import REGRESSED_PLANS, TRUE_PLANS, PlanSource, PlanTarget, SpanLMConfig
-from staticlm.model.input_embeddings import SMALL_EMBEDDING_DIM
-from staticlm.model.modeling_rescan import add_relative_noise
+from staticlm.experimental.rescan.conditioning import Conditioning, build_conditioning
+from staticlm.experimental.rescan.modeling_rescan import add_relative_noise
+from staticlm.experimental.span_lm.configuration_span_lm import (
+    REGRESSED_PLANS,
+    TRUE_PLANS,
+    PlanSource,
+    PlanTarget,
+    SpanLMConfig,
+)
+from staticlm.models.backbones import TransformerBackbone
+from staticlm.models.input_embeddings import SMALL_EMBEDDING_DIM
+from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
 
 PLANNER_TAIL = 4
 """Tokens at the end of each span whose small embeddings the planner reads one by one."""
@@ -67,12 +73,12 @@ class SpanPlanner(nn.Module):
 
     def __init__(self, config: SpanLMConfig) -> None:
         super().__init__()
-        D, H = config.static_dim, config.hidden_size
+        D, H = config.embedding_size, config.hidden_size
         self.small = nn.Embedding(config.vocab_size, SMALL_EMBEDDING_DIM)
         self.sum_in = nn.Linear(3 * D + SMALL_EMBEDDING_DIM + PLANNER_TAIL * SMALL_EMBEDDING_DIM, H)
         self.bos = nn.Parameter(torch.zeros(H))
-        num_spans = config.max_positions // config.span_length
-        self.backbone = TransformerBackbone(H, config.planner_layers, config.num_heads, num_spans)
+        num_spans = config.max_position_embeddings // config.span_length
+        self.backbone = TransformerBackbone(H, config.planner_layers, config.num_attention_heads, num_spans)
 
     def forward(self, spans: torch.Tensor, codes: SpanCodes) -> torch.Tensor:
         """Context for every span.
@@ -111,7 +117,7 @@ class OrderConditioning(nn.Module):
     def __init__(self, config: SpanLMConfig) -> None:
         super().__init__()
         self.residual = Conditioning(config.conditioning) == Conditioning.RESIDUAL
-        self.proj = nn.Linear(config.static_dim, config.hidden_size, bias=False)
+        self.proj = nn.Linear(config.embedding_size, config.hidden_size, bias=False)
         if self.residual:
             self.log_scale = nn.Parameter(-math.log(config.gamma) * torch.arange(config.span_length).float())
 
@@ -201,10 +207,10 @@ class FlowHead(nn.Module):
         return z * self.code_std + self.code_mean
 
 
-class SpanLM(StaticTableModel):
+class SpanLM(StaticLMPreTrainedModel):
     """Two-stage language model: a planner predicts a vector for each span of `K` tokens, a realizer emits them.
 
-    The realizer is a causal Transformer over the whole window, like `StaticLM`, whose input at each position also
+    The realizer is a causal Transformer over the whole window, like `StaticLMForCausalLM`, whose input at each position also
     carries the span vector of the position's span, projected per position as in `ReScanDecoder` (`raw` or
     `residual` within the span) plus an offset embedding for the position inside the span. `config.plan` decides
     whether that vector is the planner's prediction or the true one. With `flow`, the realizer reads the true vector
@@ -212,12 +218,13 @@ class SpanLM(StaticTableModel):
 
     Args:
         config: Model configuration.
-        static_table: `(vocab_size, static_dim)` preprocessed static table, stored as a frozen parameter and saved
+        static_table: `(vocab_size, embedding_size)` preprocessed static table, stored as a frozen parameter and saved
             with the weights. Leave as `None` when the weights will be loaded afterwards.
     """
 
     config_class = SpanLMConfig
     base_model_prefix = 'span_lm'
+    static_table: torch.Tensor
 
     def __init__(self, config: SpanLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
@@ -225,7 +232,7 @@ class SpanLM(StaticTableModel):
         self.bos_token_id = config.vocab_size
         self.plan_source = PlanSource(config.plan)
         self.with_order = PlanTarget(config.target) == PlanTarget.CONTENT_ORDER
-        code_width = config.static_dim * (2 if self.with_order else 1)
+        code_width = config.embedding_size * (2 if self.with_order else 1)
         self.has_planner = not (self.plan_source == PlanSource.ORACLE or config.flow_unconditional)
         if self.has_planner:
             self.planner = SpanPlanner(config)
@@ -235,19 +242,24 @@ class SpanLM(StaticTableModel):
             self.plan_head = nn.Linear(config.hidden_size, code_width)
         if not config.planner_only:
             self.token_embedding = nn.Embedding(config.vocab_size + 1, config.hidden_size)
-            self.content_conditioning = build_conditioning(config.conditioning, config.static_dim, config.hidden_size)
+            self.content_conditioning = build_conditioning(
+                config.conditioning, config.embedding_size, config.hidden_size
+            )
             if self.with_order:
                 self.order_conditioning = OrderConditioning(config)
             self.offset_embedding = nn.Embedding(config.span_length, config.hidden_size)
             self.backbone = TransformerBackbone(
-                config.hidden_size, config.num_layers, config.num_heads, config.max_positions
+                config.hidden_size,
+                config.num_hidden_layers,
+                config.num_attention_heads,
+                config.max_position_embeddings,
             )
             self.lm_head = nn.Linear(config.hidden_size, config.vocab_size)
         self.loss_type = 'ForCausalLM'
         self.post_init()
 
     def layer_summary(self) -> str:
-        return f'num_layers={self.config.num_layers} and planner_layers={self.config.planner_layers}'
+        return f'num_hidden_layers={self.config.num_hidden_layers} and planner_layers={self.config.planner_layers}'
 
     def order_weights(self) -> torch.Tensor:
         """`(K,)` weights `gamma**k` of the order-weighted sum."""
@@ -301,7 +313,7 @@ class SpanLM(StaticTableModel):
 
     def plan_loss(self, predicted: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """Squared error summed over each part of the vector and averaged over spans, the parts added."""
-        D = self.config.static_dim
+        D = self.config.embedding_size
         error = (predicted.float() - target.float()) ** 2
         loss = error[..., :D].sum(dim=-1).mean()
         if self.with_order:
@@ -346,7 +358,7 @@ class SpanLM(StaticTableModel):
         B, T = input_ids.shape
         spans = input_ids.view(B, T // self.config.span_length, self.config.span_length)
         codes = self.span_codes(spans)
-        D = self.config.static_dim
+        D = self.config.embedding_size
         predicted = None
         if self.plan_source in TRUE_PLANS:
             content, order = codes.content, codes.order
@@ -386,11 +398,11 @@ class SpanLM(StaticTableModel):
         vectors of their tokens, as in the preliminary experiment.
         """
         B, P = prompt.shape
-        K, D = self.config.span_length, self.config.static_dim
-        if P % K or P + num_spans * K > self.config.max_positions:
+        K, D = self.config.span_length, self.config.embedding_size
+        if P % K or P + num_spans * K > self.config.max_position_embeddings:
             raise ValueError(
                 f'prompt length {P} must be a multiple of span_length {K}, and with {num_spans} spans fit in '
-                f'max_positions {self.config.max_positions}'
+                f'max_position_embeddings {self.config.max_position_embeddings}'
             )
         tokens = torch.cat([prompt, prompt.new_zeros(B, num_spans * K)], dim=1)
         for s in range(P // K, P // K + num_spans):

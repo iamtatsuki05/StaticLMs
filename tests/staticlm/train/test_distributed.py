@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from staticlm.model.configuration_rescan import ReScanConfig
-from staticlm.model.modeling_rescan import ReScanDecoder
+from staticlm.experimental.rescan.configuration_rescan import ReScanConfig
+from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
 from staticlm.train.arguments import StaticLMTrainingArguments, TrainConfig
 from staticlm.train.distributed import data_parallel_size, per_device_batch_size
 from staticlm.train.run import build_trainer
@@ -68,8 +68,8 @@ def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str,
     ('model', 'message'),
     [
         ({'backbone': 'gru'}, "backbone='gru'"),
-        ({'num_layers': 0}, 'num_layers=0'),
-        ({'num_heads': 3, 'hidden_size': 48}, r'num_heads \(3\)'),
+        ({'num_hidden_layers': 0}, 'num_hidden_layers=0'),
+        ({'num_attention_heads': 3, 'hidden_size': 48}, r'num_attention_heads \(3\)'),
         ({'autotp_size': 0}, 'at least 1'),
     ],
     ids=['recurrent', 'zero layers', 'heads not divisible', 'autotp_size 0'],
@@ -85,7 +85,7 @@ def test_autotp_rejects_models_it_cannot_split(
 
 
 def test_autotp_is_refused_for_the_language_models(train_config: dict[str, Any]) -> None:
-    train_config['model'] = {'architecture': 'static_lm', 'max_positions': 8}
+    train_config['model'] = {'architecture': 'static_lm', 'max_position_embeddings': 8}
     train_config['training']['deepspeed'] = AUTOTP
     with pytest.raises(
         ValidationError, match="only been checked with the rescan decoder, not model.architecture='static_lm'"
@@ -148,7 +148,7 @@ def test_autotp_config_splits_every_transformer_linear_layer() -> None:
     specs = json.loads((CONFIG_DIR / 'train/ds_config/ds_zero0_tp.json').read_text())['tensor_parallel'][
         'partition_config'
     ]
-    model = ReScanDecoder(ReScanConfig(vocab_size=40, static_dim=8, hidden_size=32, num_layers=2))
+    model = ReScanDecoder(ReScanConfig(vocab_size=40, embedding_size=8, hidden_size=32, num_hidden_layers=2))
     split: dict[str, str] = {}
     for name, _ in model.named_parameters():
         matches = [

@@ -3,7 +3,7 @@ from enum import StrEnum
 from huggingface_hub.dataclasses import strict
 from transformers import PretrainedConfig
 
-from staticlm.model.conditioning import Conditioning
+from staticlm.experimental.rescan.conditioning import Conditioning
 
 
 class PlanSource(StrEnum):
@@ -51,12 +51,12 @@ class SpanLMConfig(PretrainedConfig):
 
     Attributes:
         vocab_size: Number of rows in the static table and of output classes.
-        static_dim: Width of the static table.
+        embedding_size: Width of the static table.
         hidden_size: Width of the planner and the realizer.
-        num_layers: Transformer layers of the realizer. Zero is allowed.
+        num_hidden_layers: Transformer layers of the realizer. Zero is allowed.
         planner_layers: Transformer layers of the planner. Zero is allowed.
-        num_heads: Attention heads.
-        max_positions: Window length in tokens. A multiple of `span_length`.
+        num_attention_heads: Attention heads.
+        max_position_embeddings: Window length in tokens. A multiple of `span_length`.
         span_length: Tokens per span (`K`). At least 4: the planner reads the last 4 tokens of each span.
         conditioning: `raw` gives every position of a span the span vector; `residual` subtracts the rows of the
             span's tokens emitted so far.
@@ -74,12 +74,12 @@ class SpanLMConfig(PretrainedConfig):
     model_type = 'span_lm'
 
     vocab_size: int = 29528
-    static_dim: int = 256
+    embedding_size: int = 256
     hidden_size: int = 256
-    num_layers: int = 1
+    num_hidden_layers: int = 1
     planner_layers: int = 4
-    num_heads: int = 4
-    max_positions: int = 512
+    num_attention_heads: int = 4
+    max_position_embeddings: int = 512
     span_length: int = 8
     conditioning: str = Conditioning.RESIDUAL.value
     plan: str = PlanSource.JOINT.value
@@ -96,16 +96,16 @@ class SpanLMConfig(PretrainedConfig):
         PlanTarget(self.target)
         if Conditioning(self.conditioning) not in SPAN_CONDITIONINGS:
             raise ValueError(f'conditioning must be raw or residual, got {self.conditioning!r}')
-        for name in ('vocab_size', 'static_dim', 'hidden_size', 'num_heads', 'max_positions'):
+        for name in ('vocab_size', 'embedding_size', 'hidden_size', 'num_attention_heads', 'max_position_embeddings'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
-        for name in ('num_layers', 'planner_layers'):
+        for name in ('num_hidden_layers', 'planner_layers'):
             if getattr(self, name) < 0:
                 raise ValueError(f'{name} must be >= 0, got {getattr(self, name)}')
-        if self.span_length < 4 or self.max_positions % self.span_length:
+        if self.span_length < 4 or self.max_position_embeddings % self.span_length:
             raise ValueError(
-                f'span_length must be at least 4 and divide max_positions, got {self.span_length} and '
-                f'{self.max_positions}'
+                f'span_length must be at least 4 and divide max_position_embeddings, got {self.span_length} and '
+                f'{self.max_position_embeddings}'
             )
         if self.plan_noise < 0 or (self.plan_noise and plan not in TRUE_PLANS):
             raise ValueError(f'plan_noise applies to plan=oracle or flow only and must be >= 0, got {self.plan_noise}')

@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from staticlm.model.static_table import load_static_table
+from staticlm.models.static_table import load_static_table
 
 
 def test_npy_table_is_scaled_to_unit_median_norm(tmp_path: Path) -> None:

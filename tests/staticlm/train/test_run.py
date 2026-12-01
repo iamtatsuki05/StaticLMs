@@ -9,7 +9,8 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from pydantic import ValidationError
 from transformers import AutoModel
 
-from staticlm import ReScanDecoder, SpanLM, StaticLM
+from staticlm import StaticLMForCausalLM
+from staticlm.experimental import ReScanDecoder, SpanLM
 from staticlm.train.arguments import TrainConfig
 from staticlm.train.run import build_trainer, train
 
@@ -134,13 +135,15 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
         'input_embedding': input_embedding,
         'output_embedding': output_embedding,
         'hidden_size': 32,
-        'num_layers': 1,
-        'max_positions': 8,
+        'num_hidden_layers': 1,
+        'max_position_embeddings': 8,
     }
     # Fixed random rows of width 8 behind a projection learn the pattern more slowly than a learned table.
     train_config['training']['max_steps'] = 100
     trainer = build_trainer(TrainConfig.model_validate(train_config))
-    assert isinstance(trainer.model, StaticLM)
+    assert isinstance(trainer.model, StaticLMForCausalLM)
+    # The loss is a mean over the batch, so the Trainer must keep dividing it by the gradient accumulation steps.
+    assert not trainer.model_accepts_loss_kwargs
     table = trainer.model.static_table.detach().clone()
 
     trainer.train()
@@ -149,7 +152,7 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     losses = _losses(trainer)
     assert losses[-1] < losses[0] - 0.5
     loaded = AutoModel.from_pretrained(Path(train_config['training']['output_dir']) / 'final')
-    assert isinstance(loaded, StaticLM) and loaded.config.input_embedding == input_embedding
+    assert isinstance(loaded, StaticLMForCausalLM) and loaded.config.input_embedding == input_embedding
     assert loaded.config.output_embedding == output_embedding
     assert torch.equal(loaded.static_table, table)
 
@@ -162,7 +165,7 @@ def test_span_model_trains_evaluates_and_reloads(train_config: dict[str, Any], e
         'architecture': 'span_lm',
         'hidden_size': 32,
         'planner_layers': 1,
-        'max_positions': 8,
+        'max_position_embeddings': 8,
         'span_length': 4,
     } | extra
     train_config['training'].update(max_steps=100, eval_strategy='steps', eval_steps=50)
@@ -179,13 +182,18 @@ def test_span_model_trains_evaluates_and_reloads(train_config: dict[str, Any], e
 
 
 def test_span_option_combinations_are_checked_with_the_config(train_config: dict[str, Any]) -> None:
-    train_config['model'] = {'architecture': 'span_lm', 'max_positions': 8, 'span_length': 4, 'plan_noise': 0.3}
+    train_config['model'] = {
+        'architecture': 'span_lm',
+        'max_position_embeddings': 8,
+        'span_length': 4,
+        'plan_noise': 0.3,
+    }
     with pytest.raises(StrictDataclassClassValidationError, match='plan_noise applies to plan=oracle or flow only'):
         TrainConfig.model_validate(train_config)
 
 
 def test_flow_standardization_is_fitted_on_training_windows(train_config: dict[str, Any]) -> None:
-    train_config['model'] = {'architecture': 'span_lm', 'max_positions': 8, 'span_length': 4, 'plan': 'flow'}
+    train_config['model'] = {'architecture': 'span_lm', 'max_position_embeddings': 8, 'span_length': 4, 'plan': 'flow'}
     trainer = build_trainer(TrainConfig.model_validate(train_config))
     model = trainer.model
     assert isinstance(model, SpanLM)

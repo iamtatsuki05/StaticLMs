@@ -9,10 +9,10 @@
 model:
   architecture: span_lm
   hidden_size: 256
-  num_layers: 1          # realizer
+  num_hidden_layers: 1          # realizer
   planner_layers: 4
-  num_heads: 4
-  max_positions: 512
+  num_attention_heads: 4
+  max_position_embeddings: 512
   span_length: 8         # K
   conditioning: residual # raw is --cond z
   plan: flow
@@ -34,7 +34,7 @@ training:
   seed: 0
   max_steps: 10000
   # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-  # x max_positions: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+  # x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
   per_device_train_batch_size: 64
   learning_rate: 1.0e-3
   adam_beta1: 0.9

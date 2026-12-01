@@ -10,7 +10,7 @@ from transformers import default_data_collator, set_seed
 from staticlm.common.utils.cli_utils import load_cli_config
 from staticlm.common.utils.logging_utils import configure_cli_logging
 from staticlm.data.window_dataset import ContiguousWindowDataset, EpochWindowDataset, RandomWindowDataset
-from staticlm.model.static_table import load_static_table
+from staticlm.models.static_table import load_static_table
 from staticlm.train.arguments import TrainConfig
 from staticlm.train.records import RunRecordsCallback
 from staticlm.train.tracking import check_trackers_installed, default_run_name, finish_wandb_run, tracking_environment
@@ -43,7 +43,7 @@ def build_trainer(config: TrainConfig) -> StaticLMTrainer:
     model = config.model.build(table)
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{config.model.model_dump(mode="json")}: {num_parameters} trainable parameters')
-    window_length = config.model.max_positions
+    window_length = config.model.max_position_embeddings
     window_dataset = EpochWindowDataset if config.data.train_windows == 'epoch' else RandomWindowDataset
     train_dataset = window_dataset(config.data.train_file, window_length, seed=args.seed)
     # A separate pass over the window stream; the Trainer's own iterator starts from the beginning again.

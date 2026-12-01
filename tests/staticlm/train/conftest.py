@@ -18,8 +18,8 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
         'model': {
             'architecture': 'rescan',
             'hidden_size': 32,
-            'num_layers': 1,
-            'max_positions': 8,
+            'num_hidden_layers': 1,
+            'max_position_embeddings': 8,
             'conditioning': 'residual',
         },
         'table': {'source': 'npy', 'path': str(tmp_path / 'table.npy')},

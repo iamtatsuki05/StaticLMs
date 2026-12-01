@@ -7,16 +7,16 @@ staticlm は、1 ファイルの試作コード(`prelim/sd.py`。照合の基準
 `scripts/tools/check_prelim_parity.py` は `sd.py` を import してモデルを作り、重みをすべて乱数にしてから staticlm の対応するモデルに写し、1 バッチの logits と loss を float32 で比べます。
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
-- 言語モデル: `Direct`(`--mode direct`)と `StaticLM`。`--in_table` の 5 通りと、0 層・2 層の組み合わせ
+- 言語モデル: `Direct`(`--mode direct`)と `StaticLMForCausalLM`。`--in_table` の 5 通りと、0 層・2 層の組み合わせ
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
 
 ```bash
 uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-    --output tests/staticlm/model/data/prelim_parity.npz \
-    --lm_output tests/staticlm/model/data/prelim_lm_parity.npz
+    --output tests/staticlm/models/data/prelim_parity.npz \
+    --lm_output tests/staticlm/models/data/prelim_lm_parity.npz
 ```
 
-デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致(差 0.0)、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/model/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+デコーダの 15 通りはすべて差が 4.8e-7 以内、言語モデルの 10 通りはすべて完全に一致(差 0.0)、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`tests/staticlm/models/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
 
 ### オプションの対応
 
@@ -25,8 +25,8 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--cond z` | `conditioning: raw` |
 | `--cond z --tok_static` | `conditioning: show_rows` |
 | `--cond res` | `conditioning: residual` |
-| `--arch tf/gru/lstm --layers N` | `backbone: transformer/gru/lstm`、`num_layers: N` |
-| `--T 32 --K 32` | `max_positions: 32` |
+| `--arch tf/gru/lstm --layers N` | `backbone: transformer/gru/lstm`、`num_hidden_layers: N` |
+| `--T 32 --K 32` | `max_position_embeddings: 32` |
 | `--width 256` | `hidden_size: 256` |
 | `--bs 1024` | `per_device_train_batch_size: 1024` |
 
@@ -39,7 +39,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `offs.weight` | `offset_embedding.weight` |
 | `Wc.weight` | `conditioning.sentence_proj.weight` |
 | `tok_s.weight` | `conditioning.row_proj.weight` |
-| `real.pos.weight` | `backbone.position_embedding.weight`(`num_layers > 0` のときだけ) |
+| `real.pos.weight` | `backbone.position_embedding.weight`(`num_hidden_layers > 0` のときだけ) |
 | `real.blocks.{i}.n1.*` / `n2.*` | `backbone.layers.{i}.norm1.*` / `norm2.*` |
 | `real.blocks.{i}.att.qkv.*` / `att.o.*` | `backbone.layers.{i}.attn.qkv.*` / `attn.out.*` |
 | `real.blocks.{i}.ff.0.*` / `ff.2.*` | `backbone.layers.{i}.mlp.0.*` / `mlp.2.*` |
@@ -53,20 +53,20 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `sd.py --mode direct` | staticlm(`model.architecture: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
-| `--layers N` | `num_layers: N` |
-| `--T 512` | `max_positions: 512` |
+| `--layers N` | `num_hidden_layers: N` |
+| `--T 512` | `max_position_embeddings: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_windows: 480`、`batch_size: 16` |
 
-| `sd.py` の `Direct` | `StaticLM` |
+| `sd.py` の `Direct` | `StaticLMForCausalLM` |
 |---|---|
-| `emb.weight` | `input_embedding.embedding.weight` |
-| `small.weight` | `input_embedding.small.weight` |
-| `proj.*` | `input_embedding.proj.*` |
-| `bos` | `input_embedding.bos` |
-| `E`(BOS のゼロ行を足した表) | 持たない。行は `static_table` から読み、BOS にはゼロ行を使う |
-| `stack.pos.weight` | `backbone.position_embedding.weight`(`num_layers > 0` のときだけ) |
-| `stack.blocks.{i}.*`、`stack.norm.*` | `backbone.layers.{i}.*`、`backbone.norm.*`。名前の変え方は上の `real.*` と同じ |
+| `emb.weight` | `static_lm.input_embedding.embedding.weight` |
+| `small.weight` | `static_lm.input_embedding.small.weight` |
+| `proj.*` | `static_lm.input_embedding.proj.*` |
+| `bos` | `static_lm.input_embedding.bos` |
+| `E`(BOS のゼロ行を足した表) | 持たない。行は `static_lm.static_table` から読み、BOS にはゼロ行を使う |
+| `stack.pos.weight` | `static_lm.backbone.position_embedding.weight`(`num_hidden_layers > 0` のときだけ) |
+| `stack.blocks.{i}.*`、`stack.norm.*` | `static_lm.backbone.layers.{i}.*`、`static_lm.backbone.norm.*`。名前の変え方は上の `real.*` と同じ |
 | `out.*` | `lm_head.*` |
 
 `static_unit` は保存した表の各行を長さ 1 にします。`sd.py` は元の表の行を長さ 1 にします。向きは同じですが、float32 では丸めの分(1e-7 程度)だけ違うことがあります。
@@ -82,7 +82,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--cond res/z` | `conditioning: residual/raw` |
 | `--target co/c` | `target: content_order/content` |
 | `--K`、`--gamma`、`--lam`、`--noise` | `span_length`、`gamma`、`plan_loss_weight`、`plan_noise` |
-| `--plan_layers`、`--layers` | `planner_layers`、`num_layers` |
+| `--plan_layers`、`--layers` | `planner_layers`、`num_hidden_layers` |
 | `--table random` | `table.random_seed` |
 
 | `sd.py` の `Span` | `SpanLM` |
@@ -110,7 +110,7 @@ uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
 | `--code co/c` | `target: content_order/content` |
 | `--uncond` | `flow_unconditional: true` |
 | `--noise 0.3` | `plan_noise: 0.3` |
-| `--plan_layers`、`--layers`、`--K`、`--gamma` | `planner_layers`、`num_layers`、`span_length`、`gamma` |
+| `--plan_layers`、`--layers`、`--K`、`--gamma` | `planner_layers`、`num_hidden_layers`、`span_length`、`gamma` |
 | loss の `ce + fl` | `plan_loss_weight: 1.0` |
 | `--flow_steps 32` と固定の 8 | `config/eval/lm_generation.yaml` の `generation.flow_steps: [32, 8]` |
 | `--prefix 256 --gen_spans 8 --eval_windows 256` | `generation.prefix_length: 256`、`num_tokens: 64`、`max_windows: 256` |

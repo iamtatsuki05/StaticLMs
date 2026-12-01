@@ -10,18 +10,17 @@ from transformers.trainer_utils import SaveStrategy, SchedulerType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
-from staticlm.model.backbones import Backbone
-from staticlm.model.base import StaticTableModel
-from staticlm.model.conditioning import Conditioning
-from staticlm.model.configuration_rescan import ReScanConfig
-from staticlm.model.configuration_span_lm import PlanSource, PlanTarget, SpanLMConfig
-from staticlm.model.configuration_static_lm import StaticLMConfig
-from staticlm.model.input_embeddings import InputEmbedding
-from staticlm.model.modeling_rescan import ReScanDecoder
-from staticlm.model.modeling_span_lm import SpanLM
-from staticlm.model.modeling_static_lm import StaticLM
-from staticlm.model.output_embeddings import OutputEmbedding
-from staticlm.model.static_table import TableSource
+from staticlm.experimental.rescan.conditioning import Conditioning
+from staticlm.experimental.rescan.configuration_rescan import ReScanConfig
+from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
+from staticlm.experimental.span_lm.configuration_span_lm import PlanSource, PlanTarget, SpanLMConfig
+from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
+from staticlm.models.backbones import Backbone
+from staticlm.models.input_embeddings import InputEmbedding
+from staticlm.models.output_embeddings import OutputEmbedding
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMPreTrainedModel
+from staticlm.models.static_table import TableSource
 from staticlm.train.distributed import (
     autotp_size,
     check_deepspeed_config,
@@ -51,16 +50,16 @@ SECRET_NAME_PARTS = ('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL
 
 
 class ReScanArguments(BaseModel):
-    """Architecture fields of `ReScanConfig` (`architecture: rescan`). The table sets `vocab_size` and `static_dim`.
+    """Architecture fields of `ReScanConfig` (`architecture: rescan`). The table sets `vocab_size` and `embedding_size`.
 
     Attributes:
         architecture: Selects the ReScan decoder.
         backbone: Sequence model.
         conditioning: How the sentence vector enters the decoder.
         hidden_size: Decoder width.
-        num_layers: Backbone depth.
-        num_heads: Attention heads (transformer only).
-        max_positions: Sentence length in tokens. Training windows have this length.
+        num_hidden_layers: Backbone depth.
+        num_attention_heads: Attention heads (transformer only).
+        max_position_embeddings: Sentence length in tokens. Training windows have this length.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -69,27 +68,27 @@ class ReScanArguments(BaseModel):
     backbone: Backbone = Backbone.TRANSFORMER
     conditioning: Conditioning = Conditioning.RESIDUAL
     hidden_size: int = Field(256, ge=1)
-    num_layers: int = Field(1, ge=0)
-    num_heads: int = Field(4, ge=1)
-    max_positions: int = Field(32, ge=1)
+    num_hidden_layers: int = Field(1, ge=0)
+    num_attention_heads: int = Field(4, ge=1)
+    max_position_embeddings: int = Field(32, ge=1)
 
-    def build(self, table: torch.Tensor) -> StaticTableModel:
+    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
         """The decoder these fields describe, holding `table`."""
         fields = self.model_dump(mode='json', exclude={'architecture'})
-        return ReScanDecoder(ReScanConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
+        return ReScanDecoder(ReScanConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table)
 
 
 class StaticLMArguments(BaseModel):
-    """Architecture fields of `StaticLMConfig` (`architecture: static_lm`). The table sets `vocab_size` and `static_dim`.
+    """Architecture fields of `StaticLMConfig` (`architecture: static_lm`). The table sets `vocab_size` and `embedding_size`.
 
     Attributes:
         architecture: Selects the causal language model.
-        input_embedding: What the tokens read become (see `staticlm.model.input_embeddings`).
-        output_embedding: The output layer (see `staticlm.model.output_embeddings`).
+        input_embedding: What the tokens read become (see `staticlm.models.input_embeddings`).
+        output_embedding: The output layer (see `staticlm.models.output_embeddings`).
         hidden_size: Model width.
-        num_layers: Transformer layers.
-        num_heads: Attention heads.
-        max_positions: Window length in tokens. Training windows have this length.
+        num_hidden_layers: Transformer layers.
+        num_attention_heads: Attention heads.
+        max_position_embeddings: Window length in tokens. Training windows have this length.
     """
 
     model_config = ConfigDict(extra='forbid')
@@ -98,18 +97,20 @@ class StaticLMArguments(BaseModel):
     input_embedding: InputEmbedding = InputEmbedding.LEARNED
     output_embedding: OutputEmbedding = OutputEmbedding.LEARNED
     hidden_size: int = Field(256, ge=1)
-    num_layers: int = Field(1, ge=0)
-    num_heads: int = Field(4, ge=1)
-    max_positions: int = Field(512, ge=1)
+    num_hidden_layers: int = Field(1, ge=0)
+    num_attention_heads: int = Field(4, ge=1)
+    max_position_embeddings: int = Field(512, ge=1)
 
-    def build(self, table: torch.Tensor) -> StaticTableModel:
+    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
         """The language model these fields describe, holding `table`."""
         fields = self.model_dump(mode='json', exclude={'architecture'})
-        return StaticLM(StaticLMConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
+        return StaticLMForCausalLM(
+            StaticLMConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table
+        )
 
 
 class SpanLMArguments(BaseModel):
-    """Architecture fields of `SpanLMConfig` (`architecture: span_lm`). The table sets `vocab_size` and `static_dim`.
+    """Architecture fields of `SpanLMConfig` (`architecture: span_lm`). The table sets `vocab_size` and `embedding_size`.
 
     See `SpanLMConfig` for each field. Its checks of the combinations (for example `plan_noise` only with
     `plan: oracle`) run when the config is validated.
@@ -119,10 +120,10 @@ class SpanLMArguments(BaseModel):
 
     architecture: Literal['span_lm']
     hidden_size: int = Field(256, ge=1)
-    num_layers: int = Field(1, ge=0)
+    num_hidden_layers: int = Field(1, ge=0)
     planner_layers: int = Field(4, ge=0)
-    num_heads: int = Field(4, ge=1)
-    max_positions: int = Field(512, ge=1)
+    num_attention_heads: int = Field(4, ge=1)
+    max_position_embeddings: int = Field(512, ge=1)
     span_length: int = Field(8, ge=4)
     conditioning: Conditioning = Conditioning.RESIDUAL
     plan: PlanSource = PlanSource.JOINT
@@ -138,10 +139,10 @@ class SpanLMArguments(BaseModel):
         SpanLMConfig(**self.model_dump(mode='json', exclude={'architecture'}))
         return self
 
-    def build(self, table: torch.Tensor) -> StaticTableModel:
+    def build(self, table: torch.Tensor) -> StaticLMPreTrainedModel:
         """The two-stage model these fields describe, holding `table`."""
         fields = self.model_dump(mode='json', exclude={'architecture'})
-        return SpanLM(SpanLMConfig(vocab_size=table.shape[0], static_dim=table.shape[1], **fields), table)
+        return SpanLM(SpanLMConfig(vocab_size=table.shape[0], embedding_size=table.shape[1], **fields), table)
 
 
 ModelArguments = Annotated[ReScanArguments | StaticLMArguments | SpanLMArguments, Field(discriminator='architecture')]
@@ -299,14 +300,14 @@ class TrainConfig(BaseModel):
                     f'DeepSpeed AutoTP has only been checked with the rescan decoder, not model.architecture='
                     f'{self.model.architecture!r}; use DDP or ZeRO'
                 )
-            if self.model.backbone != Backbone.TRANSFORMER or self.model.num_layers == 0:
+            if self.model.backbone != Backbone.TRANSFORMER or self.model.num_hidden_layers == 0:
                 raise ValueError(
                     'DeepSpeed AutoTP splits the attention and MLP layers of Transformer blocks, but backbone='
-                    f'{self.model.backbone.value!r} with num_layers={self.model.num_layers} has none; use DDP or ZeRO'
+                    f'{self.model.backbone.value!r} with num_hidden_layers={self.model.num_hidden_layers} has none; use DDP or ZeRO'
                 )
-            if self.model.num_heads % tensor_parallel:
+            if self.model.num_attention_heads % tensor_parallel:
                 raise ValueError(
-                    f'AutoTP gives each rank whole attention heads: num_heads ({self.model.num_heads}) must be '
+                    f'AutoTP gives each rank whole attention heads: num_attention_heads ({self.model.num_attention_heads}) must be '
                     f'divisible by tensor_parallel.autotp_size ({tensor_parallel})'
                 )
         return self

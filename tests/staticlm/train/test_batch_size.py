@@ -32,7 +32,7 @@ def test_accumulating_quarter_batches_matches_one_full_batch(train_config: dict[
 
 
 def test_activation_checkpointing_keeps_the_training_run(train_config: dict[str, Any]) -> None:
-    train_config['model']['num_layers'] = 2
+    train_config['model']['num_hidden_layers'] = 2
     losses, weights = _train(train_config)
     ckpt_losses, ckpt_weights = _train(train_config, activation_checkpointing=True)
 

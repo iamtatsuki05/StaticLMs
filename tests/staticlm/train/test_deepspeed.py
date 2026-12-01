@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm.model.modeling_rescan import ReScanDecoder
+from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
 from tests.staticlm.train.distributed_worker import run_workers
 
 CONFIG_DIR = Path(__file__).parents[3] / 'config'

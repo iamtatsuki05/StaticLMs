@@ -7,13 +7,16 @@ import pytest
 import torch
 from pydantic import ValidationError
 
-from staticlm import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig, StaticLM, StaticLMConfig
+from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.eval.run import EvalArguments, GenerationArguments, evaluate
+from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 
 
 def test_evaluate_writes_every_metric_with_intervals(tmp_path: Path) -> None:
     torch.manual_seed(0)
-    config = ReScanConfig(vocab_size=20, static_dim=4, hidden_size=16, num_layers=1, max_positions=8)
+    config = ReScanConfig(
+        vocab_size=20, embedding_size=4, hidden_size=16, num_hidden_layers=1, max_position_embeddings=8
+    )
     ReScanDecoder(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
     np.random.default_rng(0).integers(0, 20, 100).astype(np.uint16).tofile(tmp_path / 'valid.bin')
 
@@ -48,8 +51,10 @@ def test_evaluate_writes_every_metric_with_intervals(tmp_path: Path) -> None:
 
 def _lm_arguments(tmp_path: Path, **overrides: Any) -> EvalArguments:
     torch.manual_seed(0)
-    config = StaticLMConfig(vocab_size=20, static_dim=4, hidden_size=16, num_layers=1, max_positions=16)
-    StaticLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
+    config = StaticLMConfig(
+        vocab_size=20, embedding_size=4, hidden_size=16, num_hidden_layers=1, max_position_embeddings=16
+    )
+    StaticLMForCausalLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
     np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
     fields: dict[str, Any] = {
         'model_path': str(tmp_path / 'model'),
@@ -89,8 +94,8 @@ def test_decoder_options_are_refused_for_a_language_model(tmp_path: Path, overri
 )
 def test_evaluate_scores_a_span_model(tmp_path: Path, overrides: dict[str, Any], expected: set[str]) -> None:
     torch.manual_seed(0)
-    fields: dict[str, Any] = {'vocab_size': 20, 'static_dim': 4, 'hidden_size': 16, 'planner_layers': 1}
-    fields |= {'max_positions': 16, 'span_length': 4}
+    fields: dict[str, Any] = {'vocab_size': 20, 'embedding_size': 4, 'hidden_size': 16, 'planner_layers': 1}
+    fields |= {'max_position_embeddings': 16, 'span_length': 4}
     SpanLM(SpanLMConfig(**fields | overrides), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
     np.random.default_rng(0).integers(0, 20, 200).astype(np.uint16).tofile(tmp_path / 'valid.bin')
 
@@ -112,10 +117,13 @@ def test_evaluate_scores_a_span_model(tmp_path: Path, overrides: dict[str, Any],
         assert -1.0 <= result['metrics'][name]['mean'] <= 1.0
 
 
-def _save_lm(path: Path, max_positions: int = 16) -> None:
+def _save_lm(path: Path, max_position_embeddings: int = 16) -> None:
     torch.manual_seed(0)
-    StaticLM(
-        StaticLMConfig(vocab_size=20, static_dim=4, hidden_size=16, max_positions=max_positions), torch.randn(20, 4)
+    StaticLMForCausalLM(
+        StaticLMConfig(
+            vocab_size=20, embedding_size=4, hidden_size=16, max_position_embeddings=max_position_embeddings
+        ),
+        torch.randn(20, 4),
     ).save_pretrained(path)
 
 
@@ -153,7 +161,13 @@ def test_generation_scores_flow_samples_and_the_oracle(tmp_path: Path) -> None:
     _save_lm(tmp_path / 'evaluator')
     torch.manual_seed(0)
     config = SpanLMConfig(
-        vocab_size=20, static_dim=4, hidden_size=16, planner_layers=1, max_positions=16, span_length=4, plan='flow'
+        vocab_size=20,
+        embedding_size=4,
+        hidden_size=16,
+        planner_layers=1,
+        max_position_embeddings=16,
+        span_length=4,
+        plan='flow',
     )
     SpanLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
 
@@ -167,9 +181,9 @@ def test_generation_scores_flow_samples_and_the_oracle(tmp_path: Path) -> None:
 
 def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
     _save_lm(tmp_path / 'model')
-    ReScanDecoder(ReScanConfig(vocab_size=20, static_dim=4, max_positions=16), torch.randn(20, 4)).save_pretrained(
-        tmp_path / 'evaluator'
-    )
+    ReScanDecoder(
+        ReScanConfig(vocab_size=20, embedding_size=4, max_position_embeddings=16), torch.randn(20, 4)
+    ).save_pretrained(tmp_path / 'evaluator')
     with pytest.raises(ValueError, match='must hold a static_lm model'):
         evaluate(_generation_arguments(tmp_path, tmp_path / 'model'))
 

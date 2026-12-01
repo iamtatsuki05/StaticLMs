@@ -9,9 +9,9 @@ def test_overrides_replace_top_level_and_nested_values(tmp_path: Path) -> None:
     path = tmp_path / 'c.yaml'
     path.write_text('name: run\ntraining:\n  max_steps: 10000\n  seed: 0\n')
 
-    merged = load_cli_config(path, name='smoke', **{'training.max_steps': 50, 'model.num_layers': 4})
+    merged = load_cli_config(path, name='smoke', **{'training.max_steps': 50, 'model.num_hidden_layers': 4})
 
-    assert merged == {'name': 'smoke', 'training': {'max_steps': 50, 'seed': 0}, 'model': {'num_layers': 4}}
+    assert merged == {'name': 'smoke', 'training': {'max_steps': 50, 'seed': 0}, 'model': {'num_hidden_layers': 4}}
 
 
 def test_no_file_uses_overrides_only() -> None:

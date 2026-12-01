@@ -2,15 +2,15 @@
 # Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table learned` (d_L1);
 # The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
 # --training.decay_all_parameters=true for the prototype's decay on every parameter.
-# For depth, override model.num_layers (the prototype ran 0, 1, 2, 4 and 8).
+# For depth, override model.num_hidden_layers (the prototype ran 0, 1, 2, 4 and 8).
 # For longer training, raise training.max_steps and training.lr_scheduler_kwargs.num_decay_steps together.
 model:
   architecture: static_lm
   input_embedding: learned
   hidden_size: 256
-  num_layers: 1
-  num_heads: 4
-  max_positions: 512
+  num_hidden_layers: 1
+  num_attention_heads: 4
+  max_position_embeddings: 512
 
 table:
   source: npy
@@ -24,7 +24,7 @@ training:
   seed: 0
   max_steps: 10000
   # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-  # x max_positions: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+  # x max_position_embeddings: 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
   per_device_train_batch_size: 64
   learning_rate: 1.0e-3
   adam_beta1: 0.9

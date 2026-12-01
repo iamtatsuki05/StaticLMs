@@ -1,49 +1,30 @@
 from importlib.metadata import version
 
-from transformers import AutoConfig, AutoModel
+from transformers import AutoConfig, AutoModel, AutoModelForCausalLM
 
-from staticlm.model import (
-    Backbone,
-    Conditioning,
-    InputEmbedding,
-    OutputEmbedding,
-    PlanSource,
-    PlanTarget,
-    ReScanConfig,
-    ReScanDecoder,
-    ReScanOutput,
-    SpanLM,
-    SpanLMConfig,
-    SpanLMOutput,
-    StaticLM,
-    StaticLMConfig,
-    StaticLMOutput,
-    TableSource,
-    load_static_table,
-)
+from staticlm import experimental  # noqa: F401  # registers the research models with AutoConfig / AutoModel
+from staticlm.models.backbones import Backbone
+from staticlm.models.input_embeddings import InputEmbedding
+from staticlm.models.output_embeddings import OutputEmbedding
+from staticlm.models.static_lm import StaticLMConfig, StaticLMForCausalLM, StaticLMModel, StaticLMPreTrainedModel
+from staticlm.models.static_table import TableSource, load_static_table
 
 __version__ = version('staticlm')
 
-for _config, _model in ((ReScanConfig, ReScanDecoder), (StaticLMConfig, StaticLM), (SpanLMConfig, SpanLM)):
-    AutoConfig.register(_config.model_type, _config)
-    AutoModel.register(_config, _model)
+AutoConfig.register(StaticLMConfig.model_type, StaticLMConfig)
+# AutoModel gives the language model, not the headless `StaticLMModel`: evaluation loads every architecture
+# through AutoModel and needs its logits.
+AutoModel.register(StaticLMConfig, StaticLMForCausalLM)
+AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 
 __all__ = [
     'Backbone',
-    'Conditioning',
     'InputEmbedding',
     'OutputEmbedding',
-    'PlanSource',
-    'PlanTarget',
-    'ReScanConfig',
-    'ReScanDecoder',
-    'ReScanOutput',
-    'SpanLM',
-    'SpanLMConfig',
-    'SpanLMOutput',
-    'StaticLM',
     'StaticLMConfig',
-    'StaticLMOutput',
+    'StaticLMForCausalLM',
+    'StaticLMModel',
+    'StaticLMPreTrainedModel',
     'TableSource',
     '__version__',
     'load_static_table',
