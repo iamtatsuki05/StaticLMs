@@ -73,8 +73,6 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
     --output_file outputs/raw_cosine/eval.json
 ```
 
-Each command is also available as a script, for example `uv run python scripts/train/train.py config/train/default.yaml`.
-
 If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
@@ -110,7 +108,7 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
 name = 'minishlab/potion-base-8M'
-table = load_static_table('model2vec', name)
+table = load_static_table(name)
 config = StaticLMConfig(
     vocab_size=table.shape[0],
     embedding_size=table.shape[1],
@@ -180,7 +178,7 @@ print(tokenizer.decode(decoded[0]))
 
 - [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/architecture.md): data shapes, forward pass, conditioning modes, registries
 - [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md): every config field
-- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, log-spaced checkpoints, result schema
+- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, result schema
 - [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/tracking.md): W&B and TensorBoard, run names, offline mode
 - [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
 - [Reproduction](https://github.com/iamtatsuki05/staticlm/blob/main/docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers

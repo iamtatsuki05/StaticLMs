@@ -61,7 +61,7 @@ decay_type = "linear"
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
 ```
 
-`python scripts/train/train.py ...` も同じコマンドです。logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
+logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
 同梱の設定は `config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、`lm_span.yaml`、`lm_flow.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `distributed.yaml` です。
 
@@ -158,7 +158,6 @@ staticlm-train config/train/default.yaml --max_steps 100 --config_overrides cond
 | `global_batch_size` | `null` | 全プロセス合計の、optimizer の 1 step あたりのブロックの数。`per_device_train_batch_size` は `global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` になる。割り切れないとき、`per_device_train_batch_size` を既定値以外にしたとき、`auto_find_batch_size` と併用したときはエラー([distributed.md](distributed.md) を参照) |
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
-| `log_spaced_saves` | `false` | `save_steps` ごとの代わりに、llm-jp の Megatron-LM と同じ対数間隔(1-9、10 から 90 まで 10 ごと、100 から 9,900 まで 100 ごと、以降 1,000 ごと)と最後の step で保存する。`save_strategy: steps` が必要で、`save_total_limit`、`load_best_model_at_end`、`metric_for_best_model` と併用するとエラー([training.md](training.md#対数間隔の-checkpoint) を参照) |
 | `logging_nan_inf_filter` | `false` | Trainer の引数で、Trainer での既定は `true`。`false` ではどの step の loss も確かめず、学習の loss が NaN か無限大になると次の log で学習が止まる。`true` では毎 step 確かめるので CPU が GPU を待ち、そのような loss を他の step の平均として log して学習を続ける([training.md](training.md#gpu-を待つ-step) を参照) |
 | `use_muon` | `false` | `nn.Linear` の重み行列(語彙への射影を除く)を `torch.optim.Muon` で、それ以外を `optim` で学習する |
 | `muon_learning_rate` | `0.02` | Muon の最大学習率 |

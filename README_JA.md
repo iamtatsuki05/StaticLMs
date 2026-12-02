@@ -73,8 +73,6 @@ staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/f
     --output_file outputs/raw_cosine/eval.json
 ```
 
-どのコマンドも script として呼べます。例: `uv run python scripts/train/train.py config/train/default.yaml`
-
 `pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm-train` と `staticlm-eval` はどちらも設定ファイルを 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/default.yaml](config/train/default.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/rescan.json` は、そのファイルを写したものか、既定値が同じ `model_type: rescan` に置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
@@ -110,7 +108,7 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
 name = 'minishlab/potion-base-8M'
-table = load_static_table('model2vec', name)
+table = load_static_table(name)
 config = StaticLMConfig(
     vocab_size=table.shape[0],
     embedding_size=table.shape[1],
@@ -180,7 +178,7 @@ print(tokenizer.decode(decoded[0]))
 
 - [構成](docs/ja/architecture.md): データの形、forward、条件づけ、registry
 - [設定](docs/ja/configuration.md): 設定項目の一覧
-- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、log する指標、対数間隔の checkpoint、結果の JSON
+- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、log する指標、結果の JSON
 - [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO と AutoTP、torch.compile、実測
 - [再現](docs/ja/reproduce.md): 予備実験のコードとの一致と、再現した数値

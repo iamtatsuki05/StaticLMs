@@ -31,7 +31,7 @@ from staticlm.data.packing import PackedCausalLMCollator, PackedMaskedLMCollator
 from staticlm.experimental import Backbone, ReScanConfig, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
-from staticlm.models.static_table import TableSource, load_static_table
+from staticlm.models.static_table import load_static_table
 from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
 from staticlm.train.distributed import autotp_size, load_deepspeed_config
 from staticlm.train.trainer import StaticLMTrainer
@@ -84,17 +84,14 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
     came from. A separate output table (`output_static_model_name_or_path`) sets `output_embedding_size` likewise.
     """
     table = load_static_table(
-        TableSource.MODEL2VEC,
         model_args.static_model_name_or_path,
-        model_args.static_table_random_seed,
         revision=model_args.static_model_revision,
+        random_seed=model_args.static_table_random_seed,
     )
     output_table = None
     if model_args.output_static_model_name_or_path is not None:
         output_table = load_static_table(
-            TableSource.MODEL2VEC,
-            model_args.output_static_model_name_or_path,
-            revision=model_args.output_static_model_revision,
+            model_args.output_static_model_name_or_path, revision=model_args.output_static_model_revision
         )
         check_same_vocabulary(model_args, len(table), len(output_table))
     elif model_args.output_static_model_revision is not None:

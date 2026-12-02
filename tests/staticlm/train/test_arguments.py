@@ -55,9 +55,10 @@ def test_ints_are_floats_and_undecided_types_pass_as_before(train_config: dict[s
         'run_records_environment',
         'run_records_max_patch_bytes',
         'tracker_extra_run_meta',
+        'log_spaced_saves',
     ],
 )
-def test_removed_run_record_arguments_are_unknown_keys(train_config: dict[str, Any], parse: Parse, key: str) -> None:
+def test_removed_arguments_are_unknown_keys(train_config: dict[str, Any], parse: Parse, key: str) -> None:
     with pytest.raises(ValueError, match=rf"keys not used by the HfArgumentParser: \['{key}'\]"):
         parse(train_config | {key: False})
 

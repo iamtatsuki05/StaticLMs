@@ -15,28 +15,6 @@ from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
 from staticlm.train.schedulers import build_custom_scheduler
 
 
-def is_log_spaced_save_step(step: int) -> bool:
-    """Checkpoint steps of llm-jp's Megatron-LM: 1-9, then every 10 to 90, every 100 to 9,900, then every 1,000."""
-    if step < 1:
-        return False
-    if step < 10:
-        return True
-    if step < 100:
-        return step % 10 == 0
-    if step < 10000:
-        return step % 100 == 0
-    return step % 1000 == 0
-
-
-class LogSpacedSaveCallback(TrainerCallback):
-    """Replace the `save_steps` rule with `is_log_spaced_save_step`, keeping the save at the last step."""
-
-    def on_step_end(
-        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
-    ) -> None:
-        control.should_save = is_log_spaced_save_step(state.global_step) or state.global_step >= state.max_steps
-
-
 class BlockTokenCounter(TrainerCallback):
     """Keep `state.num_input_tokens_seen` at optimizer steps x blocks per step x tokens per block.
 
@@ -177,7 +155,7 @@ def perplexity(loss: float) -> float:
 
 
 class StaticLMTrainer(Trainer):
-    """`Trainer` with staticlm's optimizer and schedule options, extra logged metrics and log-spaced saves.
+    """`Trainer` with staticlm's optimizer and schedule options and extra logged metrics.
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names. Every log also gets
@@ -212,8 +190,6 @@ class StaticLMTrainer(Trainer):
             self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * tokens_per_block))
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
-        if self.args.log_spaced_saves:
-            self.add_callback(LogSpacedSaveCallback())
 
     def get_decay_parameter_names(self, model: nn.Module) -> list[str]:
         if self.args.decay_all_parameters:

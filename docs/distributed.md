@@ -22,9 +22,11 @@ Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the s
 One process per GPU:
 
 ```bash
-torchrun --standalone --nproc_per_node=4 scripts/train/train.py config/train/distributed.yaml
-accelerate launch --num_processes=4 scripts/train/train.py config/train/distributed.yaml
+torchrun --standalone --nproc_per_node=4 --no-python staticlm-train config/train/distributed.yaml
+accelerate launch --num_processes=4 --no_python staticlm-train config/train/distributed.yaml
 ```
+
+`--no-python` (`--no_python` for accelerate) runs the `staticlm-train` command itself instead of a Python script.
 
 ## Data loading
 
@@ -63,7 +65,7 @@ pip install 'staticlm[distributed]'
 Pass a config with `deepspeed`. The examples in `config/train/ds_config/` are `ds_zero1.json`, `ds_zero2.json` and `ds_zero0_tp.json` (AutoTP):
 
 ```bash
-torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
+torchrun --standalone --nproc_per_node=2 --no-python staticlm-train config/train/distributed.yaml \
     --deepspeed config/train/ds_config/ds_zero1.json
 ```
 

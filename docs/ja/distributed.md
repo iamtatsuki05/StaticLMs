@@ -22,9 +22,11 @@ optimizer の 1 step あたりのトークン数 = `global_batch_size x block_si
 GPU 1 枚につき 1 プロセスを起動します。
 
 ```bash
-torchrun --standalone --nproc_per_node=4 scripts/train/train.py config/train/distributed.yaml
-accelerate launch --num_processes=4 scripts/train/train.py config/train/distributed.yaml
+torchrun --standalone --nproc_per_node=4 --no-python staticlm-train config/train/distributed.yaml
+accelerate launch --num_processes=4 --no_python staticlm-train config/train/distributed.yaml
 ```
+
+`--no-python`(accelerate では `--no_python`)を付けると、Python の script ではなく `staticlm-train` コマンドをそのまま起動します。
 
 ## データの読み込み
 
@@ -63,7 +65,7 @@ pip install 'staticlm[distributed]'
 設定は `deepspeed` で渡します。`config/train/ds_config/` に `ds_zero1.json`、`ds_zero2.json`、`ds_zero0_tp.json`(AutoTP)の例があります。
 
 ```bash
-torchrun --standalone --nproc_per_node=2 scripts/train/train.py config/train/distributed.yaml \
+torchrun --standalone --nproc_per_node=2 --no-python staticlm-train config/train/distributed.yaml \
     --deepspeed config/train/ds_config/ds_zero1.json
 ```
 

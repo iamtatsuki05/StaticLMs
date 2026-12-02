@@ -61,7 +61,7 @@ decay_type = "linear"
 staticlm-train config/train/default.yaml --max_steps 100 --config_overrides conditioning=raw
 ```
 
-`python scripts/train/train.py ...` is the same command. Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
+Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
 
 The shipped files are under `config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder; `lm_baseline.yaml`, `lm_static.yaml`, `lm_static_tied.yaml`, `lm_span.yaml` and `lm_flow.yaml` for the language models; `mlm_static.yaml` for the masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for packing; `distributed.yaml` for multi-GPU runs.
 
@@ -158,7 +158,6 @@ The names and defaults of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0).
 | `global_batch_size` | `null` | Blocks per optimizer step over all processes. `per_device_train_batch_size` becomes `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`. Not divisible, a `per_device_train_batch_size` other than its default, or `auto_find_batch_size` alongside it is an error (see [distributed.md](distributed.md)) |
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
-| `log_spaced_saves` | `false` | Save at llm-jp Megatron-LM's log-spaced steps (1-9, every 10 to 90, every 100 to 9,900, then every 1,000) and at the last step, in place of every `save_steps`. Needs `save_strategy: steps`; `save_total_limit`, `load_best_model_at_end` and `metric_for_best_model` are errors with it (see [training.md](training.md#log-spaced-checkpoints)) |
 | `logging_nan_inf_filter` | `false` | The Trainer's argument, whose default is `true` in the Trainer. `false` checks no step's loss, and a NaN or infinite training loss stops training at the next log. `true` checks every step, which makes the CPU wait for the GPU, logs such a loss as the mean of the other steps and keeps training (see [training.md](training.md#steps-that-wait-for-the-gpu)) |
 | `use_muon` | `false` | Train the `nn.Linear` weight matrices (all but the vocabulary projection) with `torch.optim.Muon` and the rest with `optim` |
 | `muon_learning_rate` | `0.02` | Peak learning rate of Muon |

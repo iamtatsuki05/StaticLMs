@@ -6,7 +6,7 @@
 
 - `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `staticlm.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
 - `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
-- `log`: 各 log に throughput、入力トークン数、パラメータのノルム、perplexity、GPU メモリを足し、log する学習の loss が NaN か無限大なら例外を投げる。[log する指標](#log-する指標) を参照。`log_spaced_saves: true` のときは対数間隔の step で checkpoint を保存する([対数間隔の checkpoint](#対数間隔の-checkpoint) を参照)。
+- `log`: 各 log に throughput、入力トークン数、パラメータのノルム、perplexity、GPU メモリを足し、log する学習の loss が NaN か無限大なら例外を投げる。[log する指標](#log-する指標) を参照。
 
 optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスがどの batch でも自分の取り分を読みます。[distributed.md](distributed.md) を参照。
 
@@ -215,20 +215,35 @@ Trainer 自身の数え方を使わないのは、micro-batch ごとに `.item()
 
 ### NaN や無限大の loss で学習が止まる
 
-staticlm は `logging_nan_inf_filter: false` にしています(Trainer の既定は `true`)。どこかの step の loss が NaN か無限大になると、その間隔で log する `loss` も NaN か無限大になります。`StaticLMTrainer.log` はその log を `log_history` と tracker に渡してから `RuntimeError` を投げます。同梱の設定のように log の step で checkpoint を保存する場合は、その step の checkpoint を保存する前に止まるので、`save_total_limit` が最後の正常な checkpoint を消すことはありません。次の場合は、2 つの log の間に保存した checkpoint の重みが NaN になることがあります。`save_steps` が `logging_steps` の倍数でない場合、`log_spaced_saves` を使う場合、`max_steps` が `logging_steps` の倍数でないときの最後の step です。最後の log の後に NaN が出ると最後の `train_loss` が NaN になり、その log で学習が止まります。`staticlm-train` が `final/` を保存する前です。fp16 の loss scaler を使わない場合、そのような step が 1 回あると重みが NaN になり、学習は元に戻りません。最後の checkpoint から、たとえば `learning_rate` を下げて再開してください。
+staticlm は `logging_nan_inf_filter: false` にしています(Trainer の既定は `true`)。どこかの step の loss が NaN か無限大になると、その間隔で log する `loss` も NaN か無限大になります。`StaticLMTrainer.log` はその log を `log_history` と tracker に渡してから `RuntimeError` を投げます。同梱の設定のように log の step で checkpoint を保存する場合は、その step の checkpoint を保存する前に止まるので、`save_total_limit` が最後の正常な checkpoint を消すことはありません。次の場合は、2 つの log の間に保存した checkpoint の重みが NaN になることがあります。`save_steps` が `logging_steps` の倍数でない場合と、`max_steps` が `logging_steps` の倍数でないときの最後の step です。最後の log の後に NaN が出ると最後の `train_loss` が NaN になり、その log で学習が止まります。`staticlm-train` が `final/` を保存する前です。fp16 の loss scaler を使わない場合、そのような step が 1 回あると重みが NaN になり、学習は元に戻りません。最後の checkpoint から、たとえば `learning_rate` を下げて再開してください。
 
 この確認は、Trainer が `logging_steps` ごとにすでに平均している loss を読むだけなので、待ちは増えません。有限のまま大きくなる loss は検出しません。それには `loss`、`grad_norm`、`optimizer/*` のノルムを見てください。
 
 `logging_nan_inf_filter: true` にすると、Trainer は NaN や無限大の step の loss を、その間隔のそれまでの step の平均で置き換え、学習は `max_steps` まで続きます。評価でも NaN や無限大のブロックを `eval_loss` から除きます。重みが NaN になると以降の step はすべて NaN になり、log される `loss` は `0.0`(`perplexity` は 1.0)、`grad_norm` は NaN になります。fp16 で loss scaler にそのような step を飛ばさせて学習を続けたい場合は `true` にしてください。
 
-## 対数間隔の checkpoint
+## 好きな step で保存する
 
-`log_spaced_saves: true` にすると、llm-jp 版の Megatron-LM と同じ step で保存します。1〜9、90 までは 10 ごと、9,900 までは 100 ごと、それ以降は 1,000 ごとで、最後の step でも保存します。`save_steps` の規則を置き換えるので `save_steps` は使わず、`save_strategy: steps` が必要です。
+`save_strategy: steps` のとき、Trainer は `save_steps` ごとに保存します。学習の序盤に対数間隔で保存するなど、別の step で保存したい場合は、自分の `TrainerCallback` で `control.should_save` を決めてください。後から足した callback は Trainer の規則の後に動くので、その値が使われます。同梱の設定は checkpoint を 1 つだけ残す(`save_total_limit: 1`)ので、序盤の checkpoint を残すには上限を上げます。
 
-次の項目は `log_spaced_saves` と一緒に指定するとエラーになります。
+```python
+from transformers import TrainerCallback
 
-- `save_total_limit`: 対数間隔で残したい序盤の checkpoint を消してしまう。同梱の設定は `save_total_limit: 1` を指定しているので、その行を消す。flag では `null` に戻せない。
-- `load_best_model_at_end` と `metric_for_best_model`: 評価で最良だった step はたいてい保存する step ではないので、Trainer が最良でない checkpoint を残したり読み込んだりする。
+from staticlm.train.arguments import parse_arguments
+from staticlm.train.run import build_trainer
+
+
+class SaveAtSteps(TrainerCallback):
+    def __init__(self, steps):
+        self.steps = set(steps)
+
+    def on_step_end(self, args, state, control, **kwargs):
+        control.should_save = state.global_step in self.steps or state.global_step == state.max_steps
+
+
+trainer = build_trainer(parse_arguments(['config/train/default.yaml', '--save_total_limit', '100']))
+trainer.add_callback(SaveAtSteps([1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]))
+trainer.train()
+```
 
 ## 評価
 
