@@ -118,7 +118,7 @@ split-on-trailing-comma = true
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "scripts", "tests"]
+files = ["src", "scripts", "tests", "tools"]
 ignore_missing_imports = true
 disallow_untyped_defs = true
 no_implicit_optional = true
