@@ -26,15 +26,16 @@ from staticlm.data.language_modeling import (
 )
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, read_arguments
-from staticlm.train.distributed import load_deepspeed_config
+from staticlm.train.distributed import autotp_size, load_deepspeed_config
 from staticlm.train.run import FINAL_DIR, build_collator, build_model
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
 from staticlm_research.trainer import ResearchTrainer
-from staticlm_research.training_args import ResearchTrainingArguments, autotp_size
+from staticlm_research.training_args import ResearchTrainingArguments
 
-logger = logging.getLogger(__name__)
+# Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
+logger = logging.getLogger('staticlm_research.train')
 
 FIT_BLOCKS = 256
 """Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
