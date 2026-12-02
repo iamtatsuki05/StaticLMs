@@ -1,4 +1,4 @@
-"""The research models' metrics, through `staticlm.eval.run.evaluate`."""
+"""The research models' metrics, through `staticlm_research.evaluate.evaluate`."""
 
 from pathlib import Path
 from typing import Any
@@ -9,17 +9,34 @@ import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.data.language_modeling import DataArguments
-from staticlm.eval.arguments import EvalArguments
-from staticlm.eval.run import evaluate
-from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
+from staticlm_research.evaluate import evaluate
+from staticlm_research.evaluation import ResearchEvalArguments
 from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
+TEXT_CONFIG: dict[str, Any] = {
+    'model_type': 'gpt2',
+    'n_embd': 256,
+    'n_layer': 1,
+    'n_head': 4,
+    'n_positions': 512,
+    'activation_function': 'gelu',
+    'resid_pdrop': 0.0,
+    'embd_pdrop': 0.0,
+    'attn_pdrop': 0.0,
+    'summary_first_dropout': 0.0,
+    'vocab_size': 1,
+    'bos_token_id': None,
+    'eos_token_id': None,
+}
+"""A copy of `staticlm.models.static_lm.configuration_static_lm.DEFAULT_TEXT_CONFIG`."""
 SPAN_FIELDS: dict[str, Any] = {'vocab_size': 20, 'embedding_size': 4, 'hidden_size': 16, 'planner_layers': 1}
 SPAN_FIELDS |= {'max_position_embeddings': 16, 'span_length': 4}
 
 
-def _arguments(tmp_path: Path, max_eval_samples: int = 10, **overrides: Any) -> tuple[EvalArguments, DataArguments]:
+def _arguments(
+    tmp_path: Path, max_eval_samples: int = 10, **overrides: Any
+) -> tuple[ResearchEvalArguments, DataArguments]:
     """The tokenizer saved with the model, and 20 lines of 10 random words: 240 tokens."""
     save_tokenizer(tmp_path / 'model', 20)
     write_text(tmp_path / 'valid.txt', np.random.default_rng(0).integers(FIRST_WORD_ID, 20, (20, 10)))
@@ -30,7 +47,7 @@ def _arguments(tmp_path: Path, max_eval_samples: int = 10, **overrides: Any) -> 
         'bootstrap_samples': 50,
     }
     data = DataArguments(validation_file=str(tmp_path / 'valid.txt'), max_eval_samples=max_eval_samples)
-    return EvalArguments(**(fields | overrides)), data
+    return ResearchEvalArguments(**(fields | overrides)), data
 
 
 def test_rescan_decoder_metrics(tmp_path: Path) -> None:
@@ -91,7 +108,7 @@ def test_span_model_blocks_must_hold_whole_spans(tmp_path: Path) -> None:
 def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 16}),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'evaluator')
     SpanLM(SpanLMConfig(**SPAN_FIELDS, plan='flow'), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
@@ -117,7 +134,7 @@ def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
 def test_flow_generation_needs_a_flow_plan_and_whole_spans(tmp_path: Path, overrides: dict[str, Any]) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 16}),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'evaluator')
     config = SpanLMConfig(**SPAN_FIELDS | {'plan': 'flow'} | overrides)
@@ -128,3 +145,23 @@ def test_flow_generation_needs_a_flow_plan_and_whole_spans(tmp_path: Path, overr
     )
     with pytest.raises(ValueError, match='needs plan=flow and prefix_length and max_new_tokens that are multiples'):
         evaluate(*arguments)
+
+
+@pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])
+def test_decoder_options_are_refused_for_a_language_model(tmp_path: Path, overrides: dict[str, Any]) -> None:
+    torch.manual_seed(0)
+    StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}),
+        torch.randn(20, 4),
+    ).save_pretrained(tmp_path / 'model')
+    with pytest.raises(ValueError, match='Set noise_ratios: \\[\\] and greedy: false'):
+        evaluate(*_arguments(tmp_path, **overrides))
+
+
+def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:
+    torch.manual_seed(0)
+    StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}),
+        torch.randn(20, 4),
+    ).save_pretrained(tmp_path / 'model')
+    assert set(evaluate(*_arguments(tmp_path))['metrics']) == {'ce'}

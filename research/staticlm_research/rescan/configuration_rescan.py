@@ -1,8 +1,8 @@
 from huggingface_hub.dataclasses import strict
 from transformers import PreTrainedConfig
 
-from staticlm.experimental.backbones import Backbone
-from staticlm.experimental.rescan.conditioning import Conditioning
+from staticlm_research.backbones import Backbone
+from staticlm_research.rescan.conditioning import Conditioning
 
 
 @strict

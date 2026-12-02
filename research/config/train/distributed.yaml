@@ -1,7 +1,8 @@
 # The default recipe with the batch fixed over all GPUs: 1,024 blocks per optimizer step whether it runs on one
 # GPU or on many, so adding GPUs shortens each step instead of growing the batch (see docs/distributed.md).
-# One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> --no-python staticlm-train config/train/distributed.yaml
-config_name: config/model/rescan.json
+# One process per GPU: PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
+#   research/config/train/distributed.yaml
+config_name: research/config/model/rescan.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext
@@ -39,5 +40,5 @@ dataloader_num_workers: 4
 accelerator_config:
   dispatch_batches: false
 torch_compile: false  # true compiles the model with torch.compile (Trainer option)
-# deepspeed: config/train/ds_config/ds_zero1.json  # ZeRO or AutoTP; the JSON's "auto" fp16 / bf16 take fp16 / bf16 from this YAML
+# deepspeed: config/train/ds_config/ds_zero1.json  # ZeRO, or research/config/train/ds_config/ds_zero0_tp.json for AutoTP; the JSON's "auto" fp16 / bf16 take fp16 / bf16 from this YAML
 report_to: none

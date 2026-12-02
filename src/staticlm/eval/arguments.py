@@ -8,7 +8,7 @@ from transformers.hf_argparser import DataClassType
 from staticlm.data.language_modeling import DataArguments
 from staticlm.train.arguments import read_arguments
 
-GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures', 'flow_steps')
+GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures')
 """Arguments that only `evaluator_name_or_path` puts to use."""
 
 
@@ -18,8 +18,7 @@ class EvalArguments:
 
     With `evaluator_name_or_path` set, each block's first `prefix_length` tokens are also a prompt: the model appends
     `max_new_tokens` tokens and the evaluator, a separately trained `static_lm` model, scores them, as in the
-    preliminary experiment's `flow.py`. A `static_lm` model samples at each of `temperatures`; a `span_lm` model with
-    `plan: flow` samples each span vector with each of `flow_steps`, and also decodes the true span vectors (`oracle`).
+    preliminary experiment's `flow.py`. The model samples at each of `temperatures`.
     """
 
     model_name_or_path: str = field(metadata={'help': 'Directory written by save_pretrained, or a Hub id.'})
@@ -28,30 +27,14 @@ class EvalArguments:
     bf16: bool = field(default=True, metadata={'help': 'Run under bfloat16 autocast on CUDA. Ignored on CPU.'})
     bootstrap_samples: int = field(default=1000, metadata={'help': 'Resamples for the confidence intervals.'})
     seed: int = field(default=0, metadata={'help': 'Seed for the noise, the sampling and the bootstrap.'})
-    noise_ratios: list[float] = field(
-        default_factory=list,
-        metadata={
-            'help': 'For each ratio, also score with noise of that relative length on the sentence vector. '
-            'ReScan decoder only.'
-        },
-    )
-    greedy: bool = field(
-        default=False,
-        metadata={'help': 'Also decode greedily from the true sentence vector and score word overlap. ReScan only.'},
-    )
     evaluator_name_or_path: str | None = field(
         default=None,
         metadata={'help': 'A saved static_lm model that scores generated tokens. Unset, nothing is generated.'},
     )
     prefix_length: int = field(default=256, metadata={'help': 'Prompt tokens per block.'})
-    max_new_tokens: int = field(
-        default=64, metadata={'help': 'Tokens to generate. A multiple of span_length for span_lm.'}
-    )
+    max_new_tokens: int = field(default=64, metadata={'help': 'Tokens to generate.'})
     temperatures: list[float] = field(
         default_factory=lambda: [1.0, 0.7], metadata={'help': 'Sampling temperatures for static_lm.'}
-    )
-    flow_steps: list[int] = field(
-        default_factory=lambda: [32, 8], metadata={'help': 'Euler steps of the flow sampler for span_lm.'}
     )
 
     def __post_init__(self) -> None:
@@ -60,18 +43,13 @@ class EvalArguments:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
         if self.max_new_tokens < 2:
             raise ValueError(f'max_new_tokens must be at least 2, got {self.max_new_tokens}')
-        # The values name metrics (ce_noise0.2, sample_t1.0), so an integer from a YAML file is written as a float.
-        self.noise_ratios = [float(ratio) for ratio in self.noise_ratios]
+        # The values name metrics (sample_t1.0), so an integer from a YAML file is written as a float.
         self.temperatures = [float(temperature) for temperature in self.temperatures]
         if any(temperature <= 0 for temperature in self.temperatures):
             raise ValueError(f'temperatures must be positive, got {self.temperatures}')
-        if any(steps < 1 for steps in self.flow_steps):
-            raise ValueError(f'flow_steps must be positive, got {self.flow_steps}')
-        for name in ('temperatures', 'flow_steps'):
-            values = getattr(self, name)
-            # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
-            if len(set(values)) != len(values):
-                raise ValueError(f'{name} must be distinct, got {values}')
+        # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
+        if len(set(self.temperatures)) != len(self.temperatures):
+            raise ValueError(f'temperatures must be distinct, got {self.temperatures}')
 
 
 def parse_arguments(argv: list[str]) -> tuple[EvalArguments, DataArguments]:

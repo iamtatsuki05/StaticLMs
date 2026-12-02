@@ -26,12 +26,7 @@ def test_flags_override_the_config_file(tmp_path: Path) -> None:
 
 def test_flags_alone_need_no_config_file() -> None:
     args, data = parse_arguments([f'--{name}={value}' for name, value in REQUIRED.items()])
-    assert (args.model_name_or_path, args.noise_ratios, args.greedy, args.evaluator_name_or_path) == (
-        'model',
-        [],
-        False,
-        None,
-    )
+    assert (args.model_name_or_path, args.evaluator_name_or_path) == ('model', None)
     assert (data.validation_file, data.max_eval_samples, data.block_size) == ('valid.txt', None, None)
 
 
@@ -69,16 +64,13 @@ def test_old_flags_are_rejected(tmp_path: Path, flag: str) -> None:
 
 
 def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> None:
-    args = _parse(tmp_path, REQUIRED | EVALUATOR | {'temperatures': [1, 2], 'noise_ratios': [1]})[0]
+    args = _parse(tmp_path, REQUIRED | EVALUATOR | {'temperatures': [1, 2]})[0]
     assert [f'sample_t{t}' for t in args.temperatures] == ['sample_t1.0', 'sample_t2.0']
-    assert args.noise_ratios == [1.0]
 
 
 @pytest.mark.parametrize(
     'overrides',
     [
-        {'flow_steps': [0]},
-        {'flow_steps': [8, 8]},
         {'temperatures': [0.0]},
         {'temperatures': [1.0, 1]},
         {'max_new_tokens': 1},
@@ -99,7 +91,6 @@ def test_bad_settings_are_rejected(tmp_path: Path, overrides: dict[str, Any]) ->
     [
         ('bf16', 'false', 'bf16 must be bool'),
         ('seed', '3', 'seed must be int'),
-        ('flow_steps', [4.0], r'flow_steps must be list\[int\]'),
         ('temperatures', [True], r'temperatures must be list\[float\]'),
     ],
 )
@@ -112,7 +103,6 @@ def test_a_file_value_of_the_wrong_type_is_an_error(tmp_path: Path, key: str, va
     ('config', 'flags', 'unused'),
     [
         ({'max_new_tokens': 8}, (), "'max_new_tokens'"),
-        ({'flow_steps': [4], 'evaluator_name_or_path': None}, (), "'flow_steps'"),
         ({}, ('--temperatures', '1.0'), "'temperatures'"),
     ],
 )

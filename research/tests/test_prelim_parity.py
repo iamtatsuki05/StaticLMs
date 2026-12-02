@@ -1,4 +1,4 @@
-"""The research models must match the preliminary `sd.py` references stored by `scripts/tools/check_prelim_parity.py`."""
+"""The research models must match the preliminary `sd.py` references stored by `research/tools/check_prelim_parity.py`."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModel
 
-import staticlm  # noqa: F401  # registers the models with AutoConfig / AutoModel
+import staticlm_research  # noqa: F401  # registers the models with AutoConfig / AutoModel
 
 DATA = Path(__file__).parent / 'data'
 

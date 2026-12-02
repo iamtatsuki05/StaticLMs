@@ -8,15 +8,11 @@ import torch
 from transformers import AutoModelForCausalLM
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.experimental import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
 V, D = 11, 4
 
-Model = ReScanDecoder | SpanLM | StaticLMForCausalLM
-
-MODELS: dict[str, Callable[[], Model]] = {
-    'rescan': lambda: ReScanDecoder(ReScanConfig(vocab_size=V, embedding_size=D, hidden_size=8), torch.randn(V, D)),
+MODELS: dict[str, Callable[[], StaticLMForCausalLM]] = {
     'static_lm': lambda: StaticLMForCausalLM(
         StaticLMConfig(
             vocab_size=V,
@@ -26,14 +22,10 @@ MODELS: dict[str, Callable[[], Model]] = {
         ),
         torch.randn(V, D),
     ),
-    'span_lm': lambda: SpanLM(
-        SpanLMConfig(vocab_size=V, embedding_size=D, hidden_size=8, max_position_embeddings=16, span_length=4),
-        torch.randn(V, D),
-    ),
 }
 
 
-def _loaders(path: Path, model_class: type[Model]) -> list[Model]:
+def _loaders(path: Path, model_class: type[StaticLMForCausalLM]) -> list[StaticLMForCausalLM]:
     with_info, _ = model_class.from_pretrained(path, output_loading_info=True)
     return [model_class.from_pretrained(path), AutoModelForCausalLM.from_pretrained(path), with_info]
 
@@ -57,7 +49,7 @@ def test_training_a_loaded_model_leaves_the_table_unchanged(tmp_path: Path, name
     model = AutoModelForCausalLM.from_pretrained(tmp_path).train()
     table = model.static_table.detach().clone()
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=0.1, weight_decay=0.1)
-    x = torch.randint(0, V, (2, 16 if name == 'span_lm' else 8))
+    x = torch.randint(0, V, (2, 8))
     loss = model(x, labels=x).loss
     loss.backward()
     optimizer.step()

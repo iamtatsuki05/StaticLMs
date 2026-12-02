@@ -1,5 +1,5 @@
 # Default recipe: 32-token sentences, one Transformer layer, residual conditioning, WSD schedule.
-config_name: config/model/rescan.json
+config_name: research/config/model/rescan.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext

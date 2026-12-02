@@ -3,12 +3,12 @@
 # Same model and token budget as the preliminary experiment's `flow.py --plan_layers 4 --layers 1` (fl_p4_r1);
 # The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
 # --decay_all_parameters true for the prototype's decay on every parameter.
-# In config/model/span_lm_flow.json, plan_noise is --noise and plan_loss_weight weighs the flow-matching loss.
+# In research/config/model/span_lm_flow.json, plan_noise is --noise and plan_loss_weight weighs the flow-matching loss.
 # --config_overrides target=content is `--code c`, flow_unconditional=true is `--uncond`, conditioning=raw is
 # --cond z.
-# Score generated text with config/eval/lm_generation.yaml.
+# Score generated text with research/config/eval/lm_generation.yaml.
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/span_lm_flow.json
+config_name: research/config/model/span_lm_flow.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext

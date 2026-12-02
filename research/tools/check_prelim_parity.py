@@ -14,12 +14,12 @@ With the same weights and inputs, in float32:
 
 Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `span_output` set, the
 inputs, weights and reference outputs are written to `.npz` files so that
-`tests/staticlm/experimental/test_prelim_parity.py` can repeat the comparison without `sd.py`.
+`research/tests/test_prelim_parity.py` can repeat the comparison without `sd.py`.
 
 Usage:
-    uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-        --output tests/staticlm/experimental/data/prelim_rescan_parity.npz \
-        --span_output tests/staticlm/experimental/data/prelim_span_parity.npz
+    PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py \
+        --output research/tests/data/prelim_rescan_parity.npz \
+        --span_output research/tests/data/prelim_span_parity.npz
 """
 
 import argparse
@@ -37,7 +37,7 @@ import torch
 from transformers import AutoConfig, AutoModel, HfArgumentParser, PreTrainedModel
 from transformers.hf_argparser import DataClassType
 
-import staticlm  # noqa: F401  # registers the models with AutoConfig / AutoModel
+import staticlm_research  # noqa: F401  # registers the models with AutoConfig / AutoModel
 
 VOCAB_SIZE, STATIC_DIM, HIDDEN_SIZE, LENGTH, BATCH = 37, 12, 16, 8, 4
 

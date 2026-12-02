@@ -1,6 +1,6 @@
-# Same settings as the preliminary experiment (prelim/sd.py, runs4 g32_res_r1 / g32_z_r1):
+# Same settings as the preliminary experiment (research/prelim/sd.py, runs4 g32_res_r1 / g32_z_r1):
 # warmup x cosine from step 0, AdamW(0.9, 0.95) with weight decay 0.01 on every parameter.
-config_name: config/model/rescan.json
+config_name: research/config/model/rescan.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext

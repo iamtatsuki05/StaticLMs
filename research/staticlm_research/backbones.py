@@ -2,7 +2,7 @@
 
 The Transformer block is written out here instead of using `nn.TransformerEncoderLayer` or a transformers
 model so that its parameters map one to one onto the preliminary prototype's (`qkv`, `out`, `norm1`, ...).
-That mapping is what lets `scripts/tools/check_prelim_parity.py` load prototype weights and match its logits
+That mapping is what lets `research/tools/check_prelim_parity.py` load prototype weights and match its logits
 within 1e-5. `nn.TransformerEncoderLayer` splits the projections differently and switches to a fused kernel
 in eval mode, which would change both the state dict keys and the numerics.
 """

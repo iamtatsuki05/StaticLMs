@@ -3,7 +3,7 @@ from enum import StrEnum
 from huggingface_hub.dataclasses import strict
 from transformers import PreTrainedConfig
 
-from staticlm.experimental.rescan.conditioning import Conditioning
+from staticlm_research.rescan.conditioning import Conditioning
 
 
 class PlanSource(StrEnum):

@@ -3,13 +3,13 @@
 # --cond res --target co --K 8 --plan_layers 4 --layers 1` (s_res_p4_r1).
 # The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
 # --decay_all_parameters true for the prototype's decay on every parameter.
-# config/model/span_lm.json maps to the prototype's flags: span_length is --K, conditioning raw is --cond z,
+# research/config/model/span_lm.json maps to the prototype's flags: span_length is --K, conditioning raw is --cond z,
 # target content is --target c, plan_loss_weight is --lam, plan_noise is --noise (plan=oracle only).
 # plan: joint (default), detach (planner trained by regression alone), free (no regression), oracle (true span
 # vectors, with plan_noise during training); set it with --config_overrides plan=detach. planner_only=true is
 # `--mode planner`.
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/span_lm.json
+config_name: research/config/model/span_lm.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext

@@ -7,7 +7,7 @@
 model_name_or_path: outputs/lm_flow/final
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
-add_special_tokens: false  # as the model was trained (config/train/)
+add_special_tokens: false  # as the model was trained (research/config/train/)
 output_file: outputs/lm_flow/generation.json
 max_eval_samples: 256
 per_device_eval_batch_size: 64

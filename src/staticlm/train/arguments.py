@@ -17,18 +17,11 @@ from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
 import yaml
 from transformers import HfArgumentParser, TrainingArguments
 from transformers.hf_argparser import DataClassType
-from transformers.trainer_utils import SchedulerType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
 from staticlm.data.language_modeling import FILE_BUILDERS, DataArguments
-from staticlm.train.distributed import (
-    check_deepspeed_config,
-    data_parallel_size,
-    load_deepspeed_config,
-    per_device_batch_size,
-)
-from staticlm.train.schedulers import CUSTOM_SCHEDULERS
+from staticlm.train.distributed import check_deepspeed_config, load_deepspeed_config, per_device_batch_size, world_size
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
@@ -87,7 +80,7 @@ class ModelArguments:
         default=None,
         metadata={
             'help': 'Comma-separated key=value pairs applied to the config after it is loaded, for example '
-            'input_embedding=static,output_embedding=static. For a research model these also set its layers.'
+            'input_embedding=static,output_embedding=static.'
         },
     )
     text_config_overrides: str | None = field(
@@ -158,13 +151,10 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with staticlm's batch, optimizer and schedule options.
+    """`TrainingArguments` with staticlm's batch and optimizer options.
 
-    `custom_lr_scheduler` selects a schedule from `staticlm.train.schedulers.CUSTOM_SCHEDULERS` (for example
-    `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
-    parameter instead of skipping biases and LayerNorm weights. `use_muon` trains the weight matrices with Muon
-    (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`. `logging_nan_inf_filter` defaults to false, so
-    that no step waits for the GPU to check its loss.
+    `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
+    `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
     """
 
     global_batch_size: int | None = field(
@@ -174,16 +164,6 @@ class StaticLMTrainingArguments(TrainingArguments):
             'global_batch_size / (data-parallel processes x gradient_accumulation_steps); leave '
             'per_device_train_batch_size at its default when you set this.'
         },
-    )
-    custom_lr_scheduler: str | None = field(
-        default=None,
-        metadata={
-            'help': f'Schedule from {sorted(CUSTOM_SCHEDULERS)} used in place of lr_scheduler_type. '
-            'Leave lr_scheduler_type and lr_scheduler_kwargs unset when you set this.'
-        },
-    )
-    decay_all_parameters: bool = field(
-        default=False, metadata={'help': 'Apply weight decay to biases and LayerNorm weights too.'}
     )
     logging_nan_inf_filter: bool = field(
         default=False,
@@ -232,22 +212,10 @@ class StaticLMTrainingArguments(TrainingArguments):
                 f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
                 f'{OptimizerNames(self.optim).value!r}'
             )
-        if self.custom_lr_scheduler is None:
-            return
-        if self.custom_lr_scheduler not in CUSTOM_SCHEDULERS:
-            raise ValueError(
-                f'unknown custom_lr_scheduler {self.custom_lr_scheduler!r}, choose from {sorted(CUSTOM_SCHEDULERS)}'
-            )
-        if self.lr_scheduler_type != SchedulerType(TrainingArguments.lr_scheduler_type):
-            raise ValueError(
-                f'custom_lr_scheduler={self.custom_lr_scheduler!r} replaces lr_scheduler_type, '
-                f'but lr_scheduler_type is also set to {SchedulerType(self.lr_scheduler_type).value!r}'
-            )
-        if self.lr_scheduler_kwargs:
-            raise ValueError(
-                f'custom_lr_scheduler={self.custom_lr_scheduler!r} takes no lr_scheduler_kwargs, '
-                f'got {self.lr_scheduler_kwargs!r}'
-            )
+
+    def data_parallel_size(self) -> int:
+        """Number of processes that read different batches, by which `global_batch_size` is divided: every process."""
+        return world_size()
 
     def _set_per_device_batch_size(self, global_batch_size: int) -> None:
         if global_batch_size < 1:
@@ -264,7 +232,7 @@ class StaticLMTrainingArguments(TrainingArguments):
             )
         self.per_device_train_batch_size = per_device_batch_size(
             global_batch_size,
-            data_parallel_size(load_deepspeed_config(self.deepspeed)),
+            self.data_parallel_size(),
             self.gradient_accumulation_steps,
         )
 

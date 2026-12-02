@@ -1,25 +1,99 @@
-"""`staticlm-eval` metrics of the research models.
+"""Metrics of the research models, and the evaluation arguments they read.
 
 The ReScan decoder is scored from its sentence vector (`noise_ratios`, `greedy`). A SpanLM model is scored on how
 close its regressed plan is to the true span vector, and with `plan: flow` on the text its flow head generates.
 """
 
+from collections import Counter
+from dataclasses import dataclass, field
+from itertools import pairwise
+
 import torch
 import torch.nn.functional as F
 
 from staticlm.eval.arguments import EvalArguments
-from staticlm.eval.metrics import (
-    PerBlockMetrics,
-    bag_overlap,
-    bigram_overlap,
-    continuation_metrics,
-    quarter_means,
-    token_cross_entropy,
-)
-from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
-from staticlm.experimental.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource
-from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
+from staticlm.eval.metrics import PerBlockMetrics, continuation_metrics, token_cross_entropy
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm_research.rescan.modeling_rescan import ReScanDecoder
+from staticlm_research.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource
+from staticlm_research.span_lm.modeling_span_lm import SpanLM
+
+
+@dataclass
+class ResearchEvalArguments(EvalArguments):
+    """`EvalArguments` with the settings of the research models' metrics.
+
+    A `span_lm` model with `plan: flow` samples each span vector with each of `flow_steps`, and also decodes the true
+    span vectors (`oracle`).
+    """
+
+    noise_ratios: list[float] = field(
+        default_factory=list,
+        metadata={
+            'help': 'For each ratio, also score with noise of that relative length on the sentence vector. '
+            'ReScan decoder only.'
+        },
+    )
+    greedy: bool = field(
+        default=False,
+        metadata={'help': 'Also decode greedily from the true sentence vector and score word overlap. ReScan only.'},
+    )
+    flow_steps: list[int] = field(
+        default_factory=lambda: [32, 8], metadata={'help': 'Euler steps of the flow sampler for span_lm.'}
+    )
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        # The values name metrics (ce_noise0.2), so an integer from a YAML file is written as a float.
+        self.noise_ratios = [float(ratio) for ratio in self.noise_ratios]
+        if any(steps < 1 for steps in self.flow_steps):
+            raise ValueError(f'flow_steps must be positive, got {self.flow_steps}')
+        # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
+        if len(set(self.flow_steps)) != len(self.flow_steps):
+            raise ValueError(f'flow_steps must be distinct, got {self.flow_steps}')
+
+
+def quarter_means(per_token: torch.Tensor) -> list[torch.Tensor]:
+    """Split positions into four nearly equal parts and average each per block.
+
+    Args:
+        per_token: `(B, T)` values.
+
+    Returns:
+        Four `(B,)` tensors, first quarter of the sentence first.
+    """
+    return [part.mean(dim=1) for part in torch.tensor_split(per_token, 4, dim=1)]
+
+
+def bag_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    """Fraction of reference tokens produced, counting repeats (multiset intersection over length).
+
+    Args:
+        generated: `(B, T)` token ids.
+        reference: `(B, T)` token ids.
+
+    Returns:
+        `(B,)` overlaps in [0, 1].
+    """
+    scores = [sum((Counter(g) & Counter(r)).values()) / len(r) for g, r in zip(generated.tolist(), reference.tolist())]
+    return torch.tensor(scores)
+
+
+def bigram_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    """Fraction of reference bigrams produced, counting repeats.
+
+    Args:
+        generated: `(B, T)` token ids, `T >= 2`.
+        reference: `(B, T)` token ids.
+
+    Returns:
+        `(B,)` overlaps in [0, 1].
+    """
+    scores = []
+    for g, r in zip(generated.tolist(), reference.tolist()):
+        common = Counter(pairwise(g)) & Counter(pairwise(r))
+        scores.append(sum(common.values()) / (len(r) - 1))
+    return torch.tensor(scores)
 
 
 def _token_ce(model: ReScanDecoder, batch: torch.Tensor, noise_std: float = 0.0) -> torch.Tensor:
@@ -28,7 +102,7 @@ def _token_ce(model: ReScanDecoder, batch: torch.Tensor, noise_std: float = 0.0)
     return token_cross_entropy(logits, batch)
 
 
-def rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
+def rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: ResearchEvalArguments) -> PerBlockMetrics:
     """Reconstruction cross-entropy, per quarter of the block, with noise on the sentence vector, and greedy overlap."""
     ce = _token_ce(model, batch)
     yield 'ce', ce.mean(dim=1)
@@ -42,7 +116,7 @@ def rescan_metrics(model: ReScanDecoder, batch: torch.Tensor, args: EvalArgument
         yield 'gen_bigram_overlap', bigram_overlap(generated, batch)
 
 
-def span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
+def span_metrics(model: SpanLM, batch: torch.Tensor, args: ResearchEvalArguments) -> PerBlockMetrics:
     """Cross-entropy of the realizer and, for a regressed plan, its cosine to the true span vector."""
     if not model.config.planner_only:
         logits = model(batch).logits
@@ -63,7 +137,7 @@ def span_metrics(model: SpanLM, batch: torch.Tensor, args: EvalArguments) -> Per
 
 
 def flow_generation(
-    model: SpanLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments
+    model: SpanLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, args: ResearchEvalArguments
 ) -> PerBlockMetrics:
     """Text sampled with each of `flow_steps`, and decoded from the true span vectors (`oracle`)."""
     K, D = model.config.span_length, model.config.embedding_size
