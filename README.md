@@ -207,11 +207,15 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
 scripts/   build_docs.sh
 src/staticlm/
-  models/        the language model (static_lm/), input and output embeddings, static table
-  data/          text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py, and packed rows
-  train/         arguments, Trainer subclass, optimizers, distributed checks, train()
-  eval/          metrics, evaluate()
-tests/     mirrors src/
+  models/            the language model (static_lm/), input and output embeddings
+  static_table.py    the static table
+  data.py            text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py, and packed rows
+  data_collator.py   the collators of packed rows
+  trainer.py         Trainer subclass
+  optimization.py    Muon optimizer
+  evaluation.py      metrics
+  cli/               arguments, distributed checks, train() (staticlm-train), evaluate() (staticlm-eval)
+tests/     mirrors src/staticlm/; the tests of training runs share the fixtures of tests/cli/
 docs/      English documentation, docs/ja/ Japanese
 research/  not part of the package: the research models (staticlm_research/), their configs and tests, the preliminary
            prototype (prelim/) and the parity check (tools/)

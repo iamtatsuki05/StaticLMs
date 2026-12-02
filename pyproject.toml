@@ -117,7 +117,8 @@ split-on-trailing-comma = true
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "tests", "research/staticlm_research", "research/tools", "research/tests", "tools"]
+# research/ is not in the sdist, so tox -e lint-research checks it on its own.
+files = ["src", "tests", "tools"]
 ignore_missing_imports = true
 disallow_untyped_defs = true
 no_implicit_optional = true
@@ -127,8 +128,9 @@ pretty = true
 allow_untyped_globals = true
 
 [tool.pytest.ini_options]
+# pytest leaves out a testpath that does not exist, as research/tests in the sdist.
 testpaths = ["tests", "research/tests"]
-# research/ for staticlm_research, and the root for the research tests' imports of tests.staticlm helpers.
+# research/ for staticlm_research, and the root for the research tests' imports of the tests helpers.
 pythonpath = [".", "research"]
 filterwarnings = ["ignore::DeprecationWarning"]
 timeout = 120  # a hung test fails instead of stalling the run

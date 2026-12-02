@@ -79,7 +79,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm-train config/train
 
 ## Constraints
 
-- The DeepSpeed tests (`tests/staticlm/train/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
+- The DeepSpeed tests (`tests/cli/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 
 ## The libraries' part and staticlm's
 
