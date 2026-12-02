@@ -50,8 +50,8 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../_static/brand/diagrams/packing-dark.svg">
-    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。" src="../_static/brand/diagrams/packing-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/packing-dark.svg">
+    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/packing-light.svg" width="830">
   </picture>
 </p>
 
@@ -78,7 +78,7 @@ packing はデータ全体を詰めるので、`streaming` と併用するとエ
 
 ## masked language model
 
-`mlm: true` にすると、因果言語モデルの代わりに、config の masked language model(`static_lm` では `StaticLMForMaskedLM`。[architecture.md](architecture.md#masked-language-model))を学習します。引数の名前は transformers の `run_mlm.py` と同じです。
+`mlm: true` にすると、因果言語モデルの代わりに、config の masked language model(`static_lm` では `StaticLMForMaskedLM`。[architecture.md](../conceptual/architecture.md#masked-language-model))を学習します。引数の名前は transformers の `run_mlm.py` と同じです。
 
 ```bash
 staticlm train examples/config/train/mlm_static.yaml
@@ -128,7 +128,7 @@ embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 
 書き出すのは入力側だけで、出力層(出力用の別の表 `output_static_table` を含む)は `StaticModel` に入りません。保存先は専用のディレクトリにしてください。model2vec は自分の `config.json` を書くので、モデルの `config.json` が置き換わってしまいます。sentence-transformers は同じディレクトリを `StaticEmbedding` モジュールとして読み、`normalize=True` ならその後に `Normalize` を置きます(sentence-transformers 6.3.0 と model2vec 0.11.0 で確認)。
 
-`StaticModel` の行数は `vocab_size` で、tokenizer のトークン id ごとに 1 行です。トークン `x` の行は、`x` が Transformer の入力に寄与するベクトル、つまり `x` 単独を入れたときの入力の埋め込みの出力です([architecture.md](architecture.md#言語モデル) の表を参照)。幅はどの `input_embedding` でも Transformer の `hidden_size` です。`learned` では学習した行 `W_e[x]` になります。それ以外では学習した射影で、`static` なら `P E[x]`、`static_small` なら `P [E[x]; S[x]]`、`static_init` なら `P E'[x]`(学習済みコピーに `P` をかけたもの)です。そのため `static` でも、元の static な表ではなく学習した結果を書き出します。
+`StaticModel` の行数は `vocab_size` で、tokenizer のトークン id ごとに 1 行です。トークン `x` の行は、`x` が Transformer の入力に寄与するベクトル、つまり `x` 単独を入れたときの入力の埋め込みの出力です([architecture.md](../conceptual/architecture.md#言語モデル) の表を参照)。幅はどの `input_embedding` でも Transformer の `hidden_size` です。`learned` では学習した行 `W_e[x]` になります。それ以外では学習した射影で、`static` なら `P E[x]`、`static_small` なら `P [E[x]; S[x]]`、`static_init` なら `P E'[x]`(学習済みコピーに `P` をかけたもの)です。そのため `static` でも、元の static な表ではなく学習した結果を書き出します。
 
 位置埋め込み(GPT-2)や、位置と token type の埋め込みと LayerNorm(BERT)は Transformer が入力の埋め込みの後で足すので、行に位置の情報は入りません。ここで書き出すのは行だけです。各トークンを Transformer 全体で埋め込む model2vec の蒸留とは違います。model2vec の `distill` extra(0.11.0)は transformers 5.4 より前を要求し、staticlm では使えません。
 

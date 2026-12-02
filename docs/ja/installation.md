@@ -1,0 +1,20 @@
+# インストール
+
+```bash
+pip install git+https://github.com/iamtatsuki05/staticlm.git
+pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # W&B と TensorBoard も入れる
+pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # DeepSpeed も入れる(Linux + CUDA)
+pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # model2vec も入れる(to_static_model 用)
+pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # trl も入れる(packing 用)
+pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # ONNX Runtime も入れる(StaticLMGenerator の backend='onnx' 用)
+```
+
+開発する場合:
+
+```bash
+git clone https://github.com/iamtatsuki05/staticlm.git
+cd staticlm
+uv sync
+```
+
+Python 3.12 以上が必要です。

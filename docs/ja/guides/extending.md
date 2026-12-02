@@ -9,7 +9,7 @@
 ## 言語モデルに入力の埋め込みを足す
 
 1. `__init__(self, vocab_size, embedding_size, hidden_size)` と `forward(self, input_ids, static_table) -> (B, T, H)` を持つ `nn.Module` を書く。出力が Transformer の `inputs_embeds` になる。`static_table` は、方式が表を読むときは `(V, D)` の static 埋め込みの表、それ以外は `None`。
-2. static 埋め込みの表の使い方(`TableUse`。[architecture.md](architecture.md#registry) を参照)を添えて、名前で登録する。
+2. static 埋め込みの表の使い方(`TableUse`。[architecture.md](../conceptual/architecture.md#registry) を参照)を添えて、名前で登録する。
 
    ```python
    from staticlm import INPUT_EMBEDDINGS, InputSpec, TableUse

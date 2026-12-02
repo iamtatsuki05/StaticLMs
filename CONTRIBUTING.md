@@ -29,5 +29,5 @@ The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and a
 - One pull request per change that makes sense on its own and passes `uv run tox`.
 - Title in the form `type(scope): subject`, for example `fix(eval): keep one-window intervals`.
 - In the description, say why, what changed, how you checked it (commands and numbers), and what you did not check.
-- Update the English and Japanese docs together (`docs/` and `docs/ja/`, `README.md` and `README_JA.md`).
+- Update the English and Japanese docs together (`docs/en/` and `docs/ja/`, `README.md` and `README_JA.md`).
 - Add an entry under the next version in `CHANGELOG.md`.

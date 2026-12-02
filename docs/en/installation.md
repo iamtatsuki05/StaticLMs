@@ -1,0 +1,20 @@
+# Installation
+
+```bash
+pip install git+https://github.com/iamtatsuki05/staticlm.git
+pip install 'staticlm[tracking] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with W&B and TensorBoard
+pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with DeepSpeed (Linux + CUDA)
+pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with model2vec, for to_static_model
+pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with trl, for packing
+pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # with ONNX Runtime, for StaticLMGenerator(backend='onnx')
+```
+
+For development:
+
+```bash
+git clone https://github.com/iamtatsuki05/staticlm.git
+cd staticlm
+uv sync
+```
+
+Python 3.12 or later is required.

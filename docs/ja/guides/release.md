@@ -9,7 +9,7 @@
 ## 手元でのビルドと確認
 
 ```bash
-sh scripts/build_docs.sh          # sphinx-apidoc の後に、--fail-on-warning を付けて sphinx-build
+sh scripts/build_docs.sh          # en/ と ja/ を sphinx-build --fail-on-warning --nitpicky で
 uv build                          # dist/*.whl と dist/*.tar.gz
 uvx twine check dist/*            # PyPI が行うのと同じメタデータの確認
 ```

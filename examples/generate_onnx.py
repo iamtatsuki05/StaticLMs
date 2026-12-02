@@ -8,8 +8,8 @@
 
 `export_onnx_model` writes `onnx/model.onnx` into the model's directory. `StaticLMGenerator` then generates greedily
 on the `torch` and the `onnx` backend; the script prints the time of each and whether their tokens are equal, which
-they are for a float32 model. One run on your machine is not a benchmark: see docs/generation.md for measured decode
-steps and the thread counts to try. onnxruntime has no wheel for Python 3.15 yet.
+they are for a float32 model. One run on your machine is not a benchmark: see docs/en/guides/generation.md for measured
+decode steps and the thread counts to try. onnxruntime has no wheel for Python 3.15 yet.
 
     uv run examples/generate_onnx.py outputs/causal_lm
     uv run examples/generate_onnx.py outputs/causal_lm --prompt 'The river' --max_new_tokens 128 --num_threads 2

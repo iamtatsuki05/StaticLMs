@@ -7,28 +7,39 @@ staticlm is a library for small text generation models built on static (model2ve
 
 ```{toctree}
 :maxdepth: 1
-:caption: Guides
+:caption: Get started
 
-architecture
-configuration
-training
-generation
-tracking
-distributed
-extending
-release
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: API reference
-
-api/modules
+installation
+quickstart
 ```
 
 ```{toctree}
 :maxdepth: 1
-:caption: 日本語
+:caption: Guides
 
-ja/index
+guides/configuration
+guides/training
+guides/generation
+guides/tracking
+guides/distributed
+guides/extending
+guides/release
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Conceptual guides
+
+conceptual/architecture
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: API
+
+api/models
+api/trainer
+api/generator
+api/evaluation
+api/static_table
 ```

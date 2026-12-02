@@ -28,3 +28,17 @@
     border-radius: 12px;
   }
 }
+
+/* The language switch sits in furo's announcement bar, which furo draws as a dark banner meant for news. */
+.announcement {
+  background-color: var(--color-background-secondary);
+  color: var(--color-foreground-secondary);
+  border-bottom: 1px solid var(--color-background-border);
+}
+.announcement-content {
+  text-align: right;
+  padding: 0.5rem 1rem;
+}
+.announcement-content a {
+  color: var(--color-brand-content);
+}

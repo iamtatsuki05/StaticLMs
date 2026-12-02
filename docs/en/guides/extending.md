@@ -9,7 +9,7 @@ The language model's Transformer is whatever `text_config` describes, so a new o
 ## Add an input embedding to the language model
 
 1. Write an `nn.Module` with `__init__(self, vocab_size, embedding_size, hidden_size)` and `forward(self, input_ids, static_table) -> (B, T, H)`. Its output is the Transformer's `inputs_embeds`. `static_table` is the `(V, D)` static table when the mode reads it, else `None`.
-2. Register it under a name, with how it uses the static table (a `TableUse`, see [architecture.md](architecture.md#registries)):
+2. Register it under a name, with how it uses the static table (a `TableUse`, see [architecture.md](../conceptual/architecture.md#registries)):
 
    ```python
    from staticlm import INPUT_EMBEDDINGS, InputSpec, TableUse

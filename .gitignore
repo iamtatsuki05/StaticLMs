@@ -16,9 +16,8 @@ dist/
 .coverage
 .DS_Store
 
-# Sphinx (both written by scripts/build_docs.sh)
+# Sphinx (written by scripts/build_docs.sh)
 /docs/_build/
-/docs/api/
 
 # Fonts that tools/brand/build.py downloads
 /tools/brand/fonts/

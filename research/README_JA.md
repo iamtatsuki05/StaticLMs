@@ -19,7 +19,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 uv run pytest research/tests
 ```
 
-2 つの入口は、`staticlm train` と `staticlm eval` と同じく設定ファイルとフラグを読み([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、[設定](#設定) の引数も受け取ります。`static_lm` のモデルも学習・採点できます。GPU 1 枚に 1 プロセスで動かすには次のようにします。
+2 つの入口は、`staticlm train` と `staticlm eval` と同じく設定ファイルとフラグを読み([docs/ja/guides/configuration.md](../docs/ja/guides/configuration.md) を参照)、[設定](#設定) の引数も受け取ります。`static_lm` のモデルも学習・採点できます。GPU 1 枚に 1 プロセスで動かすには次のようにします。
 
 ```bash
 PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
@@ -150,7 +150,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 以前の版の `staticlm-prepare` コマンドが書いた `valid.bin`、`test.bin`、`table.npy` は、試作の `prep_data.py` が書いたファイルと 1 バイト単位で一致していました(MD5 が同じ)。`train.bin` は照合していません。また、3 節のクラスタでの学習も `staticlm-prepare` が書いた `train.bin` は使っていません。job は `train_file` で試作のデータディレクトリ(`sd-prelim/data/`)の `train.bin` を指しており、試作の `train.bin` をそのまま読んで学習しました。
 
-`staticlm-prepare` はなくなり、同梱の WikiText-103 の設定は `add_special_tokens: false` で、`datasets` からコーパスを読みます([training.md](../docs/ja/training.md#データ) を参照)。トークンは同じで、wikitext-2 の train の split では、連結したトークンが `staticlm-prepare` の `.bin` と一致しました(2,303,695 トークン)。ただしブロックは、先頭の 1,000 行より後ろで窓とずれます。1,000 行ずつの batch が、それぞれ最後の半端なブロックを捨てるためです。validation の split の 32 トークンのブロック 4,000 個のうち、`valid.bin` の窓と同じなのは先頭の 2,813 個で、残りは捨てたトークンの分だけずれています。512 トークンのブロック 465 個(以前は窓 466 個)では、同じなのは先頭の 175 個です(WikiText-103 と同じ validation の split を持つ wikitext-2 で測定)。
+`staticlm-prepare` はなくなり、同梱の WikiText-103 の設定は `add_special_tokens: false` で、`datasets` からコーパスを読みます([training.md](../docs/ja/guides/training.md#データ) を参照)。トークンは同じで、wikitext-2 の train の split では、連結したトークンが `staticlm-prepare` の `.bin` と一致しました(2,303,695 トークン)。ただしブロックは、先頭の 1,000 行より後ろで窓とずれます。1,000 行ずつの batch が、それぞれ最後の半端なブロックを捨てるためです。validation の split の 32 トークンのブロック 4,000 個のうち、`valid.bin` の窓と同じなのは先頭の 2,813 個で、残りは捨てたトークンの分だけずれています。512 トークンのブロック 465 個(以前は窓 466 個)では、同じなのは先頭の 175 個です(WikiText-103 と同じ validation の split を持つ wikitext-2 で測定)。
 
 ### 3. 同じ設定で同じ dev の CE
 
@@ -158,7 +158,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 Trainer はバッチを試作とは別の乱数列から作るので、bit 単位では一致しません。試作の値から 0.03 nats 以内に入ることを目標にします。
 
-リポジトリのルートで、`datasets` のキャッシュをノードのローカルディスクか scratch に置き([training.md](../docs/ja/training.md#キャッシュとオフラインのノード) を参照)、どの run も GPU 1 枚で動かすコマンド:
+リポジトリのルートで、`datasets` のキャッシュをノードのローカルディスクか scratch に置き([training.md](../docs/ja/guides/training.md#キャッシュとオフラインのノード) を参照)、どの run も GPU 1 枚で動かすコマンド:
 
 ```bash
 export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
@@ -186,11 +186,11 @@ done
 | `default.yaml`(WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
 | `default.yaml`(WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
 
-`prelim_repro` の 2 本は、どちらも試作の値から 0.03 nats 以内に入りました。`residual` の 2.3338 は、試作を A100 で回し直した値(2.3338)とも小数 4 桁まで一致しますが、別々の run です。丸める前の平均は 2.33381(staticlm)と 2.33379(試作の回し直し)、区間は [2.3172, 2.3510] と [2.3176, 2.3508] です。greedy 生成の重なりも試作に近く、`residual` でトークン 0.578 / 2 トークン 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(0.438 / 0.164)でした。どの値も seed 1 つで測ったものなので、差には seed による揺れも含まれますが、その大きさはこの実験では測っていません。WSD の行は当時の既定の設定(cosine で下げる decay)の値を記録したもので、調整はしていません。今の `default.yaml` は線形で下げるので([training.md](../docs/ja/training.md#学習率の-scheduler) を参照)、回し直すと別の scheduler で学習します。
+`prelim_repro` の 2 本は、どちらも試作の値から 0.03 nats 以内に入りました。`residual` の 2.3338 は、試作を A100 で回し直した値(2.3338)とも小数 4 桁まで一致しますが、別々の run です。丸める前の平均は 2.33381(staticlm)と 2.33379(試作の回し直し)、区間は [2.3172, 2.3510] と [2.3176, 2.3508] です。greedy 生成の重なりも試作に近く、`residual` でトークン 0.578 / 2 トークン 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(0.438 / 0.164)でした。どの値も seed 1 つで測ったものなので、差には seed による揺れも含まれますが、その大きさはこの実験では測っていません。WSD の行は当時の既定の設定(cosine で下げる decay)の値を記録したもので、調整はしていません。今の `default.yaml` は線形で下げるので([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照)、回し直すと別の scheduler で学習します。
 
 ## モデル
 
-ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。どちらも staticlm の言語モデルと同じように static 埋め込みの表を読みます([docs/ja/architecture.md](../docs/ja/architecture.md) を参照)。
+ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。どちらも staticlm の言語モデルと同じように static 埋め込みの表を読みます([docs/ja/conceptual/architecture.md](../docs/ja/conceptual/architecture.md) を参照)。
 
 ### データの形
 
@@ -311,7 +311,7 @@ research/staticlm_research/
 
 ## 設定
 
-入口は `staticlm train` と `staticlm eval` の引数をすべて受け取り([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、加えて下の引数を受け取ります。`model_type`(`config_name` がないとき)には `rescan` と `span_lm` も指定できます。モデルが受け付けない config の値(知らない `conditioning`、選んだ `plan` では効かない `span_lm` の option など)は、学習を始める前にエラーになります。`rescan` と `span_lm` では、`mlm: true`、`packing: true`、`text_config_overrides` はエラーです。
+入口は `staticlm train` と `staticlm eval` の引数をすべて受け取り([docs/ja/guides/configuration.md](../docs/ja/guides/configuration.md) を参照)、加えて下の引数を受け取ります。`model_type`(`config_name` がないとき)には `rescan` と `span_lm` も指定できます。モデルが受け付けない config の値(知らない `conditioning`、選んだ `plan` では効かない `span_lm` の option など)は、学習を始める前にエラーになります。`rescan` と `span_lm` では、`mlm: true`、`packing: true`、`text_config_overrides` はエラーです。
 
 `model_type: rescan`(ReScan デコーダ)
 
@@ -380,7 +380,7 @@ DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると Au
 
 二段のモデル(`span_lm`)の指標は `ce` で、計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。
 
-`evaluator_name_or_path` を指定すると、`plan: flow` の `span_lm` も続きを生成します(共通の指標は [docs/ja/training.md](../docs/ja/training.md#生成の質) を参照)。ラベルは、`flow<N>` が `flow_steps` の各ステップ数 `N` の Euler 法で区間ベクトルをサンプルし、区間を greedy に復号したもの、`oracle` が正解の区間ベクトルを同じ方法で復号したものです。区間を復号する間、それより前の区間は自分のトークンのベクトルを使います(試作と同じ)。指標が 2 つ増えます。
+`evaluator_name_or_path` を指定すると、`plan: flow` の `span_lm` も続きを生成します(共通の指標は [docs/ja/guides/training.md](../docs/ja/guides/training.md#生成の質) を参照)。ラベルは、`flow<N>` が `flow_steps` の各ステップ数 `N` の Euler 法で区間ベクトルをサンプルし、区間を greedy に復号したもの、`oracle` が正解の区間ベクトルを同じ方法で復号したものです。区間を復号する間、それより前の区間は自分のトークンのベクトルを使います(試作と同じ)。指標が 2 つ増えます。
 
 | 指標 | 意味 |
 |---|---|
@@ -391,7 +391,7 @@ DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると Au
 
 ## DeepSpeed AutoTP
 
-学習の入口は DeepSpeed AutoTP(Tensor Parallel)も動かせます。各層の重みを、同じ batch を読む GPU のグループに分けます。確かめたのは `model_type: rescan` だけで、ほかのモデルではエラーです。DDP と ZeRO([docs/ja/distributed.md](../docs/ja/distributed.md) を参照)はモデルを問いません。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、`global_batch_size` を割るデータ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。
+学習の入口は DeepSpeed AutoTP(Tensor Parallel)も動かせます。各層の重みを、同じ batch を読む GPU のグループに分けます。確かめたのは `model_type: rescan` だけで、ほかのモデルではエラーです。DDP と ZeRO([docs/ja/guides/distributed.md](../docs/ja/guides/distributed.md) を参照)はモデルを問いません。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、`global_batch_size` を割るデータ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。
 
 | | 分けるもの | 使う場面 |
 |---|---|---|
@@ -425,11 +425,11 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。`output_dir` の直下に保存されたモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`research/config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
-- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](../docs/ja/training.md#トークン数) を参照)。`optimizer/*` の統計も、各プロセスが持つ分のパラメータだけの値になります。
+- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](../docs/ja/guides/training.md#トークン数) を参照)。`optimizer/*` の統計も、各プロセスが持つ分のパラメータだけの値になります。
 
 ### 実測
 
-すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`research/config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](../docs/ja/training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm eval` の値です。`valid.bin` は `datasets` より前のパイプラインのトークンのファイルで、この 4,000 窓は、[training.md](../docs/ja/training.md#データ) で述べた余りを除けば、`add_special_tokens: false` での WikiText-103 の validation の split の先頭 4,000 ブロックと同じです。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`research/config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm eval` の値です。`valid.bin` は `datasets` より前のパイプラインのトークンのファイルで、この 4,000 窓は、[training.md](../docs/ja/guides/training.md#データ) で述べた余りを除けば、`add_special_tokens: false` での WikiText-103 の validation の split の先頭 4,000 ブロックと同じです。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
 
 | 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -452,7 +452,7 @@ dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、staticlm の
 どの run も、重み、static 埋め込みの表、optimizer の状態を float32 で持ち、行列積を `torch.autocast` のもとで bfloat16 で計算しました。DeepSpeed 自身の `bf16` は使っていません。autocast を有効にする方法は 2 通りです。
 
 - **Trainer の `bf16`**(GPU 1 枚と DDP の行): `research/config/train/distributed.yaml` の `bf16: true` です。DDP は float32 の勾配を all-reduce します。
-- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--bf16 False` を指定し、DeepSpeed の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です。測定時の例の設定はこの形でした([docs/ja/distributed.md](../docs/ja/distributed.md#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
+- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--bf16 False` を指定し、DeepSpeed の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です。測定時の例の設定はこの形でした([docs/ja/guides/distributed.md](../docs/ja/guides/distributed.md#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
 
 forward と backward の autocast の設定は両方の組で同じです。ただし、組をまたいだ 2 行は、分け方のほかに 2 点が違います。step を動かす実行エンジン(DeepSpeed か Trainer の DDP か)と、ZeRO-1 と DDP の比較では勾配をやりとりするときの精度です。分け方だけの効果を見るなら同じ組の中で比べてください。組をまたいだ差には、この 3 つのどれもが効いている可能性があります。
 

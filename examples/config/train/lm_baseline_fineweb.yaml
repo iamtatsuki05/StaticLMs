@@ -3,7 +3,7 @@
 # (examples/config/eval/lm_fineweb.yaml). [CLS] starts and [SEP] ends every document, as in transformers' run_clm.py.
 # The first run downloads the file (2.15 GB) and tokenizes it into the datasets cache (HF_DATASETS_CACHE): about
 # 12 GB of Arrow files and, estimated from a 20,000-document sample, about 5 minutes of tokenizing in one process
-# (docs/training.md).
+# (docs/en/guides/training.md).
 # Another language: FineWeb2 (hf://datasets/HuggingFaceFW/fineweb-2/data/<language>_<script>/...) with a static
 # model for that language.
 config_name: examples/config/model/lm_baseline.json

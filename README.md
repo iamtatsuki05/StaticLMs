@@ -68,7 +68,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev cross-entropy
 ```
 
-As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#data). The other configs read the same data:
+As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/en/guides/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md#data). The other configs read the same data:
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline
@@ -90,13 +90,13 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosin
     --output_file outputs/l4_cosine/eval.json
 ```
 
-If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm train` and `staticlm eval` each take one; start from copies of the files in [examples/config/](https://github.com/iamtatsuki05/staticlm/tree/main/examples/config). For training, copy [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/examples/config/train/lm_static.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: examples/config/model/lm_static.json` with a copy of that file. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
+If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/en/guides/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/configuration.md)) and pass their paths. `staticlm train` and `staticlm eval` each take one; start from copies of the files in [examples/config/](https://github.com/iamtatsuki05/staticlm/tree/main/examples/config). For training, copy [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/examples/config/train/lm_static.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: examples/config/model/lm_static.json` with a copy of that file. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
 staticlm train path/to/train.yaml
 ```
 
-`staticlm train --help` and `staticlm eval --help` list every argument by group, and `staticlm schema train` prints the JSON Schema of a training config file, with which an editor completes and checks the file (see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md#config-file-schema-staticlm-schema)).
+`staticlm train --help` and `staticlm eval --help` list every argument by group, and `staticlm schema train` prints the JSON Schema of a training config file, with which an editor completes and checks the file (see [docs/en/guides/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/configuration.md#config-file-schema-staticlm-schema)).
 
 Or skip the config files and use the Python API below.
 
@@ -131,7 +131,7 @@ model.save_pretrained('my_model')  # the static table is saved with the weights
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
 
-A bidirectional Transformer makes a masked language model, whose trained body is a sentence encoder ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#use-as-a-sentence-encoder)):
+A bidirectional Transformer makes a masked language model, whose trained body is a sentence encoder ([docs/en/guides/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md#use-as-a-sentence-encoder)):
 
 ```python
 from staticlm import StaticLMForMaskedLM
@@ -151,7 +151,7 @@ inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_
 logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 ```
 
-`model.to_static_model(tokenizer)` exports, for each token, the vector it contributes to the Transformer's input as a row of a model2vec `StaticModel`, which model2vec and sentence-transformers load ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#export-the-token-rows-to-model2vec)).
+`model.to_static_model(tokenizer)` exports, for each token, the vector it contributes to the Transformer's input as a row of a model2vec `StaticModel`, which model2vec and sentence-transformers load ([docs/en/guides/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md#export-the-token-rows-to-model2vec)).
 
 <p align="center">
   <picture>
@@ -183,13 +183,13 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 
 ## Documentation
 
-- [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/architecture.md): data shapes, the language model and the masked language model, registries
-- [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md): every config field
-- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, result schema
-- [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/tracking.md): W&B and TensorBoard, run names, offline mode
-- [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO, torch.compile
-- [Extending](https://github.com/iamtatsuki05/staticlm/blob/main/docs/extending.md): another Transformer, an input or output embedding or a head
-- [Docs site and releases](https://github.com/iamtatsuki05/staticlm/blob/main/docs/release.md): building the docs, GitHub Pages, PyPI Trusted Publishing, release steps
+- [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/conceptual/architecture.md): data shapes, the language model and the masked language model, registries
+- [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/configuration.md): every config field
+- [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md): Trainer, schedules, optimizer, logged metrics, result schema
+- [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/tracking.md): W&B and TensorBoard, run names, offline mode
+- [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO, torch.compile
+- [Extending](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/extending.md): another Transformer, an input or output embedding or a head
+- [Docs site and releases](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/release.md): building the docs, GitHub Pages, PyPI Trusted Publishing, release steps
 
 Japanese versions are in [docs/ja/](https://github.com/iamtatsuki05/staticlm/tree/main/docs/ja). The research models, the reproduction of the preliminary experiment and AutoTP are documented in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md).
 
@@ -200,7 +200,7 @@ uv run tox                  # ruff check, ruff format --check, mypy, mypy on res
 sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
 
-See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIBUTING.md) for the workflow and [docs/release.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/release.md) for releases.
+See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIBUTING.md) for the workflow and [docs/en/guides/release.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/release.md) for releases.
 
 ## Layout
 
@@ -218,7 +218,7 @@ src/staticlm/
   evaluation.py      metrics
   cli/               arguments, distributed checks, train() (staticlm train), evaluate() (staticlm eval)
 tests/     mirrors src/staticlm/; the tests of training runs share the fixtures of tests/cli/
-docs/      English documentation, docs/ja/ Japanese
+docs/      documentation: docs/en/ English, docs/ja/ Japanese
 research/  not part of the package: the research models (staticlm_research/), their configs and tests, the preliminary
            prototype (prelim/) and the parity check (tools/)
 ```
