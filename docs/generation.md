@@ -16,6 +16,8 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 `generate` returns a numpy array of the prompt and the new tokens, as `StaticLMForCausalLM.generate` returns a tensor.
 
+[examples/generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py) exports a saved model and generates from one prompt on both backends, with their times and whether their tokens are equal.
+
 ## Choose a backend
 
 | `backend` | Runs the model in | Install | Use it for |

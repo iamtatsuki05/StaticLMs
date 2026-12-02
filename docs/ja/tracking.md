@@ -21,7 +21,7 @@ run_name: my_run          # 省略可。下を参照
 
 ```bash
 export WANDB_PROJECT=staticlm
-staticlm train config/train/lm_static.yaml --report_to wandb
+staticlm train examples/config/train/lm_static.yaml --report_to wandb
 ```
 
 ## run の名前

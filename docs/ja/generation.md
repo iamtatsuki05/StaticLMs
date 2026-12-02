@@ -16,6 +16,8 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 `generate` は prompt と新しいトークンを numpy の配列で返します(`StaticLMForCausalLM.generate` は tensor で返します)。
 
+[examples/generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py) は、保存したモデルを書き出し、同じ prompt から両方の backend で生成して、それぞれの時間とトークン列が一致するかを表示します。
+
 ## backend の選び方
 
 | `backend` | モデルを動かすもの | install | 用途 |

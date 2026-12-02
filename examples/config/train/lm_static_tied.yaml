@@ -1,17 +1,18 @@
-# Experiment C: the baseline language model with the input embedding fixed to the static table.
-# Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table static` (ds_L1);
-# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; the research
-# entry point (research/README.md) adds --decay_all_parameters true for the prototype's decay on every parameter.
-# input_embedding picks the variant (for example --config_overrides input_embedding=static_unit): static (fixed rows), static_unit (fixed rows scaled to length 1), static_small (fixed rows + a learned 64-wide table), small_only (the 64-wide table alone), static_init (a trained copy of the rows, starting from the static table).
+# The lightest language model: the static table fixed at the input and at the output.
+# The output layer scores against the fixed static rows through a learned map, so only that map, the per-token
+# bias, the input projection and the Transformer are trained (1,082,456 values for this config, against
+# 16,069,208 for lm_baseline.yaml).
+# --config_overrides input_embedding=static_init trains a copy of the rows instead (8,641,624 trained values).
+# --config_overrides output_embedding=learned gives back the ordinary output layer.
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/lm_static.json
+config_name: examples/config/model/lm_static_tied.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
 
-output_dir: outputs/lm_static
+output_dir: outputs/lm_static_tied
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps

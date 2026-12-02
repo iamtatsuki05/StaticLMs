@@ -60,37 +60,37 @@ Python 3.12 以上が必要です。
 
 ## 使い方
 
-clone したリポジトリのルートで実行してください。`config/` は wheel に含まれません。
+clone したリポジトリのルートで実行してください。`examples/config/` は wheel に含まれません。
 
 ```bash
-staticlm train config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習。outputs/lm_static に保存する
-staticlm eval config/eval/lm.yaml --model_name_or_path outputs/lm_static \
-    --output_file outputs/lm_static/eval.json                 # dev の CE
+staticlm train examples/config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習。outputs/lm_static に保存する
+staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_static \
+    --output_file outputs/lm_static/eval.json                          # dev の CE
 ```
 
 transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/training.md](docs/ja/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
 
 ```bash
-staticlm train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
-staticlm train config/train/lm_static_tied.yaml               # 入力と出力の両方で static な表を固定する
-staticlm train config/train/lm_output_static_2m.yaml          # 出力は potion-base-2M の幅 64 の行と照合する
-staticlm eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
-staticlm eval config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
-staticlm train config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
-staticlm train config/train/lm_baseline_fineweb_packed.yaml   # 同じ学習を、文書を丸ごと詰めて行う(trl が必要)
-staticlm eval config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
+staticlm train examples/config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
+staticlm train examples/config/train/lm_static_tied.yaml               # 入力と出力の両方で static な表を固定する
+staticlm train examples/config/train/lm_output_static_2m.yaml          # 出力は potion-base-2M の幅 64 の行と照合する
+staticlm eval examples/config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
+staticlm eval examples/config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
+staticlm train examples/config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
+staticlm train examples/config/train/lm_baseline_fineweb_packed.yaml   # 同じ学習を、文書を丸ごと詰めて行う(trl が必要)
+staticlm eval examples/config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
 ```
 
 どちらのコマンドも、ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
 
 ```bash
-staticlm train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
+staticlm train examples/config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
-staticlm eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
+staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
     --output_file outputs/l4_cosine/eval.json
 ```
 
-`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/lm_static.yaml](config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
+`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[examples/config/](examples/config/) のファイルを写して使ってください。学習なら [examples/config/train/lm_static.yaml](examples/config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: examples/config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm train path/to/train.yaml
@@ -160,9 +160,19 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
   </picture>
 </p>
 
+## 例
+
+[examples/](https://github.com/iamtatsuki05/staticlm/tree/main/examples) に、CPU で動く短い script があります。各 script は依存を冒頭に宣言しているので、`uv run examples/<script>.py` で依存ごと入れて動きます。既定では公開のモデルとデータセットを読みます。
+
+- [train_causal_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_causal_lm.py): model2vec のモデルから因果言語モデルを作り、`StaticLMTrainer` で学習して保存し、生成する。
+- [train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py): masked language model を学習し、本体を sentence-transformers のモデルとして保存する。
+- [evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py): sentence-transformers のモデルを、sentence-transformers の `EmbeddingSimilarityEvaluator` で STS-B を使って評価する。
+- [export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py): `to_static_model` でモデルのトークンの行を model2vec に書き出す。
+- [generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py): 因果言語モデルを ONNX に書き出し、`StaticLMGenerator` の `torch` と `onnx` で生成する。
+
 ## 選べるもの
 
-`model_type` とその下のモデルの項目は、モデルの config の JSON(`config/model/*.json`)か `config_overrides` で指定します。最後の行は学習の引数です。
+`model_type` とその下のモデルの項目は、モデルの config の JSON(`examples/config/model/*.json`)か `config_overrides` で指定します。最後の行は学習の引数です。
 
 | 設定 | 値 |
 |---|---|
@@ -195,7 +205,8 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 ## ディレクトリ
 
 ```
-config/    model/ の JSON、train/ と eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
+examples/  学習、評価、書き出し、生成の script。config/ に model/ の JSON、train/ と eval/ の YAML、
+           train/ds_config/ の DeepSpeed の JSON
 scripts/   build_docs.sh
 src/staticlm/
   models/            言語モデル(static_lm/)、入力と出力の埋め込み

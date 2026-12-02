@@ -1,25 +1,21 @@
-# Masked language model (BERT-style encoder) with the input embedding fixed to the static table: one bidirectional
-# BERT layer of width 256, 512-token blocks, 15% of the tokens to predict, WSD schedule. Width, depth, blocks, token
-# budget and schedule are those of lm_static.yaml, so the two objectives can be compared.
-# The trained model's body (saved at the root of output_dir) is a sentence encoder for sentence-transformers
-# (docs/training.md).
-# input_embedding picks the variant, as in lm_static.yaml (for example --config_overrides input_embedding=static_small).
-# For depth, add --text_config_overrides num_hidden_layers=4.
+# Baseline language model: learned input embedding, one Transformer layer, 512-token blocks, WSD schedule.
+# Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table learned` (d_L1);
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; the research
+# entry point (research/README.md) adds --decay_all_parameters true for the prototype's decay on every parameter.
+# For depth, add --text_config_overrides n_layer=8 (the prototype ran 0, 1, 2, 4 and 8).
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/mlm_static.json
+config_name: examples/config/model/lm_baseline.json
 static_model_name_or_path: minishlab/potion-base-8M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
-mlm: true
-mlm_probability: 0.15
 
-output_dir: outputs/mlm_static
+output_dir: outputs/lm_baseline
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU.
+# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9

@@ -11,7 +11,7 @@ global_batch_size: 1024          # per_device_train_batch_size の代わり
 gradient_accumulation_steps: 1
 ```
 
-staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(`per_device_train_batch_size` は既定の 8 のままにしてください)。`config/train/lm_static_distributed.yaml` は、`lm_static.yaml` を `global_batch_size: 64` にしたものです。
+staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(`per_device_train_batch_size` は既定の 8 のままにしてください)。`examples/config/train/lm_static_distributed.yaml` は、`lm_static.yaml` を `global_batch_size: 64` にしたものです。
 
 データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm train` を動かせば 1 プロセスです。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
@@ -22,8 +22,8 @@ optimizer の 1 step あたりのトークン数 = `global_batch_size x block_si
 GPU 1 枚につき 1 プロセスを起動します。
 
 ```bash
-torchrun --standalone --nproc_per_node=4 --no-python staticlm train config/train/lm_static_distributed.yaml
-accelerate launch --num_processes=4 --no_python staticlm train config/train/lm_static_distributed.yaml
+torchrun --standalone --nproc_per_node=4 --no-python staticlm train examples/config/train/lm_static_distributed.yaml
+accelerate launch --num_processes=4 --no_python staticlm train examples/config/train/lm_static_distributed.yaml
 ```
 
 `--no-python`(accelerate では `--no_python`)を付けると、Python の script ではなく `staticlm train` コマンドをそのまま起動します。
@@ -35,7 +35,7 @@ accelerate launch --num_processes=4 --no_python staticlm train config/train/lm_s
 - `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分のブロックを読み、各 rank にその分を送る。
 - `false`: 各 rank が `IterableDatasetShard` を通して列の全体を読み、自分の分だけを残す。
 
-どちらの場合も、各 rank は別々のブロックを受け取り、同じブロックを 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。`config/train/lm_static_distributed.yaml` は `dispatch_batches: false` にしてあります。staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列(`streaming` と同じ iterable な dataset)で、ReScan デコーダの設定を対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。map-style の dataset では `false` が accelerate の既定です。
+どちらの場合も、各 rank は別々のブロックを受け取り、同じブロックを 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。`examples/config/train/lm_static_distributed.yaml` は `dispatch_batches: false` にしてあります。staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列(`streaming` と同じ iterable な dataset)で、ReScan デコーダの設定を対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。map-style の dataset では `false` が accelerate の既定です。
 
 | GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
 |---|---|---|
@@ -61,11 +61,11 @@ extra を入れます(Linux と CUDA が必要です。DeepSpeed は macOS に�
 pip install 'staticlm[distributed]'
 ```
 
-設定は `deepspeed` で渡します。`config/train/ds_config/` に `ds_zero1.json` と `ds_zero2.json` の例があります。
+設定は `deepspeed` で渡します。`examples/config/train/ds_config/` に `ds_zero1.json` と `ds_zero2.json` の例があります。
 
 ```bash
-torchrun --standalone --nproc_per_node=2 --no-python staticlm train config/train/lm_static_distributed.yaml \
-    --deepspeed config/train/ds_config/ds_zero1.json
+torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/config/train/lm_static_distributed.yaml \
+    --deepspeed examples/config/train/ds_config/ds_zero1.json
 ```
 
 - **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `fp16` と `bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にします。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) の実測はこの autocast の設定で取ったもので、`"auto"` の設定ではまだ測っていません。

@@ -89,7 +89,7 @@ The training settings of `sd.py --mode direct` map as follows. The model is not 
 | `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
 | `--T 512` | `text_config.n_positions: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
-| `--max_eval_windows 480 --eval_bs 16` | `max_eval_samples: 480`, `per_device_eval_batch_size: 16` in `config/eval/lm.yaml` |
+| `--max_eval_windows 480 --eval_bs 16` | `max_eval_samples: 480`, `per_device_eval_batch_size: 16` in `examples/config/eval/lm.yaml` |
 
 #### Two-stage language model
 
@@ -354,7 +354,7 @@ The shipped training configs are in `research/config/train/`: `default.yaml` and
 
 `custom_lr_scheduler: prelim_cosine` reproduces the preliminary experiment: the factor at step `s` is `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))`. Unlike transformers' `cosine`, the cosine starts at step 0 instead of after warmup. `custom_lr_scheduler` replaces `lr_scheduler_type`, so leave `lr_scheduler_type` and `lr_scheduler_kwargs` unset; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` raises an error. To go back to a transformers schedule from `prelim_repro.yaml`, remove its `custom_lr_scheduler` line. A flag cannot set it back to `null`: `--custom_lr_scheduler None` passes the string `None`, which is an error.
 
-The default optimizer is the Trainer's AdamW, which skips weight decay on biases and LayerNorm weights. `research/config/train/prelim_repro.yaml` matches the preliminary experiment instead: `optim: adamw_torch`, betas (0.9, 0.95), `weight_decay: 0.01` on every parameter (`decay_all_parameters: true`), gradient clipping at 1.0. `--decay_all_parameters true` gives a staticlm language model config (`config/train/lm_baseline.yaml`, `lm_static.yaml`) the prototype's decay as well.
+The default optimizer is the Trainer's AdamW, which skips weight decay on biases and LayerNorm weights. `research/config/train/prelim_repro.yaml` matches the preliminary experiment instead: `optim: adamw_torch`, betas (0.9, 0.95), `weight_decay: 0.01` on every parameter (`decay_all_parameters: true`), gradient clipping at 1.0. `--decay_all_parameters true` gives a staticlm language model config (`examples/config/train/lm_baseline.yaml`, `lm_static.yaml`) the prototype's decay as well.
 
 A DeepSpeed config with `tensor_parallel.autotp_size` above 1 turns on AutoTP (see [DeepSpeed AutoTP](#deepspeed-autotp)).
 

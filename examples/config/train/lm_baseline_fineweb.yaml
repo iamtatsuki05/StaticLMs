@@ -1,12 +1,12 @@
 # lm_baseline.yaml on FineWeb (English) instead of WikiText-103, for one epoch: one file of sample/10BT to train on
 # (1,048,581 documents, about 706M tokens, about 1.38M blocks of 512), and another file held out for scoring
-# (config/eval/lm_fineweb.yaml). [CLS] starts and [SEP] ends every document, as in transformers' run_clm.py.
+# (examples/config/eval/lm_fineweb.yaml). [CLS] starts and [SEP] ends every document, as in transformers' run_clm.py.
 # The first run downloads the file (2.15 GB) and tokenizes it into the datasets cache (HF_DATASETS_CACHE): about
 # 12 GB of Arrow files and, estimated from a 20,000-document sample, about 5 minutes of tokenizing in one process
 # (docs/training.md).
 # Another language: FineWeb2 (hf://datasets/HuggingFaceFW/fineweb-2/data/<language>_<script>/...) with a static
 # model for that language.
-config_name: config/model/lm_baseline.json
+config_name: examples/config/model/lm_baseline.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
 # Named so that the training file is not divided by validation_split_percentage; read only to evaluate during

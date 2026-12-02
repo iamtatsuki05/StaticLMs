@@ -42,9 +42,9 @@ Both `datasets.map` steps (tokenizing, grouping) write Arrow files to the `datas
 export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 ```
 
-On a node without internet access, either point `train_file` and `validation_file` at local copies of the files, or fill `HF_DATASETS_CACHE` on a node with internet access (one run, or `datasets.load_dataset(name, config)`) and set `HF_HUB_OFFLINE=1` and `HF_DATASETS_OFFLINE=1` on the offline node. The static model (`static_model_name_or_path`, its table and tokenizer, and `output_static_model_name_or_path` when it is set) comes from the Hub cache (`HF_HOME`) the same way: download it with the same `HF_HOME` first, for example `hf download minishlab/potion-base-8M` (add `--revision` when the run pins `static_model_revision`). `streaming: true` reads and tokenizes the text while training or scoring and writes no cache; training then reads the blocks in file order, needs `max_steps`, and every run tokenizes again. `config/eval/lm_fineweb.yaml` uses it to score the first 4,033 blocks of a held-out file without converting the whole file.
+On a node without internet access, either point `train_file` and `validation_file` at local copies of the files, or fill `HF_DATASETS_CACHE` on a node with internet access (one run, or `datasets.load_dataset(name, config)`) and set `HF_HUB_OFFLINE=1` and `HF_DATASETS_OFFLINE=1` on the offline node. The static model (`static_model_name_or_path`, its table and tokenizer, and `output_static_model_name_or_path` when it is set) comes from the Hub cache (`HF_HOME`) the same way: download it with the same `HF_HOME` first, for example `hf download minishlab/potion-base-8M` (add `--revision` when the run pins `static_model_revision`). `streaming: true` reads and tokenizes the text while training or scoring and writes no cache; training then reads the blocks in file order, needs `max_steps`, and every run tokenizes again. `examples/config/eval/lm_fineweb.yaml` uses it to score the first 4,033 blocks of a held-out file without converting the whole file.
 
-The `.bin` files of the old `staticlm-prepare` cannot be read anymore. To get the same data, give the corpus they came from: `dataset_name: Salesforce/wikitext`, `dataset_config_name: wikitext-103-raw-v1` and `add_special_tokens: false` for `wikitext103_potion8m`, or `train_file` and `validation_file` of the two FineWeb parquet files for `fineweb_potion8m` (see `config/train/lm_baseline_fineweb.yaml`). Only the leading blocks are the old windows; after the first batch of 1,000 texts, the remainders above shift every block against them. Validation numbers measured on the old `.bin` windows are therefore not bit-comparable with numbers measured on the new blocks: re-measure every model of a comparison with one pipeline. `staticlm eval` gives the same numbers only for the same blocks. The arguments name files and splits, not ranges of documents: `max_eval_samples: 4033` of `config/eval/lm_fineweb.yaml` takes the old `valid` split (the first 3,000 documents of the validation file), but the old `test` split (documents 3,000 to 6,000) has no equivalent.
+The `.bin` files of the old `staticlm-prepare` cannot be read anymore. To get the same data, give the corpus they came from: `dataset_name: Salesforce/wikitext`, `dataset_config_name: wikitext-103-raw-v1` and `add_special_tokens: false` for `wikitext103_potion8m`, or `train_file` and `validation_file` of the two FineWeb parquet files for `fineweb_potion8m` (see `examples/config/train/lm_baseline_fineweb.yaml`). Only the leading blocks are the old windows; after the first batch of 1,000 texts, the remainders above shift every block against them. Validation numbers measured on the old `.bin` windows are therefore not bit-comparable with numbers measured on the new blocks: re-measure every model of a comparison with one pipeline. `staticlm eval` gives the same numbers only for the same blocks. The arguments name files and splits, not ranges of documents: `max_eval_samples: 4033` of `examples/config/eval/lm_fineweb.yaml` takes the old `valid` split (the first 3,000 documents of the validation file), but the old `test` split (documents 3,000 to 6,000) has no equivalent.
 
 ### Packing
 
@@ -58,9 +58,9 @@ The `.bin` files of the old `staticlm-prepare` cannot be read anymore. To get th
 `packing: true` packs whole texts into rows instead of cutting their concatenation into blocks, and lets each token attend only to the tokens of its own text. It needs trl 1.19 or later (`pip install 'staticlm[packing]'`) and a `static_lm` model whose Transformer attends to the whole sequence in every layer, such as GPT-2 or BERT. A Transformer with windowed layers (ModernBERT's `local_attention`, a `sliding_window`) is refused before any text is tokenized: set `packing: false`, or for ModernBERT `global_attn_every_n_layers: 1` in `text_config`. A `sliding_window` is refused even when it is no shorter than `block_size`, where it would change nothing. Both objectives take it:
 
 ```bash
-staticlm train config/train/lm_baseline_fineweb_packed.yaml   # causal language model on FineWeb
-staticlm train config/train/mlm_static_fineweb_packed.yaml    # masked language model on FineWeb
-staticlm train config/train/lm_baseline.yaml --packing true
+staticlm train examples/config/train/lm_baseline_fineweb_packed.yaml   # causal language model on FineWeb
+staticlm train examples/config/train/mlm_static_fineweb_packed.yaml    # masked language model on FineWeb
+staticlm train examples/config/train/lm_baseline.yaml --packing true
 ```
 
 1. The texts are tokenized as in step 2 above. `trl.data_utils.pack_dataset` then packs the texts of each batch of 1,000 into rows of at most `block_size` tokens, best fit decreasing, in place of step 3. Each row holds `input_ids` and `seq_lengths`, the lengths of its texts. A text is one row of the data: a FineWeb document, but one line (a paragraph or a heading) of WikiText. Best fit decreasing places the longest texts first, so `max_train_samples` and `max_eval_samples` keep the first rows, which hold the longest texts of the first batches, not the first texts.
@@ -72,7 +72,7 @@ The boundaries go to the model as `document_ids`, which only `StaticLMModel` rea
 
 Per batch the collators hand over `B x T` ids (1.5 MiB for 128 rows of 512, made in 9 ms on one CPU thread for the causal model; 74 ms and 130 MiB when they made the 4D mask themselves), and the model builds the `B x T x T` mask on its device at every forward. The training dataset keeps its `seq_lengths` column for the collator, so `staticlm train` sets `remove_unused_columns: false`. The token count of the logs takes the mean row length (see [Token counts](#token-counts)).
 
-With packing, `eval_loss` and `staticlm eval`'s `ce` score each token within its own text, from position 0 of that text. Their numbers do not continue those of blocks, where a block's tokens see the text before them and cross text boundaries; compare packed models with packed models. `staticlm eval` with `packing: true` takes each row's mean cross-entropy over the tokens its labels score, and reports the mean of those row means with its interval, not a mean weighted by tokens. A row without a scored token (one made only of one-token texts or pieces) has no mean and is left out of the metrics and of `num_blocks`. The result also holds `packing_strategy` and `packing_mask_document_starts`. Generation, which continues one text from a block, is refused. `staticlm eval` cannot stream packed rows, so it tokenizes the whole validation file: `--packing true --streaming false` with `config/eval/lm_fineweb.yaml`.
+With packing, `eval_loss` and `staticlm eval`'s `ce` score each token within its own text, from position 0 of that text. Their numbers do not continue those of blocks, where a block's tokens see the text before them and cross text boundaries; compare packed models with packed models. `staticlm eval` with `packing: true` takes each row's mean cross-entropy over the tokens its labels score, and reports the mean of those row means with its interval, not a mean weighted by tokens. A row without a scored token (one made only of one-token texts or pieces) has no mean and is left out of the metrics and of `num_blocks`. The result also holds `packing_strategy` and `packing_mask_document_starts`. Generation, which continues one text from a block, is refused. `staticlm eval` cannot stream packed rows, so it tokenizes the whole validation file: `--packing true --streaming false` with `examples/config/eval/lm_fineweb.yaml`.
 
 `streaming` is an error with packing, which needs the whole dataset to pack. The speed and memory on a GPU, DDP and DeepSpeed have not been measured with packing.
 
@@ -81,13 +81,13 @@ With packing, `eval_loss` and `staticlm eval`'s `ce` score each token within its
 `mlm: true` trains the config's masked language model, `StaticLMForMaskedLM` for `static_lm` (see [architecture.md](architecture.md#masked-language-model)), instead of the causal language model. The argument names are those of transformers' `run_mlm.py`:
 
 ```bash
-staticlm train config/train/mlm_static.yaml
-staticlm train config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
+staticlm train examples/config/train/mlm_static.yaml
+staticlm train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
 ```
 
 The blocks are the same as for the language model, without `labels`. transformers' `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` masks each batch: it chooses `mlm_probability` (default 0.15) of the tokens, replaces 80% of the chosen ones with `[MASK]` and 10% with a random token, leaves 10% as they are, and sets the label of every other position to -100. The blocks carry no `special_tokens_mask`, so the collator asks the tokenizer which ids are special and never chooses `[CLS]`, `[SEP]`, `[PAD]`, `[UNK]` or `[MASK]`. `run_mlm.py` keeps the tokenizer's `special_tokens_mask` instead, which marks only the `[CLS]` and `[SEP]` the tokenizer adds, so it can mask an `[UNK]` (107 of the 243,578 tokens of wikitext-2's validation split) or a `[MASK]` written in the text. The masks are drawn again each time a block is read, evaluation included, so two evaluations of one checkpoint differ slightly. The logged `perplexity` is the exponential of the masked-token loss, not a language model's perplexity, and `staticlm eval`, which scores causal language models, refuses a masked language model checkpoint before computing any metric. A `mlm_probability` other than 0.15 without `mlm: true` is an error.
 
-`config/train/mlm_static.yaml` trains one BERT layer of width 256 (`config/model/mlm_static.json`) on the static input, with the width, blocks, token budget and schedule of `lm_static.yaml`. Its BERT config states `hidden_dropout_prob` and `attention_probs_dropout_prob` as 0.0, like the language models (BERT's default is 0.1), and `type_vocab_size: 1`: staticlm does not read `token_type_ids`, so BERT adds its first token-type row at every position and a second row would never be trained.
+`examples/config/train/mlm_static.yaml` trains one BERT layer of width 256 (`examples/config/model/mlm_static.json`) on the static input, with the width, blocks, token budget and schedule of `lm_static.yaml`. Its BERT config states `hidden_dropout_prob` and `attention_probs_dropout_prob` as 0.0, like the language models (BERT's default is 0.1), and `type_vocab_size: 1`: staticlm does not read `token_type_ids`, so BERT adds its first token-type row at every position and a second row would never be trained.
 
 ### Use as a sentence encoder
 
@@ -106,6 +106,8 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that 
 
 When it loads the body, transformers reports the masked language model's head (`transform.*`, `lm_head.*`) as unexpected weights; the body itself loads in full. Mean pooling skips padding, and a bidirectional Transformer does not attend to it, so a sentence gets the same embedding alone and in a padded batch. sentence-transformers is not a dependency of staticlm; install it yourself. The tests that check this snippet's modules and the padding run only where it is installed (checked with 6.3.0), so the test suite skips them otherwise. staticlm does not yet train the encoder further with a contrastive loss.
 
+[examples/train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py) trains a masked language model and saves its encoder this way, and [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) scores an encoder on STS-B.
+
 ### Export the token rows to model2vec
 
 `to_static_model(tokenizer, normalize=False)` turns the token rows of any `static_lm` model (`StaticLMModel`, `StaticLMForCausalLM` or `StaticLMForMaskedLM`) into a [model2vec](https://github.com/MinishLab/model2vec) `StaticModel`. It embeds a text as the mean of its tokens' rows, without the Transformer. It needs the `model2vec` extra (`pip install 'staticlm[model2vec]'`):
@@ -121,6 +123,8 @@ model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_bas
 static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 ```
+
+[examples/export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py) runs these steps on a saved model.
 
 Only the input side is exported: the output layer, including a separate `output_static_table`, is not part of the `StaticModel`. Save it in a directory of its own: model2vec writes its own `config.json`, which would replace the model's. sentence-transformers loads the same directory as a `StaticEmbedding` module, followed by `Normalize` when `normalize=True` (checked with sentence-transformers 6.3.0 and model2vec 0.11.0).
 
@@ -255,24 +259,24 @@ class SaveAtSteps(TrainerCallback):
         control.should_save = state.global_step in self.steps or state.global_step == state.max_steps
 
 
-trainer = build_trainer(parse_arguments(['config/train/lm_static.yaml', '--save_total_limit', '100']))
+trainer = build_trainer(parse_arguments(['examples/config/train/lm_static.yaml', '--save_total_limit', '100']))
 trainer.add_callback(SaveAtSteps([1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]))
 trainer.train()
 ```
 
 ## Evaluation
 
-`staticlm eval` scores the first `max_eval_samples` blocks of the validation split (up to 480 blocks of 512 tokens of WikiText-103's validation split in `config/eval/lm.yaml`; all blocks when unset). It cuts the blocks as `staticlm train` does (see [Data](#data)), with the tokenizer saved with the model. staticlm does not save the training `block_size` and `add_special_tokens` with the model, so state in the evaluation config the values the model was trained with: `add_special_tokens` always (the shipped evaluation configs do), and `block_size` when training set one (both default to the model's `max_position_embeddings`). For example, score with `config/eval/lm.yaml` for `config/train/lm_baseline.yaml` and `config/eval/lm_fineweb.yaml` for `config/train/lm_baseline_fineweb.yaml`. Every metric is computed per block, and the reported value is the mean over blocks with a 95% bootstrap interval that resamples blocks. The interval is the 2.5th and 97.5th percentiles (`numpy.percentile`) of the means of `bootstrap_samples` resamples drawn with a NumPy generator seeded with `seed`. It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
+`staticlm eval` scores the first `max_eval_samples` blocks of the validation split (up to 480 blocks of 512 tokens of WikiText-103's validation split in `examples/config/eval/lm.yaml`; all blocks when unset). It cuts the blocks as `staticlm train` does (see [Data](#data)), with the tokenizer saved with the model. staticlm does not save the training `block_size` and `add_special_tokens` with the model, so state in the evaluation config the values the model was trained with: `add_special_tokens` always (the shipped evaluation configs do), and `block_size` when training set one (both default to the model's `max_position_embeddings`). For example, score with `examples/config/eval/lm.yaml` for `examples/config/train/lm_baseline.yaml` and `examples/config/eval/lm_fineweb.yaml` for `examples/config/train/lm_baseline_fineweb.yaml`. Every metric is computed per block, and the reported value is the mean over blocks with a 95% bootstrap interval that resamples blocks. The interval is the 2.5th and 97.5th percentiles (`numpy.percentile`) of the means of `bootstrap_samples` resamples drawn with a NumPy generator seeded with `seed`. It draws the same resamples and takes the same percentiles as the prototype's `boot`; a test checks this.
 
 | Metric | Meaning |
 |---|---|
 | `ce` | Mean token cross-entropy (nats) |
 
-A language model gets `ce`, from blocks of `block_size` tokens (by default the model's `max_position_embeddings`). For `static_lm`, `logits[:, t]` predicts token `t + 1`, so the first token of each block is not scored. `config/eval/lm.yaml` scores the blocks of 512 tokens of WikiText-103's validation split in batches of 16 with `max_eval_samples: 480`, as the preliminary experiment did (the split holds 465 such blocks, the old `valid.bin` 466 windows, so all are scored). The metrics of the research models are in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
+A language model gets `ce`, from blocks of `block_size` tokens (by default the model's `max_position_embeddings`). For `static_lm`, `logits[:, t]` predicts token `t + 1`, so the first token of each block is not scored. `examples/config/eval/lm.yaml` scores the blocks of 512 tokens of WikiText-103's validation split in batches of 16 with `max_eval_samples: 480`, as the preliminary experiment did (the split holds 465 such blocks, the old `valid.bin` 466 windows, so all are scored). The metrics of the research models are in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
 
 ### Generation quality
 
-With `evaluator_name_or_path` set, `staticlm eval` also continues each block and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `max_new_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. `config/eval/lm_generation.yaml` uses 256 blocks, a 256-token prompt and 64 new tokens.
+With `evaluator_name_or_path` set, `staticlm eval` also continues each block and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `max_new_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. `examples/config/eval/lm_generation.yaml` uses 256 blocks, a 256-token prompt and 64 new tokens.
 
 | Metric | Meaning |
 |---|---|
@@ -304,7 +308,7 @@ Every entry in `metrics` has the same three fields. The numbers above only show 
 
 ### From Python
 
-`staticlm.evaluation.evaluate_language_model(model, blocks)` scores a model on rows with `input_ids` (a list of dicts or a `datasets.Dataset`) and returns the same `EvaluationResult` without the data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`). The example scores the blocks of `config/eval/lm.yaml`:
+`staticlm.evaluation.evaluate_language_model(model, blocks)` scores a model on rows with `input_ids` (a list of dicts or a `datasets.Dataset`) and returns the same `EvaluationResult` without the data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`). The example scores the blocks of `examples/config/eval/lm.yaml`:
 
 ```python
 from itertools import chain
