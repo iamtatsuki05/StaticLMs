@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 from safetensors.numpy import save_file
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, BertTokenizer
 
 from staticlm import (
     StaticLMConfig,
@@ -19,7 +19,7 @@ from staticlm import (
     load_static_table,
 )
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from tests.text_data import save_tokenizer
+from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer
 
 V, D = 11, 4
 
@@ -118,3 +118,29 @@ def test_from_model2vec_refuses_an_output_table_of_another_vocabulary(tmp_path: 
         ValueError, match=f'has {V - 1} rows, but .* has {V}; the two tables must share one vocabulary'
     ):
         StaticLMForCausalLM.from_model2vec(source, output_model_name_or_path=output, output_embedding='static')
+
+
+def test_from_model2vec_refuses_an_output_table_whose_tokens_have_other_ids(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    output = _write_model2vec(tmp_path / 'output_model', V, 6)
+    vocab = SPECIAL_TOKENS + [f'w{i}' for i in range(V - FIRST_WORD_ID)]
+    vocab[5], vocab[6] = vocab[6], vocab[5]
+    BertTokenizer(vocab={token: i for i, token in enumerate(vocab)}).save_pretrained(output)
+    with pytest.raises(ValueError, match=r"give 2 tokens different ids, for example \['w0', 'w1'\]"):
+        StaticLMForCausalLM.from_model2vec(source, output_model_name_or_path=output, output_embedding='static')
+
+
+@pytest.mark.parametrize(
+    ('model_class', 'output', 'revision', 'message'),
+    [
+        (StaticLMForCausalLM, False, 'v1', 'output_revision needs output_model_name_or_path'),
+        (StaticLMModel, True, None, 'StaticLMModel has no output layer'),
+    ],
+)
+def test_from_model2vec_checks_the_output_table_arguments(
+    tmp_path: Path, model_class: type[StaticLMPreTrainedModel], output: bool, revision: str | None, message: str
+) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    output_model = _write_model2vec(tmp_path / 'output_model', V, 6) if output else None
+    with pytest.raises(ValueError, match=message):
+        model_class.from_model2vec(source, output_model_name_or_path=output_model, output_revision=revision)

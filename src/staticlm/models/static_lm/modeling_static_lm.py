@@ -417,7 +417,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             TypeError: Both `config` and `config_kwargs` are given.
             ValueError: The output table's vocabulary differs from the input's (rows or token ids), its width differs
                 from the `output_embedding_size` the config states, the config states one without an output table,
-                `output_revision` is given without `output_model_name_or_path`, or the config is invalid.
+                `output_revision` is given without `output_model_name_or_path`, `output_model_name_or_path` is given to
+                a model without an output layer (`StaticLMModel`), or the config is invalid.
         """
         if config is None:
             config = cls.config_class(**config_kwargs)
@@ -427,6 +428,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             config = copy.deepcopy(config)
         if output_model_name_or_path is None and output_revision is not None:
             raise ValueError('output_revision needs output_model_name_or_path')
+        if output_model_name_or_path is not None and not issubclass(cls, StaticLMHeadModel):
+            raise ValueError(f'{cls.__name__} has no output layer, so it takes no output_model_name_or_path')
         table = load_static_table(model_name_or_path, revision=revision, random_seed=random_seed)
         config.vocab_size, config.embedding_size = table.shape
         config.static_model_name_or_path = str(model_name_or_path)
