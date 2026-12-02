@@ -146,6 +146,17 @@ def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
     return default_data_collator
 
 
+def log_output_cost(model: PreTrainedModel) -> None:
+    """Log what the output layer of a `static_lm` model costs (`StaticLMHeadModel.output_cost`), or that it has no
+    `cost()`, as an output layer registered outside staticlm may not."""
+    if not isinstance(model, StaticLMHeadModel):
+        return
+    try:
+        logger.info(f'output layer: {model.output_cost()}')
+    except NotImplementedError:
+        logger.info(f'output layer: {type(model.lm_head).__name__} has no cost()')
+
+
 def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     """Build the model, datasets and trainer described by `arguments`.
 
@@ -161,8 +172,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         model.model.check_packing()  # before tokenizing, not at the first step
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    if isinstance(model, StaticLMHeadModel):
-        logger.info(f'output layer: {model.output_cost()}')
+    log_output_cost(model)
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
     )

@@ -19,7 +19,7 @@ from transformers.hf_argparser import DataClassType
 
 from staticlm.cli.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, read_arguments
 from staticlm.cli.distributed import autotp_size, load_deepspeed_config
-from staticlm.cli.train import FINAL_DIR, build_collator, build_model
+from staticlm.cli.train import FINAL_DIR, build_collator, build_model, log_output_cost
 from staticlm.data import (
     TextDataset,
     first_blocks,
@@ -109,8 +109,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    if isinstance(model, StaticLMHeadModel):
-        logger.info(f'output layer: {model.output_cost()}')
+    log_output_cost(model)
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
     )

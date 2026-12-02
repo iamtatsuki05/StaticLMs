@@ -1,5 +1,6 @@
 """`python -m staticlm_research.train`: the research models and the options of the preliminary experiment."""
 
+import logging
 import math
 from pathlib import Path
 from typing import Any
@@ -268,3 +269,50 @@ def test_fit_sample_draws_the_same_blocks_for_a_seed(train_config: dict[str, Any
     first, again, other = fit_sample(dataset, 0), fit_sample(dataset, 0), fit_sample(dataset, 1)  # type: ignore[arg-type]
     assert first.shape == (256, 8) and torch.equal(first, again)
     assert not torch.equal(first, other)
+
+
+class _ScaledOutput(torch.nn.Module):
+    """An output layer registered outside staticlm, without `cost()`: the static rows times a learned scale."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int, small_size: int) -> None:
+        super().__init__()
+        self.proj = torch.nn.Linear(hidden_size, embedding_size)
+        self.scale = torch.nn.Parameter(torch.ones(vocab_size))
+
+    def forward(self, hidden: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        assert static_table is not None
+        return torch.nn.functional.linear(self.proj(hidden), static_table) * self.scale
+
+
+@pytest.mark.parametrize('entry', ['staticlm', 'research'])
+def test_both_entry_points_train_an_output_layer_without_cost(
+    train_config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    entry: str,
+) -> None:
+    from staticlm.cli.arguments import parse_arguments as parse_staticlm
+    from staticlm.cli.train import build_trainer as build_staticlm_trainer
+    from staticlm.models.static_lm.modeling_static_lm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
+    from tests.config_files import write_config
+
+    monkeypatch.setitem(OUTPUT_EMBEDDINGS, 'scaled', OutputSpec(TableUse.READ, small=False, build=_ScaledOutput))
+    for key in ('custom_lr_scheduler', 'decay_all_parameters'):
+        train_config.pop(key)
+    train_config.update(
+        model_type='static_lm',
+        config_overrides='input_embedding=static,output_embedding=scaled',
+        text_config_overrides='n_embd=32,n_layer=1,n_positions=8',
+        max_steps=2,
+    )
+    with caplog.at_level(logging.INFO):
+        if entry == 'staticlm':
+            trainer = build_staticlm_trainer(parse_staticlm([str(write_config(tmp_path / 'lm.yaml', train_config))]))
+        else:
+            trainer = build_trainer(parse(train_config))
+    trainer.train()
+
+    assert any('output layer: _ScaledOutput has no cost()' in message for message in caplog.messages)
+    assert trainer.state.global_step == 2

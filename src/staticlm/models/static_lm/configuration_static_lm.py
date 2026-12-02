@@ -4,9 +4,6 @@ from huggingface_hub.dataclasses import strict
 from transformers import AutoConfig, PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec
 
-from staticlm.models.input_embeddings import InputEmbedding
-from staticlm.models.output_embeddings import FIXED_ROW_OUTPUTS, SMALL_OUTPUTS, TABLE_OUTPUTS, OutputEmbedding
-
 DEFAULT_TEXT_CONFIG: dict[str, Any] = {
     'model_type': 'gpt2',
     'n_embd': 256,
@@ -51,18 +48,20 @@ class StaticLMConfig(PreTrainedConfig):
             BERT default to dropout 0.1, so their dicts must state each rate (0.0 for none).
         vocab_size: Number of rows in the static table and of output classes.
         embedding_size: Width of the static table.
-        input_embedding: An `InputEmbedding` value: `learned` (the ordinary language model), or `static`,
-            `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small learned table, or
-            both, or `static_init`, which reads a trained copy of the static rows.
-        output_embedding: An `OutputEmbedding` value: `learned` (a learned matrix), or a learned map of the hidden
-            state scored against the rows its `input_embedding` namesake reads: `static` (the fixed static rows),
-            `static_small` (the fixed rows and a small learned table), `static_init` (a trained copy of the rows) or
-            `small_only` (a small learned table alone: a learned low-rank output of rank `output_small_size`).
+        input_embedding: A key of `INPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (the ordinary language
+            model), or `static`, `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small
+            learned table, or both, or `static_init`, which reads a trained copy of the static rows.
+        output_embedding: A key of `OUTPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (a learned matrix), or a
+            learned map of the hidden state scored against the rows its `input_embedding` namesake reads: `static`
+            (the fixed static rows), `static_small` (the fixed rows and a small learned table), `static_init` (a
+            trained copy of the rows) or `small_only` (a small learned table alone: a learned low-rank output of rank
+            `output_small_size`).
         output_small_size: Width of the small learned output table of `static_small` and `small_only`. Required by
             those two, 0 for the others.
-        output_embedding_size: Width of a separate static table for the output, held as the frozen parameter
-            `output_static_table` beside the input's `static_table`. `None` (the default) scores against the input's
-            table. Only for the output layers that read static rows (`static`, `static_small`, `static_init`).
+        output_embedding_size: Width of a separate static table for the output. `None` (the default) scores against
+            the input's table. Only for the output layers that use static rows: `static` and `static_small` read it,
+            held as the frozen parameter `output_static_table` beside the input's `static_table`, and `static_init`
+            copies its rows when the model is built.
         output_static_unit: Score against the fixed static rows scaled to length 1 (the rows the input `static_unit`
             reads) instead of the stored rows. For `static`, `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`,
             with the learned map `Q` (`lm_head.proj`) and the bias `b` (`lm_head.bias`); `static_small` then scales
@@ -88,8 +87,8 @@ class StaticLMConfig(PreTrainedConfig):
     text_config: dict | PreTrainedConfig | None = None
     vocab_size: int = 29528
     embedding_size: int = 256
-    input_embedding: str = InputEmbedding.LEARNED.value
-    output_embedding: str = OutputEmbedding.LEARNED.value
+    input_embedding: str = 'learned'
+    output_embedding: str = 'learned'
     static_model_name_or_path: str | None = None
     static_model_revision: str | None = None
     output_small_size: int = 0
@@ -123,30 +122,36 @@ class StaticLMConfig(PreTrainedConfig):
 
     def validate_staticlm(self) -> None:
         """Reject values the model cannot be built from."""
-        InputEmbedding(self.input_embedding)
-        output = OutputEmbedding(self.output_embedding)
+        # The registries hold the modules of modeling_static_lm, which imports this module.
+        from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, OUTPUT_EMBEDDINGS, TableUse
+
+        for name, registry in (('input_embedding', INPUT_EMBEDDINGS), ('output_embedding', OUTPUT_EMBEDDINGS)):
+            if getattr(self, name) not in registry:
+                raise ValueError(f'{name} must be one of {sorted(registry)}, got {getattr(self, name)!r}')
+        output, spec = self.output_embedding, OUTPUT_EMBEDDINGS[self.output_embedding]
+        small = sorted(name for name, s in OUTPUT_EMBEDDINGS.items() if s.small)
+        fixed_rows = sorted(name for name, s in OUTPUT_EMBEDDINGS.items() if s.table is TableUse.READ)
+        table_rows = sorted(name for name, s in OUTPUT_EMBEDDINGS.items() if s.table is not TableUse.NONE)
         for name in ('vocab_size', 'embedding_size'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
-        if output in SMALL_OUTPUTS and self.output_small_size < 1:
+        if spec.small and self.output_small_size < 1:
             raise ValueError(
-                f'output_embedding={output.value} needs output_small_size, the width of its learned table, as a '
+                f'output_embedding={output} needs output_small_size, the width of its learned table, as a '
                 f'positive number, got {self.output_small_size}'
             )
-        if output not in SMALL_OUTPUTS and self.output_small_size != 0:
-            raise ValueError(
-                f'output_small_size applies to output_embedding in {sorted(e.value for e in SMALL_OUTPUTS)}, not {output.value}'
-            )
-        if self.output_static_unit and output not in FIXED_ROW_OUTPUTS:
+        if not spec.small and self.output_small_size != 0:
+            raise ValueError(f'output_small_size applies to output_embedding in {small}, not {output}')
+        if self.output_static_unit and spec.table is not TableUse.READ:
             raise ValueError(
                 f'output_static_unit scales the fixed static rows, which only output_embedding in '
-                f'{sorted(e.value for e in FIXED_ROW_OUTPUTS)} scores against, not {output.value}'
+                f'{fixed_rows} scores against, not {output}'
             )
         if self.output_embedding_size is not None:
-            if output not in TABLE_OUTPUTS:
+            if spec.table is TableUse.NONE:
                 raise ValueError(
-                    f'output_embedding_size names a separate output table, but output_embedding={output.value} reads '
-                    f'no static rows; use one of {sorted(e.value for e in TABLE_OUTPUTS)}'
+                    f'output_embedding_size names a separate output table, but output_embedding={output} reads '
+                    f'no static rows; use one of {table_rows}'
                 )
             if self.output_embedding_size < 1:
                 raise ValueError(f'output_embedding_size must be positive, got {self.output_embedding_size}')

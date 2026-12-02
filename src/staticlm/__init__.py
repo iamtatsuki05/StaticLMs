@@ -2,8 +2,6 @@ from importlib.metadata import version
 
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM
 
-from staticlm.models.input_embeddings import InputEmbedding
-from staticlm.models.output_embeddings import OutputEmbedding
 from staticlm.models.static_lm import (
     StaticLMConfig,
     StaticLMForCausalLM,
@@ -21,8 +19,6 @@ AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 
 __all__ = [
-    'InputEmbedding',
-    'OutputEmbedding',
     'StaticLMConfig',
     'StaticLMForCausalLM',
     'StaticLMForMaskedLM',

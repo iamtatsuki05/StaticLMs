@@ -292,7 +292,7 @@ Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn
 - `staticlm_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
 - `staticlm_research.backbones.BACKBONES: dict[Backbone, factory]`
 
-`Conditioning` と `Backbone` は、staticlm の registry と同じく `StrEnum` です。`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlm_research` でこれらが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。どちらも staticlm のモデルと同じく、static 埋め込みの表を固定したパラメータ `static_table` として持ちます。初期化は、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
+`Conditioning` と `Backbone` は `StrEnum` です。`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlm_research` でこれらが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。どちらも staticlm のモデルと同じく、static 埋め込みの表を固定したパラメータ `static_table` として持ちます。初期化は、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
 
 ### パッケージの構成
 
