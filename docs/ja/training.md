@@ -250,7 +250,7 @@ trainer.train()
 
 ## 評価
 
-`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(`config/eval/lm.yaml` では WikiText-103 の validation の split の 512 トークンのブロックを最大 480 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。たとえば `config/train/lm_baseline.yaml` で学習したモデルは `config/eval/lm.yaml` で、`config/train/lm_baseline_fineweb.yaml` は `config/eval/lm_fineweb.yaml` で採点します。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
+`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(`config/eval/lm.yaml` では WikiText-103 の validation の split の 512 トークンのブロックを最大 480 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。たとえば `config/train/lm_baseline.yaml` で学習したモデルは `config/eval/lm.yaml` で、`config/train/lm_baseline_fineweb.yaml` は `config/eval/lm_fineweb.yaml` で採点します。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は、`seed` で初期化した NumPy の生成器で `bootstrap_samples` 回 resample した平均の 2.5 と 97.5 の percentile(`numpy.percentile`)です。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
 
 | 指標 | 意味 |
 |---|---|
