@@ -115,7 +115,8 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
     assert {**streamed, 'validation_file': data.validation_file} == expected.model_dump(mode='json')
 
 
-def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> None:
+@pytest.mark.parametrize('architectures', [['StaticLMForMaskedLM'], None])
+def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path, architectures: list[str] | None) -> None:
     args, data = _lm_arguments(tmp_path)
     bert = {
         'model_type': 'bert',
@@ -130,8 +131,23 @@ def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> No
     }
     config = StaticLMConfig(vocab_size=20, embedding_size=4, text_config=bert)
     StaticLMForMaskedLM(config, torch.randn(20, 4)).save_pretrained(args.model_name_or_path)
+    saved = Path(args.model_name_or_path) / 'config.json'
+    saved.write_text(json.dumps(json.loads(saved.read_text()) | {'architectures': architectures}))
 
-    with pytest.raises(ValueError, match=r"\['StaticLMForMaskedLM'\] checkpoint, but staticlm-eval scores causal"):
+    with pytest.raises(ValueError, match=r'is of a StaticLMForMaskedLM.*not a StaticLMForCausalLM: it holds \['):
+        evaluate(args, data)
+    assert not (tmp_path / 'eval.json').exists()
+
+
+def test_a_model_staticlm_eval_does_not_score_is_refused_before_scoring(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path)
+    GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16)).save_pretrained(
+        args.model_name_or_path
+    )
+
+    with pytest.raises(
+        ValueError, match=r'loads as a GPT2LMHeadModel, but staticlm-eval scores causal language models'
+    ):
         evaluate(args, data)
     assert not (tmp_path / 'eval.json').exists()
 

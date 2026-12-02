@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
 from staticlm.cli.arguments import ArgumentsError, EvalArguments, parse_eval_arguments
 from staticlm.data import (
@@ -89,16 +89,14 @@ def evaluate(
         The result that was written to `args.output_file`.
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    config = AutoConfig.from_pretrained(args.model_name_or_path)
-    scored = sorted(model_class.__name__ for model_class in metrics)
-    # AutoModelForCausalLM would load a masked language model's checkpoint into StaticLMForCausalLM with a warning,
-    # dropping its head, and the metrics would mean nothing.
-    if not set(config.architectures or []) & set(scored):
+    # StaticLMForCausalLM.from_pretrained refuses a masked language model's checkpoint by its weights.
+    model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, device_map=device).eval()
+    if type(model) not in metrics:
+        scored = sorted(model_class.__name__ for model_class in metrics)
         raise ValueError(
-            f'{args.model_name_or_path} holds a {config.architectures} checkpoint, but staticlm-eval scores causal '
-            f'language models: {scored}'
+            f'{args.model_name_or_path} loads as a {type(model).__name__}, but staticlm-eval scores causal language '
+            f'models: {scored}'
         )
-    model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, config=config, device_map=device).eval()
     check_arguments, per_block_metrics = metrics[type(model)]
     check_arguments(args)
     block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)

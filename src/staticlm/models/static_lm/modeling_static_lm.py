@@ -521,21 +521,53 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             )
         return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
-    @classmethod
-    def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
-        """`PreTrainedModel.from_pretrained`, refusing a checkpoint without a table or trained rows the model needs.
+    def resize_token_embeddings(
+        self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
+    ) -> nn.Embedding:
+        """Not supported: the rows of the static table fix the vocabulary.
 
         Raises:
-            ValueError: The checkpoint lacks a static table the model holds, or holds it in another shape (loaded
-                with `ignore_mismatched_sizes=True`). transformers would report it as newly initialized, but a static
-                table is read, not trained, so it would stay all zero. Or it lacks the trained copy of the rows
-                (`rows_table`) of a `static_init` mode, which the model fills from the table only when built with it.
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(
+            f'{type(self).__name__} cannot resize its token embeddings: its vocabulary is the '
+            f'{self.config.vocab_size} rows of its static table. For another vocabulary, build a model from a static '
+            'table of that vocabulary (from_model2vec) and train it.'
+        )
+
+    def set_input_embeddings(self, value: nn.Module) -> None:
+        """Not supported: `forward` passes the static table to the input embedding.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(
+            f'{type(self).__name__} cannot take another input embedding: its forward passes the static table to the '
+            'input embedding, and the rows of that table fix the vocabulary. Choose the input with '
+            'config.input_embedding and build a new model.'
+        )
+
+    @classmethod
+    def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
+        """`PreTrainedModel.from_pretrained`, refusing a checkpoint of the other head, or without a table or trained
+        rows the model needs.
+
+        Raises:
+            ValueError: A head model is given a checkpoint of the other head, told apart by its weights (see
+                `_refuse_other_head`): transformers would drop the masked head's transform, or put a new one before
+                the causal head's trained output layer. `StaticLMModel` reads a checkpoint of either head, and a head
+                reads a checkpoint of the body alone. Or the checkpoint lacks a static table the model holds, or holds
+                it in another shape (loaded with `ignore_mismatched_sizes=True`). transformers would report it as newly
+                initialized, but a static table is read, not trained, so it would stay all zero. Or it lacks the
+                trained copy of the rows (`rows_table`) of a `static_init` mode, which the model fills from the table
+                only when built with it.
         """
         # transformers annotates the return as the model alone, also with output_loading_info.
         model, loading_info = cast(
             tuple[PreTrainedModel, dict[str, Any]],
             super().from_pretrained(*args, output_loading_info=True, **kwargs),
         )
+        _refuse_other_head(cls, model, loading_info)
         missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
         # With ignore_mismatched_sizes, a table of another shape is left out like a missing one.
         mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
@@ -954,6 +986,9 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
 
     # See StaticLMForCausalLM: the loss is a plain mean over the masked tokens of the batch.
     accepts_loss_kwargs = False
+    masked_head_modules: ClassVar[tuple[str, ...]] = ('transform',)
+    """The modules this head holds beside `model` and `lm_head`, which `StaticLMForCausalLM` lacks. `from_pretrained`
+    tells the two heads' checkpoints apart by their weights."""
 
     def __init__(
         self,
@@ -995,3 +1030,40 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)
         return MaskedLMOutput(loss=loss, logits=logits, hidden_states=out.hidden_states, attentions=out.attentions)
+
+
+def _refuse_other_head(cls: type[PreTrainedModel], model: PreTrainedModel, loading_info: dict[str, Any]) -> None:
+    """Refuse a checkpoint of the other head, which transformers would load with a warning.
+
+    A causal head is refused a checkpoint that holds the masked head's own modules (`masked_head_modules`). A masked
+    head is refused one that lacks them but holds the output layer `lm_head`: a checkpoint of the body alone, which
+    lacks both, gets a new head. The weights decide, not `config.architectures`, which may be missing or name a
+    subclass.
+
+    Raises:
+        ValueError: The checkpoint is of the other head.
+    """
+    prefixes = tuple(f'{name}.' for name in StaticLMForMaskedLM.masked_head_modules)
+    if issubclass(cls, StaticLMForCausalLM):
+        other, problem = StaticLMForMaskedLM, 'holds {keys}, which only the masked head has; loading would drop them'
+        keys = sorted(key for key in loading_info['unexpected_keys'] if key.startswith(prefixes))
+    elif issubclass(cls, StaticLMForMaskedLM):
+        assert isinstance(model, StaticLMForMaskedLM)
+        other, problem = (
+            StaticLMForCausalLM,
+            'holds a trained lm_head but no {keys}; loading would start them at random',
+        )
+        missing = loading_info['missing_keys']
+        keys = sorted(key for key in missing if key.startswith(prefixes))
+        if all(f'lm_head.{name}' in missing for name in model.lm_head.state_dict()):
+            keys = []
+    else:
+        return
+    if keys:
+        architectures = model.config.architectures
+        named = f' (config.architectures is {architectures})' if architectures else ''
+        raise ValueError(
+            f'the checkpoint is of a {other.__name__}{named}, not a {cls.__name__}: it {problem.format(keys=keys)}. '
+            f'Load it with {other.__name__}.from_pretrained, or StaticLMModel.from_pretrained for the hidden states '
+            'alone.'
+        )

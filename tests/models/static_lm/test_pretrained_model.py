@@ -56,6 +56,31 @@ def test_loaded_static_table_stays_frozen(tmp_path: Path, name: str) -> None:
         assert all(p is not table for p in loaded.parameters())
 
 
+@pytest.mark.parametrize('bare', [False, True])
+@pytest.mark.parametrize('name', sorted(MODELS))
+def test_the_token_embeddings_cannot_be_resized_or_replaced(name: str, bare: bool) -> None:
+    head = MODELS[name]()
+    model = head.model if bare else head
+    x = torch.randint(0, V, (2, 8))
+    with torch.no_grad():
+        before = model(x)[0]
+    kind = type(model).__name__
+
+    with pytest.raises(NotImplementedError, match=f'^{kind} cannot resize .* the {V} rows of its static table'):
+        model.resize_token_embeddings(V + 1)
+    with pytest.raises(
+        NotImplementedError, match=f'^{kind} cannot take another input embedding.*config.input_embedding'
+    ):
+        model.set_input_embeddings(torch.nn.Embedding(V, 8))
+
+    # The accessors that transformers reads are left as they are.
+    assert model.get_input_embeddings() is head.model.input_embedding
+    if not bare:
+        assert model.get_output_embeddings() is head.lm_head
+    with torch.no_grad():
+        torch.testing.assert_close(model(x)[0], before, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize('name', sorted(MODELS))
 def test_training_a_loaded_model_leaves_the_table_unchanged(tmp_path: Path, name: str) -> None:
     MODELS[name]().save_pretrained(tmp_path)
