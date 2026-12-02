@@ -532,7 +532,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         raise NotImplementedError(
             f'{type(self).__name__} cannot resize its token embeddings: its vocabulary is the '
             f'{self.config.vocab_size} rows of its static table. For another vocabulary, build a model from a static '
-            'table of that vocabulary and train it.'
+            'table of that vocabulary (from_model2vec) and train it.'
         )
 
     def set_input_embeddings(self, value: nn.Module) -> None:
@@ -556,10 +556,11 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             ValueError: A head model is given a checkpoint of the other head, told apart by its weights (see
                 `_refuse_other_head`): transformers would drop the masked head's transform, or put a new one before
                 the causal head's trained output layer. `StaticLMModel` reads a checkpoint of either head, and a head
-                reads a checkpoint of the body alone. Or the checkpoint lacks a static table the model holds, or holds it in another shape (loaded
-                with `ignore_mismatched_sizes=True`). transformers would report it as newly initialized, but a static
-                table is read, not trained, so it would stay all zero. Or it lacks the trained copy of the rows
-                (`rows_table`) of a `static_init` mode, which the model fills from the table only when built with it.
+                reads a checkpoint of the body alone. Or the checkpoint lacks a static table the model holds, or holds
+                it in another shape (loaded with `ignore_mismatched_sizes=True`). transformers would report it as newly
+                initialized, but a static table is read, not trained, so it would stay all zero. Or it lacks the
+                trained copy of the rows (`rows_table`) of a `static_init` mode, which the model fills from the table
+                only when built with it.
         """
         # transformers annotates the return as the model alone, also with output_loading_info.
         model, loading_info = cast(

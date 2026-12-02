@@ -281,7 +281,8 @@ def test_a_causal_checkpoint_is_refused_whatever_its_architectures(
             StaticLMForMaskedLM.from_pretrained(tmp_path, **kwargs)
 
 
-# A body checkpoint has no rows_table or separate output table, which static_init and _2nd_table refuse to start without.
+# A body checkpoint has no rows_table or separate output table, without which static_init and _2nd_table refuse
+# to start.
 @pytest.mark.parametrize('output_embedding', ['learned', 'static', 'static_small', 'small_only'])
 def test_either_head_reads_a_checkpoint_of_the_body_alone(tmp_path: Path, output_embedding: str) -> None:
     masked = make_model(output_embedding=output_embedding)
