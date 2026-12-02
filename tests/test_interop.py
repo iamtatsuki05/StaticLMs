@@ -39,7 +39,7 @@ def test_a_saved_masked_model_is_a_sentence_transformers_encoder_that_saves_and_
     mask = batch['attention_mask'][..., None]
     with torch.no_grad():
         states = model.model(batch['input_ids'], attention_mask=batch['attention_mask']).last_hidden_state
-    # The encoder is the trained body: the mean of its hidden states over each sentence's tokens.
+    # The encoder is the model's body: the mean of its hidden states over each sentence's tokens.
     np.testing.assert_allclose(embeddings, ((states * mask).sum(1) / mask.sum(1)).numpy(), rtol=0, atol=1e-6)
     np.testing.assert_array_equal(reloaded, embeddings)
 
@@ -52,8 +52,8 @@ def test_sentence_transformers_knows_the_architecture_after_import_staticlm(tmp_
         'from sentence_transformers import SentenceTransformer\n'
         'try:\n'
         f"    SentenceTransformer({str(tmp_path)!r}, device='cpu')\n"
-        'except ValueError:\n'
-        "    print('refused')\n"
+        'except ValueError as error:\n'
+        "    print('refused' if 'static_lm' in str(error) else error)\n"
         'import staticlm\n'
         f"print(*SentenceTransformer({str(tmp_path)!r}, device='cpu').encode({SENTENCES!r}).shape)\n"
     )
@@ -64,9 +64,9 @@ def test_sentence_transformers_knows_the_architecture_after_import_staticlm(tmp_
 
 
 def test_sentence_transformers_and_model2vec_encode_an_exported_model_alike(tmp_path: Path) -> None:
-    # normalize=False: StaticEmbedding.from_model2vec does not read model2vec's normalize; SentenceTransformer(path)
-    # adds a Normalize module for it.
-    exported = make_model('bert', 'static_small').to_static_model(tokenizer())
+    # StaticEmbedding.from_model2vec does not read model2vec's normalize; SentenceTransformer(path) adds a Normalize
+    # module for it.
+    exported = make_model('bert', 'static_small').to_static_model(tokenizer(), normalize=False)
     exported.save_pretrained(tmp_path)
 
     by_model2vec = StaticModel.from_pretrained(tmp_path).encode(SENTENCES)
