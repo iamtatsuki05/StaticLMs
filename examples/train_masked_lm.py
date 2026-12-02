@@ -8,11 +8,12 @@
 """Train a small masked language model on the static table of a model2vec model, and save its body as a
 sentence-transformers model.
 
-The model reads the fixed embedding table of potion-base-8M into a one-layer BERT and learns to fill in masked
-tokens of WikiText-2 with `StaticLMTrainer`. The masked language model, with its tokenizer and model card, goes to
-`--output_dir`. Its body with mean pooling goes to `--encoder_dir` in the sentence-transformers format (`modules.json`,
-`1_Pooling/`, `config_sentence_transformers.json`), which `SentenceTransformer(encoder_dir)` loads after
-`import staticlm`. The defaults train for 500 steps, a few minutes on a laptop CPU.
+The model reads the fixed embedding table of potion-base-8M plus a small learned table (`static_small`) into a
+one-layer BERT and learns to fill in masked tokens of WikiText-2 with `StaticLMTrainer`. The masked language model,
+with its tokenizer and model card, goes to `--output_dir`. Its body with mean pooling goes to `--encoder_dir` in the
+sentence-transformers format (`modules.json`, `1_Pooling/`, `config_sentence_transformers.json`), which
+`SentenceTransformer(encoder_dir)` loads after `import staticlm`. The defaults train for 500 steps, a few minutes on a
+laptop CPU.
 
     uv run examples/train_masked_lm.py
     uv run examples/train_masked_lm.py --max_steps 20 --encoder_dir outputs/encoder_short
@@ -55,7 +56,7 @@ bert = {
     # staticlm does not read token_type_ids, so a second token-type row would never be trained.
     'type_vocab_size': 1,
 }
-model = StaticLMForMaskedLM.from_model2vec(args.model_name_or_path, input_embedding='static', text_config=bert)
+model = StaticLMForMaskedLM.from_model2vec(args.model_name_or_path, input_embedding='static_small', text_config=bert)
 tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
 
 if args.train_file:
