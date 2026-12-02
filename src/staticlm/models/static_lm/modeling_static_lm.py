@@ -18,6 +18,7 @@ from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
+from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 
 from staticlm.model_card import write_model_card
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
@@ -391,14 +392,15 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def save_pretrained(
         self, save_directory: str | os.PathLike[str], is_main_process: bool = True, *args: Any, **kwargs: Any
     ) -> None:
-        """`PreTrainedModel.save_pretrained`, then the model card, `README.md`, unless the directory holds one.
+        """`PreTrainedModel.save_pretrained`, then the model card, `README.md`.
 
-        The card names staticlm as the library (`staticlm.model_card.write_model_card`). A `README.md` already in the
-        directory is kept, so that a card of your own stays; `StaticLMTrainer.create_model_card` writes a card that
-        adds the training arguments. With `push_to_hub=True`, transformers uploads before this card is written.
+        The card names staticlm as the library (`staticlm.model_card.write_model_card`). It replaces only a card
+        staticlm wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
+        the training arguments. A Trainer checkpoint (a directory named `checkpoint-*`) gets no card. With
+        `push_to_hub=True`, transformers uploads before this card is written.
         """
         super().save_pretrained(save_directory, is_main_process, *args, **kwargs)
-        if is_main_process and not (Path(save_directory) / 'README.md').exists():
+        if is_main_process and not Path(save_directory).name.startswith(f'{PREFIX_CHECKPOINT_DIR}-'):
             write_model_card(self, save_directory)
 
     @classmethod

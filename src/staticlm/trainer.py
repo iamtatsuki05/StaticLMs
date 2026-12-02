@@ -201,6 +201,9 @@ class StaticLMTrainer(Trainer):
     `num_input_tokens_seen`, counted by `InputTokenCounter` unless `include_num_input_tokens_seen` turns on the
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
+    Args:
+        card_datasets: Hub ids of the training datasets, which the model card (`create_model_card`) lists.
+
     Raises:
         ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
             defaults.
@@ -213,6 +216,7 @@ class StaticLMTrainer(Trainer):
         model: PreTrainedModel | nn.Module | None = None,
         args: TrainingArguments | None = None,
         *rest: Any,
+        card_datasets: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
         if args is None:
@@ -223,6 +227,7 @@ class StaticLMTrainer(Trainer):
                 'with StaticLMTrainingArguments, which takes every TrainingArguments argument'
             )
         super().__init__(model, args, *rest, **kwargs)
+        self.card_datasets = card_datasets
         self.token_counter = InputTokenCounter()
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
@@ -269,11 +274,13 @@ class StaticLMTrainer(Trainer):
         """Write the card of a staticlm model, `README.md` in `output_dir`, with the training arguments and results.
 
         It replaces the card of `Trainer.create_model_card`, which names transformers as the library
-        (`staticlm.model_card.write_model_card`). `Trainer.push_to_hub` calls it before uploading `output_dir`. A
-        model of another type, such as a research model, gets the Trainer's card.
+        (`staticlm.model_card.write_model_card`), and keeps a `README.md` that staticlm did not write.
+        `Trainer.push_to_hub` calls it before uploading `output_dir`, so every call writes the same card: the usage
+        examples name `hub_model_id`, and the datasets are `card_datasets` unless `dataset` is given. `model_name`
+        is not used. A model of another type, such as a research model, gets the Trainer's card.
 
         Args:
-            dataset: Hub ids of the training datasets, for the card's metadata.
+            dataset: Hub ids of the training datasets, for the card's metadata, in place of `card_datasets`.
 
         Raises:
             ValueError: `finetuned_from`, `tasks`, `dataset_tags` or `dataset_args` is given for a staticlm model,
@@ -299,21 +306,30 @@ class StaticLMTrainer(Trainer):
             return
         assert self.args.output_dir is not None  # TrainingArguments fills in a default
         hyperparameters = extract_hyperparameters_from_trainer(self) | {'weight_decay': self.args.weight_decay}
+        if self.args.bf16:
+            hyperparameters['bf16'] = True
+        if self.args.lr_scheduler_kwargs:
+            hyperparameters['lr_scheduler_kwargs'] = self.args.lr_scheduler_kwargs
         if self.args.use_muon:
             hyperparameters |= {'use_muon': True, 'muon_learning_rate': self.args.muon_learning_rate}
-        results: dict[str, float] = {}
+        # With load_best_model_at_end the saved weights are the best step's, so the evaluation is that step's.
+        best = self.state.best_global_step if self.args.load_best_model_at_end else None
+        results: dict[str, tuple[float, int]] = {}
         for log in self.state.log_history:
-            results |= {key: log[key] for key in RESULT_KEYS if key in log}
+            for key in RESULT_KEYS:
+                if key in log and (best is None or not key.startswith('eval_') or log['step'] == best):
+                    results[key] = (log[key], int(log['step']))
         write_model_card(
             model,
             self.args.output_dir,
-            model_name=model_name,
+            model_id=self.args.hub_model_id,
             language=language,
             license=license,
             tags=[tags] if isinstance(tags, str) else tags,
-            datasets=[dataset] if isinstance(dataset, str) else dataset,
+            datasets=self.card_datasets if dataset is None else [dataset] if isinstance(dataset, str) else dataset,
             hyperparameters=hyperparameters,
             results=results,
+            best_step=best,
         )
 
     def _check_static_tables_match(self) -> None:

@@ -167,7 +167,7 @@ def train(arguments: ParsedArguments) -> Path:
     """
     trainer = build_trainer(arguments)
     trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
-    return save_final_model(trainer, arguments.data_args)
+    return save_final_model(trainer)
 
 
 def main(argv: list[str] | None = None) -> None:

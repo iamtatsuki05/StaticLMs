@@ -179,6 +179,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         data_collator=data_collator,
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
         processing_class=tokenizer,
+        card_datasets=card_datasets(data_args),
     )
     if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
@@ -192,21 +193,27 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     return trainer
 
 
-def save_final_model(trainer: StaticLMTrainer, data_args: DataTrainingArguments) -> Path:
+def card_datasets(data_args: DataTrainingArguments) -> list[str] | None:
+    """The training dataset for the model card: `dataset_name` when it names a Hub dataset. A local directory is left
+    out, since a push would publish the card."""
+    dataset = data_args.dataset_name
+    return None if dataset is None or Path(dataset).exists() else [dataset]
+
+
+def save_final_model(trainer: StaticLMTrainer) -> Path:
     """Save the trained model and its tokenizer at the root of `output_dir`, as `run_clm.py` does, with the model
     card of a staticlm model (`StaticLMTrainer.create_model_card`).
 
-    A research model gets no card: the Trainer's card for it would name its config file, a local path, as the base
-    model.
+    With `push_to_hub`, `save_model` uploads `output_dir` after `Trainer.push_to_hub` writes the card, the same card
+    as the one written here. A research model gets no card: the Trainer's card for it would name its config file, a
+    local path, as the base model.
 
     Returns:
         `output_dir`.
     """
     trainer.save_model()
     if isinstance(trainer.model, StaticLMPreTrainedModel):
-        dataset = data_args.dataset_name
-        # A local dataset directory is left out of the card, which a push would publish.
-        trainer.create_model_card(dataset=None if dataset is None or Path(dataset).exists() else dataset)
+        trainer.create_model_card()
     output_dir = trainer.args.output_dir
     assert output_dir is not None  # TrainingArguments fills in a default
     logger.info(f'Saved model to {output_dir}')
@@ -221,7 +228,7 @@ def train(arguments: ParsedArguments) -> Path:
     """
     trainer = build_trainer(arguments)
     trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
-    return save_final_model(trainer, arguments.data_args)
+    return save_final_model(trainer)
 
 
 def main(argv: list[str] | None = None) -> None:

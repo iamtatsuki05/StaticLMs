@@ -6,13 +6,14 @@ import torch
 from huggingface_hub import ModelCard
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
+from staticlm.model_card import PLACEHOLDER
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
 V, D = 11, 4
 COMMIT, SHA256 = 'c' * 40, 'd' * 64
 
 
-def _model(model_class: type[StaticLMModel | StaticLMForCausalLM | StaticLMForMaskedLM], **record: Any) -> Any:
+def _model(model_class: type[StaticLMModel | StaticLMForCausalLM | StaticLMForMaskedLM], **fields: Any) -> Any:
     text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16}
     if model_class is StaticLMForMaskedLM:
         text_config = {
@@ -27,9 +28,10 @@ def _model(model_class: type[StaticLMModel | StaticLMForCausalLM | StaticLMForMa
             'classifier_dropout': None,
         }
     config = StaticLMConfig(
-        vocab_size=V, embedding_size=D, input_embedding='static', text_config=text_config, **record
+        vocab_size=V, embedding_size=D, text_config=text_config, **{'input_embedding': 'static'} | fields
     )
-    return model_class(config, torch.randn(V, D))
+    tables = {} if config.output_embedding_size is None else {'output_static_table': torch.randn(V, 6)}
+    return model_class(config, torch.randn(V, D), **tables)
 
 
 @pytest.mark.parametrize(
@@ -99,3 +101,67 @@ def test_save_pretrained_keeps_a_card_already_in_the_directory(tmp_path: Path) -
     _model(StaticLMForCausalLM).save_pretrained(tmp_path)
 
     assert (tmp_path / 'README.md').read_text() == 'my own card\n'
+
+
+HUB_INPUT = {'static_model_id': 'org/static', 'static_model_revision': COMMIT, 'static_model_sha256': SHA256}
+HUB_OUTPUT = {
+    'output_embedding_size': 6,
+    'output_static_model_id': 'org/output',
+    'output_static_model_revision': COMMIT,
+    'output_static_model_sha256': SHA256,
+}
+
+
+@pytest.mark.parametrize(
+    ('fields', 'base_model'),
+    [
+        # The layers learn their own rows: the model borrows the tokenizer only.
+        ({'input_embedding': 'learned'} | HUB_INPUT, None),
+        ({'input_embedding': 'static_init'} | HUB_INPUT, 'org/static'),
+        ({'input_embedding': 'learned', 'output_embedding': 'static'} | HUB_INPUT, 'org/static'),
+        ({'output_embedding': 'static', 'static_model_sha256': SHA256} | HUB_OUTPUT, 'org/output'),
+        ({'output_embedding': 'static', 'static_table_random_seed': 3} | HUB_INPUT | HUB_OUTPUT, 'org/output'),
+        ({'output_embedding': 'static'} | HUB_INPUT | HUB_OUTPUT, ['org/static', 'org/output']),
+    ],
+    ids=['learned', 'static_init', 'output reads the input table', 'local input', 'random input', 'both'],
+)
+def test_the_base_model_is_each_hub_table_the_model_reads(
+    tmp_path: Path, fields: dict[str, Any], base_model: str | list[str] | None
+) -> None:
+    _model(StaticLMForCausalLM, **fields).save_pretrained(tmp_path)
+
+    assert ModelCard.load(tmp_path / 'README.md').data.base_model == base_model
+
+
+def test_the_card_of_the_body_has_no_output_layer(tmp_path: Path) -> None:
+    _model(StaticLMModel).save_pretrained(tmp_path)
+
+    assert 'output layer' not in ModelCard.load(tmp_path / 'README.md').text
+
+
+def test_the_card_names_no_directory_it_cannot_take_from_its_last_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    _model(StaticLMForCausalLM).save_pretrained('.')
+
+    text = (tmp_path / 'README.md').read_text()
+    assert '# staticlm model' in text and tmp_path.name not in text
+    # Without a Hub id the examples hold a placeholder and say to replace it.
+    assert f"model='{PLACEHOLDER}'" in text and f'Replace `{PLACEHOLDER}`' in text
+
+
+def test_saving_another_model_rewrites_the_card_staticlm_wrote(tmp_path: Path) -> None:
+    _model(StaticLMForCausalLM).save_pretrained(tmp_path)
+
+    _model(StaticLMForMaskedLM).save_pretrained(tmp_path)
+
+    card = ModelCard.load(tmp_path / 'README.md')
+    assert card.data.pipeline_tag == 'fill-mask'
+
+
+def test_a_trainer_checkpoint_gets_no_card(tmp_path: Path) -> None:
+    _model(StaticLMForCausalLM).save_pretrained(tmp_path / 'checkpoint-2')
+
+    assert not (tmp_path / 'checkpoint-2' / 'README.md').exists()

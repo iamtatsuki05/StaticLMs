@@ -5,6 +5,7 @@ import math
 import shutil
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -18,10 +19,10 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTo
 
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_model, build_trainer, main, save_final_model, train
+from staticlm.cli.train import build_model, build_trainer, card_datasets, main, save_final_model, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
-from tests.cli.conftest import Parse
+from tests.cli.conftest import Parse, run_card_usage
 
 
 def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
@@ -48,13 +49,94 @@ def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
 def test_the_card_names_a_hub_dataset_but_not_a_local_one(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path
 ) -> None:
-    trainer = build_trainer(parse(train_config | {'max_steps': 1}))
-    trainer.train()
     files = {'train_file': None, 'validation_file': None}
     for dataset_name, datasets in (('org/corpus', ['org/corpus']), (str(tmp_path), None)):
-        data_args = parse(train_config | files | {'dataset_name': dataset_name}).data_args
-        save_final_model(trainer, data_args)
-        assert ModelCard.load(tmp_path / 'out' / 'README.md').data.datasets == datasets
+        assert card_datasets(parse(train_config | files | {'dataset_name': dataset_name}).data_args) == datasets
+
+
+def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uploads: list[str] = []
+
+    class Api:
+        def create_repo(self, repo_id: str, **kwargs: Any) -> Any:
+            return SimpleNamespace(repo_id=repo_id)
+
+        def upload_folder(self, *, folder_path: str, **kwargs: Any) -> str:
+            uploads.append((Path(folder_path) / 'README.md').read_text())
+            return 'commit'
+
+    monkeypatch.setattr('transformers.trainer.hf_api', Api)
+    train_config.update(push_to_hub=True, hub_model_id='someone/tiny-staticlm', hub_strategy='end', max_steps=2)
+    trainer = build_trainer(parse(train_config))
+    trainer.card_datasets = ['org/corpus']
+    trainer.train()
+
+    output_dir = save_final_model(trainer)
+
+    local = (output_dir / 'README.md').read_text()
+    assert uploads and uploads[-1] == local
+    card = ModelCard.load(output_dir / 'README.md')
+    assert card.data.datasets == ['org/corpus']
+    # The usage examples name the Hub id with its namespace, which pipeline() can read.
+    assert "model='someone/tiny-staticlm'" in card.text
+
+
+def test_the_card_reports_the_evaluation_of_the_best_step_whose_weights_are_saved(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    # Treating a higher loss as better makes the first evaluation, at step 3, the best one.
+    train_config.update(
+        max_steps=9,
+        eval_strategy='steps',
+        eval_steps=3,
+        save_strategy='steps',
+        save_steps=3,
+        load_best_model_at_end=True,
+        metric_for_best_model='eval_loss',
+        greater_is_better=True,
+    )
+    trainer = build_trainer(parse(train_config))
+    trainer.train()
+
+    output_dir = save_final_model(trainer)
+
+    evaluations = {log['step']: log['eval_loss'] for log in trainer.state.log_history if 'eval_loss' in log}
+    assert trainer.state.best_global_step == 3 and evaluations[3] != evaluations[9]
+    text = ModelCard.load(output_dir / 'README.md').text
+    assert 'The saved weights are those of step 3' in text
+    assert f'- eval_loss: {evaluations[3]} (step 3)' in text
+    assert not [p for p in output_dir.glob('checkpoint-*/README.md')]
+
+
+def test_the_card_usage_runs_against_the_saved_directory(train_config: dict[str, Any], parse: Parse) -> None:
+    # Room for the example's prompt and its 32 new tokens.
+    train_config.update(text_config_overrides='n_embd=32,n_layer=1,n_positions=64', max_steps=1)
+    output_dir = train(parse(train_config))
+
+    assert run_card_usage(output_dir) == 1
+
+
+def test_a_readme_of_your_own_stays_through_a_resumed_run(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(save_strategy='steps', save_steps=2, max_steps=2)
+    output_dir = train(parse(train_config))
+    (output_dir / 'README.md').write_text('my own card\n')
+
+    train(parse(train_config | {'max_steps': 4, 'resume_from_checkpoint': str(output_dir / 'checkpoint-2')}))
+
+    assert (output_dir / 'README.md').read_text() == 'my own card\n'
+
+
+def test_the_card_lists_the_schedule_arguments(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(
+        lr_scheduler_type='warmup_stable_decay',
+        lr_scheduler_kwargs={'num_decay_steps': 4, 'decay_type': 'linear', 'min_lr_ratio': 0.0},
+    )
+    output_dir = train(parse(train_config))
+
+    text = ModelCard.load(output_dir / 'README.md').text
+    assert "- lr_scheduler_kwargs: {'decay_type': 'linear', 'min_lr_ratio': 0.0, 'num_decay_steps': 4}" in text
 
 
 @pytest.mark.parametrize(('add_special_tokens', 'eos_token_id'), [(True, 3), (False, None)])
