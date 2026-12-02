@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import math
@@ -9,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from datasets import Dataset
+from huggingface_hub import DryRunFileInfo
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
@@ -215,7 +217,9 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
         == ({'model.static_table'} if input_embedding in READ_INPUTS or output_embedding in READ_OUTPUTS else set())
     )
     assert all(torch.equal(p, tables[name]) for name, p in loaded_tables.items())
-    assert loaded.config.static_model_name_or_path == train_config['static_model_name_or_path']
+    # A local directory is recorded by the digest of its file, not by its path.
+    assert (loaded.config.static_model_id, loaded.config.static_model_revision) == (None, None)
+    assert loaded.config.static_model_sha256 == _sha256(Path(train_config['static_model_name_or_path']))
     tokenizer = AutoTokenizer.from_pretrained(Path(train_config['output_dir']) / 'final')
     assert tokenizer.convert_tokens_to_ids(['[PAD]', '[CLS]', '[SEP]']) == [0, 2, 3]
 
@@ -227,8 +231,10 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
     load_tokenizer = AutoTokenizer.from_pretrained
     downloads: list[tuple[str, ...]] = []
 
-    def hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
+    def hub_download(repo_id: str, filename: str, revision: str | None = None, dry_run: bool = False) -> Any:
         downloads.append((repo_id, filename, str(revision)))
+        if dry_run:
+            return DryRunFileInfo(COMMIT, 0, filename, str(Path(local) / filename), True, False)
         return str(Path(local) / filename)
 
     def hub_tokenizer(name: str, revision: str | None = None) -> Any:
@@ -250,16 +256,25 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
 
     assert downloads == [
         ('org/static-model', 'model.safetensors', 'v1'),
+        ('org/static-model', 'model.safetensors', COMMIT),
         ('org/static-model', 'tokenizer', 'v1'),
     ]
     config = AutoConfig.from_pretrained(final_dir)
-    assert (config.static_model_name_or_path, config.static_model_revision) == ('org/static-model', 'v1')
+    # The record holds the commit that v1 resolved to, which pins the table even if the tag moves.
+    assert (config.static_model_id, config.static_model_revision) == ('org/static-model', COMMIT)
 
 
 def test_static_model_revision_is_refused_for_a_local_directory(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['static_model_revision'] = 'v1'
     with pytest.raises(ValueError, match="is a local directory, so revision='v1' cannot apply to it"):
         build_trainer(parse(train_config))
+
+
+COMMIT = 'b' * 40
+
+
+def _sha256(model2vec_dir: Path) -> str:
+    return hashlib.sha256((model2vec_dir / 'model.safetensors').read_bytes()).hexdigest()
 
 
 def _write_static_model(path: Path, width: int, vocab: list[str]) -> str:
@@ -322,7 +337,8 @@ def test_language_model_trains_and_reloads_with_a_separate_output_table(
     else:
         assert loaded.output_static_table is None
     config = loaded.config
-    assert (config.output_embedding_size, config.output_static_model_name_or_path) == (4, output_model)
+    assert (config.output_embedding_size, config.output_static_model_id) == (4, None)
+    assert config.output_static_model_sha256 == _sha256(Path(output_model))
 
 
 @pytest.mark.parametrize(

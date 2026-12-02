@@ -1,6 +1,8 @@
 """Behaviour every staticlm model shares: a static table read from a model2vec model, which stays frozen through
 saving, loading and training."""
 
+import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -8,6 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from huggingface_hub import DryRunFileInfo
 from safetensors.numpy import save_file
 from transformers import AutoModelForCausalLM, BertTokenizer
 
@@ -118,8 +121,17 @@ def test_from_model2vec_holds_the_table_and_records_it(
     assert isinstance(table, torch.Tensor) and torch.equal(table, load_static_table(source))
     config = model.config
     assert (config.vocab_size, config.embedding_size) == (11, 4)
-    assert (config.static_model_name_or_path, config.static_model_revision) == (str(tmp_path / 'static_model'), None)
-    assert (config.output_embedding_size, config.output_static_model_name_or_path) == (None, None)
+    assert (config.static_model_id, config.static_model_revision, config.static_table_random_seed) == (
+        None,
+        None,
+        None,
+    )
+    assert config.static_model_sha256 == hashlib.sha256((source / 'model.safetensors').read_bytes()).hexdigest()
+    assert (config.output_embedding_size, config.output_static_model_id, config.output_static_model_sha256) == (
+        None,
+        None,
+        None,
+    )
 
 
 def test_from_model2vec_records_a_separate_output_table(tmp_path: Path) -> None:
@@ -135,11 +147,88 @@ def test_from_model2vec_records_a_separate_output_table(tmp_path: Path) -> None:
 
     config = model.config
     assert (config.vocab_size, config.embedding_size, config.output_embedding_size) == (11, 4, 6)
-    assert (config.output_static_model_name_or_path, config.output_static_model_revision) == (
-        str(tmp_path / 'output_model'),
-        None,
-    )
+    assert (config.output_static_model_id, config.output_static_model_revision) == (None, None)
+    assert config.output_static_model_sha256 == hashlib.sha256((output / 'model.safetensors').read_bytes()).hexdigest()
     assert torch.equal(dict(model.named_buffers())['output_static_table'], load_static_table(output))
+
+
+COMMIT = 'a' * 40
+
+
+def _fake_hub(monkeypatch: pytest.MonkeyPatch, repositories: dict[str, Path]) -> list[tuple[str, str | None, bool]]:
+    """Serve `repositories` (Hub id -> local model2vec directory) through `hf_hub_download`, where every revision
+    resolves to `COMMIT`. Returns the calls as `(repo_id, revision, dry_run)`."""
+    calls: list[tuple[str, str | None, bool]] = []
+
+    def hub_download(repo_id: str, filename: str, revision: str | None = None, dry_run: bool = False) -> Any:
+        calls.append((repo_id, revision, dry_run))
+        path = repositories[repo_id] / filename
+        if dry_run:
+            return DryRunFileInfo(
+                commit_hash=COMMIT,
+                file_size=path.stat().st_size,
+                filename=filename,
+                local_path=str(path),
+                is_cached=True,
+                will_download=False,
+            )
+        assert revision == COMMIT
+        return str(path)
+
+    monkeypatch.setattr('staticlm.static_table.hf_hub_download', hub_download)
+    return calls
+
+
+def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    output = _write_model2vec(tmp_path / 'output_model', V, 6)
+    calls = _fake_hub(monkeypatch, {'org/static': source, 'org/output': output})
+    monkeypatch.setattr(
+        'staticlm.models.static_lm.modeling_static_lm.AutoTokenizer.from_pretrained',
+        lambda name, revision=None: BertTokenizer.from_pretrained(source),
+    )
+
+    model = StaticLMForCausalLM.from_model2vec(
+        'org/static', output_model_name_or_path='org/output', output_embedding='static', random_seed=7
+    )
+
+    # The table is read at the commit the branch resolved to, so a branch that moves cannot split the two.
+    assert calls == [('org/static', None, True), ('org/static', COMMIT, False)] + [
+        ('org/output', None, True),
+        ('org/output', COMMIT, False),
+    ]
+    config = model.config
+    assert (config.static_model_id, config.static_model_revision, config.static_table_random_seed) == (
+        'org/static',
+        COMMIT,
+        7,
+    )
+    assert (config.output_static_model_id, config.output_static_model_revision) == ('org/output', COMMIT)
+    assert config.static_model_sha256 == hashlib.sha256((source / 'model.safetensors').read_bytes()).hexdigest()
+
+
+def test_a_saved_model_keeps_no_path_of_a_local_table(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    output = _write_model2vec(tmp_path / 'output_model', V, 6)
+    model = StaticLMForCausalLM.from_model2vec(source, output_model_name_or_path=output, output_embedding='static')
+
+    model.save_pretrained(tmp_path / 'saved')
+
+    saved = {file.name: file.read_bytes() for file in (tmp_path / 'saved').iterdir()}
+    assert 'config.json' in saved and all(str(tmp_path).encode() not in content for content in saved.values())
+
+
+@pytest.mark.parametrize('name', ['static_model_name_or_path', 'output_static_model_name_or_path'])
+def test_a_config_with_the_path_fields_of_earlier_versions_is_refused(tmp_path: Path, name: str) -> None:
+    model = MODELS['static_lm']()
+    model.save_pretrained(tmp_path)
+    config = json.loads((tmp_path / 'config.json').read_text())
+    (tmp_path / 'config.json').write_text(json.dumps(config | {name: '/data/potion-base-8M'}))
+
+    with pytest.raises(ValueError, match=f'{name} is no longer a StaticLMConfig field'):
+        StaticLMForCausalLM.from_pretrained(tmp_path)
 
 
 @pytest.mark.parametrize(

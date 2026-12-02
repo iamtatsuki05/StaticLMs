@@ -19,7 +19,7 @@ from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
-from staticlm.static_table import load_static_table
+from staticlm.static_table import read_static_table, static_model_file
 
 if TYPE_CHECKING:
     from model2vec import StaticModel
@@ -393,8 +393,10 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     ) -> Self:
         """A new model whose static table is the embedding matrix of a model2vec model.
 
-        The table sets `vocab_size` and `embedding_size`, and the config records where it came from. The Transformer
-        and the rest of the model start from their initialization, as with `cls(config, table)`.
+        The table sets `vocab_size` and `embedding_size`, and the config records where it came from: the Hub
+        repository and the commit its revision resolved to (`static_model_id`, `static_model_revision`; no path for a
+        local directory), the SHA-256 of its `model.safetensors` and `random_seed`. The Transformer and the rest of
+        the model start from their initialization, as with `cls(config, table)`.
 
         Args:
             model_name_or_path: model2vec model (Hub id such as `minishlab/potion-base-8M`, or a local directory with
@@ -445,19 +447,23 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             raise ValueError('output_revision needs output_model_name_or_path')
         if output_model_name_or_path is not None and not issubclass(cls, StaticLMHeadModel):
             raise ValueError(f'{cls.__name__} has no output layer, so it takes no output_model_name_or_path')
-        table = load_static_table(model_name_or_path, revision=revision, random_seed=random_seed)
+        source = static_model_file(model_name_or_path, revision)
+        table = read_static_table(source.path, random_seed)
         config.vocab_size, config.embedding_size = table.shape
-        config.static_model_name_or_path = str(model_name_or_path)
-        config.static_model_revision = revision
+        config.static_model_id, config.static_model_revision = source.model_id, source.revision
+        config.static_model_sha256, config.static_table_random_seed = source.sha256(), random_seed
         tables = {'static_table': table}
         if output_model_name_or_path is not None:
-            output_table = load_static_table(output_model_name_or_path, revision=output_revision)
+            output_source = static_model_file(output_model_name_or_path, output_revision)
+            output_table = read_static_table(output_source.path)
             if len(output_table) != len(table):
                 raise ValueError(
                     f'{output_model_name_or_path} has {len(output_table)} rows, but {model_name_or_path} has '
                     f'{len(table)}; the two tables must share one vocabulary'
                 )
-            _check_same_token_ids(((model_name_or_path, revision), (output_model_name_or_path, output_revision)))
+            _check_same_token_ids(
+                ((model_name_or_path, source.revision), (output_model_name_or_path, output_source.revision))
+            )
             width = output_table.shape[1]
             if config.output_embedding_size not in (None, width):
                 raise ValueError(
@@ -465,8 +471,9 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                     f'output_embedding_size={config.output_embedding_size}'
                 )
             config.output_embedding_size = width
-            config.output_static_model_name_or_path = str(output_model_name_or_path)
-            config.output_static_model_revision = output_revision
+            config.output_static_model_id = output_source.model_id
+            config.output_static_model_revision = output_source.revision
+            config.output_static_model_sha256 = output_source.sha256()
             tables['output_static_table'] = output_table
         elif config.output_embedding_size is not None:
             raise ValueError(
