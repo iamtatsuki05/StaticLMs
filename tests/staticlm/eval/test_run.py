@@ -17,7 +17,7 @@ from staticlm.eval.metrics import continuation_metrics
 from staticlm.eval.run import _lm_generation, evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from tests.staticlm.slow_parquet import write_parquet
+from tests.staticlm.slow_parquet import REPO_ROOT, write_parquet
 from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 Arguments = tuple[EvalArguments, DataArguments]
@@ -104,7 +104,9 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
         *('--bootstrap_samples', '50', '--output_file', str(tmp_path / 'streamed.json')),
     ]
     code = f'import tests.staticlm.slow_parquet; from staticlm.eval.run import main; main({flags!r})'
-    run = subprocess.run([sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60)
+    run = subprocess.run(
+        [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT
+    )
 
     assert run.returncode == 0, run.stderr[-2000:]
     streamed = json.loads((tmp_path / 'streamed.json').read_text())

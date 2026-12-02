@@ -11,6 +11,7 @@ read happens while the stream is iterated, and the file is closed when it stops.
 """
 
 from collections.abc import Iterator
+from itertools import chain
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -30,10 +31,11 @@ class SynchronousParquet(Parquet):
                 groups = range(parquet_file.num_row_groups) if row_groups is None else row_groups
                 if not groups:
                     continue
-                batches = parquet_file.iter_batches(
-                    batch_size=parquet_file.metadata.row_group(groups[0]).num_rows,
-                    row_groups=groups,
-                    use_threads=False,
+                # One row group at a time, as datasets' scan cuts its batches.
+                batch_size = parquet_file.metadata.row_group(groups[0]).num_rows
+                batches = chain.from_iterable(
+                    parquet_file.iter_batches(batch_size=batch_size, row_groups=[group], use_threads=False)
+                    for group in groups
                 )
                 for batch_idx, batch in enumerate(batches):
                     yield Key(file_idx, batch_idx), self._cast_table(pa.Table.from_batches([batch]))

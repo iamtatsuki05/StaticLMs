@@ -1,9 +1,10 @@
 import subprocess
 import sys
-from itertools import chain
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -19,7 +20,7 @@ from staticlm.data.language_modeling import (
     tokenize_into_blocks,
 )
 from staticlm.train.arguments import DataTrainingArguments
-from tests.staticlm.slow_parquet import write_parquet
+from tests.staticlm.slow_parquet import REPO_ROOT, write_parquet
 from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V = 20
@@ -94,7 +95,14 @@ def test_streaming_gives_the_same_blocks(tmp_path: Path, tokenizer: BertTokenize
 
 
 def test_a_streamed_parquet_file_gives_the_same_blocks(tmp_path: Path, tokenizer: BertTokenizer) -> None:
-    args = DataArguments(validation_file=str(write_parquet(tmp_path / 'valid.parquet', V)))
+    lines = np.random.default_rng(0).integers(FIRST_WORD_ID, V, (2501, 10))
+    texts = [' '.join(f'w{i - FIRST_WORD_ID}' for i in line) for line in lines]
+    path = tmp_path / 'valid.parquet'
+    with pq.ParquetWriter(path, pa.schema({'text': pa.string()})) as writer:
+        # Row groups of unequal sizes, which datasets reads in batches of the first one's.
+        for start, stop in pairwise([0, 300, 1300, 1307, 1971, 2501]):
+            writer.write_table(pa.table({'text': texts[start:stop]}))
+    args = DataArguments(validation_file=str(path))
     expected = _blocks(args, tokenizer, 16, labels=False)
     args.streaming = True
     assert _blocks(args, tokenizer, 16, labels=False) == expected
@@ -114,7 +122,9 @@ blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 1
 print(sum(1 for _ in first_blocks(blocks, 1800)))
 """
     # A separate process: the abort this guards against happens when the interpreter exits.
-    run = subprocess.run([sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60)
+    run = subprocess.run(
+        [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT
+    )
 
     assert (run.returncode, run.stdout) == (0, '1800\n'), run.stderr[-2000:]
 

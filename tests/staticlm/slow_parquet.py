@@ -19,6 +19,8 @@ from fsspec.implementations.local import LocalFileOpener, LocalFileSystem
 
 from tests.staticlm.text_data import FIRST_WORD_ID
 
+REPO_ROOT = Path(__file__).parents[2]
+"""The directory a process must start in to import this module as `tests.staticlm.slow_parquet`."""
 FAST_BYTES = 16 << 20
 SLOW_SECONDS = 30.0
 """Longer than a process takes from the end of the stream to its exit, so the read is still running then."""
