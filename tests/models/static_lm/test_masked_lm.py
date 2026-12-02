@@ -1,3 +1,4 @@
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -6,11 +7,11 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from transformers import AutoModel, AutoModelForMaskedLM, BertTokenizer
+from transformers import AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM, BertTokenizer
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMPreTrainedModel
 from staticlm.optimization import ADAM, MUON, build_muon_optimizer
 from tests.models.static_lm.test_modeling_static_lm import frozen_tables, read_rows
 
@@ -191,6 +192,81 @@ def test_save_and_load_keep_logits_and_auto_classes_give_the_models(
     torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
     with torch.no_grad():
         torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
+
+
+def _causal_model() -> StaticLMForCausalLM:
+    torch.manual_seed(0)
+    gpt2 = DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 1, 'n_head': 2, 'n_positions': 16}
+    return StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D, text_config=gpt2), torch.randn(V, D))
+
+
+@pytest.mark.parametrize(
+    ('save', 'load_class', 'auto_class'),
+    [
+        (_causal_model, StaticLMForMaskedLM, AutoModelForMaskedLM),
+        (make_model, StaticLMForCausalLM, AutoModelForCausalLM),
+    ],
+)
+def test_a_checkpoint_of_the_other_head_is_refused(
+    tmp_path: Path, save: Any, load_class: type[StaticLMPreTrainedModel], auto_class: Any
+) -> None:
+    saved = save()
+    saved.save_pretrained(tmp_path)
+    other = type(saved).__name__
+
+    for load in (load_class.from_pretrained, auto_class.from_pretrained):
+        with pytest.raises(ValueError) as error:
+            load(tmp_path)
+        assert str(error.value) == (
+            f"the checkpoint holds a {other} (config.architectures is ['{other}']), not a {load_class.__name__}: "
+            'its head was trained for the other task, and loading would drop or newly initialize part of it. Load it '
+            f'with {other}.from_pretrained, or StaticLMModel.from_pretrained for the hidden states alone.'
+        )
+
+
+@pytest.mark.parametrize('save', [_causal_model, make_model])
+def test_the_bare_model_reads_a_checkpoint_of_either_head(tmp_path: Path, save: Any) -> None:
+    saved = save()
+    saved.save_pretrained(tmp_path)
+    x = torch.randint(0, V, (2, T))
+
+    for body in (StaticLMModel.from_pretrained(tmp_path).eval(), AutoModel.from_pretrained(tmp_path).eval()):
+        assert type(body) is StaticLMModel
+        with torch.no_grad():
+            torch.testing.assert_close(body(x).last_hidden_state, saved.model(x).last_hidden_state, rtol=0, atol=0)
+
+
+class ThirdPartyMaskedLM(StaticLMForMaskedLM):
+    pass
+
+
+@pytest.mark.parametrize('architectures', [None, ['StaticLMModel'], ['ThirdPartyCausalLM']])
+def test_a_checkpoint_that_does_not_name_the_other_head_loads(tmp_path: Path, architectures: list[str] | None) -> None:
+    # A saved body, or a class outside staticlm whose head cannot be told from its name, is not refused.
+    saved = make_model()
+    saved.save_pretrained(tmp_path)
+    config = json.loads((tmp_path / 'config.json').read_text())
+    (tmp_path / 'config.json').write_text(json.dumps(config | {'architectures': architectures}))
+
+    loaded = StaticLMForMaskedLM.from_pretrained(tmp_path).eval()
+
+    x = torch.randint(0, V, (2, T))
+    torch.testing.assert_close(logits(loaded, x), logits(saved, x), rtol=0, atol=0)
+
+
+def test_a_subclass_of_a_head_loads_its_own_head_and_refuses_the_other(tmp_path: Path) -> None:
+    saved = make_model()
+    saved.save_pretrained(tmp_path / 'masked')
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, text_config=BERT)
+    ThirdPartyMaskedLM(config, torch.randn(V, D)).save_pretrained(tmp_path / 'subclass')
+    _causal_model().save_pretrained(tmp_path / 'causal')
+
+    assert type(StaticLMForMaskedLM.from_pretrained(tmp_path / 'subclass')) is StaticLMForMaskedLM
+    loaded = ThirdPartyMaskedLM.from_pretrained(tmp_path / 'masked').eval()
+    x = torch.randint(0, V, (2, T))
+    torch.testing.assert_close(logits(loaded, x), logits(saved, x), rtol=0, atol=0)
+    with pytest.raises(ValueError, match='holds a StaticLMForCausalLM .* not a StaticLMForMaskedLM'):
+        ThirdPartyMaskedLM.from_pretrained(tmp_path / 'causal')
 
 
 def test_token_type_ids_are_not_read() -> None:

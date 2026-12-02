@@ -56,6 +56,38 @@ def test_loaded_static_table_stays_frozen(tmp_path: Path, name: str) -> None:
         assert all(p is not table for p in loaded.parameters())
 
 
+@pytest.mark.parametrize('bare', [False, True])
+@pytest.mark.parametrize('name', sorted(MODELS))
+def test_the_token_embeddings_cannot_be_resized_or_replaced(name: str, bare: bool) -> None:
+    head = MODELS[name]()
+    model = head.model if bare else head
+    x = torch.randint(0, V, (2, 8))
+    with torch.no_grad():
+        before = model(x)[0]
+    kind = type(model).__name__
+
+    with pytest.raises(NotImplementedError) as error:
+        model.resize_token_embeddings(V + 1)
+    assert str(error.value) == (
+        f'{kind} cannot resize its token embeddings: its vocabulary is the {V} rows of its static table. For another '
+        'vocabulary, build a model from a static table of that vocabulary and train it.'
+    )
+    with pytest.raises(NotImplementedError) as error:
+        model.set_input_embeddings(torch.nn.Embedding(V, 8))
+    assert str(error.value) == (
+        f'{kind} cannot take another input embedding: its forward passes the static table to the input embedding, '
+        'and the rows of that table fix the vocabulary. Choose the input with config.input_embedding and build a new '
+        'model.'
+    )
+
+    # The accessors that transformers reads are left as they are.
+    assert model.get_input_embeddings() is head.model.input_embedding
+    if not bare:
+        assert model.get_output_embeddings() is head.lm_head
+    with torch.no_grad():
+        torch.testing.assert_close(model(x)[0], before, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize('name', sorted(MODELS))
 def test_training_a_loaded_model_leaves_the_table_unchanged(tmp_path: Path, name: str) -> None:
     MODELS[name]().save_pretrained(tmp_path)

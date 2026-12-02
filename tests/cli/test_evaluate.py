@@ -131,7 +131,20 @@ def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> No
     config = StaticLMConfig(vocab_size=20, embedding_size=4, text_config=bert)
     StaticLMForMaskedLM(config, torch.randn(20, 4)).save_pretrained(args.model_name_or_path)
 
-    with pytest.raises(ValueError, match=r"\['StaticLMForMaskedLM'\] checkpoint, but staticlm-eval scores causal"):
+    with pytest.raises(ValueError, match='the checkpoint holds a StaticLMForMaskedLM .* not a StaticLMForCausalLM'):
+        evaluate(args, data)
+    assert not (tmp_path / 'eval.json').exists()
+
+
+def test_a_model_staticlm_eval_does_not_score_is_refused_before_scoring(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path)
+    GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16)).save_pretrained(
+        args.model_name_or_path
+    )
+
+    with pytest.raises(
+        ValueError, match=r'loads as a GPT2LMHeadModel, but staticlm-eval scores causal language models'
+    ):
         evaluate(args, data)
     assert not (tmp_path / 'eval.json').exists()
 

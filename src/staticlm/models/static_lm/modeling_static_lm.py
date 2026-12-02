@@ -521,12 +521,42 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             )
         return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
-    @classmethod
-    def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
-        """`PreTrainedModel.from_pretrained`, refusing a checkpoint without a table or trained rows the model needs.
+    def resize_token_embeddings(
+        self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
+    ) -> nn.Embedding:
+        """Not supported: the rows of the static table fix the vocabulary.
 
         Raises:
-            ValueError: The checkpoint lacks a static table the model holds, or holds it in another shape (loaded
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(
+            f'{type(self).__name__} cannot resize its token embeddings: its vocabulary is the '
+            f'{self.config.vocab_size} rows of its static table. For another vocabulary, build a model from a static '
+            'table of that vocabulary and train it.'
+        )
+
+    def set_input_embeddings(self, value: nn.Module) -> None:
+        """Not supported: `forward` passes the static table to the input embedding.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(
+            f'{type(self).__name__} cannot take another input embedding: its forward passes the static table to the '
+            'input embedding, and the rows of that table fix the vocabulary. Choose the input with '
+            'config.input_embedding and build a new model.'
+        )
+
+    @classmethod
+    def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
+        """`PreTrainedModel.from_pretrained`, refusing a checkpoint of the other head, or without a table or trained
+        rows the model needs.
+
+        Raises:
+            ValueError: A head model is given a checkpoint whose `config.architectures` names the other head
+                (`StaticLMForCausalLM` or `StaticLMForMaskedLM`): transformers would drop the masked head's transform,
+                or put a new one before the causal head's output layer. `StaticLMModel` reads a checkpoint of either
+                head. Or the checkpoint lacks a static table the model holds, or holds it in another shape (loaded
                 with `ignore_mismatched_sizes=True`). transformers would report it as newly initialized, but a static
                 table is read, not trained, so it would stay all zero. Or it lacks the trained copy of the rows
                 (`rows_table`) of a `static_init` mode, which the model fills from the table only when built with it.
@@ -536,6 +566,16 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             tuple[PreTrainedModel, dict[str, Any]],
             super().from_pretrained(*args, output_loading_info=True, **kwargs),
         )
+        heads = (StaticLMForCausalLM, StaticLMForMaskedLM)
+        for head, other in (heads, heads[::-1]):
+            # Only a name certainly of the other head: a saved body, or a class outside staticlm, may hold either.
+            if issubclass(cls, head) and other.__name__ in (model.config.architectures or []):
+                raise ValueError(
+                    f'the checkpoint holds a {other.__name__} (config.architectures is '
+                    f'{model.config.architectures}), not a {head.__name__}: its head was trained for the other task, '
+                    'and loading would drop or newly initialize part of it. Load it with '
+                    f'{other.__name__}.from_pretrained, or StaticLMModel.from_pretrained for the hidden states alone.'
+                )
         missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
         # With ignore_mismatched_sizes, a table of another shape is left out like a missing one.
         mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
