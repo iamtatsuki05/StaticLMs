@@ -16,6 +16,7 @@ from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
 from staticlm.data.packing import PACKING_STRATEGIES, TRL_REQUIREMENT, pack_documents
+from staticlm.data.parquet import SynchronousParquet
 
 type Split = Literal['train', 'validation']
 type TextDataset = Dataset | IterableDataset
@@ -186,6 +187,8 @@ def load_raw_dataset(args: DataArguments, split: Split) -> TextDataset:
         if 'validation' in files:
             # Each split from its own file only: run_clm.py loads both, and FineWeb's validation file is as large as
             # its training file.
+            if builder == 'parquet' and args.streaming:
+                return SynchronousParquet(data_files={split: files[split]}).as_streaming_dataset(split=split)
             return load_dataset(builder, data_files={split: files[split]}, split=split, **kwargs)
         load = partial(load_dataset, builder, data_files=files, **kwargs)
     if args.streaming:
