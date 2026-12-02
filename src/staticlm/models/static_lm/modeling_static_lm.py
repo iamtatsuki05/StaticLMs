@@ -4,19 +4,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, cast
 
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import AutoModel, GenerationMixin, PreTrainedTokenizerFast
+from transformers import AutoModel, GenerationMixin, PreTrainedModel, PreTrainedTokenizerFast
 from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 
-from staticlm.models.modeling_utils import StaticTablePreTrainedModel, checked_static_table
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 
 if TYPE_CHECKING:
@@ -36,7 +35,7 @@ class TableUse(StrEnum):
     mode reads."""
 
     READ = 'read'
-    """`forward` reads the table's rows. The model holds the table as a frozen parameter and saves it."""
+    """`forward` reads the table's rows. The model holds the table as a buffer and saves it."""
     INIT = 'init'
     """The mode trains its own copy of the rows, the module's `rows_table` parameter, which the model fills from the
     table when it is built. The model does not hold the table."""
@@ -281,6 +280,27 @@ def _holds_static_table(config: StaticLMConfig) -> bool:
     )
 
 
+def _checked_static_table(config: StaticLMConfig, static_table: torch.Tensor | None, prefix: str = '') -> torch.Tensor:
+    """`static_table` in the default dtype, after checking its shape against the config.
+
+    Args:
+        config: Model configuration.
+        static_table: `(vocab_size, <prefix>embedding_size)` preprocessed table. `None` gives an all-zero table, for a
+            model whose weights are loaded afterwards.
+        prefix: `output_` for the separate output table of a head model.
+
+    Raises:
+        ValueError: The table has another shape.
+    """
+    expected = (config.vocab_size, getattr(config, f'{prefix}embedding_size'))
+    if static_table is None:
+        static_table = torch.zeros(expected)
+    elif tuple(static_table.shape) != expected:
+        raise ValueError(f'{prefix}static_table has shape {tuple(static_table.shape)}, config expects {expected}')
+    # In the default dtype like every parameter: from_pretrained builds the model with its `dtype` as the default.
+    return static_table.to(torch.get_default_dtype())
+
+
 def _start_rows(module: nn.Module, table: torch.Tensor) -> None:
     """Fill the trained copy of the rows, `module.rows_table`, of a `TableUse.INIT` mode from `table`."""
     with torch.no_grad():
@@ -319,11 +339,13 @@ def _packed_attention(
     return mask[:, None], positions
 
 
-class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
+class StaticLMPreTrainedModel(PreTrainedModel):
     """Base of `StaticLMModel` and the models that put a head on it.
 
     A head model holds a `StaticLMModel` as `model`, so a checkpoint of any head loads into `StaticLMModel` as well.
-    The Transformer keeps its own initialization; the modules staticlm adds get the transformers default.
+    The Transformer keeps its own initialization; the modules staticlm adds get the transformers default. The static
+    tables that the modes read are persistent buffers whose names end in `static_table`: saved with the weights,
+    never trained, and not counted by `num_parameters()`.
     """
 
     config_class = StaticLMConfig
@@ -378,6 +400,53 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
             )
         return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
+    @classmethod
+    def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
+        """`PreTrainedModel.from_pretrained`, refusing a checkpoint without a table or trained rows the model needs.
+
+        Raises:
+            ValueError: The checkpoint lacks a static table the model holds, or holds it in another shape (loaded
+                with `ignore_mismatched_sizes=True`). transformers would report it as newly initialized, but a static
+                table is read, not trained, so it would stay all zero. Or it lacks the trained copy of the rows
+                (`rows_table`) of a `static_init` mode, which the model fills from the table only when built with it.
+        """
+        # transformers annotates the return as the model alone, also with output_loading_info.
+        model, loading_info = cast(
+            tuple[PreTrainedModel, dict[str, Any]],
+            super().from_pretrained(*args, output_loading_info=True, **kwargs),
+        )
+        missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
+        # With ignore_mismatched_sizes, a table of another shape is left out like a missing one.
+        mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
+        if missing or mismatched:
+            lacking = []
+            if missing:
+                lacking.append(f'{missing}')
+            if mismatched:
+                lacking.append(f'{mismatched} of the shape the config states')
+            message = (
+                f'the checkpoint has no {" and no ".join(lacking)}: these static tables of {cls.__name__} '
+                'would stay all zero.'
+            )
+            if 'output_static_table' in missing:
+                message += (
+                    ' A checkpoint saved from the body alone (`model.model.save_pretrained`) has no separate output '
+                    'table: load one saved with save_pretrained of the whole model, or build the model with its '
+                    f'tables ({cls.__name__}(config, static_table, output_static_table=...)) and load the body weights '
+                    'into `model.model`.'
+                )
+            raise ValueError(message)
+        rows = sorted(key for key in loading_info['missing_keys'] if key.endswith('rows_table'))
+        rows += sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('rows_table'))
+        if rows:
+            raise ValueError(
+                f'the checkpoint has no {rows} of the shape the config states: these trained copies of static rows start from the static table only '
+                'when the model is built with it, and would stay all zero. Build the model with its tables '
+                f'({cls.__name__}(config, static_table, ...)) and load the checkpoint into it with '
+                'load_state_dict(state_dict, strict=False).'
+            )
+        return (model, loading_info) if output_loading_info else model
+
 
 class StaticLMModel(StaticLMPreTrainedModel):
     """The model without a head: an input embedding that reads the static table, then the Transformer of
@@ -388,7 +457,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
     Args:
         config: Model configuration.
-        static_table: `(vocab_size, embedding_size)` preprocessed static table. Stored as the frozen parameter
+        static_table: `(vocab_size, embedding_size)` preprocessed static table. Stored as the buffer
             `static_table` and saved with the weights when the input reads it (`TableUse.READ`), or when the output
             layer reads it and `config.output_embedding_size` is `None`. A `static_init` input copies it into its
             trained rows; the other modes ignore it. Leave as `None` when the weights will be loaded afterwards.
@@ -398,21 +467,24 @@ class StaticLMModel(StaticLMPreTrainedModel):
             arguments and attribute assignments skip.
     """
 
-    static_table: torch.Tensor
+    static_table: torch.Tensor | None
+    """The static table the modes read, `None` when no mode reads it."""
     input_table_use: TableUse
+    # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
+    _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('static_table',)
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
         config.validate_staticlm()
-        if _holds_static_table(config):
-            self._register_static_table(config, static_table)
+        held = _checked_static_table(config, static_table) if _holds_static_table(config) else None
+        self.register_buffer('static_table', held)
         text_config = config.get_text_config()
         spec = INPUT_EMBEDDINGS[config.input_embedding]
         # Held so that forward follows the module as built, whatever the registry holds later.
         self.input_table_use = spec.table
         self.input_embedding = spec.build(config.vocab_size, config.embedding_size, text_config.hidden_size)
         if spec.table is TableUse.INIT:
-            _start_rows(self.input_embedding, checked_static_table(config, static_table))
+            _start_rows(self.input_embedding, _checked_static_table(config, static_table))
         # BERT and RoBERTa build a pooler over the first position unless told not to. Only the hidden states are
         # returned, so the pooler would be a trained parameter that never gets a gradient, which DDP rejects.
         # The class AutoModel.from_config builds, picked among several (Funnel) by `architectures` as it does.
@@ -538,21 +610,27 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     """Base of the models that put an output layer `lm_head` on a `StaticLMModel` held as `model`.
 
     `config.output_embedding` decides the output layer. A layer that reads static rows (`TableUse.READ`) scores
-    against the input's static table, or against a separate output table held as the frozen parameter
+    against the input's static table, or against a separate output table held as the buffer
     `output_static_table` when `config.output_embedding_size` is set. With `config.output_static_unit` it scores
     against the rows of that table scaled to length 1, held as the buffer `output_unit_table`. A `static_init` layer
     copies the rows of that table when it is built, and the model does not hold the separate table.
     """
 
     model: StaticLMModel
-    output_static_table: torch.Tensor
+    output_static_table: torch.Tensor | None
+    """The separate output table, `None` unless the output layer reads one."""
     output_unit_table: torch.Tensor
     output_table_use: TableUse
-    # Every rank fills it from the same frozen table, so DDP need not broadcast its V x D values at every step.
-    _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('output_unit_table',)
+    # Every rank holds the same frozen tables, so DDP need not broadcast their V x D values at every step.
+    _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = (
+        'model.static_table',
+        'output_static_table',
+        'output_unit_table',
+    )
 
     @property
-    def static_table(self) -> torch.Tensor:
+    def static_table(self) -> torch.Tensor | None:
+        """The body's `static_table`, `None` when no mode reads it."""
         return self.model.static_table
 
     def _add_lm_head(
@@ -579,8 +657,8 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         prefix, table = (
             ('', static_table) if config.output_embedding_size is None else ('output_', output_static_table)
         )
-        if prefix and spec.table is TableUse.READ:
-            self._register_static_table(config, table, prefix=prefix)
+        held = _checked_static_table(config, table, prefix) if prefix and spec.table is TableUse.READ else None
+        self.register_buffer('output_static_table', held)
         if config.output_static_unit:
             # Scaled once rather than in every forward pass, which would add a pass over the (V, D) table to each
             # generated token. Not saved: from_pretrained rebuilds a buffer that is not saved after loading the
@@ -591,7 +669,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         self.output_table_use = spec.table
         self.lm_head = spec.build(config.vocab_size, width, hidden_size, config.output_small_size)
         if spec.table is TableUse.INIT:
-            _start_rows(self.lm_head, checked_static_table(config, table, prefix))
+            _start_rows(self.lm_head, _checked_static_table(config, table, prefix))
 
     def _init_weights(self, module: nn.Module) -> None:
         super()._init_weights(module)
@@ -605,9 +683,9 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
 
     @property
     def _stored_output_table(self) -> torch.Tensor:
-        if self.config.output_embedding_size is not None:
-            return self.output_static_table
-        return self.static_table
+        table = self.output_static_table if self.config.output_embedding_size is not None else self.static_table
+        assert table is not None, 'only an output layer that reads static rows has an output table'
+        return table
 
     @property
     def output_table(self) -> torch.Tensor | None:
@@ -621,7 +699,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         return self._stored_output_table
 
     def output_cost(self) -> OutputCost:
-        """Trained and frozen parameters and per-token multiply-accumulates of the output layer `lm_head`.
+        """Trained parameters, frozen values and per-token multiply-accumulates of the output layer `lm_head`.
 
         Raises:
             NotImplementedError: The output layer has no `cost()`.
@@ -655,7 +733,7 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
         config: Model configuration.
         static_table: `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
         output_static_table: `(vocab_size, output_embedding_size)` preprocessed table the output layer scores against
-            in place of `static_table`, when `config.output_embedding_size` is set. Stored as the frozen parameter
+            in place of `static_table`, when `config.output_embedding_size` is set. Stored as the buffer
             `output_static_table` when the output layer reads it (`TableUse.READ`); a `static_init` layer copies it
             into its trained rows. Leave as `None` when the weights will be loaded afterwards.
     """

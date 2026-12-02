@@ -197,9 +197,7 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     assert isinstance(trainer.model, StaticLMForCausalLM)
     # The loss is a mean over the batch, so the Trainer must keep dividing it by the gradient accumulation steps.
     assert not trainer.model_accepts_loss_kwargs
-    tables = {
-        name: p.detach().clone() for name, p in trainer.model.named_parameters() if name.endswith('static_table')
-    }
+    tables = {name: t.detach().clone() for name, t in trainer.model.named_buffers() if name.endswith('static_table')}
 
     trainer.train()
     trainer.save_model(str(Path(train_config['output_dir']) / 'final'))
@@ -209,7 +207,7 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     loaded = AutoModelForCausalLM.from_pretrained(Path(train_config['output_dir']) / 'final')
     assert isinstance(loaded, StaticLMForCausalLM) and loaded.config.input_embedding == input_embedding
     assert loaded.config.output_embedding == output_embedding
-    loaded_tables = {name: p for name, p in loaded.named_parameters() if name.endswith('static_table')}
+    loaded_tables = {name: t for name, t in loaded.named_buffers() if name.endswith('static_table')}
     assert (
         loaded_tables.keys()
         == tables.keys()
@@ -304,8 +302,9 @@ def test_language_model_trains_and_reloads_with_a_separate_output_table(
     assert isinstance(model, StaticLMForCausalLM)
     expected = load_static_table(output_model)
     # static_init starts its trained rows from the table and does not hold it.
-    initial = model.output_static_table if model.lm_head.rows_table is None else model.lm_head.rows_table
-    assert torch.equal(initial, expected) and model.static_table.shape == (40, 8)
+    tables = {name: t for name, t in model.named_buffers() if name.endswith('static_table')}
+    initial = tables['output_static_table'] if model.lm_head.rows_table is None else model.lm_head.rows_table
+    assert torch.equal(initial, expected) and tables['model.static_table'].shape == (40, 8)
     assert any(f'output layer: {model.output_cost()}' in message for message in caplog.messages)
 
     trainer.train()
@@ -317,9 +316,10 @@ def test_language_model_trains_and_reloads_with_a_separate_output_table(
     loaded = AutoModelForCausalLM.from_pretrained(final_dir)
     assert isinstance(loaded, StaticLMForCausalLM)
     if loaded.lm_head.rows_table is None:
-        assert torch.equal(loaded.output_static_table, expected) and not loaded.output_static_table.requires_grad
+        output_table = dict(loaded.named_buffers())['output_static_table']
+        assert torch.equal(output_table, expected) and not output_table.requires_grad
     else:
-        assert not hasattr(loaded, 'output_static_table')
+        assert loaded.output_static_table is None
     config = loaded.config
     assert (config.output_embedding_size, config.output_static_model_name_or_path) == (4, output_model)
 
