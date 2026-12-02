@@ -12,10 +12,7 @@ staticlm is a library for small text generation models built on static (model2ve
 - **Language model** (`StaticLMForCausalLM`, `model_type: static_lm`): an ordinary causal language model over long blocks of text, whose Transformer is any Hugging Face model (GPT-2 by default) fed through `inputs_embeds`. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
 - **Masked language model** (`StaticLMForMaskedLM`, `model_type: static_lm` trained with `mlm: true`): the same input embedding in front of a bidirectional Transformer such as BERT or ModernBERT. Its trained body is a sentence encoder for sentence-transformers.
 
-Two research models are in `staticlm.experimental`:
-
-- **ReScan decoder** (`ReScanDecoder`, `model_type: rescan`): decodes a sentence back from its *sentence vector*, the sum of the static embeddings of its tokens. It is a small causal model (Transformer, GRU or LSTM) conditioned on the sentence vector. With `residual` conditioning, position `t` receives the part of the vector that the tokens emitted so far do not yet explain.
-- **Two-stage language model** (`SpanLM`, `model_type: span_lm`): a planner predicts the sum vector of the next few tokens and a shallow realizer emits them (experiment A). With `plan: flow` the vector is sampled with flow matching instead (experiment B).
+The research models of the preliminary study, the ReScan decoder (a sentence decoded from the sum of its static token embeddings) and a two-stage language model, are not part of the package. They live in [research/](https://github.com/iamtatsuki05/staticlm/tree/main/research) with their own entry points and configs.
 
 Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModelForCausalLM` or, for the masked language model, `AutoModelForMaskedLM` (the body of either also with `AutoModel`), and trains with `transformers.Trainer`. Every run is described by one config file in YAML, JSON or TOML.
 
@@ -44,19 +41,17 @@ Python 3.12 or later is required.
 Run these from the root of a cloned repository. The `config/` files are not part of the wheel.
 
 ```bash
-staticlm-train config/train/default.yaml                      # tokenize WikiText-103, train; saves outputs/default/final
-staticlm-eval config/eval/default.yaml                        # dev metrics to outputs/default/eval.json
+staticlm-train config/train/lm_static.yaml                    # tokenize WikiText-103, train; saves outputs/lm_static/final
+staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/lm_static/final \
+    --output_file outputs/lm_static/eval.json                 # dev cross-entropy
 ```
 
-As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#data). The language models read the same data:
+As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#data). The other configs read the same data:
 
 ```bash
 staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
-staticlm-train config/train/lm_static.yaml                    # input embedding fixed to the static table
 staticlm-train config/train/lm_static_tied.yaml               # static table fixed at the input and the output
 staticlm-train config/train/lm_output_static_2m.yaml          # output scored against the 64-wide potion-base-2M rows
-staticlm-train config/train/lm_span.yaml                      # planner + realizer
-staticlm-train config/train/lm_flow.yaml                      # flow-matching sampler + realizer
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
 staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
 staticlm-train config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
@@ -67,13 +62,13 @@ staticlm-eval config/eval/lm_fineweb.yaml                     # dev cross-entrop
 Command-line flags override the values in the file, for both commands. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
 
 ```bash
-staticlm-train config/train/default.yaml --config_overrides conditioning=raw --lr_scheduler_type cosine \
-    --lr_scheduler_kwargs '{}' --output_dir outputs/raw_cosine
-staticlm-eval config/eval/default.yaml --model_name_or_path outputs/raw_cosine/final \
-    --output_file outputs/raw_cosine/eval.json
+staticlm-train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
+    --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
+staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine/final \
+    --output_file outputs/l4_cosine/eval.json
 ```
 
-If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/default.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/default.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/rescan.json` with a copy of that file, or with `model_type: rescan`, which has the same defaults. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
+If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm-train` and `staticlm-eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/lm_static.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/lm_static.json` with a copy of that file. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
 staticlm-train path/to/train.yaml
@@ -146,46 +141,28 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 
 `model.to_static_model(tokenizer)` exports, for each token, the vector it contributes to the Transformer's input as a row of a model2vec `StaticModel`, which model2vec and sentence-transformers load ([docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#export-the-token-rows-to-model2vec)).
 
-The research models are used the same way. The decoder trained by `config/train/default.yaml`:
-
-```python
-from transformers import AutoModel
-
-model = AutoModel.from_pretrained('outputs/default/final').eval()  # a staticlm.experimental.ReScanDecoder
-ids = tokenizer('the cat sat on the mat', add_special_tokens=False, return_tensors='pt').input_ids
-
-z = model.sentence_embedding(ids)  # (1, 256): sum of the static rows
-decoded = model.generate(z, num_tokens=ids.shape[1])  # greedy decoding from the vector alone
-print(tokenizer.decode(decoded[0]))
-```
-
 ## Choices
 
-`model_type` and the model fields below it are set in the model config JSON (`config/model/*.json`) or with `config_overrides`; the last two rows are training arguments.
+`model_type` and the model fields below it are set in the model config JSON (`config/model/*.json`) or with `config_overrides`; the last row is a training argument.
 
 | Setting | Values |
 |---|---|
-| `model_type` | `rescan` (decoder), `static_lm` (language model), `span_lm` (two-stage language model) |
-| `plan` (`span_lm`) | `joint`, `detach`, `free`, `oracle`, `flow` |
+| `model_type` | `static_lm` (language model; trained with `mlm: true`, the masked language model) |
 | `input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
 | `output_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_init`, `small_only` |
-| `conditioning` (`rescan`) | `raw` (vector only), `show_rows` (vector plus the previous token's row), `residual` (vector minus the emitted rows) |
-| `backbone` (`rescan`) | `transformer` (0 or more layers), `gru`, `lstm` |
 | `lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |
-| `custom_lr_scheduler` | `prelim_cosine` (used in place of `lr_scheduler_type`) |
 
 ## Documentation
 
-- [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/architecture.md): data shapes, forward pass, conditioning modes, registries
+- [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/architecture.md): data shapes, the language model and the masked language model, registries
 - [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md): every config field
 - [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md): Trainer, schedules, optimizer, logged metrics, result schema
 - [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/tracking.md): W&B and TensorBoard, run names, offline mode
-- [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO and AutoTP, torch.compile, measurements
-- [Reproduction](https://github.com/iamtatsuki05/staticlm/blob/main/docs/reproduce.md): equivalence with the preliminary prototype and reproduced numbers
-- [Extending](https://github.com/iamtatsuki05/staticlm/blob/main/docs/extending.md): another Transformer, an input or output embedding, a head, a conditioning mode, a backbone or a schedule
+- [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO, torch.compile
+- [Extending](https://github.com/iamtatsuki05/staticlm/blob/main/docs/extending.md): another Transformer, an input or output embedding or a head
 - [Docs site and releases](https://github.com/iamtatsuki05/staticlm/blob/main/docs/release.md): building the docs, GitHub Pages, PyPI Trusted Publishing, release steps
 
-Japanese versions are in [docs/ja/](https://github.com/iamtatsuki05/staticlm/tree/main/docs/ja).
+Japanese versions are in [docs/ja/](https://github.com/iamtatsuki05/staticlm/tree/main/docs/ja). The research models, the reproduction of the preliminary experiment and AutoTP are documented in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md).
 
 ## Development
 
@@ -200,16 +177,16 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 
 ```
 config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
-scripts/   train/, eval/ entry points, tools/check_prelim_parity.py
+scripts/   build_docs.sh
 src/staticlm/
   models/        the language model (static_lm/), input and output embeddings, static table
-  experimental/  research models: rescan/ (decoder, conditioning), span_lm/ (two-stage language model), their backbones
   data/          text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py, and packed rows
-  train/         arguments, schedules, Trainer subclass, optimizers, distributed checks, train()
+  train/         arguments, Trainer subclass, optimizers, distributed checks, train()
   eval/          metrics, evaluate()
 tests/     mirrors src/
 docs/      English documentation, docs/ja/ Japanese
-prelim/    the preliminary prototype (sd.py, flow.py), the reference of the parity check
+research/  not part of the package: the research models (staticlm_research/), their configs and tests, the preliminary
+           prototype (prelim/) and the parity check (tools/)
 ```
 
 ## Citation

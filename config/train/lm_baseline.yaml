@@ -1,7 +1,7 @@
 # Baseline language model: learned input embedding, one Transformer layer, 512-token blocks, WSD schedule.
 # Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table learned` (d_L1);
-# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
-# --decay_all_parameters true for the prototype's decay on every parameter.
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; the research
+# entry point (research/README.md) adds --decay_all_parameters true for the prototype's decay on every parameter.
 # For depth, add --text_config_overrides n_layer=8 (the prototype ran 0, 1, 2, 4 and 8).
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
 config_name: config/model/lm_baseline.json

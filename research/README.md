@@ -1,25 +1,55 @@
-# Reproducing the preliminary experiment
+# Research code
 
-staticlm was extracted from a one-file prototype (`prelim/sd.py`, kept in this repository as the reference). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
+This directory holds the research models and tools that staticlm was built with. They are not part of the staticlm package: the wheel and the sdist leave `research/` out, and `import staticlm` does not load anything from it.
 
-## 1. Same weights, same logits
+- `staticlm_research/`: the package `staticlm_research`. The ReScan decoder (`ReScanDecoder`, `model_type: rescan`) and the two-stage language model (`SpanLM`, `model_type: span_lm`) with their backbones and conditioning modes; the `prelim_cosine` schedule (`schedulers.py`); `ResearchTrainingArguments` (`custom_lr_scheduler`, `decay_all_parameters`, DeepSpeed AutoTP) and `ResearchTrainer`; `ResearchEvalArguments` (`noise_ratios`, `greedy`, `flow_steps`) and the metrics of the research models (`evaluation.py`); the entry points `staticlm_research.train` and `staticlm_research.evaluate`. `import staticlm_research` registers `rescan` and `span_lm` with the Auto classes.
+- `config/`: the model JSON files, training and evaluation YAML files of these models, and the AutoTP DeepSpeed config `train/ds_config/ds_zero0_tp.json`.
+- `prelim/`: the preliminary prototype (`sd.py`, `flow.py`), the reference of the parity check.
+- `tools/check_prelim_parity.py`: the parity check against the prototype (section 1 below).
+- `tests/`: the tests of all of the above.
 
-`scripts/tools/check_prelim_parity.py` imports `sd.py`, builds its models, randomizes every weight, copies the weights into the matching staticlm model, and compares logits and loss on one batch in float32:
+## Running
+
+`staticlm_research` is not installed. After `uv sync`, run it from the repository root with `research` on `PYTHONPATH`:
+
+```bash
+PYTHONPATH=research uv run python -m staticlm_research.train research/config/train/default.yaml
+PYTHONPATH=research uv run python -m staticlm_research.evaluate research/config/eval/default.yaml
+PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py
+uv run pytest research/tests
+```
+
+The two entry points read a config file and flags as `staticlm-train` and `staticlm-eval` do (see [docs/configuration.md](../docs/configuration.md)), take the arguments in [Configuration](#configuration) as well, and also train and score `static_lm` models. One process per GPU:
+
+```bash
+PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
+    research/config/train/distributed.yaml
+```
+
+pytest puts `research` on its path (`pythonpath` in `pyproject.toml`), so `uv run pytest` and `uv run tox` run these tests together with staticlm's.
+
+## Reproducing the preliminary experiment
+
+staticlm was extracted from a one-file prototype (`research/prelim/sd.py`, kept in this repository as the reference). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
+
+### 1. Same weights, same logits
+
+`research/tools/check_prelim_parity.py` imports `sd.py`, builds its models, randomizes every weight, copies the weights into the matching staticlm model, and compares logits and loss on one batch in float32:
 
 - the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
 - the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM`, and `flow.py` against `SpanLM` with `plan: flow` (see below).
 
 ```bash
-uv run python scripts/tools/check_prelim_parity.py --sd_path prelim/sd.py \
-    --output tests/staticlm/experimental/data/prelim_rescan_parity.npz \
-    --span_output tests/staticlm/experimental/data/prelim_span_parity.npz
+PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py \
+    --output research/tests/data/prelim_rescan_parity.npz \
+    --span_output research/tests/data/prelim_span_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `tests/staticlm/experimental/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `research/tests/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 The language model (`StaticLMForCausalLM`) is no longer checked against `Direct`. Its Transformer is now a transformers model (GPT-2 by default), and it follows transformers in its initialization, in how the labels are shifted and in having no BOS position, so the same weights no longer give `Direct`'s logits. Its numbers are to be measured again (section 3).
 
-### Option mapping
+#### Option mapping
 
 | `sd.py` | staticlm |
 |---|---|
@@ -31,7 +61,7 @@ The language model (`StaticLMForCausalLM`) is no longer checked against `Direct`
 | `--width 256` | `hidden_size: 256` |
 | `--bs 1024` | `per_device_train_batch_size: 1024` |
 
-### State dict keys
+#### State dict keys
 
 | `sd.py` `Span` | `ReScanDecoder` |
 |---|---|
@@ -49,7 +79,7 @@ The language model (`StaticLMForCausalLM`) is no longer checked against `Direct`
 | `out.*` | `lm_head.*` |
 | `Eu`, `gk`, `Ecz`, `Wo.weight`, `log_s` | not used on this path; dropped |
 
-### Language model settings
+#### Language model settings
 
 The training settings of `sd.py --mode direct` map as follows. The model is not the same (see above).
 
@@ -61,7 +91,7 @@ The training settings of `sd.py --mode direct` map as follows. The model is not 
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `max_eval_samples: 480`, `per_device_eval_batch_size: 16` in `config/eval/lm.yaml` |
 
-### Two-stage language model
+#### Two-stage language model
 
 The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for every `--plan` (`joint`, `detach`, `free`, `true`), `--cond` and `--target` with one realizer layer, plus `--plan true --noise 0.3` (both targets), `--mode planner` (both targets), a realizer with 0 layers, and `--lam 0.5 --gamma 0.85`: 22 cases, all within 3.6e-7 (most exactly 0.0). The noise cases run both models in training mode right after the same `torch.manual_seed`, so they draw the same noise.
 
@@ -89,7 +119,7 @@ The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for eve
 
 Differences that do not change the outputs: `sd.py` always predicts both halves of the span vector, while `SpanLM` with `target: content` predicts only the content half (the order half is never read or regressed in `sd.py`), and `SpanLM` creates `order_conditioning` only for `content_order` and `log_scale` only with `residual`, where `sd.py` keeps unused `Wo` and `log_s`. `--plan true_unit`, `--tok_static` and `--arch gru/lstm` belong to the sentence-vector runs and are not part of `SpanLM`.
 
-### Flow matching
+#### Flow matching
 
 `flow.py` trains a `Span` realizer with `--plan true` (noise 0.3) and a separate `PlanFlow` (its own planner and the velocity MLP); `SpanLM` with `plan: flow` is both in one model. The check builds them with `--K 4 --T 16 --plan_layers 1 --layers 1` for `--code co` and `c`, each with and without `--uncond`, sets `PlanFlow`'s standardization from the batch, and compares: the training loss (realizer cross-entropy on the noisy true plan plus the flow loss, in training mode after the same seed, so the plan noise, the times and the path noise are the same draws), the standardization computed by `fit_to_data`, the planner context of every span, and one 4-step sample from the same context and seed. All four cases agree exactly (0.0 on every quantity). The flow head's MLP is randomized with standard deviation 0.3 / sqrt(fan-in) so its outputs stay of order one, and the context columns of its input layer are then scaled up 30 times: at the plain scale the context moves the flow loss by only about 1e-3, so the loss comparison alone would not catch a miswired context. With the scaling, the conditional and unconditional cases differ in loss by 0.17 to 0.53, and every planner weight changes the loss by more than 1e-4.
 
@@ -102,7 +132,7 @@ These cases are not stored in `prelim_span_parity.npz`: the 1,024-wide MLP would
 | `--noise 0.3` | `plan_noise: 0.3` |
 | `--plan_layers`, `--layers`, `--K`, `--gamma` | `planner_layers`, `num_hidden_layers`, `span_length`, `gamma` |
 | loss `ce + fl` | `plan_loss_weight: 1.0` |
-| `--flow_steps 32` and the fixed 8 | `flow_steps: [32, 8]` in `config/eval/lm_generation.yaml` |
+| `--flow_steps 32` and the fixed 8 | `flow_steps: [32, 8]` in `research/config/eval/lm_generation.yaml` |
 | `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`, `max_new_tokens: 64`, `max_eval_samples: 256` |
 | evaluator `sv_d_L8.pt` and the direct samples `sv_d_L1/L2/L8` | `evaluator_name_or_path` (an 8-layer `static_lm`); run `staticlm-eval` with each direct model as `model_name_or_path` for the `sample_t<T>` rows |
 
@@ -116,32 +146,36 @@ The realizer's keys map as in the table above. With `flow_unconditional`, `SpanL
 
 The dev cross-entropy and the generation numbers of the language model configs (section 3) have not been reproduced yet.
 
-## 2. Same corpus, same token files
+### 2. Same corpus, same token files
 
 The `staticlm-prepare` command of earlier versions wrote `valid.bin`, `test.bin` and `table.npy` that were byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs set `train_file` to `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
 
-`staticlm-prepare` is gone; the shipped WikiText-103 configs read the corpus with `datasets` (see [training.md](training.md#data)) with `add_special_tokens: false`. The tokens are the same: on wikitext-2's train split, the concatenated tokens are identical to `staticlm-prepare`'s `.bin` (2,303,695 tokens). The blocks differ from the windows after the first 1,000 lines, because each batch of 1,000 lines drops its last partial block: of the first 4,000 blocks of 32 tokens of the validation split, the first 2,813 are the windows of `valid.bin` and the rest are shifted by the dropped tokens; of the 465 blocks of 512 (466 windows before), the first 175 (measured on wikitext-2's validation split, which is WikiText-103's).
+`staticlm-prepare` is gone; the shipped WikiText-103 configs read the corpus with `datasets` (see [training.md](../docs/training.md#data)) with `add_special_tokens: false`. The tokens are the same: on wikitext-2's train split, the concatenated tokens are identical to `staticlm-prepare`'s `.bin` (2,303,695 tokens). The blocks differ from the windows after the first 1,000 lines, because each batch of 1,000 lines drops its last partial block: of the first 4,000 blocks of 32 tokens of the validation split, the first 2,813 are the windows of `valid.bin` and the rest are shifted by the dropped tokens; of the 465 blocks of 512 (466 windows before), the first 175 (measured on wikitext-2's validation split, which is WikiText-103's).
 
-## 3. Same settings, same dev cross-entropy
+### 3. Same settings, same dev cross-entropy
 
-`config/train/prelim_repro.yaml` uses the prototype's settings: `prelim_cosine` (warmup 300), learning rate 1e-3, AdamW betas (0.9, 0.95), weight decay 0.01 on every parameter, gradient clipping 1.0, 10,000 steps of 32,768 tokens (1,024 blocks of 32 on one GPU), one Transformer layer, bf16 autocast, seed 0. The dev score is the mean cross-entropy over the first 4,000 blocks of the validation split (`config/eval/default.yaml`). The results below were scored on the first 4,000 windows of `valid.bin`, before the `datasets` pipeline; a rescore of the same models with the current code shares the first 2,813 of those blocks (section 2), so its numbers differ slightly.
+`research/config/train/prelim_repro.yaml` uses the prototype's settings: `prelim_cosine` (warmup 300), learning rate 1e-3, AdamW betas (0.9, 0.95), weight decay 0.01 on every parameter, gradient clipping 1.0, 10,000 steps of 32,768 tokens (1,024 blocks of 32 on one GPU), one Transformer layer, bf16 autocast, seed 0. The dev score is the mean cross-entropy over the first 4,000 blocks of the validation split (`research/config/eval/default.yaml`). The results below were scored on the first 4,000 windows of `valid.bin`, before the `datasets` pipeline; a rescore of the same models with the current code shares the first 2,813 of those blocks (section 2), so its numbers differ slightly.
 
 Trainer draws its batches from a different random stream than the prototype, so the runs are not bit-identical. The target is the prototype's value within 0.03 nats.
 
-From the repository root, with the `datasets` cache on a node-local or scratch disk (see [training.md](training.md#cache-and-offline-nodes)), each run on one GPU:
+From the repository root, with the `datasets` cache on a node-local or scratch disk (see [training.md](../docs/training.md#cache-and-offline-nodes)), each run on one GPU:
 
 ```bash
 export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
+export PYTHONPATH=research
 for c in residual raw; do
-  staticlm-train config/train/prelim_repro.yaml --config_overrides conditioning=$c --output_dir outputs/prelim_$c
-  staticlm-train config/train/default.yaml --config_overrides conditioning=$c --output_dir outputs/wsd_$c
+  uv run python -m staticlm_research.train research/config/train/prelim_repro.yaml --config_overrides conditioning=$c \
+      --output_dir outputs/prelim_$c
+  uv run python -m staticlm_research.train research/config/train/default.yaml --config_overrides conditioning=$c \
+      --output_dir outputs/wsd_$c
 done
 for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
-  staticlm-eval config/eval/default.yaml --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
+  uv run python -m staticlm_research.evaluate research/config/eval/default.yaml \
+      --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
 done
 ```
 
-### Results
+#### Results
 
 Run on one RTX 3090 per run (four runs, about 16 minutes each). These runs used the first version of staticlm, before the repository was rebuilt as a stack of pull requests, at a commit that predates the change to dataloader worker seeding. The model, data and training code are the same as here, but with `dataloader_num_workers: 4` the current code draws a different batch sequence, so a rerun will not repeat these numbers exactly. Dev cross-entropy is the mean over 4,000 windows of 32 tokens; the bracket is the 95% bootstrap interval over windows.
 
@@ -152,4 +186,344 @@ Run on one RTX 3090 per run (four runs, about 16 minutes each). These runs used 
 | `default.yaml` (WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
 | `default.yaml` (WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
 
-Both `prelim_repro` runs are within 0.03 nats of the prototype. The `residual` value 2.3338 also equals, to four decimals, a rerun of the prototype on an A100 (2.3338), but the two are separate runs: the unrounded means are 2.33381 (staticlm) and 2.33379 (prototype rerun), and the intervals are [2.3172, 2.3510] and [2.3176, 2.3508]. The greedy overlaps also match the prototype closely: bag 0.578 / bigram 0.198 for `residual` (prototype 0.575 / 0.194) and 0.445 / 0.165 for `raw` (0.438 / 0.164). Each number comes from one seed, so the differences include seed-to-seed variation, which these runs do not measure. The WSD rows only record the default recipe as it was then, with a cosine decay, and were not tuned. `default.yaml` now decays linearly (see [training.md](training.md#learning-rate-schedules)), so a rerun of it trains with a different schedule.
+Both `prelim_repro` runs are within 0.03 nats of the prototype. The `residual` value 2.3338 also equals, to four decimals, a rerun of the prototype on an A100 (2.3338), but the two are separate runs: the unrounded means are 2.33381 (staticlm) and 2.33379 (prototype rerun), and the intervals are [2.3172, 2.3510] and [2.3176, 2.3508]. The greedy overlaps also match the prototype closely: bag 0.578 / bigram 0.198 for `residual` (prototype 0.575 / 0.194) and 0.445 / 0.165 for `raw` (0.438 / 0.164). Each number comes from one seed, so the differences include seed-to-seed variation, which these runs do not measure. The WSD rows only record the default recipe as it was then, with a cosine decay, and were not tuned. `default.yaml` now decays linearly (see [training.md](../docs/training.md#learning-rate-schedules)), so a rerun of it trains with a different schedule.
+
+## Models
+
+The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. Both read the static table as staticlm's language model does (see [docs/architecture.md](../docs/architecture.md)).
+
+### Data shapes
+
+| Name | Shape | Meaning |
+|---|---|---|
+| `input_ids` | `(B, T)` long | The sentence to reconstruct (the targets). |
+| `labels` | `(B, T)` long | Usually equal to `input_ids`. `-100` is ignored by the loss. |
+| sentence vector `z` | `(B, D)` float32 | `E[input_ids].sum(1)` by default. You can pass your own as `sentence_embedding`. |
+| `logits` | `(B, T, V)` | `logits[:, t]` predicts token `t` (the language model predicts token `t + 1`). |
+
+A training batch is `{"input_ids": (B, T), "labels": (B, T)}`. The model builds `z` itself, so the data pipeline does not need to know about the table.
+
+### Forward pass
+
+```
+shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS is id V, an extra embedding row
+hidden_t  = token_embedding(shifted_t)
+          + conditioning(z, E[x])_t                      # (B, T, H), uses only x_{<t}
+          + offset_embedding_t                           # learned per-position vector
+logits    = lm_head(backbone(hidden))
+loss      = cross_entropy(logits.float(), labels)
+```
+
+Position `t` sees `z`, the tokens before `t`, and nothing after. `research/tests/test_modeling_rescan.py` checks this for every backbone and conditioning.
+
+`generate(sentence_embedding, num_tokens)` decodes greedily. It runs one full forward pass per token, which is cheap at the sentence lengths used here (32 tokens). It is not `transformers`' `GenerationMixin.generate`: `forward` scores token `t` at position `t` with an implicit BOS, while `GenerationMixin` reads the next token from the last position, needs a prompt, and gets its speed from a KV cache this model does not have.
+
+```python
+from transformers import AutoModel, AutoTokenizer
+
+import staticlm_research  # registers rescan and span_lm with the Auto classes
+
+tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
+model = AutoModel.from_pretrained('outputs/default/final').eval()  # a ReScanDecoder
+ids = tokenizer('the cat sat on the mat', add_special_tokens=False, return_tensors='pt').input_ids
+
+z = model.sentence_embedding(ids)  # (1, 256): sum of the static rows
+decoded = model.generate(z, num_tokens=ids.shape[1])  # greedy decoding from the vector alone
+print(tokenizer.decode(decoded[0]))
+```
+
+### Conditioning
+
+The conditioning module decides how `z` enters the decoder. It receives `z` and the static rows of the targets `E[x]` and returns one vector per position.
+
+| Name | Vector at position `t` | Role |
+|---|---|---|
+| `raw` | `W_c z` | Same vector everywhere. Baseline. |
+| `show_rows` | `W_c z + W_r E[x_{t-1}]` | The decoder sees which rows were emitted but must subtract them itself. Control. |
+| `residual` | `W_c (z - sum_{i<t} E[x_i])` | The part of `z` that the emitted tokens do not explain yet. Proposed method. |
+
+`W_c` is `conditioning.sentence_proj` and `W_r` is `conditioning.row_proj`, both without bias. For `show_rows` the row at position 0 is zero.
+
+### Backbones
+
+| Name | Module | Notes |
+|---|---|---|
+| `transformer` | `TransformerBackbone` | Pre-LayerNorm blocks (4 heads, 4x GELU MLP), learned position embedding, final LayerNorm. With `num_hidden_layers: 0` it is only the final LayerNorm and has no position embedding. |
+| `gru`, `lstm` | `RecurrentBackbone` | Unidirectional, `num_hidden_layers >= 1`, final LayerNorm. Runs in float32 even under bf16 autocast, because cuDNN has no bf16 RNN kernels. |
+
+Activation checkpointing needs at least one Transformer layer: the `gru` and `lstm` backbones and `num_hidden_layers: 0` raise an error.
+
+#### Why the blocks are written here
+
+The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 lines of code instead of `nn.TransformerEncoderLayer` or a transformers model. Its parameters map one to one onto the prototype's (`att.qkv` to `attn.qkv`, `n1` to `norm1`, and so on; see [State dict keys](#state-dict-keys)), which is what lets `check_prelim_parity.py` load prototype weights and match its logits within 1e-5. `nn.TransformerEncoderLayer` names and splits the projections differently and switches to a fused kernel in eval mode, which would change both the state dict keys and the numerics. The attention itself is PyTorch's `F.scaled_dot_product_attention`, and the recurrent backbones are `nn.GRU` / `nn.LSTM`. staticlm's language model has no stored prototype reference and uses a transformers model instead.
+
+### Two-stage language model
+
+`SpanLM` is experiment A of the preliminary study (`sd.py --mode span` and `--mode planner`). The block is cut into spans of `K = span_length` tokens (8 in the shipped config). A planner predicts a vector for each span from the spans before it, and a realizer emits the span's tokens given that vector.
+
+| Name | Shape | Meaning |
+|---|---|---|
+| content vector `c_s` | `(B, S, D)` | `sum_k E[x_{s,k}]`, the sum of the span's static rows |
+| order vector `o_s` | `(B, S, D)` | `sum_k gamma^k E[x_{s,k}] / norm(E[x_{s,k}])`, which also carries the order |
+| span vector `z_s` | `(B, S, D)` or `(B, S, 2D)` | `c_s` (`target: content`) or `[c_s; o_s]` (`target: content_order`) |
+
+The planner (`SpanPlanner`) summarizes every span (its content and order vectors, the reversed order vector, and the small learned embeddings of its tokens, summed and of its last 4 tokens), shifts the summaries right behind a learned BOS vector, runs a `TransformerBackbone` over spans, and `plan_head` turns each output into a predicted span vector. Span `s` sees spans `0 .. s-1` only.
+
+The realizer is a causal Transformer over the whole block whose input at each position adds the span vector of its span, projected as in the decoder: `content_conditioning` is the decoder's `raw` or `residual` module applied within the span, the order part has its own projection (with `residual`, scaled per offset by a learned `exp(log_scale[k])`, initialized to `gamma^-k`), and `offset_embedding` marks the position inside the span.
+
+`plan` decides which span vector the realizer gets and how the planner learns:
+
+| `plan` | Realizer reads | Loss |
+|---|---|---|
+| `joint` | the prediction | cross-entropy + `plan_loss_weight` x regression, both reaching the planner |
+| `detach` | the prediction, detached | the same, but only the regression reaches the planner |
+| `free` | the prediction, a free latent | cross-entropy |
+| `oracle` | the true span vector (no planner), with `plan_noise` during training | cross-entropy |
+| `flow` | the true span vector, with `plan_noise` during training | cross-entropy + `plan_loss_weight` x flow-matching loss of the flow head |
+
+The regression loss is the squared error summed over each half of the vector and averaged over spans. `planner_only: true` drops the realizer and trains the planner on the regression loss alone (`sd.py --mode planner`). With `plan: flow` (experiment B, the prototype's `flow.py`), `FlowHead` learns to sample the span vector instead of predicting it. The vector is standardized with `flow.code_mean` and `flow.code_std`, which `fit_to_data` sets from 256 training blocks before training (drawn with `seed`) and which are saved with the weights. A path `z_t = (1 - t) noise + t z` runs from Gaussian noise to the standardized vector, and a residual MLP (4 blocks of width 1,024) predicts its velocity `z - noise` from `z_t`, the planner context and sinusoidal features of `t`. `generate(prompt, num_spans, flow_steps)` samples each next span vector with Euler steps and decodes the span greedily; `decode_spans` decodes given vectors. `flow_unconditional: true` gives the head no context (no planner), the baseline for its loss.
+
+With `plan: oracle` or `flow`, a position sees the span vector of its own span, which holds the span's later tokens: that is the point of the oracle runs, so only predicted plans keep the model causal. Generation with `flow` reads only sampled vectors and earlier tokens.
+
+For `span_lm` with `plan: joint` or `detach`, the training `loss` (and the logged `perplexity`, which is `exp(loss)`) includes the weighted regression loss, so it is not a cross-entropy; use `staticlm_research.evaluate` for `ce`. With `plan: flow` it is the cross-entropy plus the weighted flow-matching loss, and the evaluated `ce` is the cross-entropy given the true span vectors.
+
+### Registries and Hugging Face integration
+
+- `staticlm_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `staticlm_research.backbones.BACKBONES: dict[Backbone, factory]`
+
+`Conditioning` and `Backbone` are `StrEnum`s, as staticlm's registries are. `ReScanConfig` (`model_type = "rescan"`) and `SpanLMConfig` (`"span_lm"`) are `PreTrainedConfig`s. `import staticlm_research` registers them with `AutoConfig`, and `ReScanDecoder` and `SpanLM` with both `AutoModel` and `AutoModelForCausalLM`. Both keep the static table as the frozen parameter `static_table`, as staticlm's models do. They keep PyTorch's default initialization (`reset_parameters`), which their reference experiments were trained with.
+
+### Package layout
+
+```
+research/staticlm_research/
+  base.py           the models' base class (initialization, activation checkpointing check)
+  backbones.py      their own Transformer and recurrent blocks
+  rescan/           configuration_rescan.py, modeling_rescan.py, conditioning.py
+  span_lm/          configuration_span_lm.py, modeling_span_lm.py
+  schedulers.py     prelim_cosine
+  training_args.py  ResearchTrainingArguments, the AutoTP checks
+  trainer.py        ResearchTrainer
+  evaluation.py     ResearchEvalArguments and the metrics of the research models
+  train.py, evaluate.py   the entry points
+```
+
+## Configuration
+
+The entry points take every argument of `staticlm-train` and `staticlm-eval` (see [docs/configuration.md](../docs/configuration.md)) and the ones below. `model_type` (without `config_name`) also takes `rescan` and `span_lm`. A config value the model rejects (an unknown `conditioning`, or a `span_lm` option that would have no effect with the chosen `plan`) is an error before training starts. `mlm: true` and `packing: true` are errors for `rescan` and `span_lm`, and `text_config_overrides` is an error for them too.
+
+`model_type: rescan` (ReScan decoder)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `backbone` | `transformer` | `transformer`, `gru` or `lstm` |
+| `conditioning` | `residual` | `raw`, `show_rows` or `residual` (see [Conditioning](#conditioning)) |
+| `hidden_size` | 256 | Decoder width |
+| `num_hidden_layers` | 1 | Backbone depth. `0` is allowed for `transformer` |
+| `num_attention_heads` | 4 | Attention heads |
+| `max_position_embeddings` | 32 | Longest sentence in tokens |
+
+`model_type: span_lm` (two-stage language model, see [Two-stage language model](#two-stage-language-model))
+
+| Field | Default | Meaning |
+|---|---|---|
+| `hidden_size` | 256 | Width of the planner and the realizer |
+| `num_hidden_layers` | 1 | Realizer layers. `0` is allowed |
+| `planner_layers` | 4 | Planner layers. `0` is allowed |
+| `num_attention_heads` | 4 | Attention heads |
+| `max_position_embeddings` | 512 | Longest input and the default `block_size`; both must be multiples of `span_length` |
+| `span_length` | 8 | Tokens per span, at least 4 |
+| `conditioning` | `residual` | `raw` or `residual`, applied within each span |
+| `plan` | `joint` | `joint`, `detach`, `free`, `oracle` or `flow` |
+| `target` | `content_order` | `content` or `content_order` |
+| `gamma` | 0.7 | Decay of the order weights |
+| `plan_loss_weight` | 1.0 | Weight of the regression loss (`joint`, `detach`) or of the flow-matching loss (`flow`) |
+| `plan_noise` | 0.0 | Relative noise on the true span vector the realizer reads during training (`plan=oracle` or `flow`) |
+| `planner_only` | `false` | Train the planner alone on the regression loss (`plan=joint` only) |
+| `flow_unconditional` | `false` | Give the flow head no planner context, the baseline for its loss (`plan=flow` only) |
+
+The shipped training configs are in `research/config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder, `lm_span.yaml` and `lm_flow.yaml` for the two-stage language model, and `distributed.yaml` (the default recipe with `global_batch_size: 1024`) for multi-GPU runs. The evaluation configs are `research/config/eval/default.yaml` for the decoder and `research/config/eval/lm_generation.yaml` for generation from `lm_flow.yaml`.
+
+### Training arguments (`ResearchTrainingArguments`)
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
+| `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
+
+`custom_lr_scheduler: prelim_cosine` reproduces the preliminary experiment: the factor at step `s` is `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))`. Unlike transformers' `cosine`, the cosine starts at step 0 instead of after warmup. `custom_lr_scheduler` replaces `lr_scheduler_type`, so leave `lr_scheduler_type` and `lr_scheduler_kwargs` unset; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` raises an error. To go back to a transformers schedule from `prelim_repro.yaml`, remove its `custom_lr_scheduler` line. A flag cannot set it back to `null`: `--custom_lr_scheduler None` passes the string `None`, which is an error.
+
+The default optimizer is the Trainer's AdamW, which skips weight decay on biases and LayerNorm weights. `research/config/train/prelim_repro.yaml` matches the preliminary experiment instead: `optim: adamw_torch`, betas (0.9, 0.95), `weight_decay: 0.01` on every parameter (`decay_all_parameters: true`), gradient clipping at 1.0. `--decay_all_parameters true` gives a staticlm language model config (`config/train/lm_baseline.yaml`, `lm_static.yaml`) the prototype's decay as well.
+
+A DeepSpeed config with `tensor_parallel.autotp_size` above 1 turns on AutoTP (see [DeepSpeed AutoTP](#deepspeed-autotp)).
+
+### Evaluation arguments (`ResearchEvalArguments`)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `noise_ratios` | `[]` | Extra cross-entropy with noise of this relative length on the sentence vector. Decoder only: an error for a language model |
+| `greedy` | `false` | Also decode greedily and score word overlap. Decoder only: an error for a language model |
+| `flow_steps` | `[32, 8]` | Euler steps of the flow sampler for a `span_lm` model with `plan: flow`. Distinct, positive values |
+
+An empty list can only be written in the file (`noise_ratios: []`). For a `span_lm` model, `prefix_length` and `max_new_tokens` must be multiples of `span_length`, and `block_size` too.
+
+The decoder gets these metrics:
+
+| Metric | Meaning |
+|---|---|
+| `ce` | Mean token cross-entropy (nats) |
+| `ce_q0` ... `ce_q3` | Cross-entropy of the first to last quarter of the positions |
+| `ce_noise0.2`, `ce_noise0.5` | Cross-entropy when a random direction of 20% / 50% of the sentence vector's length is added to it |
+| `gen_bag_overlap` | Greedy decoding from the true sentence vector: fraction of reference tokens produced, counting repeats |
+| `gen_bigram_overlap` | Same for adjacent token pairs |
+
+A two-stage model (`span_lm`) gets `ce` and, when its planner is regressed (`plan: joint` or `detach`, and `planner_only`), the preliminary experiment's plan metrics: `cos_c` and `cos_o`, the cosine between the predicted and the true content and order vectors (mean over spans), and `first_tok_acc`, how often the token whose unit row is closest to the predicted order vector is the span's first token. With `planner_only` there is no `ce`.
+
+With `evaluator_name_or_path`, a `span_lm` with `plan: flow` also generates (see [docs/training.md](../docs/training.md#generation-quality) for the shared metrics). Its labels are `flow<N>` (span vectors sampled with `N` Euler steps for each of `flow_steps`, each span decoded greedily) and `oracle` (the true span vectors of the reference decoded the same way). While a span is decoded, earlier spans keep the vectors of their own tokens, as in the prototype. Two more metrics:
+
+| Metric | Meaning |
+|---|---|
+| `flow<N>/cos_to_gold_code` | Cosine between each sampled span vector and the true vector of the reference span |
+| `flow<N>/recode_cos_c`, `recode_cos_o` | Cosine between each sampled vector and the vectors of the span decoded from it (content and order parts) |
+
+Differences from the prototype: the prototype's labels `flow` and `flow8` are `flow32` and `flow8` here; `cos_to_gold_code` is averaged over spans per block before the bootstrap (the prototype resampled (window, span) pairs; the mean is the same, the interval differs); with `target: content` there is no `recode_cos_o` (the prototype still reported one, computed from the reference's order vector).
+
+## DeepSpeed AutoTP
+
+The training entry point also runs DeepSpeed AutoTP tensor parallelism, which splits each layer's weights over the GPUs of a group that reads the same batch. It has only been checked with `model_type: rescan` and is an error for the other models; DDP and ZeRO (see [docs/distributed.md](../docs/distributed.md)) are not restricted by model. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the data-parallel count by which `global_batch_size` is divided is 1 (`autotp_size` must equal `WORLD_SIZE`).
+
+| | What is split | Use when |
+|---|---|---|
+| DDP | The batch. Every GPU holds the whole model and optimizer state | The model fits on one GPU. The default choice |
+| DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
+| DeepSpeed AutoTP | Each layer's weights. Every GPU of a group reads the same batch | One step is too slow even at a small per-GPU batch and the model is wide enough to split |
+
+For the decoders, splitting the batch was faster than splitting the layers in every comparison measured (see [Measurements](#measurements)). The one comparison with the same engine and precision settings is on 2 GPUs under DeepSpeed: ZeRO-1 took 0.0297 s/step and AutoTP with the vocabulary split 0.0400. The other AutoTP comparisons are against the Trainer's DDP, so they also compare DeepSpeed with the Trainer. The fastest configuration measured was DDP with `torch_compile` (3.0 times one GPU on 4 GPUs). AutoTP pays off only with the vocabulary split, because the output layer is most of the step, and it is the choice only when the model no longer fits on one GPU.
+
+```bash
+PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_research.train \
+    research/config/train/distributed.yaml --deepspeed research/config/train/ds_config/ds_zero0_tp.json
+```
+
+`research/config/train/ds_config/ds_zero0_tp.json` splits each Transformer block over `tensor_parallel.autotp_size` GPUs with `partition_config`:
+
+| Parameter | Split | Effect |
+|---|---|---|
+| `backbone.layers.*.attn.qkv.weight` | column, `shape: [3, -1]` | Each rank gets the q, k and v rows of whole heads |
+| `backbone.layers.*.attn.out.weight` | row | Partial outputs are summed over the group |
+| `backbone.layers.*.mlp.0.weight` | column | Each rank gets a slice of the 4H hidden units |
+| `backbone.layers.*.mlp.2.weight` | row | Partial outputs are summed over the group |
+
+`vocab_parallel_lm_head: true` splits the output layer over the vocabulary, and the loss is computed from the vocabulary shards (DeepSpeed's distributed cross-entropy) without gathering full logits. `vocab_parallel_embedding: true` does the same for the input token embedding. Without these two flags the output layer and the embeddings stay whole on every rank. Everything else (conditioning, position embeddings, LayerNorms) stays whole.
+
+For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear` named `lm_head`, and the loss goes through the model's `loss_function` hook, which AutoTP replaces with the vocabulary-parallel loss. The attention takes the head count from the qkv output instead of the input width. The static table is a frozen parameter rather than a buffer, because AutoTP's save (DeepSpeed 0.20.2, `_replace_module_consolidated_state_dict`) gathers parameters only and would leave the table out of the saved model. None of this changes the state dict keys or the numbers: saved models from earlier versions load as before, and `research/tools/check_prelim_parity.py` still matches the prototype within 1e-5.
+
+### Constraints
+
+- AutoTP gives each rank whole attention heads: `num_attention_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
+- AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_hidden_layers: 0` are errors.
+- AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
+- The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `research/config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
+- staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [training.md](../docs/training.md#token-counts)). The `optimizer/*` statistics cover only the part of the parameters each process holds.
+
+### Measurements
+
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`research/config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD with the cosine decay the config had then (it now decays linearly, see [training.md](../docs/training.md#learning-rate-schedules)), 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm-eval` on the first 4,000 windows of `valid.bin` (the token file of the pipeline before `datasets`; the same blocks as the first 4,000 of WikiText-103's validation split with `add_special_tokens: false`, up to the remainders described in [training.md](../docs/training.md#data)). Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+
+| Configuration | GPUs | Mixed precision | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
+|---|---|---|---|---|---|---|---|---|
+| One GPU | 1 | Trainer `bf16` | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
+| DDP | 2 | Trainer `bf16` | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
+| DDP | 4 | Trainer `bf16` | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
+| AutoTP, vocabulary split | 2 | DeepSpeed `torch_autocast` | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
+| AutoTP, vocabulary split | 4 | DeepSpeed `torch_autocast` | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
+| AutoTP, no vocabulary split | 2 | DeepSpeed `torch_autocast` | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
+| AutoTP, no vocabulary split | 4 | DeepSpeed `torch_autocast` | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | DeepSpeed `torch_autocast` | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
+| One GPU, `torch_compile` | 1 | Trainer `bf16` | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
+| DDP, `torch_compile` | 2 | Trainer `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
+| DDP, `torch_compile` | 4 | Trainer `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
+
+Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the same recipe trained with the first version of staticlm), so splitting the batch or the layers did not change the result.
+
+#### Precision of these runs
+
+Every run kept the weights, the static table and the optimizer state in float32 and ran the matrix products in bfloat16 under `torch.autocast`. None used DeepSpeed's own `bf16` mode. The runs reached autocast by two switches:
+
+- **Trainer `bf16`** (one GPU and DDP rows): `bf16: true` from `research/config/train/distributed.yaml`. DDP all-reduces float32 gradients.
+- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--bf16 False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, which the example configs used when these runs were made (see [docs/distributed.md](../docs/distributed.md#deepspeed)). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
+
+So both groups run the forward and backward passes under the same autocast setting, but a row of one group differs from a row of the other in two more ways than the split: the engine that runs the step (DeepSpeed or the Trainer's DDP) and, for ZeRO-1 against DDP, the precision of the gradient exchange. Compare within a group to see the effect of the split alone; a gap between groups may come from any of the three.
+
+#### Where one step goes
+
+One GPU, the same model and batch under bfloat16 autocast, timed with CUDA events over 200 steps after 50 warm-up steps, without overlap (milliseconds per step):
+
+| Part | 1 layer, hidden 256 | 8 layers, hidden 256 | 8 layers, hidden 1024 |
+|---|---|---|---|
+| Data (waiting for the next batch) | 0.5 | 0.5 | 0.5 |
+| Forward, embeddings and Transformer | 1.9 | 9.3 | 46.2 |
+| Forward, output layer and loss | 17.3 | 17.2 | 22.4 |
+| Backward, output layer and loss | 23.4 | 23.4 | 34.0 |
+| Backward, the rest | 3.5 | 23.6 | 112.5 |
+| Optimizer (clipping and AdamW) | 0.6 | 0.7 | 4.9 |
+| Total, without data | 46.8 | 74.3 | 220.0 |
+
+With one layer, the output layer (29,528 classes for 32,768 positions) and its loss take 87% of the step. Data loading is not the limit.
+
+#### Deeper and wider models
+
+1,000 steps, speed only (s/step, speed-up over one GPU of the same model). The one-GPU and DDP columns use the Trainer's `bf16`, the AutoTP columns DeepSpeed's `torch_autocast`, as in the table above:
+
+| Model | One GPU | DDP 2 | DDP 4 | AutoTP 2, vocab | AutoTP 4, vocab | AutoTP 2, no vocab | AutoTP 4, no vocab |
+|---|---|---|---|---|---|---|---|
+| 8 layers, hidden 256, 4 heads | 0.0821 | 0.0607 (1.35) | 0.0522 (1.57) | 0.0750 (1.09) | 0.0602 (1.36) | 0.0857 (0.96) | 0.0806 (1.02) |
+| 8 layers, hidden 1024, 16 heads | 0.2264 | 0.1300 (1.74) | 0.0797 (2.84) | 0.2006 (1.13) | 0.1435 (1.58) | 0.2130 (1.06) | 0.1769 (1.28) |
+
+DDP stays ahead. AutoTP gains more as the layers get wider, but at hidden 1024 it is still well behind DDP. No DeepSpeed data-parallel run was made at these sizes, so these gaps also include the engine difference.
+
+#### Why some configurations did not speed up
+
+- **AutoTP without the vocabulary split** (measured: 1.05 times on both 2 and 4 GPUs, and the same peak memory as one GPU). Every rank computes the whole output layer and loss for the whole batch, which is most of the step, so splitting the Transformer layer saves little.
+- **AutoTP with the vocabulary split, behind DDP** (inferred from the step breakdown, not profiled under AutoTP). Every AutoTP rank still runs the embeddings, conditioning and LayerNorms for the whole batch, and each split layer and the vocabulary-parallel loss add an all-reduce of activations in the forward and backward passes. DDP splits all of the work and communicates once per step. AutoTP is also behind ZeRO-1, which runs on the same engine with the same precision settings (2 GPUs: 0.0400 against 0.0297 s/step), so on 2 GPUs the engine alone does not explain the gap. On 4 GPUs and for the deeper models, AutoTP was compared only with the Trainer's DDP.
+- **DDP below linear** (2.38 times on 4 GPUs; cause not measured). A guess: costs that do not shrink with the per-GPU batch, such as the Trainer's per-step overhead (the bare loop above takes 46.8 ms against the Trainer's 52.7 ms) and the gradient all-reduce.
+- **ZeRO-1 ahead of DDP** (measured once, 0.0297 against 0.0329 s/step; cause not measured). This comparison is confounded: the two runs differ in the engine and in the gradient precision as well as in sharding the optimizer state. A guess: the bfloat16 gradient reduction (half the bytes of DDP's float32 all-reduce) and each rank updating only its half of the optimizer state.
+- **torch.compile** (measured: 1.73 times, peak memory 11.39 to 5.98 GiB). The likely reason (inferred): compilation fuses the float32 cast of the logits with the cross-entropy, so the float32 copy of the 32,768 x 29,528 logits is not written to memory, and that part dominates the step.
+
+Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and with the deeper models (for example ZeRO-1 with the same `torch_autocast` config), and DDP against ZeRO-1 with the same gradient precision.
+
+## Extending
+
+### Add a conditioning mode
+
+1. In `research/staticlm_research/rescan/conditioning.py`, add a member to `Conditioning`, for example `GATED = 'gated'`.
+2. Write an `nn.Module` with `__init__(self, embedding_size, hidden_size)` and `forward(self, sentence_embedding, target_rows) -> (B, T, H)`. Position `t` may only use `target_rows[:, :t]`.
+3. Add it to `CONDITIONINGS`.
+4. Add a case to `test_logits_do_not_depend_on_later_tokens` (it is parametrized over `Conditioning`, so it picks up the new member automatically) and a test of the vector your module should produce.
+
+`ReScanConfig` accepts the new name as soon as the enum has it.
+
+### Add a backbone
+
+1. In `research/staticlm_research/backbones.py`, add a member to `Backbone`.
+2. Write an `nn.Module` whose constructor takes `(hidden_size, num_hidden_layers, num_attention_heads, max_position_embeddings)` and whose `forward` maps `(B, T, H)` to `(B, T, H)` causally.
+3. Add it to `BACKBONES`. Use `functools.partial` if one class serves several names, as `RecurrentBackbone` does for `gru` and `lstm`.
+4. If it uses module types other than `nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.GRU` and `nn.LSTM`, extend `ExperimentalPreTrainedModel._init_weights` (`research/staticlm_research/base.py`) so `from_pretrained` can initialize missing weights.
+5. To support `activation_checkpointing`, make each repeated layer a `transformers.modeling_layers.GradientCheckpointingLayer` and pass the hidden states to it positionally, as `TransformerLayer` does. A backbone without such layers rejects `activation_checkpointing`.
+
+### Add a learning-rate schedule
+
+Schedules that `transformers` ships are already available through `lr_scheduler_type`. For a new one:
+
+1. In `research/staticlm_research/schedulers.py`, write `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR`.
+2. Add it to `CUSTOM_SCHEDULERS`.
+3. Select it with `custom_lr_scheduler: <name>`. Custom schedules take no `lr_scheduler_kwargs`; register a separate name for each variant.
+
+### Not included
+
+The preliminary experiment explored more than these models implement. These pieces were left out on purpose; add them through the registries above when a study needs them.
+
+- Order-weighted sums as a second target for the decoder (`target co` in `sd.py`): a conditioning mode that takes an extra vector. `SpanLM` has them (`target: content_order`); with `plan: oracle` and `max_position_embeddings` equal to `span_length` it is the prototype's sentence-vector run with `--target co`.
+- Sequence-to-sequence decoders and other sentence-vector formats (mean, L2-normalized): a conditioning mode or a preprocessing step that changes how `z` is built.
+- Training-time noise on the decoder's sentence vector: `forward` already takes `noise_std`; a training option would pass it. `SpanLM` has it for true span vectors (`plan_noise`).
