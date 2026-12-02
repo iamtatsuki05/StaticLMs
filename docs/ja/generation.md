@@ -67,7 +67,7 @@ export_onnx_model('path/to/model')
 次の ONNX のファイルは `ValueError` で断ります。メッセージは、書き出し直すか `model_kwargs={'export': True}` を渡すよう案内します。
 
 - 横に `export_config.json` が無いもの、または config の opset が違うもの。
-- モデルの `model.safetensors` が書き出し元と違うもの。たとえば同じディレクトリに学習を続けて保存したときです。ローカルのディレクトリではファイルの SHA-256 を比べます。Hub では、Hub がそのファイルに記録している hash を、ダウンロードせずに比べます。offline では Hub に問い合わせられないので比べません(cache の 1 つの revision のファイルは 1 つの commit のものです)。
+- モデルの `model.safetensors` が書き出し元と違うもの。たとえば同じディレクトリに学習を続けて保存したときです。ローカルのディレクトリではファイルの SHA-256 を比べます。Hub では、Hub がそのファイルに記録している hash を、ダウンロードせずに比べます。Hub に届かないとき(offline や、インターネットに出られない計算ノード)は比べません(cache の 1 つの revision のファイルは 1 つの commit のものです)。
 - 入力と出力が `export_onnx_model` の書くものと違うもの。
 
 extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 の時点で onnxruntime には Python 3.15 の wheel がありません。この backend には Python 3.12〜3.14 を使ってください。

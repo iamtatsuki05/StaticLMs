@@ -2935,7 +2935,7 @@ requires-dist = [
     { name = "accelerate", specifier = ">=1.6.0" },
     { name = "datasets", specifier = ">=4.0.0" },
     { name = "deepspeed", marker = "extra == 'distributed'", specifier = ">=0.20.1" },
-    { name = "huggingface-hub", specifier = ">=1.31.0" },
+    { name = "huggingface-hub", specifier = ">=2.0.0" },
     { name = "jinja2", specifier = ">=3.1.0" },
     { name = "model2vec", marker = "extra == 'model2vec'", specifier = ">=0.11.0" },
     { name = "numpy", specifier = ">=2.2.0" },

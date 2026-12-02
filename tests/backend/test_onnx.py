@@ -246,7 +246,7 @@ def test_a_hub_onnx_file_is_checked_against_the_hub_hash_of_the_weights(
         OnnxBackend.from_pretrained('user/model')
     serve_as_hub(monkeypatch, tmp_path, exported_from)
     OnnxBackend.from_pretrained('user/model')
-    # Offline the Hub cannot say, and the files of one cached revision come from one commit.
+    # Without the Hub nothing is compared: the files of one cached revision come from one commit.
     serve_as_hub(monkeypatch, tmp_path, None)
     OnnxBackend.from_pretrained('user/model')
 
@@ -283,7 +283,16 @@ def test_an_onnx_graph_of_another_kind_is_refused(tmp_path: Path) -> None:
         OnnxBackend.from_pretrained(str(tmp_path))
 
 
-def test_an_onnx_file_in_the_hub_cache_loads_offline(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    'no_hub',
+    [
+        {'HF_HUB_OFFLINE': '1'},
+        # Not offline, but nothing listens there, as on a compute node without internet.
+        {'HF_ENDPOINT': 'http://127.0.0.1:9'},
+    ],
+    ids=['offline', 'unreachable'],
+)
+def test_an_onnx_file_in_the_hub_cache_loads_without_the_hub(tmp_path: Path, no_hub: dict[str, str]) -> None:
     save_model(tmp_path / 'model')
     export_onnx_model(str(tmp_path / 'model'))
     # The cache as an online load of a repository with onnx/model.onnx leaves it: the files of one snapshot, and a
@@ -300,7 +309,7 @@ def test_an_onnx_file_in_the_hub_cache_loads_offline(tmp_path: Path) -> None:
         "generator = StaticLMGenerator.from_pretrained('user/model', backend='onnx')\n"
         'print(generator.generate([[1, 2, 3]], max_new_tokens=5))'
     )
-    env = os.environ | {'HF_HUB_CACHE': str(tmp_path / 'cache'), 'HF_HUB_OFFLINE': '1'}
+    env = os.environ | {'HF_HUB_CACHE': str(tmp_path / 'cache')} | no_hub
     # A separate process: huggingface_hub reads these variables when it is imported.
     out = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr[-2000:]

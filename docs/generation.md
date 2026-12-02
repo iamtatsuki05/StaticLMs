@@ -67,7 +67,7 @@ export_onnx_model('path/to/model')
 An ONNX file is refused with `ValueError`, which says to export again or to pass `model_kwargs={'export': True}`, when:
 
 - it has no `export_config.json` beside it, or the config names another opset.
-- the model's `model.safetensors` is not the file it was exported from, as when you train on and save into the same directory. In a local directory the file's SHA-256 is compared. On the Hub, the hash the Hub records for the file is compared, without downloading it. Offline the Hub cannot answer, and nothing is compared: the files of one cached revision come from one commit.
+- the model's `model.safetensors` is not the file it was exported from, as when you train on and save into the same directory. In a local directory the file's SHA-256 is compared. On the Hub, the hash the Hub records for the file is compared, without downloading it. When the Hub cannot be reached (offline, or a machine without internet), nothing is compared: the files of one cached revision come from one commit.
 - its inputs and outputs are not those `export_onnx_model` writes.
 
 The `onnx` extra installs onnxruntime, onnx and onnxscript. On 2026-12-02, onnxruntime had no wheel for Python 3.15; use Python 3.12 to 3.14 for this backend.

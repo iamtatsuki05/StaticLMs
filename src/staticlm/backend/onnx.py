@@ -8,6 +8,7 @@ from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 from typing import Any, Self
 
+import httpx2
 import numpy as np
 import torch
 from huggingface_hub import HfApi, hf_hub_download
@@ -27,6 +28,8 @@ WEIGHTS_NAME = 'model.safetensors'
 _INSTALL = "pip install 'staticlm[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
+# The errors on which hf_hub_download answers from the cache: the Hub cannot be reached.
+_HUB_UNREACHABLE = (httpx2.ConnectError, httpx2.TimeoutException, OfflineModeIsEnabled)
 
 
 def _import_onnxruntime() -> Any:
@@ -196,11 +199,11 @@ def _find_onnx_file(
 
 
 def _hub_weights_sha256(model_name_or_path: str, revision: str | None, token: str | bool | None) -> str | None:
-    """The SHA-256 the Hub records for the repository's `model.safetensors`, without downloading it; `None` offline
-    or when the repository has no such file in Git LFS."""
+    """The SHA-256 the Hub records for the repository's `model.safetensors`, without downloading it; `None` when the
+    Hub cannot be reached, or the repository has no such file in Git LFS."""
     try:
         files = HfApi().get_paths_info(model_name_or_path, [WEIGHTS_NAME], revision=revision, token=token)
-    except OfflineModeIsEnabled:
+    except _HUB_UNREACHABLE:
         return None
     lfs = getattr(files[0], 'lfs', None) if files else None
     return lfs.sha256 if lfs is not None else None
@@ -292,8 +295,8 @@ class OnnxBackend:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
                 `export_config.json` is missing or names another opset, it was exported from other weights than the
-                model's `model.safetensors` (checked on a Hub repository only when online), or its inputs and outputs
-                are not those of an exported graph.
+                model's `model.safetensors` (checked on a Hub repository only when the Hub can be reached), or its
+                inputs and outputs are not those of an exported graph.
             huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and the ONNX file is not in
                 the cache.
         """
