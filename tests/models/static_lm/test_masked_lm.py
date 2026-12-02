@@ -8,9 +8,11 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModel, AutoModelForMaskedLM, BertTokenizer
 
-from staticlm import InputEmbedding, StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
+from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm.optimization import ADAM, MUON, build_muon_optimizer
+from tests.models.static_lm.test_modeling_static_lm import frozen_tables, read_rows
 
 V, D, H, T = 23, 8, 16, 6
 S, D_OUT = 5, 4
@@ -125,7 +127,7 @@ def test_masked_lm_attends_both_ways_and_ignores_padding(body: str) -> None:
 
 
 @pytest.mark.parametrize('checkpointing', [False, True])
-@pytest.mark.parametrize('input_embedding', [e.value for e in InputEmbedding])
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
 @pytest.mark.parametrize('body', sorted(BODIES))
 def test_every_trained_parameter_gets_a_gradient(body: str, input_embedding: str, checkpointing: bool) -> None:
     # With activation checkpointing the Trainer runs DDP with find_unused_parameters=False, which fails on a
@@ -183,10 +185,11 @@ def test_save_and_load_keep_logits_and_auto_classes_give_the_models(
     body = AutoModel.from_pretrained(tmp_path).eval()
 
     assert type(loaded) is StaticLMForMaskedLM and type(body) is StaticLMModel
-    for other in (loaded, body):
-        assert not other.static_table.requires_grad and torch.equal(other.static_table, model.static_table)
+    saved = frozen_tables(model)
+    assert frozen_tables(loaded).keys() == saved.keys()
+    assert all(torch.equal(t, saved[name]) for name, t in frozen_tables(loaded).items())
+    assert frozen_tables(body).keys() == {name.removeprefix('model.') for name in saved if name.startswith('model.')}
     torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
-    assert not loaded.output_table.requires_grad and torch.equal(loaded.output_table, model.output_table)
     with torch.no_grad():
         torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
 
@@ -267,7 +270,7 @@ def test_masked_lm_scores_against_unit_rows_and_keeps_them_through_loading(
     loaded = AutoModelForMaskedLM.from_pretrained(tmp_path).eval()
 
     for other in (model, loaded):
-        assert torch.equal(other.output_table, F.normalize(stored, dim=-1))
+        assert torch.equal(read_rows(other), F.normalize(stored, dim=-1))
     torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
 
 
@@ -287,6 +290,7 @@ def test_a_masked_lm_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
     ):
         # Parameters and the table the output layer reads; a Transformer keeps buffers such as RoPE's in float32.
         parameters = dict(loaded.named_parameters())
-        assert {t.dtype for t in [*parameters.values(), loaded.output_table]} == {dtype}
+        read = [t for t in [loaded.output_table] if t is not None]
+        assert {t.dtype for t in [*parameters.values(), *read]} == {dtype}
         assert not any(t.requires_grad for name, t in parameters.items() if name.endswith('static_table'))
         torch.testing.assert_close(logits(loaded.eval(), x).float(), logits(model, x), rtol=0.1, atol=0.1)

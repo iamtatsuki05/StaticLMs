@@ -292,7 +292,7 @@ For `span_lm` with `plan: joint` or `detach`, the training `loss` (and the logge
 - `staticlm_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
 - `staticlm_research.backbones.BACKBONES: dict[Backbone, factory]`
 
-`Conditioning` and `Backbone` are `StrEnum`s, as staticlm's registries are. `ReScanConfig` (`model_type = "rescan"`) and `SpanLMConfig` (`"span_lm"`) are `PreTrainedConfig`s. `import staticlm_research` registers them with `AutoConfig`, and `ReScanDecoder` and `SpanLM` with both `AutoModel` and `AutoModelForCausalLM`. Both keep the static table as the frozen parameter `static_table`, as staticlm's models do. They keep PyTorch's default initialization (`reset_parameters`), which their reference experiments were trained with.
+`Conditioning` and `Backbone` are `StrEnum`s. `ReScanConfig` (`model_type = "rescan"`) and `SpanLMConfig` (`"span_lm"`) are `PreTrainedConfig`s. `import staticlm_research` registers them with `AutoConfig`, and `ReScanDecoder` and `SpanLM` with both `AutoModel` and `AutoModelForCausalLM`. Both keep the static table as the frozen parameter `static_table`, as staticlm's models do. They keep PyTorch's default initialization (`reset_parameters`), which their reference experiments were trained with.
 
 ### Package layout
 

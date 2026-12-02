@@ -9,10 +9,15 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.torch import load_file, save_file
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GPT2Config
 
-from staticlm import InputEmbedding, OutputEmbedding, StaticLMConfig, StaticLMForCausalLM, StaticLMModel
-from staticlm.models.input_embeddings import INPUT_EMBEDDINGS
-from staticlm.models.output_embeddings import OUTPUT_EMBEDDINGS, ProjectedOutput
+from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMModel
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm.models.static_lm.modeling_static_lm import (
+    INPUT_EMBEDDINGS,
+    OUTPUT_EMBEDDINGS,
+    ProjectedOutput,
+    StaticLMHeadModel,
+    TableUse,
+)
 
 V, D, H, T = 23, 8, 16, 6
 S, D_OUT = 5, 4
@@ -119,9 +124,114 @@ def train_steps(model: StaticLMForCausalLM, steps: int = 3, lr: float = 0.1) -> 
     return losses
 
 
-def test_registries_cover_every_name() -> None:
-    assert set(INPUT_EMBEDDINGS) == set(InputEmbedding)
-    assert set(OUTPUT_EMBEDDINGS) == set(OutputEmbedding)
+def frozen_tables(model: torch.nn.Module) -> dict[str, torch.nn.Parameter]:
+    """The static tables a model holds, by parameter name. Each is frozen."""
+    tables = {name: p for name, p in model.named_parameters() if name.endswith('static_table')}
+    assert not any(t.requires_grad for t in tables.values())
+    return tables
+
+
+def read_rows(model: StaticLMHeadModel) -> torch.Tensor:
+    """The table the output layer reads, for a mode that reads one."""
+    table = model.output_table
+    assert table is not None
+    return table
+
+
+MODES = [
+    (input_embedding, output_embedding, fields)
+    for input_embedding in sorted(INPUT_EMBEDDINGS)
+    for output_embedding, spec in sorted(OUTPUT_EMBEDDINGS.items())
+    for fields in [{'output_small_size': S} if spec.small else {}]
+    for fields in [fields, fields | {'output_embedding_size': D_OUT}][: 1 if spec.table is TableUse.NONE else 2]
+]
+"""Every pair of registered input and output modes, and each output mode that uses static rows once more with a
+separate output table."""
+MODE_IDS = [f'{i}-{o}{"-2nd_table" if "output_embedding_size" in f else ""}' for i, o, f in MODES]
+
+
+def make_mode_model(input_embedding: str, output_embedding: str, fields: dict[str, Any]) -> StaticLMForCausalLM:
+    torch.manual_seed(0)
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding=input_embedding,
+        output_embedding=output_embedding,
+        text_config=gpt2(),
+        **fields,
+    )
+    tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in fields else {}
+    return StaticLMForCausalLM(config, torch.randn(V, D), **tables).eval()
+
+
+@pytest.mark.parametrize(('input_embedding', 'output_embedding', 'fields'), MODES, ids=MODE_IDS)
+def test_a_model_saves_the_tables_its_modes_read_and_reads_every_table_it_saves(
+    tmp_path: Path, input_embedding: str, output_embedding: str, fields: dict[str, Any]
+) -> None:
+    model = make_mode_model(input_embedding, output_embedding, fields)
+    x = torch.randint(0, V, (2, T))
+    output_reads = OUTPUT_EMBEDDINGS[output_embedding].table is TableUse.READ
+    separate = 'output_embedding_size' in fields
+    expected = set()
+    if INPUT_EMBEDDINGS[input_embedding].table is TableUse.READ or (output_reads and not separate):
+        expected.add('model.static_table')
+    if output_reads and separate:
+        expected.add('output_static_table')
+    model.save_pretrained(tmp_path)
+
+    assert {key for key in load_file(tmp_path / 'model.safetensors') if key.endswith('static_table')} == expected
+    assert frozen_tables(model).keys() == expected
+    for name, table in frozen_tables(model).items():
+        kept = table.detach().clone()
+        with torch.no_grad():
+            table.fill_(float('nan'))
+        assert not logits(model, x).isfinite().all(), f'{name} is saved but not read'
+        with torch.no_grad():
+            table.copy_(kept)
+
+
+@pytest.mark.parametrize(('input_embedding', 'output_embedding', 'fields'), MODES, ids=MODE_IDS)
+def test_every_mode_keeps_its_logits_through_saving_and_loading(
+    tmp_path: Path, input_embedding: str, output_embedding: str, fields: dict[str, Any]
+) -> None:
+    model = make_mode_model(input_embedding, output_embedding, fields)
+    x = torch.randint(0, V, (2, T))
+    model.save_pretrained(tmp_path)
+
+    loaded = StaticLMForCausalLM.from_pretrained(tmp_path).eval()
+    half = StaticLMForCausalLM.from_pretrained(tmp_path, dtype=torch.bfloat16).eval()
+
+    torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+    assert frozen_tables(loaded).keys() == frozen_tables(model).keys()
+    assert {p.dtype for p in half.parameters()} == {torch.bfloat16}
+    assert frozen_tables(half).keys() == frozen_tables(model).keys()
+    torch.testing.assert_close(logits(half, x).float(), logits(model, x), rtol=0.1, atol=0.1)
+
+
+@pytest.mark.parametrize(('input_embedding', 'output_embedding', 'fields'), MODES, ids=MODE_IDS)
+def test_trained_copies_start_from_their_table_and_training_leaves_the_read_tables_fixed(
+    input_embedding: str, output_embedding: str, fields: dict[str, Any]
+) -> None:
+    torch.manual_seed(0)
+    table, output_table = torch.randn(V, D), torch.randn(V, D_OUT)
+    separate = 'output_embedding_size' in fields
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding=input_embedding,
+        output_embedding=output_embedding,
+        text_config=gpt2(),
+        **fields,
+    )
+    model = StaticLMForCausalLM(config, table, **({'output_static_table': output_table} if separate else {}))
+
+    if INPUT_EMBEDDINGS[input_embedding].table is TableUse.INIT:
+        assert torch.equal(model.model.input_embedding.get_parameter('rows_table'), table)
+    if OUTPUT_EMBEDDINGS[output_embedding].table is TableUse.INIT:
+        assert torch.equal(model.lm_head.rows_table, output_table if separate else table)
+    held = {name: t.detach().clone() for name, t in frozen_tables(model).items()}
+    train_steps(model, steps=1)
+    assert all(torch.equal(t, held[name]) for name, t in frozen_tables(model).items())
 
 
 def test_default_config_is_a_one_layer_gpt2_without_dropout() -> None:
@@ -135,7 +245,7 @@ def test_default_config_is_a_one_layer_gpt2_without_dropout() -> None:
     torch.testing.assert_close(model(x).logits, model(x).logits, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize('input_embedding', [e.value for e in InputEmbedding])
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
 def test_loss_is_mean_cross_entropy_of_the_next_token(input_embedding: str) -> None:
     model = make_model(input_embedding)
     x = torch.randint(0, V, (3, T))
@@ -146,7 +256,7 @@ def test_loss_is_mean_cross_entropy_of_the_next_token(input_embedding: str) -> N
     torch.testing.assert_close(out.loss, F.cross_entropy(out.logits[:, :-1].reshape(-1, V), x[:, 1:].reshape(-1)))
 
 
-@pytest.mark.parametrize('input_embedding', [e.value for e in InputEmbedding])
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
 @pytest.mark.parametrize('num_hidden_layers', [0, 2])
 def test_logits_do_not_depend_on_later_tokens(input_embedding: str, num_hidden_layers: int) -> None:
     model = make_model(input_embedding, num_hidden_layers)
@@ -209,7 +319,7 @@ def test_a_seeded_training_run_lowers_the_loss() -> None:
     assert losses[-1] < 0.5 * losses[0]
 
 
-@pytest.mark.parametrize('input_embedding', [e.value for e in InputEmbedding])
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
 def test_save_and_load_keep_logits(tmp_path: Path, input_embedding: str) -> None:
     model = make_model(input_embedding)
     x = torch.randint(0, V, (2, T))
@@ -222,7 +332,8 @@ def test_save_and_load_keep_logits(tmp_path: Path, input_embedding: str) -> None
     assert isinstance(auto_lm, StaticLMForCausalLM)
     expected = logits(model, x)
     for other in (loaded, auto_lm):
-        assert torch.equal(other.static_table, model.static_table) and not other.static_table.requires_grad
+        assert frozen_tables(other).keys() == frozen_tables(model).keys()
+        assert all(torch.equal(t, model.get_parameter(name)) for name, t in frozen_tables(other).items())
         torch.testing.assert_close(logits(other, x), expected, rtol=0, atol=0)
 
 
@@ -402,7 +513,7 @@ def test_static_init_starts_as_static_and_then_trains_its_own_rows() -> None:
     rows = trained.model.input_embedding.rows_table
     assert isinstance(rows, torch.nn.Parameter)
     assert rows.requires_grad and not torch.equal(rows, table)
-    assert not trained.static_table.requires_grad and torch.equal(trained.static_table, table)
+    assert not frozen_tables(trained)
 
 
 def test_static_output_scores_against_the_fixed_rows() -> None:
@@ -476,7 +587,9 @@ def test_output_cost_counts_the_output_layer(output_embedding: str, trained: int
 
     assert sum(p.numel() for p in model.parameters() if p.requires_grad) - body == trained
     assert tuple(model.output_cost()) == (trained, frozen, macs)
-    assert model.output_table.shape == (V, D_OUT if 'output_embedding_size' in OUTPUTS[output_embedding] else D)
+    table = model.output_table
+    assert (table is not None) == (OUTPUT_EMBEDDINGS[model.config.output_embedding].table is TableUse.READ)
+    assert table is None or table.shape == (V, D_OUT if 'output_embedding_size' in OUTPUTS[output_embedding] else D)
 
 
 @pytest.mark.parametrize('input_embedding', ['static', 'static_init'])
@@ -586,7 +699,8 @@ def test_output_layers_keep_the_tables_frozen_through_init_training_and_loading(
     # Initialization leaves the given tables alone: make_output_model draws the output table, then the input one.
     torch.manual_seed(0)
     if 'output_embedding_size' in OUTPUTS[output_embedding]:
-        assert frozen['output_static_table'].equal(torch.randn(V, D_OUT))
+        output_table = torch.randn(V, D_OUT)
+        assert 'output_static_table' not in frozen or frozen['output_static_table'].equal(output_table)
     assert frozen['model.static_table'].equal(torch.randn(V, D))
     train_steps(model)
     x = torch.randint(0, V, (2, T))
@@ -620,14 +734,17 @@ def test_a_separate_output_table_serves_the_output_and_not_the_input(output_embe
     model = make_output_model(output_embedding)
     x = torch.randint(0, V, (2, T))
     before = logits(model, x)
+    head = model.lm_head
+    assert isinstance(head, ProjectedOutput)
+    # static_init reads its copy of the rows, made when the model was built, and holds no separate table.
+    rows = model.output_static_table if head.rows_table is None else head.rows_table
     with torch.no_grad():
         states = model.model(x).last_hidden_state
-        model.output_static_table.copy_(model.output_static_table.flip(0))
-        head = model.lm_head
-        if isinstance(head, ProjectedOutput) and head.rows_table is not None:  # static_init reads a copy made at init
-            head.rows_table.copy_(model.output_static_table)
+        rows.copy_(rows.flip(0))
 
-    assert model.output_table is model.output_static_table and model.output_table.shape == (V, D_OUT)
+    assert rows.shape == (V, D_OUT)
+    if head.rows_table is None:
+        assert model.output_table is model.output_static_table
     with torch.no_grad():
         torch.testing.assert_close(model.model(x).last_hidden_state, states, rtol=0, atol=0)
     assert not torch.allclose(logits(model, x), before)
@@ -700,8 +817,8 @@ def test_small_only_is_the_product_of_two_learned_matrices() -> None:
         head.bias.normal_()
         h = model.model(x).last_hidden_state
         expected = (h @ head.proj.weight.T + head.proj.bias) @ head.small.T + head.bias
-        # The static table is not read: the rows of small_only are learned.
-        torch.testing.assert_close(head(h, -model.output_table), expected)
+        # No static table is read: the rows of small_only are learned.
+        torch.testing.assert_close(head(h, None), expected)
 
     torch.testing.assert_close(logits(model, x), expected)
     assert head.proj.weight.shape == (S, H) and head.small.shape == (V, S)
@@ -716,7 +833,7 @@ def test_static_small_scores_against_the_fixed_rows_beside_a_learned_table(outpu
     with torch.no_grad():
         head.bias.normal_()
         # Each half of a row carries half of the length of a static row: the static half is scaled by 1 / sqrt(2).
-        rows = torch.cat([model.output_table / 2**0.5, head.small], dim=1)
+        rows = torch.cat([read_rows(model) / 2**0.5, head.small], dim=1)
         expected = head.proj(model.model(x).last_hidden_state) @ rows.T + head.bias
 
     torch.testing.assert_close(logits(model, x), expected)
@@ -743,7 +860,7 @@ def test_output_static_unit_scores_against_the_fixed_rows_scaled_to_length_one(o
             z_rows, z_small = z.split([unit.shape[1], S], dim=-1)
             expected = z_rows / 2**0.5 @ unit.T + z_small @ head.small.T + head.bias
 
-    torch.testing.assert_close(model.output_table.norm(dim=1), torch.ones(V))
+    torch.testing.assert_close(read_rows(model).norm(dim=1), torch.ones(V))
     torch.testing.assert_close(logits(model, x), expected)
     # The rows are scaled once, when the model is built: the logits are those of scaling them at every forward pass.
     with torch.no_grad():
@@ -752,7 +869,7 @@ def test_output_static_unit_scores_against_the_fixed_rows_scaled_to_length_one(o
 
     train_steps(model)
     assert torch.equal(stored, stored_before)
-    assert torch.equal(model.output_table, F.normalize(stored, dim=-1)) and not model.output_table.requires_grad
+    assert torch.equal(read_rows(model), F.normalize(stored, dim=-1)) and not read_rows(model).requires_grad
 
 
 def test_output_static_unit_adds_no_key_so_a_checkpoint_loads_with_or_without_it(tmp_path: Path) -> None:
@@ -827,7 +944,7 @@ def test_a_row_of_length_zero_scores_its_bias_alone() -> None:
     with torch.no_grad():
         head.bias.normal_()
 
-    assert torch.equal(model.output_table[3], torch.zeros(D))
+    assert torch.equal(read_rows(model)[3], torch.zeros(D))
     out = logits(model, x)
     assert torch.isfinite(out).all()
     torch.testing.assert_close(out[..., 3], head.bias[3].expand(2, T))
@@ -855,22 +972,24 @@ def test_static_init_output_starts_as_static_and_then_trains_its_own_rows(output
     # Same computation before any update: the two differ only in whether the rows receive gradients.
     torch.testing.assert_close(logits(trained, x), logits(fixed, x), rtol=0, atol=0)
 
-    table = trained.output_table.detach().clone()
+    table = read_rows(fixed).detach().clone()
     train_steps(trained)
     rows = trained.lm_head.rows_table
     assert isinstance(rows, torch.nn.Parameter) and rows.requires_grad and not torch.equal(rows, table)
-    assert not trained.output_table.requires_grad and torch.equal(trained.output_table, table)
+    # The model holds the input's table alone: the output layer reads its own rows, not a table.
+    assert frozen_tables(trained).keys() == {'model.static_table'} and trained.output_table is None
+    assert torch.equal(trained.static_table, fixed.static_table)
 
 
 @pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
 def test_logits_at_initialization_have_the_scale_of_the_learned_output(output_embedding: str) -> None:
     # Rows of median length 1, as load_static_table gives them, and hidden states of unit scale, as after LayerNorm.
     model = make_output_model(output_embedding)
+    head = model.lm_head
+    copies = [head.rows_table] if isinstance(head, ProjectedOutput) and head.rows_table is not None else []
     with torch.no_grad():
-        for table in (p for name, p in model.named_parameters() if name.endswith('static_table')):
+        for table in [*frozen_tables(model).values(), *copies]:
             table.copy_(table / table.norm(dim=1).median())
-        if isinstance(model.lm_head, ProjectedOutput) and model.lm_head.rows_table is not None:
-            model.lm_head.rows_table.copy_(model.output_table)
     learned = make_output_model('learned')
     hidden = torch.randn(256, H, generator=torch.Generator().manual_seed(1))
 
@@ -903,7 +1022,7 @@ def test_output_layers_run_under_bf16_autocast_and_torch_compile(output_embeddin
 @pytest.mark.parametrize('dtype', [torch.bfloat16, torch.float16], ids=str)
 @pytest.mark.parametrize(
     ('input_embedding', 'output_embedding'),
-    [(e.value, 'learned') for e in InputEmbedding] + [('static_small', name) for name in sorted(OUTPUTS)],
+    [(name, 'learned') for name in sorted(INPUT_EMBEDDINGS)] + [('static_small', name) for name in sorted(OUTPUTS)],
 )
 def test_a_model_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
     tmp_path: Path, input_embedding: str, output_embedding: str, dtype: torch.dtype
@@ -919,7 +1038,8 @@ def test_a_model_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
     ):
         # Parameters and the table the output layer reads; a Transformer keeps buffers such as RoPE's in float32.
         parameters = dict(loaded.named_parameters())
-        assert {t.dtype for t in [*parameters.values(), loaded.output_table]} == {dtype}
+        read = [t for t in [loaded.output_table] if t is not None]
+        assert {t.dtype for t in [*parameters.values(), *read]} == {dtype}
         assert not any(t.requires_grad for name, t in parameters.items() if name.endswith('static_table'))
         for kwargs in ({}, {'document_ids': document_ids}):
             low = logits(loaded.eval(), x, **kwargs)
@@ -968,7 +1088,7 @@ def test_an_output_table_must_have_the_width_the_config_states() -> None:
         StaticLMForCausalLM(make_config(output_embedding='static'), torch.randn(V, D), torch.randn(V, D_OUT))
 
 
-@pytest.mark.parametrize('output_embedding', ['static_small', 'static_init', 'small_only'])
+@pytest.mark.parametrize('output_embedding', ['static_small', 'small_only'])
 def test_an_output_layer_put_on_a_saved_body_starts_from_its_own_initialization(
     tmp_path: Path, output_embedding: str
 ) -> None:
@@ -980,20 +1100,35 @@ def test_an_output_layer_put_on_a_saved_body_starts_from_its_own_initialization(
     head = loaded.lm_head
     assert isinstance(head, ProjectedOutput)
     assert torch.equal(head.bias, torch.zeros(V))
-    if head.rows_table is not None:
-        assert torch.equal(head.rows_table, loaded.output_table)
     if head.small is not None:
         assert 0.5 < head.small.norm(dim=1).mean().item() < 1.5
 
 
-def test_a_static_init_body_loaded_from_a_static_checkpoint_starts_its_rows_from_the_table(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ('save', 'fields'),
+    [('whole', {'input_embedding': 'static_init'}), ('body', {'output_embedding': 'static_init'})],
+)
+def test_from_pretrained_refuses_a_checkpoint_without_the_trained_rows_of_static_init(
+    tmp_path: Path, save: str, fields: dict[str, Any]
+) -> None:
     model = make_model('static')
-    model.save_pretrained(tmp_path)
+    (model if save == 'whole' else model.model).save_pretrained(tmp_path)
 
-    loaded = StaticLMForCausalLM.from_pretrained(tmp_path, input_embedding='static_init')
+    with pytest.raises(ValueError, match=r"has no \['(model.input_embedding|lm_head).rows_table'\].*strict=False"):
+        StaticLMForCausalLM.from_pretrained(tmp_path, **fields)
 
-    rows = loaded.model.input_embedding.rows_table
-    assert isinstance(rows, torch.nn.Parameter) and rows.requires_grad
-    assert torch.equal(rows, model.static_table)
+
+def test_a_static_init_model_built_from_the_table_takes_the_weights_of_a_static_one(tmp_path: Path) -> None:
+    # The recipe of docs/architecture.md: build the static_init model from the table, then load the static one's
+    # weights; the trained rows, which the static checkpoint lacks, keep the table they were built from.
+    table = torch.randn(V, D)
+    static = make_model('static', table=table)
+    torch.manual_seed(1)
+    model = StaticLMForCausalLM(make_config('static_init'), table)
+
+    model.load_state_dict(static.state_dict(), strict=False)
+
+    rows = model.model.input_embedding.rows_table
+    assert isinstance(rows, torch.nn.Parameter) and rows.requires_grad and torch.equal(rows, table)
     x = torch.randint(0, V, (2, T))
-    torch.testing.assert_close(logits(loaded.eval(), x), logits(model, x), rtol=0, atol=0)
+    torch.testing.assert_close(logits(model.eval(), x), logits(static, x), rtol=0, atol=0)

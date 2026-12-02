@@ -1,6 +1,10 @@
 import inspect
 import logging
-from typing import TYPE_CHECKING, Any, ClassVar
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import partial
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
 import torch
 import torch.nn.functional as F
@@ -12,9 +16,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutpu
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 
-from staticlm.models.input_embeddings import INPUT_EMBEDDINGS, InputEmbedding, ProjectedInput
-from staticlm.models.modeling_utils import StaticTablePreTrainedModel
-from staticlm.models.output_embeddings import OUTPUT_EMBEDDINGS, OutputCost, OutputEmbedding, ProjectedOutput
+from staticlm.models.modeling_utils import StaticTablePreTrainedModel, checked_static_table
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 
 if TYPE_CHECKING:
@@ -24,6 +26,265 @@ logger = logging.getLogger(__name__)
 
 EXPORT_ROWS = 4096
 """Token ids per input embedding call in `to_static_model`, which bounds its memory at large vocabularies."""
+
+SMALL_EMBEDDING_DIM = 64
+"""Width of the small learned table of `static_small` and `small_only`, as in the preliminary experiment."""
+
+
+class TableUse(StrEnum):
+    """How an input or output mode uses its static table. The model holds, freezes and saves only the tables that a
+    mode reads."""
+
+    READ = 'read'
+    """`forward` reads the table's rows. The model holds the table as a frozen parameter and saves it."""
+    INIT = 'init'
+    """The mode trains its own copy of the rows, the module's `rows_table` parameter, which the model fills from the
+    table when it is built. The model does not hold the table."""
+    NONE = 'none'
+    """The mode reads no static rows."""
+
+
+@dataclass(frozen=True)
+class InputSpec:
+    """An input mode: how it uses the static table, and how to build its module.
+
+    Attributes:
+        table: How the mode uses the static table.
+        build: Builds the module from `(vocab_size, embedding_size, hidden_size)`. Its `forward(input_ids, table)`
+            maps `(B, T)` token ids to the Transformer's `(B, T, H)` `inputs_embeds`; `table` is the `(V, D)` static
+            table under `TableUse.READ`, else `None`.
+    """
+
+    table: TableUse
+    build: Callable[[int, int, int], nn.Module]
+
+
+@dataclass(frozen=True)
+class OutputSpec:
+    """An output mode: how it uses the output table, whether it takes `output_small_size`, and how to build its module.
+
+    Attributes:
+        table: How the mode uses the output table: the separate one when `config.output_embedding_size` is set, else
+            the input's static table.
+        small: The mode has a small learned table, whose width `config.output_small_size` sets.
+        build: Builds the module from `(vocab_size, embedding_size, hidden_size, small_size)`, where `embedding_size`
+            is the width of the output table. Its `forward(hidden, table)` maps `(B, T, H)` hidden states to
+            `(B, T, V)` logits; `table` is the `(V, D)` output table under `TableUse.READ`, else `None`.
+    """
+
+    table: TableUse
+    small: bool
+    build: Callable[[int, int, int, int], nn.Module]
+
+
+class LearnedInput(nn.Module):
+    """A learned table with one row per token: the ordinary language model input."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int) -> None:
+        super().__init__()
+        self.embedding = nn.Embedding(vocab_size, hidden_size)
+
+    def forward(self, input_ids: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        """Look up each token.
+
+        Args:
+            input_ids: `(B, T)` token ids.
+            static_table: Unused.
+
+        Returns:
+            `(B, T, H)` inputs.
+        """
+        return self.embedding(input_ids)
+
+
+class ProjectedInput(nn.Module):
+    """Static rows, a small learned table, or both, projected to the model width.
+
+    The static rows stay fixed: they are read from the model's frozen table. With `trainable_rows` the module
+    reads its own copy of the table instead, which the model fills from the table when it is built, and trains it.
+
+    Args:
+        vocab_size: Rows of the static table.
+        embedding_size: Width of the static table.
+        hidden_size: Model width.
+        rows: `scaled` uses the static rows as stored (median row norm 1), `unit` scales each row to length 1,
+            `None` uses no static rows.
+        small: Also read a learned table of width `SMALL_EMBEDDING_DIM`.
+        trainable_rows: Read a trained copy of the static rows, `rows_table`.
+    """
+
+    def __init__(
+        self,
+        vocab_size: int,
+        embedding_size: int,
+        hidden_size: int,
+        rows: Literal['scaled', 'unit'] | None,
+        small: bool,
+        trainable_rows: bool = False,
+    ) -> None:
+        super().__init__()
+        self.rows = rows
+        self.rows_table = nn.Parameter(torch.zeros(vocab_size, embedding_size)) if trainable_rows else None
+        self.small = nn.Embedding(vocab_size, SMALL_EMBEDDING_DIM) if small else None
+        width = (embedding_size if rows is not None else 0) + (SMALL_EMBEDDING_DIM if small else 0)
+        self.proj = nn.Linear(width, hidden_size)
+
+    def forward(self, input_ids: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        """Concatenate the chosen parts and project them.
+
+        Args:
+            input_ids: `(B, T)` token ids.
+            static_table: `(V, D)` static table, for the fixed rows.
+
+        Returns:
+            `(B, T, H)` inputs.
+        """
+        parts = []
+        if self.rows is not None:
+            table = static_table if self.rows_table is None else self.rows_table
+            assert table is not None
+            rows = table[input_ids]
+            parts.append(F.normalize(rows, dim=-1) if self.rows == 'unit' else rows)
+        if self.small is not None:
+            parts.append(self.small(input_ids))
+        return self.proj(torch.cat(parts, dim=-1))
+
+
+class OutputCost(NamedTuple):
+    """What an output layer costs, for experiment reports.
+
+    Attributes:
+        trained: Trained parameters of the output layer.
+        frozen: Values of the frozen static rows it scores against (the input's table when they are shared).
+        macs_per_token: Multiply-accumulates per position: the projection of the hidden state, then one inner product
+            per vocabulary row. Bias additions are not counted.
+    """
+
+    trained: int
+    frozen: int
+    macs_per_token: int
+
+
+class LearnedOutput(nn.Linear):
+    """A learned matrix and bias: the ordinary language model output."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int, small_size: int = 0) -> None:
+        super().__init__(hidden_size, vocab_size)
+
+    def forward(self, hidden: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:  # type: ignore[override]
+        """`(B, T, V)` logits of the hidden states `(B, T, H)`. `static_table` is unused."""
+        return super().forward(hidden)
+
+    def cost(self) -> OutputCost:
+        """Parameters and per-token multiply-accumulates; see `OutputCost`."""
+        return OutputCost(self.weight.numel() + self.out_features, 0, self.weight.numel())
+
+
+class ProjectedOutput(nn.Module):
+    """Scores against static rows, a small learned table, or both: `logits = [E | S] P h + b`.
+
+    `E` `(V, D)` are the static rows of the output table, fixed (read from the model) or, with `trainable_rows`, a
+    trained copy that the model fills from them when it is built. `S` `(V, small_size)` is a learned table. `P` maps the
+    model width to the width of the rows, `D + small_size`, and `b` is a per-token bias. `[E | S] z` is computed as
+    `E z_E + S z_S`, so no `(V, D + small_size)` table is built at every step.
+
+    Every row a mode scores against has expected length 1 at initialization, the median row length of the static
+    table, so the logits start at the same scale whatever rows a mode reads. With both parts (`static_small`), each
+    part of a row carries half of that: the static part is scaled by `row_scale` = `1 / sqrt(2)` in `forward`, and the
+    model's `_init_weights` (`StaticLMHeadModel`) draws `S` with standard deviation `row_scale / sqrt(small_size)`.
+
+    Args:
+        vocab_size: Rows of the output table.
+        embedding_size: Width of the output table.
+        hidden_size: Model width.
+        small_size: Width of the learned table `S`; 0 for none.
+        rows: Score against the static rows.
+        trainable_rows: Read a trained copy of the static rows, `rows_table`.
+    """
+
+    def __init__(
+        self,
+        vocab_size: int,
+        embedding_size: int,
+        hidden_size: int,
+        small_size: int = 0,
+        rows: bool = True,
+        trainable_rows: bool = False,
+    ) -> None:
+        super().__init__()
+        self.rows = rows
+        self.proj = nn.Linear(hidden_size, (embedding_size if rows else 0) + small_size)
+        self.bias = nn.Parameter(torch.zeros(vocab_size))
+        self.rows_table = nn.Parameter(torch.empty(vocab_size, embedding_size)) if trainable_rows else None
+        self.small = nn.Parameter(torch.empty(vocab_size, small_size)) if small_size else None
+        self.row_scale = 2**-0.5 if rows and small_size else 1.0
+
+    def forward(self, hidden: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        """Project the states to the width of the rows and take inner products with every row.
+
+        Args:
+            hidden: `(B, T, H)` final hidden states.
+            static_table: `(V, D)` output table, for the fixed rows.
+
+        Returns:
+            `(B, T, V)` logits.
+        """
+        z = self.proj(hidden)
+        if not self.rows:
+            assert self.small is not None
+            return F.linear(z, self.small, self.bias)
+        rows = static_table if self.rows_table is None else self.rows_table
+        assert rows is not None
+        if self.small is None:
+            return F.linear(z, rows, self.bias)
+        z_rows, z_small = z.split([rows.shape[1], self.small.shape[1]], dim=-1)
+        # Scaling the (B, T, D) states rather than the (V, D) rows leaves the frozen table as it is and costs D per token.
+        return F.linear(z_rows * self.row_scale, rows, self.bias) + F.linear(z_small, self.small)
+
+    def cost(self) -> OutputCost:
+        """Parameters and per-token multiply-accumulates; see `OutputCost`."""
+        trained = sum(p.numel() for p in self.parameters() if p.requires_grad)
+        width, vocab_size = self.proj.out_features, self.bias.numel()
+        small_size = 0 if self.small is None else self.small.shape[1]
+        frozen = vocab_size * (width - small_size) if self.rows and self.rows_table is None else 0
+        return OutputCost(trained, frozen, self.proj.weight.numel() + width * vocab_size)
+
+
+INPUT_EMBEDDINGS: dict[str, InputSpec] = {
+    'learned': InputSpec(TableUse.NONE, LearnedInput),
+    'static': InputSpec(TableUse.READ, partial(ProjectedInput, rows='scaled', small=False)),
+    'static_small': InputSpec(TableUse.READ, partial(ProjectedInput, rows='scaled', small=True)),
+    'static_unit': InputSpec(TableUse.READ, partial(ProjectedInput, rows='unit', small=False)),
+    'static_init': InputSpec(TableUse.INIT, partial(ProjectedInput, rows='scaled', small=False, trainable_rows=True)),
+    'small_only': InputSpec(TableUse.NONE, partial(ProjectedInput, rows=None, small=True)),
+}
+"""The input modes, by the name `config.input_embedding` gives. Adding a mode is one entry."""
+
+OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
+    'learned': OutputSpec(TableUse.NONE, small=False, build=LearnedOutput),
+    'static': OutputSpec(TableUse.READ, small=False, build=ProjectedOutput),
+    'static_small': OutputSpec(TableUse.READ, small=True, build=ProjectedOutput),
+    'static_init': OutputSpec(TableUse.INIT, small=False, build=partial(ProjectedOutput, trainable_rows=True)),
+    'small_only': OutputSpec(TableUse.NONE, small=True, build=partial(ProjectedOutput, rows=False)),
+}
+"""The output modes, by the name `config.output_embedding` gives. The names mirror the input modes: an output mode
+scores against the rows its input namesake reads. Adding a mode is one entry."""
+
+
+def _holds_static_table(config: StaticLMConfig) -> bool:
+    """Whether the body holds `static_table`: its input reads it, or the output reads it for want of a table of its
+    own. The body holds the output's table so that a head checkpoint keeps it under `model.static_table`, which
+    `AutoModel` reads into the body alone."""
+    output_reads = OUTPUT_EMBEDDINGS[config.output_embedding].table is TableUse.READ
+    return INPUT_EMBEDDINGS[config.input_embedding].table is TableUse.READ or (
+        output_reads and config.output_embedding_size is None
+    )
+
+
+def _start_rows(module: nn.Module, table: torch.Tensor) -> None:
+    """Fill the trained copy of the rows, `module.rows_table`, of a `TableUse.INIT` mode from `table`."""
+    with torch.no_grad():
+        module.get_parameter('rows_table').copy_(table)
 
 
 def _packed_attention(
@@ -110,10 +371,10 @@ class StaticLMPreTrainedModel(StaticTablePreTrainedModel):
             raise ImportError("to_static_model needs model2vec: pip install 'staticlm[model2vec]'") from error
         model = self.base_model
         assert isinstance(model, StaticLMModel)
-        ids = torch.arange(self.config.vocab_size, device=model.static_table.device)
+        ids = torch.arange(self.config.vocab_size, device=model.device)
         with torch.no_grad():
             rows = torch.cat(
-                [model.input_embedding(batch[None], model.static_table)[0] for batch in ids.split(EXPORT_ROWS)]
+                [model.input_embedding(batch[None], model.input_table)[0] for batch in ids.split(EXPORT_ROWS)]
             )
         return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
@@ -127,19 +388,28 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
     Args:
         config: Model configuration.
-        static_table: `(vocab_size, embedding_size)` preprocessed static table, stored as a frozen parameter and saved
-            with the weights. Leave as `None` when the weights will be loaded afterwards.
+        static_table: `(vocab_size, embedding_size)` preprocessed static table. Stored as the frozen parameter
+            `static_table` and saved with the weights when the input reads it (`TableUse.READ`), or when the output
+            layer reads it and `config.output_embedding_size` is `None`. A `static_init` input copies it into its
+            trained rows; the other modes ignore it. Leave as `None` when the weights will be loaded afterwards.
+
+    Raises:
+        ValueError: The config breaks a rule of `StaticLMConfig.validate_staticlm`, which `from_pretrained` keyword
+            arguments and attribute assignments skip.
     """
 
     static_table: torch.Tensor
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
-        self._register_static_table(config, static_table)
+        config.validate_staticlm()
+        if _holds_static_table(config):
+            self._register_static_table(config, static_table)
         text_config = config.get_text_config()
-        self.input_embedding = INPUT_EMBEDDINGS[InputEmbedding(config.input_embedding)](
-            config.vocab_size, config.embedding_size, text_config.hidden_size
-        )
+        spec = INPUT_EMBEDDINGS[config.input_embedding]
+        self.input_embedding = spec.build(config.vocab_size, config.embedding_size, text_config.hidden_size)
+        if spec.table is TableUse.INIT:
+            _start_rows(self.input_embedding, checked_static_table(config, static_table))
         # BERT and RoBERTa build a pooler over the first position unless told not to. Only the hidden states are
         # returned, so the pooler would be a trained parameter that never gets a gradient, which DDP rejects.
         # The class AutoModel.from_config builds, picked among several (Funnel) by `architectures` as it does.
@@ -155,12 +425,12 @@ class StaticLMModel(StaticLMPreTrainedModel):
         self.text_model.set_input_embeddings(None)
         self.post_init()
 
-    def _init_weights(self, module: nn.Module) -> None:
-        super()._init_weights(module)
-        # Also runs on the weights a checkpoint lacks, such as the trained rows of a static_init body loaded from a
-        # static one.
-        if isinstance(module, ProjectedInput) and module.rows_table is not None:
-            init.copy_(module.rows_table, self.static_table)
+    @property
+    def input_table(self) -> torch.Tensor | None:
+        """The static table the input embedding reads: `static_table` under `TableUse.READ`, else `None`."""
+        if INPUT_EMBEDDINGS[self.config.input_embedding].table is TableUse.READ:
+            return self.static_table
+        return None
 
     def check_packing(self) -> bool:
         """Whether the Transformer attends causally, for the mask of packed rows (`document_ids`).
@@ -236,7 +506,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
             raise ValueError(
                 f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
             )
-        inputs_embeds = self.input_embedding(input_ids, self.static_table)
+        inputs_embeds = self.input_embedding(input_ids, self.input_table)
         if document_ids is not None:
             if cache is not None:
                 raise ValueError('document_ids are for packed training and scoring, not with a cache (generate)')
@@ -264,10 +534,11 @@ class StaticLMModel(StaticLMPreTrainedModel):
 class StaticLMHeadModel(StaticLMPreTrainedModel):
     """Base of the models that put an output layer `lm_head` on a `StaticLMModel` held as `model`.
 
-    `config.output_embedding` decides the output layer. It scores against the input's static table, or against a
-    separate output table held as the frozen parameter `output_static_table` when `config.output_embedding_size` is
-    set. With `config.output_static_unit` it scores against the rows of that table scaled to length 1, held as the
-    buffer `output_unit_table`.
+    `config.output_embedding` decides the output layer. A layer that reads static rows (`TableUse.READ`) scores
+    against the input's static table, or against a separate output table held as the frozen parameter
+    `output_static_table` when `config.output_embedding_size` is set. With `config.output_static_unit` it scores
+    against the rows of that table scaled to length 1, held as the buffer `output_unit_table`. A `static_init` layer
+    copies the rows of that table when it is built, and the model does not hold the separate table.
     """
 
     model: StaticLMModel
@@ -280,29 +551,42 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     def static_table(self) -> torch.Tensor:
         return self.model.static_table
 
-    def _add_lm_head(self, config: StaticLMConfig, output_static_table: torch.Tensor | None, hidden_size: int) -> None:
-        """Build the output layer `lm_head` of a head model, and hold its separate output table if the config has one.
+    def _add_lm_head(
+        self,
+        config: StaticLMConfig,
+        static_table: torch.Tensor | None,
+        output_static_table: torch.Tensor | None,
+        hidden_size: int,
+    ) -> None:
+        """Build the output layer `lm_head` of a head model, and hold its separate output table if it reads one.
 
-        Call before `post_init`, whose `_init_weights` starts the trained rows of `lm_head`.
+        Call after building `model`, which checks the config and holds the input's table, and before `post_init`.
 
-        Raises:
-            ValueError: The config breaks a rule of `StaticLMConfig.validate_staticlm`, which `from_pretrained`
-                keyword arguments and attribute assignments skip.
+        Args:
+            config: Model configuration.
+            static_table: The input's static table, which a `static_init` layer copies when the config names no
+                separate output table.
+            output_static_table: The separate output table.
+            hidden_size: Width of the states the output layer reads.
         """
-        config.validate_staticlm()
-        if config.output_embedding_size is not None:
-            self._register_static_table(config, output_static_table, prefix='output_')
-        elif output_static_table is not None:
+        if config.output_embedding_size is None and output_static_table is not None:
             raise ValueError('output_static_table was given, but config.output_embedding_size is None')
+        spec = OUTPUT_EMBEDDINGS[config.output_embedding]
+        prefix, table = (
+            ('', static_table) if config.output_embedding_size is None else ('output_', output_static_table)
+        )
+        if prefix and spec.table is TableUse.READ:
+            self._register_static_table(config, table, prefix=prefix)
         if config.output_static_unit:
             # Scaled once rather than in every forward pass, which would add a pass over the (V, D) table to each
             # generated token. Not saved: from_pretrained rebuilds a buffer that is not saved after loading the
             # weights and fills it through `_init_weights`, and load_state_dict runs the hook.
             self.register_buffer('output_unit_table', torch.empty_like(self._stored_output_table), persistent=False)
             self.register_load_state_dict_post_hook(_scale_output_rows)
-        self.lm_head = OUTPUT_EMBEDDINGS[OutputEmbedding(config.output_embedding)](
-            config.vocab_size, self.output_table.shape[1], hidden_size, config.output_small_size
-        )
+        width = getattr(config, f'{prefix}embedding_size')
+        self.lm_head = spec.build(config.vocab_size, width, hidden_size, config.output_small_size)
+        if spec.table is TableUse.INIT:
+            _start_rows(self.lm_head, checked_static_table(config, table, prefix))
 
     def _init_weights(self, module: nn.Module) -> None:
         super()._init_weights(module)
@@ -311,8 +595,6 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             init.zeros_(module.bias)
             if module.small is not None:
                 init.normal_(module.small, std=module.row_scale * module.small.shape[1] ** -0.5)
-            if module.rows_table is not None:
-                init.copy_(module.rows_table, self._stored_output_table)
         if module is self and self.config.output_static_unit:
             _scale_output_rows(self)
 
@@ -323,16 +605,26 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         return self.static_table
 
     @property
-    def output_table(self) -> torch.Tensor:
+    def output_table(self) -> torch.Tensor | None:
         """The `(V, D)` table the output layer scores against: the separate output table, else the input's table,
-        with its rows scaled to length 1 under `config.output_static_unit`."""
+        with its rows scaled to length 1 under `config.output_static_unit`. `None` for a layer that reads no static
+        rows (`TableUse.INIT` or `NONE`)."""
+        if OUTPUT_EMBEDDINGS[self.config.output_embedding].table is not TableUse.READ:
+            return None
         if self.config.output_static_unit:
             return self.output_unit_table
         return self._stored_output_table
 
     def output_cost(self) -> OutputCost:
-        """Trained and frozen parameters and per-token multiply-accumulates of the output layer `lm_head`."""
-        return self.lm_head.cost()
+        """Trained and frozen parameters and per-token multiply-accumulates of the output layer `lm_head`.
+
+        Raises:
+            NotImplementedError: The output layer has no `cost()`.
+        """
+        cost = getattr(self.lm_head, 'cost', None)
+        if cost is None:
+            raise NotImplementedError(f'{type(self.lm_head).__name__} has no cost()')
+        return cost()
 
 
 def _scale_output_rows(model: nn.Module, incompatible_keys: object = None) -> None:
@@ -359,7 +651,8 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
         static_table: `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
         output_static_table: `(vocab_size, output_embedding_size)` preprocessed table the output layer scores against
             in place of `static_table`, when `config.output_embedding_size` is set. Stored as the frozen parameter
-            `output_static_table`; leave as `None` when the weights will be loaded afterwards.
+            `output_static_table` when the output layer reads it (`TableUse.READ`); a `static_init` layer copies it
+            into its trained rows. Leave as `None` when the weights will be loaded afterwards.
     """
 
     # The Trainer takes a `forward` with `**kwargs` as one that normalizes its loss by `num_items_in_batch`, and then
@@ -374,7 +667,7 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
     ) -> None:
         super().__init__(config)
         self.model = StaticLMModel(config, static_table)
-        self._add_lm_head(config, output_static_table, config.get_text_config().hidden_size)
+        self._add_lm_head(config, static_table, output_static_table, config.get_text_config().hidden_size)
         self.post_init()
         # A warning, not an error: transformers has no config field that says whether a Transformer is causal
         # (`is_decoder` is False for the causal GPT-NeoX and absent from the bidirectional ModernBERT). The
@@ -468,7 +761,7 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         hidden_size = config.get_text_config().hidden_size
         self.model = StaticLMModel(config, static_table)
         self.transform = nn.Sequential(nn.Linear(hidden_size, hidden_size), nn.GELU(), nn.LayerNorm(hidden_size))
-        self._add_lm_head(config, output_static_table, hidden_size)
+        self._add_lm_head(config, static_table, output_static_table, hidden_size)
         self.post_init()
 
     def forward(

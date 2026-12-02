@@ -10,13 +10,13 @@ from model2vec import StaticModel
 from transformers import BertTokenizer
 
 from staticlm import (
-    InputEmbedding,
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
     StaticLMPreTrainedModel,
 )
 from staticlm.models.static_lm import modeling_static_lm
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.models.static_lm.test_modeling_static_lm import BERT, OUTPUTS, D, H, V, gpt2, make_output_model
 
 WORDS = ['the', 'cat', 'sat', 'on', 'a', 'mat', 'dog', 'ran', 'to', 'red', 'big', 'small', 'old', 'new', 'sun', 'sky']
@@ -31,13 +31,13 @@ def tokenizer() -> BertTokenizer:
 
 def by_hand(model: Any, input_embedding: str) -> np.ndarray:
     """The row of every token computed from the weights alone: the documented formula of each input embedding."""
-    embedding, table = model.model.input_embedding, model.static_table.detach()
+    embedding = model.model.input_embedding
     if input_embedding == 'learned':
         return embedding.embedding.weight.detach().numpy()
     parts = {
-        'static': lambda: [table],
-        'static_unit': lambda: [F.normalize(table, dim=1)],
-        'static_small': lambda: [table, embedding.small.weight.detach()],
+        'static': lambda: [model.static_table.detach()],
+        'static_unit': lambda: [F.normalize(model.static_table.detach(), dim=1)],
+        'static_small': lambda: [model.static_table.detach(), embedding.small.weight.detach()],
         'small_only': lambda: [embedding.small.weight.detach()],
         'static_init': lambda: [embedding.rows_table.detach()],
     }[input_embedding]()
@@ -52,7 +52,7 @@ def make_model(input_embedding: str, model_class: type[StaticLMPreTrainedModel],
 
 
 @pytest.mark.parametrize(('model_class', 'text_config'), BODIES)
-@pytest.mark.parametrize('input_embedding', list(InputEmbedding))
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
 def test_exports_for_each_token_the_input_embedding_of_that_token_alone(
     input_embedding: str,
     model_class: type[StaticLMPreTrainedModel],
@@ -66,7 +66,7 @@ def test_exports_for_each_token_the_input_embedding_of_that_token_alone(
     exported = model.to_static_model(tokenizer())
 
     with torch.no_grad():  # every token alone, as a sequence of length 1
-        single = embedding(torch.arange(V)[:, None], model.static_table)[:, 0]
+        single = embedding(torch.arange(V)[:, None], model.model.input_table)[:, 0]
     assert exported.tokens == tuple(TOKENS)
     assert exported.embedding.shape == (V, H)
     np.testing.assert_allclose(exported.embedding, single.numpy(), rtol=0, atol=1e-6)

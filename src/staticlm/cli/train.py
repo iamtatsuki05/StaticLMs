@@ -161,7 +161,8 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         model.model.check_packing()  # before tokenizing, not at the first step
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    if isinstance(model, StaticLMHeadModel):
+    # An output layer registered outside staticlm need not define cost().
+    if isinstance(model, StaticLMHeadModel) and hasattr(model.lm_head, 'cost'):
         logger.info(f'output layer: {model.output_cost()}')
     tokenizer = AutoTokenizer.from_pretrained(
         model_args.static_model_name_or_path, revision=model_args.static_model_revision
