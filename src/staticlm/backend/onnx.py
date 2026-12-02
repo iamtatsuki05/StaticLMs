@@ -1,16 +1,17 @@
 """The `onnx` generation backend: a `StaticLMForCausalLM` exported to ONNX and run in ONNX Runtime."""
 
+import hashlib
 import json
 import logging
 import tempfile
 from importlib.metadata import version
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Self
 
 import numpy as np
 import torch
 from huggingface_hub import HfApi, hf_hub_download
-from huggingface_hub.errors import RemoteEntryNotFoundError
+from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
 from transformers import DynamicCache
 
 from staticlm.models.static_lm import StaticLMForCausalLM
@@ -22,6 +23,7 @@ ONNX_OPSET = 20
 ONNX_DIR = 'onnx'
 ONNX_FILE_NAME = 'model.onnx'
 EXPORT_CONFIG_NAME = 'export_config.json'
+WEIGHTS_NAME = 'model.safetensors'
 _INSTALL = "pip install 'staticlm[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
@@ -56,11 +58,16 @@ def _cache_names(prefix: str, layers: int) -> list[str]:
     return [f'{prefix}.{layer}.{kind}' for layer in range(layers) for kind in ('key', 'value')]
 
 
-def _export(model: StaticLMForCausalLM, directory: Path) -> Path:
+def _sha256(path: Path) -> str:
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None) -> Path:
     """Write `onnx/model.onnx` and `onnx/export_config.json` of `model` under `directory`; return the model's path.
 
     The graph has dynamic batch, input and past lengths, so one graph takes the prompt at once and then one token at
-    a time. It is exported in float32.
+    a time. It is exported in float32. `weights_sha256` is the SHA-256 of the `model.safetensors` it comes from.
     """
     for module in ('onnx', 'onnxscript', 'onnxruntime'):
         try:
@@ -107,6 +114,7 @@ def _export(model: StaticLMForCausalLM, directory: Path) -> Path:
         'onnxruntime': version('onnxruntime'),
         'input_names': input_names,
         'output_names': output_names,
+        'weights_sha256': weights_sha256,
     }
     (onnx_dir / EXPORT_CONFIG_NAME).write_text(json.dumps(export_config, indent=2) + '\n')
     return path
@@ -124,7 +132,7 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
 
     Raises:
         ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set; or
-            the model holds 2 GiB of weights or more.
+            the model has no `model.safetensors`, or holds 2 GiB of weights or more.
         ImportError: onnx, onnxscript or onnxruntime is not installed.
     """
     if not push_to_hub:
@@ -134,11 +142,16 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
             raise ValueError(
                 f'{model_name_or_path!r} is not a local directory; to export a Hub model, pass push_to_hub=True'
             )
-        _export(StaticLMForCausalLM.from_pretrained(model_name_or_path), Path(model_name_or_path))
+        weights = Path(model_name_or_path) / WEIGHTS_NAME
+        if not weights.is_file():
+            raise ValueError(f'{model_name_or_path!r} has no {WEIGHTS_NAME}, whose hash the export records')
+        _export(StaticLMForCausalLM.from_pretrained(model_name_or_path), Path(model_name_or_path), _sha256(weights))
         return
     model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
+    # The file from_pretrained has just downloaded, read from the cache.
+    weights_sha256 = _sha256(Path(hf_hub_download(model_name_or_path, WEIGHTS_NAME)))
     with tempfile.TemporaryDirectory() as directory:
-        _export(model, Path(directory))
+        _export(model, Path(directory), weights_sha256)
         HfApi().upload_folder(
             repo_id=model_name_or_path,
             folder_path=Path(directory) / ONNX_DIR,
@@ -148,22 +161,82 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
         )
 
 
+def _download(model_name_or_path: str, file_name: str, revision: str | None, token: str | bool | None) -> Path:
+    if Path(model_name_or_path).is_dir():
+        path = Path(model_name_or_path) / file_name
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        return path
+    return Path(hf_hub_download(model_name_or_path, file_name, revision=revision, token=token))
+
+
 def _find_onnx_file(
     model_name_or_path: str, file_name: str, revision: str | None, token: str | bool | None
-) -> Path | None:
-    """`file_name` under the model's root, else under `onnx/`, as sentence-transformers looks; `None` if neither."""
+) -> str | None:
+    """The path in the model's files of `file_name` under the root, else under `onnx/`, as sentence-transformers looks;
+    `None` if neither exists.
+
+    Raises:
+        LocalEntryNotFoundError: Neither is in the Hub cache and the Hub cannot be reached, so whether they exist is
+            unknown.
+    """
+    unreachable: LocalEntryNotFoundError | None = None
     for candidate in (file_name, f'{ONNX_DIR}/{file_name}'):
-        if Path(model_name_or_path).is_dir():
-            path = Path(model_name_or_path) / candidate
-            if path.is_file():
-                return path
-            continue
         try:
-            return Path(hf_hub_download(model_name_or_path, candidate, revision=revision, token=token))
-        # Not EntryNotFoundError: its subclass LocalEntryNotFoundError means the Hub could not be reached.
-        except RemoteEntryNotFoundError:
+            _download(model_name_or_path, candidate, revision, token)
+            return candidate
+        # First: LocalEntryNotFoundError is also a FileNotFoundError.
+        except LocalEntryNotFoundError as e:
+            unreachable = e
+        except (FileNotFoundError, RemoteEntryNotFoundError):
             continue
+    if unreachable is not None:
+        raise unreachable
     return None
+
+
+def _hub_weights_sha256(model_name_or_path: str, revision: str | None, token: str | bool | None) -> str | None:
+    """The SHA-256 the Hub records for the repository's `model.safetensors`, without downloading it; `None` offline
+    or when the repository has no such file in Git LFS."""
+    try:
+        files = HfApi().get_paths_info(model_name_or_path, [WEIGHTS_NAME], revision=revision, token=token)
+    except OfflineModeIsEnabled:
+        return None
+    lfs = getattr(files[0], 'lfs', None) if files else None
+    return lfs.sha256 if lfs is not None else None
+
+
+def _check_export_config(
+    model_name_or_path: str, onnx_file: str, revision: str | None, token: str | bool | None
+) -> None:
+    """Refuse an ONNX file whose `export_config.json` is missing, names another opset, or records other weights than
+    the model's `model.safetensors`.
+
+    Raises:
+        ValueError: As above.
+    """
+    redo = 'export it again with export_onnx_model, or pass model_kwargs={"export": True}'
+    config_file = str(PurePosixPath(onnx_file).parent / EXPORT_CONFIG_NAME)
+    try:
+        config = json.loads(_download(model_name_or_path, config_file, revision, token).read_text())
+    except LocalEntryNotFoundError:
+        raise
+    except (FileNotFoundError, RemoteEntryNotFoundError):
+        raise ValueError(f'{onnx_file!r} in {model_name_or_path!r} has no {config_file!r}; {redo}') from None
+    if config.get('opset') != ONNX_OPSET:
+        raise ValueError(
+            f'{onnx_file!r} in {model_name_or_path!r} is at opset {config.get("opset")}, not {ONNX_OPSET}; {redo}'
+        )
+    if Path(model_name_or_path).is_dir():
+        weights = Path(model_name_or_path) / WEIGHTS_NAME
+        current = _sha256(weights) if weights.is_file() else None
+    else:
+        current = _hub_weights_sha256(model_name_or_path, revision, token)
+    if current is not None and current != config.get('weights_sha256'):
+        raise ValueError(
+            f'{onnx_file!r} in {model_name_or_path!r} was exported from other weights than its {WEIGHTS_NAME} '
+            f'(SHA-256 {config.get("weights_sha256")}, now {current}); {redo}'
+        )
 
 
 class OnnxBackend:
@@ -176,7 +249,18 @@ class OnnxBackend:
     def __init__(self, session: Any) -> None:
         self.session = session
         inputs = session.get_inputs()
-        self._past_names = [i.name for i in inputs[2:]]
+        names = [i.name for i in inputs]
+        outputs = [o.name for o in session.get_outputs()]
+        layers = (len(names) - 2) // 2
+        if names != ['input_ids', 'position_ids', *_cache_names('past', layers)] or outputs != [
+            'logits',
+            *_cache_names('present', layers),
+        ]:
+            raise ValueError(
+                f'the ONNX graph has the inputs {names} and the outputs {outputs}, not those of a graph that '
+                'export_onnx_model writes'
+            )
+        self._past_names = names[2:]
         # (heads, head size) of each past input, whose shape is (batch, heads, past, head size).
         self._past_shapes = [(i.shape[1], i.shape[3]) for i in inputs[2:]]
         self._past: list[np.ndarray] | None = None
@@ -206,19 +290,27 @@ class OnnxBackend:
 
         Raises:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
+            ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
+                `export_config.json` is missing or names another opset, it was exported from other weights than the
+                model's `model.safetensors` (checked on a Hub repository only when online), or its inputs and outputs
+                are not those of an exported graph.
+            huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and the ONNX file is not in
+                the cache.
         """
         ort = _import_onnxruntime()
         options = ort.SessionOptions()
         if num_threads is not None:
             options.intra_op_num_threads = num_threads
-        path = None if export else _find_onnx_file(model_name_or_path, file_name, revision, token)
-        if path is not None:
+        onnx_file = None if export else _find_onnx_file(model_name_or_path, file_name, revision, token)
+        if onnx_file is not None:
+            _check_export_config(model_name_or_path, onnx_file, revision, token)
+            path = _download(model_name_or_path, onnx_file, revision, token)
             return cls(ort.InferenceSession(str(path), options, providers=[provider]))
         if not export:
             logger.warning(f'No {file_name!r} found in {model_name_or_path!r}. Exporting the model to ONNX.')
         model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
         with tempfile.TemporaryDirectory() as directory:
-            session = ort.InferenceSession(str(_export(model, Path(directory))), options, providers=[provider])
+            session = ort.InferenceSession(str(_export(model, Path(directory), None)), options, providers=[provider])
         save = (
             f'`export_onnx_model({model_name_or_path!r})`'
             if Path(model_name_or_path).is_dir()

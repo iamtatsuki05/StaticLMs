@@ -1,17 +1,23 @@
 """The `onnx` backend and `export_onnx_model`: the same greedy tokens and scores as PyTorch, and where the files go."""
 
+import hashlib
 import json
 import logging
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import numpy as np
 import pytest
 import torch
-from huggingface_hub.errors import LocalEntryNotFoundError, RemoteEntryNotFoundError
+from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
 
-from staticlm import StaticLMGenerator, export_onnx_model
+from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
 from staticlm.generator import TorchBackend
 from tests.backend.models import BODIES, OUTPUTS, prompt, save_model
@@ -24,6 +30,38 @@ NEW_TOKENS = 40
 
 class Exported(Exception):
     """Raised by a stand-in for the export, to stop there."""
+
+
+def not_found(filename: str) -> RemoteEntryNotFoundError:
+    return RemoteEntryNotFoundError(
+        f'404 {filename}', response=httpx2.Response(404, request=httpx2.Request('GET', 'https://hf.co'))
+    )
+
+
+def serve_as_hub(monkeypatch: pytest.MonkeyPatch, files: Path, weights_sha256: str | None) -> None:
+    """Answer the backend's Hub calls for any repository id from the files under `files`, with `weights_sha256` as
+    the LFS hash of `model.safetensors` (`None`: as offline)."""
+
+    def download(repo_id: str, filename: str, **kwargs: Any) -> str:
+        if not (files / filename).is_file():
+            raise not_found(filename)
+        return str(files / filename)
+
+    def paths_info(self: object, repo_id: str, paths: list[str], **kwargs: Any) -> list[Any]:
+        if weights_sha256 is None:
+            raise OfflineModeIsEnabled('offline')
+        return [SimpleNamespace(lfs=SimpleNamespace(sha256=weights_sha256))]
+
+    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', download)
+    monkeypatch.setattr('huggingface_hub.HfApi.get_paths_info', paths_info)
+
+
+def retrain(directory: Path) -> None:
+    """Save other weights over the model in `directory`, as training on would."""
+    model = StaticLMForCausalLM.from_pretrained(directory)
+    with torch.no_grad():
+        model.lm_head.weight.add_(1.0)
+    model.save_pretrained(directory)
 
 
 def step_logits(backend: Any, tokens: np.ndarray, prefill: int) -> np.ndarray:
@@ -118,9 +156,7 @@ def test_a_hub_file_that_is_missing_is_exported_but_an_unreachable_hub_is_an_err
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def missing(repo_id: str, filename: str, **kwargs: Any) -> str:
-        raise RemoteEntryNotFoundError(
-            '404', response=httpx2.Response(404, request=httpx2.Request('GET', 'https://hf.co'))
-        )
+        raise not_found(filename)
 
     def offline(repo_id: str, filename: str, **kwargs: Any) -> str:
         raise LocalEntryNotFoundError('offline and not in the cache')
@@ -131,7 +167,7 @@ def test_a_hub_file_that_is_missing_is_exported_but_an_unreachable_hub_is_an_err
         'staticlm.backend.onnx.StaticLMForCausalLM.from_pretrained', lambda path, **kwargs: exported.append(path)
     )
 
-    def export(model: object, directory: Path) -> Path:
+    def export(model: object, directory: Path, weights_sha256: str | None) -> Path:
         raise Exported
 
     monkeypatch.setattr('staticlm.backend.onnx._export', export)
@@ -154,10 +190,13 @@ def test_export_true_exports_even_with_a_file(tmp_path: Path, caplog: pytest.Log
 
 def test_export_to_the_hub_uploads_the_onnx_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     save_model(tmp_path)
+    serve_as_hub(monkeypatch, tmp_path, None)
     uploads: list[dict[str, Any]] = []
 
     def upload_folder(self: object, **kwargs: Any) -> None:
-        uploads.append(kwargs | {'files': sorted(p.name for p in Path(kwargs['folder_path']).iterdir())})
+        folder = Path(kwargs['folder_path'])
+        config = json.loads((folder / 'export_config.json').read_text())
+        uploads.append(kwargs | {'files': sorted(p.name for p in folder.iterdir()), 'config': config})
 
     monkeypatch.setattr('huggingface_hub.HfApi.upload_folder', upload_folder)
 
@@ -168,6 +207,8 @@ def test_export_to_the_hub_uploads_the_onnx_directory(tmp_path: Path, monkeypatc
     assert uploads[0]['path_in_repo'] == 'onnx'
     assert uploads[0]['create_pr'] is True
     assert uploads[0]['files'] == ['export_config.json', 'model.onnx']
+    expected = hashlib.sha256((tmp_path / 'model.safetensors').read_bytes()).hexdigest()
+    assert uploads[0]['config']['weights_sha256'] == expected
     assert not (tmp_path / 'onnx').exists()
 
 
@@ -177,3 +218,90 @@ def test_export_without_push_needs_a_local_directory(tmp_path: Path) -> None:
     save_model(tmp_path)
     with pytest.raises(ValueError, match='create_pr needs push_to_hub=True'):
         export_onnx_model(str(tmp_path), create_pr=True)
+
+
+def test_an_onnx_file_exported_from_other_weights_is_refused(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    export_onnx_model(str(tmp_path))
+    retrain(tmp_path)
+
+    with pytest.raises(ValueError, match='was exported from other weights than its model.safetensors'):
+        StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+
+    ids = prompt().numpy()
+    expected = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=10)
+    exported = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs={'export': True})
+    np.testing.assert_array_equal(exported.generate(ids, max_new_tokens=10), expected)
+
+
+def test_a_hub_onnx_file_is_checked_against_the_hub_hash_of_the_weights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_model(tmp_path)
+    export_onnx_model(str(tmp_path))
+    exported_from = hashlib.sha256((tmp_path / 'model.safetensors').read_bytes()).hexdigest()
+
+    serve_as_hub(monkeypatch, tmp_path, 'f' * 64)
+    with pytest.raises(ValueError, match='was exported from other weights'):
+        OnnxBackend.from_pretrained('user/model')
+    serve_as_hub(monkeypatch, tmp_path, exported_from)
+    OnnxBackend.from_pretrained('user/model')
+    # Offline the Hub cannot say, and the files of one cached revision come from one commit.
+    serve_as_hub(monkeypatch, tmp_path, None)
+    OnnxBackend.from_pretrained('user/model')
+
+
+@pytest.mark.parametrize('change', ['no config', 'other opset'])
+def test_an_onnx_file_without_its_export_config_is_refused(tmp_path: Path, change: str) -> None:
+    save_model(tmp_path)
+    export_onnx_model(str(tmp_path))
+    config_file = tmp_path / 'onnx' / 'export_config.json'
+    if change == 'no config':
+        config_file.unlink()
+        match = "has no 'onnx/export_config.json'"
+    else:
+        config_file.write_text(json.dumps(json.loads(config_file.read_text()) | {'opset': 17}))
+        match = 'is at opset 17, not 20'
+    with pytest.raises(ValueError, match=match):
+        OnnxBackend.from_pretrained(str(tmp_path))
+
+
+def test_an_onnx_graph_of_another_kind_is_refused(tmp_path: Path) -> None:
+    import onnx
+
+    save_model(tmp_path)
+    export_onnx_model(str(tmp_path))
+    x = onnx.helper.make_tensor_value_info('x', onnx.TensorProto.FLOAT, [1])
+    y = onnx.helper.make_tensor_value_info('y', onnx.TensorProto.FLOAT, [1])
+    graph = onnx.helper.make_graph([onnx.helper.make_node('Identity', ['x'], ['y'])], 'other', [x], [y])
+    onnx.save(
+        onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid('', 20)]),
+        tmp_path / 'onnx' / 'model.onnx',
+    )
+
+    with pytest.raises(ValueError, match=r"inputs \['x'\] and the outputs \['y'\], not those of a graph"):
+        OnnxBackend.from_pretrained(str(tmp_path))
+
+
+def test_an_onnx_file_in_the_hub_cache_loads_offline(tmp_path: Path) -> None:
+    save_model(tmp_path / 'model')
+    export_onnx_model(str(tmp_path / 'model'))
+    # The cache as an online load of a repository with onnx/model.onnx leaves it: the files of one snapshot, and a
+    # marker that the root has no model.onnx.
+    commit = 'a' * 40
+    repo = tmp_path / 'cache' / 'models--user--model'
+    shutil.copytree(tmp_path / 'model', repo / 'snapshots' / commit)
+    (repo / 'refs').mkdir(parents=True)
+    (repo / 'refs' / 'main').write_text(commit)
+    (repo / '.no_exist' / commit).mkdir(parents=True)
+    (repo / '.no_exist' / commit / 'model.onnx').touch()
+    code = (
+        'from staticlm import StaticLMGenerator\n'
+        "print(StaticLMGenerator.from_pretrained('user/model', backend='onnx').generate([[1, 2, 3]], max_new_tokens=5))"
+    )
+    env = os.environ | {'HF_HUB_CACHE': str(tmp_path / 'cache'), 'HF_HUB_OFFLINE': '1'}
+    # A separate process: huggingface_hub reads these variables when it is imported.
+    out = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=False)
+    assert out.returncode == 0, out.stderr[-2000:]
+    expected = StaticLMGenerator.from_pretrained(str(tmp_path / 'model')).generate([[1, 2, 3]], max_new_tokens=5)
+    assert out.stdout.split('[[')[-1].split(']]')[0].split() == [str(t) for t in expected[0]]
