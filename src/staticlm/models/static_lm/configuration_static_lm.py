@@ -29,6 +29,12 @@ table and token id 50,256 as BOS and EOS)."""
 
 TEXT_CONFIG_FIELDS = ('hidden_size', 'num_hidden_layers', 'num_attention_heads', 'max_position_embeddings')
 
+REMOVED_FIELDS = {
+    'static_model_name_or_path': 'static_model_id',
+    'output_static_model_name_or_path': 'output_static_model_id',
+}
+"""Fields of earlier configs that stored the path given to `from_model2vec` as is, and the fields that replace them."""
+
 
 def _is_dropout_field(name: str) -> bool:
     # GPT-2 names its dropout rates `*_pdrop`; BERT, Llama, ModernBERT and others `*dropout*`.
@@ -72,13 +78,19 @@ class StaticLMConfig(PreTrainedConfig):
             `from_pretrained` or given weights with `load_state_dict`, and hold them as the buffer
             `output_unit_table`, which is not saved. Changing a table in place, or loading weights into the body
             `model.model` alone, leaves the scaled rows as they were.
-        static_model_name_or_path: Where the static table was read from. A record only: loading a saved model reads
-            the table from its weights. `staticlm-train` sets it.
-        static_model_revision: The Hub revision the static table was read at (`None`: the default branch). A record
-            only, set by `staticlm-train`.
-        output_static_model_name_or_path: Where the separate output table was read from. A record only, set by
-            `staticlm-train`.
-        output_static_model_revision: The Hub revision the separate output table was read at. A record only.
+        static_model_id: The Hub repository the static table was read from, or `None` when it was read from a local
+            directory, whose path is not recorded: a saved config, and the Hub, would otherwise show a path of the
+            machine that built the model. A record only, like the other fields below: loading a saved model reads
+            the table from its weights. `from_model2vec` (and so `staticlm-train`) sets them.
+        static_model_revision: The commit of `static_model_id` the table was read at: the requested branch or tag
+            resolved, so that the record pins the table. `None` for a local directory.
+        static_model_sha256: SHA-256 of the `model.safetensors` the table was read from, the digest the Hub shows
+            for the file. It identifies a table read from a local directory.
+        static_table_random_seed: The seed of the random-table control: the static table is standard normal noise of
+            the read table's shape (see `load_static_table`), not the read rows.
+        output_static_model_id: `static_model_id` of the separate output table.
+        output_static_model_revision: `static_model_revision` of the separate output table.
+        output_static_model_sha256: `static_model_sha256` of the separate output table.
     """
 
     model_type = 'static_lm'
@@ -91,15 +103,27 @@ class StaticLMConfig(PreTrainedConfig):
     embedding_size: int = 256
     input_embedding: str = 'learned'
     output_embedding: str = 'learned'
-    static_model_name_or_path: str | None = None
+    static_model_id: str | None = None
     static_model_revision: str | None = None
+    static_model_sha256: str | None = None
+    static_table_random_seed: int | None = None
     output_small_size: int = 0
     output_embedding_size: int | None = None
     output_static_unit: bool = False
-    output_static_model_name_or_path: str | None = None
+    output_static_model_id: str | None = None
     output_static_model_revision: str | None = None
+    output_static_model_sha256: str | None = None
 
     def __post_init__(self, **kwargs: Any) -> None:
+        # transformers would keep the removed keys as attributes, and with them a path of the machine that saved
+        # the config.
+        if removed := sorted(REMOVED_FIELDS.keys() & kwargs.keys()):
+            name = removed[0]
+            raise ValueError(
+                f'{name} is no longer a StaticLMConfig field: the config records the Hub repository of the table as '
+                f'{REMOVED_FIELDS[name]} (null for a local directory, whose path is not recorded), with its commit '
+                'and SHA-256. Remove the key from the config, or build the model again with from_model2vec'
+            )
         stated = None
         if isinstance(self.text_config, dict):
             if 'model_type' not in self.text_config:
@@ -157,7 +181,7 @@ class StaticLMConfig(PreTrainedConfig):
                 )
             if self.output_embedding_size < 1:
                 raise ValueError(f'output_embedding_size must be positive, got {self.output_embedding_size}')
-        elif self.output_static_model_name_or_path is not None or self.output_static_model_revision is not None:
+        elif any(getattr(self, f'output_static_model_{name}') is not None for name in ('id', 'revision', 'sha256')):
             raise ValueError('output_static_model_* record a separate output table, but output_embedding_size is None')
         # transformers keeps unknown fields as attributes, so these would be ignored without a word.
         misplaced = [name for name in TEXT_CONFIG_FIELDS if name in self.__dict__]

@@ -138,9 +138,9 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
     log_output_cost(model)
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_args.static_model_name_or_path, revision=model_args.static_model_revision
-    )
+    # A static_lm model records the commit its table was read at; its tokenizer is read there too.
+    revision = getattr(model.config, 'static_model_revision', model_args.static_model_revision)
+    tokenizer = AutoTokenizer.from_pretrained(model_args.static_model_name_or_path, revision=revision)
     if len(tokenizer) != model.config.vocab_size:
         raise ValueError(
             f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '

@@ -1120,8 +1120,9 @@ def test_a_model_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
         ({'output_embedding': 'learned', 'output_embedding_size': 4}, 'reads no static rows'),
         ({'output_embedding': 'small_only', 'output_small_size': 4, 'output_embedding_size': 4}, 'reads no static'),
         ({'output_embedding': 'static', 'output_embedding_size': 0}, 'output_embedding_size must be positive'),
-        ({'output_embedding': 'static', 'output_static_model_name_or_path': 'm'}, 'output_embedding_size is None'),
+        ({'output_embedding': 'static', 'output_static_model_id': 'm'}, 'output_embedding_size is None'),
         ({'output_embedding': 'static', 'output_static_model_revision': 'v1'}, 'output_embedding_size is None'),
+        ({'output_embedding': 'static', 'output_static_model_sha256': '0' * 64}, 'output_embedding_size is None'),
         ({'output_embedding': 'learned', 'output_static_unit': True}, 'output_static_unit scales the fixed'),
         ({'output_embedding': 'static_init', 'output_static_unit': True}, 'output_static_unit scales the fixed'),
         (
