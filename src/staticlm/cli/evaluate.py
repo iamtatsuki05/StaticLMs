@@ -1,7 +1,6 @@
 import contextlib
 import json
 import logging
-import sys
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
@@ -10,7 +9,7 @@ from typing import Any
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
-from staticlm.cli.arguments import ArgumentsError, EvalArguments, parse_eval_arguments
+from staticlm.cli.arguments import EvalArguments
 from staticlm.data import (
     DataArguments,
     first_blocks,
@@ -76,7 +75,7 @@ def evaluate(
 ) -> EvaluationResult:
     """Score a trained model on the first blocks of the validation data and write the result as JSON.
 
-    The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm-train` cuts
+    The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm train` cuts
     them, and scored with `staticlm.evaluation.evaluate_language_model`. See `docs/training.md` for the schema.
 
     Args:
@@ -94,7 +93,7 @@ def evaluate(
     if type(model) not in metrics:
         scored = sorted(model_class.__name__ for model_class in metrics)
         raise ValueError(
-            f'{args.model_name_or_path} loads as a {type(model).__name__}, but staticlm-eval scores causal language '
+            f'{args.model_name_or_path} loads as a {type(model).__name__}, but staticlm eval scores causal language '
             f'models: {scored}'
         )
     check_arguments, per_block_metrics = metrics[type(model)]
@@ -163,18 +162,3 @@ def evaluate(
     output_file.write_text(json.dumps(result.model_dump(mode='json'), indent=2))
     logger.info(json.dumps({name: round(m['mean'], 4) for name, m in result.metrics.items()}))
     return result
-
-
-def main(argv: list[str] | None = None) -> None:
-    """`staticlm-eval [CONFIG_FILE] [--flag value ...]`: evaluate from a flat YAML, JSON or TOML file plus flags."""
-    try:
-        args, data_args = parse_eval_arguments(sys.argv[1:] if argv is None else argv)
-    except ArgumentsError as error:
-        sys.exit(f'error: {error}')
-    logging.basicConfig(
-        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-        datefmt='%m/%d/%Y %H:%M:%S',
-        handlers=[logging.StreamHandler(sys.stdout)],
-    )
-    logging.getLogger('staticlm').setLevel(logging.INFO)
-    evaluate(args, data_args)

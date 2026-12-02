@@ -1,28 +1,32 @@
-"""Arguments of `staticlm-train` and `staticlm-eval`, in the form of transformers' `run_clm.py`: dataclasses read by
+"""Arguments of `staticlm train` and `staticlm eval`, in the form of transformers' `run_clm.py`: dataclasses read by
 `HfArgumentParser`.
 
 `read_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
 command-line flags, which take precedence. `validate_arguments` builds each dataclass with pydantic, which converts
-the values to the declared types and reports every problem by the argument's name.
+the values to the declared types and reports every problem by the argument's name. `config_schema` gives the JSON
+Schema of a config file.
 """
 
 import argparse
 import dataclasses
 import difflib
 import json
+import logging
 import tomllib
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, NamedTuple
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple
 
 import yaml
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.dataclasses import dataclass
 from pydantic_core import ErrorDetails
+from rich_argparse import ArgumentDefaultsRichHelpFormatter
 from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
+from transformers.training_args import trainer_log_levels
 
 from staticlm.data import FILE_BUILDERS, DataArguments
 from staticlm.training_args import StaticLMTrainingArguments
@@ -36,9 +40,17 @@ CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
 """How `read_arguments` reads a config file, by its suffix."""
 
 
+class _HelpFormatter(ArgumentDefaultsRichHelpFormatter):
+    # The help is plain text: as rich markup, the [packing] of 'staticlm[packing]' would be dropped as a style.
+    help_markup = False
+    text_markup = False
+
+
 @dataclass(config=ConfigDict(extra='forbid'))
 class ModelArguments:
     """Which model to train from scratch, and the static table it holds."""
+
+    _argument_group_name: ClassVar[str] = 'model'
 
     static_model_name_or_path: Annotated[
         str,
@@ -162,6 +174,8 @@ class EvalArguments:
     preliminary experiment's `flow.py`. The model samples at each of `temperatures`.
     """
 
+    _argument_group_name: ClassVar[str] = 'eval'
+
     model_name_or_path: Annotated[str, Field(description='Directory written by save_pretrained, or a Hub id.')]
     output_file: Annotated[str, Field(description='Where to write the JSON result.')]
     per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Blocks per forward pass.')] = 256
@@ -178,6 +192,13 @@ class EvalArguments:
     temperatures: Annotated[
         list[Annotated[float, Field(gt=0)]], Field(description='Sampling temperatures for static_lm.')
     ] = dataclasses.field(default_factory=lambda: [1.0, 0.7])
+    log_level: Annotated[
+        Literal['detail', 'debug', 'info', 'warning', 'error', 'critical', 'passive'],
+        Field(
+            description="Level of staticlm's and transformers' log messages, as TrainingArguments.log_level: passive "
+            'logs at info.'
+        ),
+    ] = 'passive'
 
     def __post_init__(self) -> None:
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
@@ -198,9 +219,9 @@ TRAIN_GROUPS: dict[str, type[Any]] = {
     'data': DataTrainingArguments,
     'training': StaticLMTrainingArguments,
 }
-"""The argument groups of `staticlm-train`. An error of a check across a group's arguments names the group by its key."""
+"""The argument groups of `staticlm train`. An error of a check across a group's arguments names the group by its key."""
 EVAL_GROUPS: dict[str, type[Any]] = {'eval': EvalArguments, 'data': DataArguments}
-"""The groups of `staticlm-eval`."""
+"""The groups of `staticlm eval`."""
 
 
 class ArgumentsError(ValueError):
@@ -212,8 +233,10 @@ class ArgumentsError(ValueError):
         self.problems = problems
 
 
-def argument_parser(dataclass_types: Iterable[type[Any]]) -> HfArgumentParser:
-    """`HfArgumentParser` over the groups, with the `description` of each pydantic field as its help.
+def argument_parser(dataclass_types: Iterable[type[Any]], prog: str | None = None) -> HfArgumentParser:
+    """`HfArgumentParser` over the groups, with the `description` of each pydantic field as its help, the defaults
+    and the usage `prog [CONFIG] [--flag value ...]`, formatted by rich-argparse. A group whose class sets
+    `_argument_group_name` gets its own heading.
 
     Build the parser of argument groups with this function. `HfArgumentParser` reads a field's help from
     `metadata['help']` only, and rewrites `dataclasses.Field.type` in place (`dict | str | None` to `str`,
@@ -223,7 +246,13 @@ def argument_parser(dataclass_types: Iterable[type[Any]]) -> HfArgumentParser:
     """
     types = list(dataclass_types)
     try:
-        parser = HfArgumentParser([DataClassType(cls) for cls in types])
+        parser = HfArgumentParser(
+            [DataClassType(cls) for cls in types],
+            prog=prog,
+            # Unset, argparse lists all the flags of the groups in the usage line.
+            usage='%(prog)s [CONFIG] [--flag value ...]',
+            formatter_class=_HelpFormatter,
+        )
     finally:
         for cls in types:
             _declare_types(cls)
@@ -350,10 +379,13 @@ def _problem(group: str, details: ErrorDetails) -> str:
     return f'{where}: {details["msg"]} (got {details["input"]!r})'
 
 
-def parse_arguments(argv: list[str], groups: Mapping[str, type[Any]] = TRAIN_GROUPS) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses of `staticlm-train`, as
-    `read_arguments` reads them and `validate_arguments` builds them. `groups` can replace a group by a subclass."""
-    given = read_arguments(argument_parser(groups.values()), argv)
+def parse_arguments(
+    argv: list[str], groups: Mapping[str, type[Any]] = TRAIN_GROUPS, prog: str | None = None
+) -> ParsedArguments:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses of `staticlm train`, as
+    `read_arguments` reads them and `validate_arguments` builds them. `groups` can replace a group by a subclass;
+    `prog` names the command in the help."""
+    given = read_arguments(argument_parser(groups.values(), prog), argv)
     if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
         raise ArgumentsError(['(training): set global_batch_size or per_device_train_batch_size, not both'])
     model_args, data_args, training_args = validate_arguments(groups, given)
@@ -364,14 +396,15 @@ def parse_eval_arguments(
     argv: list[str],
     groups: Mapping[str, type[Any]] = EVAL_GROUPS,
     generation_arguments: Iterable[str] = GENERATION_ARGUMENTS,
+    prog: str | None = None,
 ) -> tuple[EvalArguments, DataArguments]:
     """Parse `[CONFIG_FILE] [--flag value ...]` into `EvalArguments` and `DataArguments`, as `parse_arguments` does
-    for `staticlm-train`.
+    for `staticlm train`.
 
     Setting one of `generation_arguments` without `evaluator_name_or_path` is an error, since nothing would be
     generated, and so is data without `DataArguments.dataset_name` or `DataArguments.validation_file`.
     """
-    given = read_arguments(argument_parser(groups.values()), argv)
+    given = read_arguments(argument_parser(groups.values(), prog), argv)
     problems = []
     unused = [name for name in generation_arguments if name in given]
     if unused and given.get('evaluator_name_or_path') is None:
@@ -382,3 +415,41 @@ def parse_eval_arguments(
         raise ArgumentsError(problems)
     args, data_args = validate_arguments(groups, given)
     return args, data_args
+
+
+def eval_log_level(args: EvalArguments) -> int:
+    """The `logging` level of `args.log_level`: info for passive, as `TrainingArguments` has on the main process."""
+    level = trainer_log_levels[args.log_level]
+    return logging.INFO if level == -1 else level
+
+
+def config_schema(groups: Mapping[str, type[Any]], title: str) -> dict[str, Any]:
+    """The JSON Schema of a config file of `groups`: one flat mapping of their fields, no other key, each field with
+    its type, default and description (a `TrainingArguments` field's help).
+
+    The schema checks the types strictly: a value that `validate_arguments` converts, such as the YAML string
+    `'1e-3'` for a float, fails it.
+    """
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    definitions: dict[str, Any] = {}
+    for cls in groups.values():
+        _declare_types(cls)
+        schema = TypeAdapter(cls).json_schema()
+        helps: dict[str, str] = {f.name: f.metadata['help'] for f in dataclasses.fields(cls) if 'help' in f.metadata}
+        for name, field_schema in schema['properties'].items():
+            if 'description' not in field_schema and name in helps:
+                # argparse formats the help with %, so a literal % is written %%.
+                field_schema['description'] = helps[name].replace('%%', '%')
+            properties[name] = field_schema
+        required += schema.get('required', [])
+        definitions |= schema.get('$defs', {})
+    return {
+        '$schema': 'https://json-schema.org/draft/2020-12/schema',
+        'title': title,
+        'type': 'object',
+        'properties': properties,
+        'required': required,
+        'additionalProperties': False,
+        '$defs': definitions,
+    }

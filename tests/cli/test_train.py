@@ -19,8 +19,9 @@ from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GenerationConfig
 
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlm.cli import main
 from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_model, build_trainer, card_datasets, main, save_final_model, train
+from staticlm.cli.train import build_model, build_trainer, card_datasets, save_final_model, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
 from tests.cli.conftest import Parse, run_card_usage
@@ -172,7 +173,9 @@ def test_main_trains_from_a_config_file_and_flags(
 ) -> None:
     parse(train_config)  # writes tmp_path / 'train.yaml'
     output_dir = tmp_path / 'from_flags'
-    monkeypatch.setattr('sys.argv', ['staticlm-train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)])
+    monkeypatch.setattr(
+        'sys.argv', ['staticlm', 'train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)]
+    )
     main()
     assert (output_dir / 'model.safetensors').exists()
 

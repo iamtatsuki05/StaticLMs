@@ -13,7 +13,7 @@ gradient_accumulation_steps: 1
 
 staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(`per_device_train_batch_size` は既定の 8 のままにしてください)。`config/train/lm_static_distributed.yaml` は、`lm_static.yaml` を `global_batch_size: 64` にしたものです。
 
-データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm-train` を動かせば 1 プロセスです。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
+データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm train` を動かせば 1 プロセスです。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
 optimizer の 1 step あたりのトークン数 = `global_batch_size x block_size` で、同梱の設定では GPU の枚数によらず 32,768 です。
 
@@ -22,11 +22,11 @@ optimizer の 1 step あたりのトークン数 = `global_batch_size x block_si
 GPU 1 枚につき 1 プロセスを起動します。
 
 ```bash
-torchrun --standalone --nproc_per_node=4 --no-python staticlm-train config/train/lm_static_distributed.yaml
-accelerate launch --num_processes=4 --no_python staticlm-train config/train/lm_static_distributed.yaml
+torchrun --standalone --nproc_per_node=4 --no-python staticlm train config/train/lm_static_distributed.yaml
+accelerate launch --num_processes=4 --no_python staticlm train config/train/lm_static_distributed.yaml
 ```
 
-`--no-python`(accelerate では `--no_python`)を付けると、Python の script ではなく `staticlm-train` コマンドをそのまま起動します。
+`--no-python`(accelerate では `--no_python`)を付けると、Python の script ではなく `staticlm train` コマンドをそのまま起動します。
 
 ## データの読み込み
 
@@ -64,7 +64,7 @@ pip install 'staticlm[distributed]'
 設定は `deepspeed` で渡します。`config/train/ds_config/` に `ds_zero1.json` と `ds_zero2.json` の例があります。
 
 ```bash
-torchrun --standalone --nproc_per_node=2 --no-python staticlm-train config/train/lm_static_distributed.yaml \
+torchrun --standalone --nproc_per_node=2 --no-python staticlm train config/train/lm_static_distributed.yaml \
     --deepspeed config/train/ds_config/ds_zero1.json
 ```
 

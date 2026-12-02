@@ -1,14 +1,14 @@
 # Configuration
 
-`staticlm-train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm-eval` reads its own the same way, into two dataclasses, one of which is the data arguments shared with `staticlm-train`.
+`staticlm train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm eval` reads its own the same way, into two dataclasses, one of which is the data arguments shared with `staticlm train`.
 
-## Training (`staticlm-train`)
+## Training (`staticlm train`)
 
 ```bash
-staticlm-train [CONFIG_FILE] [--argument value ...]
+staticlm train [CONFIG_FILE] [--argument value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type by argparse. Values in the file are converted by pydantic (in its lax mode): the string `"false"` is the bool `false`, the string `"1e-3"` the float 0.001, and an int is accepted where a float is expected. A value that cannot be converted, a bool given for a number, or a value outside the argument's range is an error that names the argument; the command prints the errors of the first failing check (reading the file, its unknown keys, the checks across arguments, then the values) and exits with status 1. `staticlm-train --help` lists every argument with its default.
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type by argparse. Values in the file are converted by pydantic (in its lax mode): the string `"false"` is the bool `false`, the string `"1e-3"` the float 0.001, and an int is accepted where a float is expected. A value that cannot be converted, a bool given for a number, or a value outside the argument's range is an error that names the argument; the command prints the errors of the first failing check (reading the file, its unknown keys, the checks across arguments, then the values) and exits with status 1. `staticlm train --help` lists every argument with its default.
 
 The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
 
@@ -58,7 +58,7 @@ decay_type = "linear"
 ```
 
 ```bash
-staticlm-train config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
+staticlm train config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
 ```
 
 Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
@@ -137,13 +137,13 @@ A `deepspeed` config with an `optimizer` or `scheduler` section is an error, and
 
 W&B and TensorBoard take their settings from their own environment variables (`WANDB_PROJECT`, `TENSORBOARD_LOGGING_DIR`, ...; see [tracking.md](tracking.md)).
 
-## Evaluation (`staticlm-eval`)
+## Evaluation (`staticlm eval`)
 
-`staticlm-eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm-train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs INFO from staticlm to standard output.
+`staticlm eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs to standard output as `staticlm train` does: INFO from staticlm and transformers, or the level of `--log_level`.
 
 See `config/eval/lm.yaml` for the language models, `config/eval/lm_generation.yaml` for generation quality and `config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
-The data arguments are those of `staticlm-train` without `train_file`, `max_train_samples`, `mlm` and `mlm_probability`; `dataset_name` or `validation_file` is required:
+The data arguments are those of `staticlm train` without `train_file`, `max_train_samples`, `mlm` and `mlm_probability`; `dataset_name` or `validation_file` is required:
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -176,5 +176,21 @@ The other arguments:
 | `prefix_length` | 256 | Prompt tokens per block |
 | `max_new_tokens` | 64 | Tokens to generate |
 | `temperatures` | `[1.0, 0.7]` | Sampling temperatures for a `static_lm` model |
+| `log_level` | `passive` | Level of the log messages, as `TrainingArguments.log_level`: `passive` logs at INFO |
 
 A list takes several values after one flag: `--temperatures 1.0 0.7`. The research models' arguments and metrics (`noise_ratios`, `greedy`, `flow_steps`) belong to the research entry point; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
+
+## Config file schema (`staticlm schema`)
+
+`staticlm schema train` and `staticlm schema eval` print the JSON Schema of a config file of either command: every argument with its type, default and description, and no other key. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
+
+```bash
+staticlm schema train > train.schema.json
+```
+
+```yaml
+# yaml-language-server: $schema=train.schema.json
+static_model_name_or_path: minishlab/potion-base-8M
+```
+
+The schema checks the types strictly. A value that the command converts, such as YAML's string `1e-3` for a float argument, is flagged by the editor and still accepted by the command; write `1.0e-3`. The schemas cover staticlm's arguments; a research entry point's own arguments are unknown keys to them.

@@ -19,7 +19,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 uv run pytest research/tests
 ```
 
-2 つの入口は、`staticlm-train` と `staticlm-eval` と同じく設定ファイルとフラグを読み([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、[設定](#設定) の引数も受け取ります。`static_lm` のモデルも学習・採点できます。GPU 1 枚に 1 プロセスで動かすには次のようにします。
+2 つの入口は、`staticlm train` と `staticlm eval` と同じく設定ファイルとフラグを読み([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、[設定](#設定) の引数も受け取ります。`static_lm` のモデルも学習・採点できます。GPU 1 枚に 1 プロセスで動かすには次のようにします。
 
 ```bash
 PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
@@ -134,7 +134,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 | loss の `ce + fl` | `plan_loss_weight: 1.0` |
 | `--flow_steps 32` と固定の 8 | `research/config/eval/lm_generation.yaml` の `flow_steps: [32, 8]` |
 | `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`、`max_new_tokens: 64`、`max_eval_samples: 256` |
-| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `evaluator_name_or_path`(8 層の `static_lm`)。`sample_t<T>` の行は、直接型のモデルをそれぞれ `model_name_or_path` にして `staticlm-eval` を実行する |
+| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `evaluator_name_or_path`(8 層の `static_lm`)。`sample_t<T>` の行は、直接型のモデルをそれぞれ `model_name_or_path` にして `staticlm eval` を実行する |
 
 | `flow.py` の `PlanFlow` | `SpanLM` |
 |---|---|
@@ -311,7 +311,7 @@ research/staticlm_research/
 
 ## 設定
 
-入口は `staticlm-train` と `staticlm-eval` の引数をすべて受け取り([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、加えて下の引数を受け取ります。`model_type`(`config_name` がないとき)には `rescan` と `span_lm` も指定できます。モデルが受け付けない config の値(知らない `conditioning`、選んだ `plan` では効かない `span_lm` の option など)は、学習を始める前にエラーになります。`rescan` と `span_lm` では、`mlm: true`、`packing: true`、`text_config_overrides` はエラーです。
+入口は `staticlm train` と `staticlm eval` の引数をすべて受け取り([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、加えて下の引数を受け取ります。`model_type`(`config_name` がないとき)には `rescan` と `span_lm` も指定できます。モデルが受け付けない config の値(知らない `conditioning`、選んだ `plan` では効かない `span_lm` の option など)は、学習を始める前にエラーになります。`rescan` と `span_lm` では、`mlm: true`、`packing: true`、`text_config_overrides` はエラーです。
 
 `model_type: rescan`(ReScan デコーダ)
 
@@ -429,7 +429,7 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 
 ### 実測
 
-すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`research/config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](../docs/ja/training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm-eval` の値です。`valid.bin` は `datasets` より前のパイプラインのトークンのファイルで、この 4,000 窓は、[training.md](../docs/ja/training.md#データ) で述べた余りを除けば、`add_special_tokens: false` での WikiText-103 の validation の split の先頭 4,000 ブロックと同じです。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`research/config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](../docs/ja/training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm eval` の値です。`valid.bin` は `datasets` より前のパイプラインのトークンのファイルで、この 4,000 窓は、[training.md](../docs/ja/training.md#データ) で述べた余りを除けば、`add_special_tokens: false` での WikiText-103 の validation の split の先頭 4,000 ブロックと同じです。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
 
 | 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
 |---|---|---|---|---|---|---|---|---|

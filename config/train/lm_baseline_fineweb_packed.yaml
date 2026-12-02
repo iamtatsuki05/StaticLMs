@@ -5,8 +5,8 @@
 # of the tokens of FineWeb at 512 (measured on the first 20,000 documents of the training file). On that sample the
 # rows are 99.7% full and number 0.3% more than the blocks of 512, so one epoch takes about the steps, and the
 # schedule, of lm_baseline_fineweb.yaml. Needs trl 1.19 or later: pip install 'staticlm[packing]'.
-# Its eval_loss and staticlm-eval's ce score each token within its own document, so they do not compare with the
-# numbers of lm_baseline_fineweb.yaml; staticlm-eval scores packed rows with --packing true --streaming false.
+# Its eval_loss and staticlm eval's ce score each token within its own document, so they do not compare with the
+# numbers of lm_baseline_fineweb.yaml; staticlm eval scores packed rows with --packing true --streaming false.
 config_name: config/model/lm_baseline.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet

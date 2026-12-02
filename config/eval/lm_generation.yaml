@@ -1,7 +1,7 @@
 # Generation quality, as in the preliminary experiment's flow.py: for the first 256 blocks of the WikiText-103
 # validation split, continue the first 256 tokens by 64 at each of temperatures and score the new tokens with a
 # separately trained 8-layer language model, e.g.
-#   staticlm-train config/train/lm_baseline.yaml --text_config_overrides n_layer=8 --output_dir outputs/lm_baseline_l8
+#   staticlm train config/train/lm_baseline.yaml --text_config_overrides n_layer=8 --output_dir outputs/lm_baseline_l8
 model_name_or_path: outputs/lm_static
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1

@@ -16,7 +16,7 @@ A [staticlm](https://github.com/iamtatsuki05/staticlm) model (`{{ architecture }
 
 ## Usage
 
-`import staticlm` registers the model with transformers' Auto classes; without it, transformers does not recognize the architecture. Name the task when you build a pipeline: the Hub lists this model under the staticlm library, so `pipeline(model=...)` without a task stops. The model's directory must also hold its tokenizer: `staticlm-train` saves it there, and after `model.save_pretrained(directory)` save it with `tokenizer.save_pretrained(directory)`.{% if model_id == placeholder %} Replace `{{ placeholder }}` with the model's Hub id or its directory.{% endif %}
+`import staticlm` registers the model with transformers' Auto classes; without it, transformers does not recognize the architecture. Name the task when you build a pipeline: the Hub lists this model under the staticlm library, so `pipeline(model=...)` without a task stops. The model's directory must also hold its tokenizer: `staticlm train` saves it there, and after `model.save_pretrained(directory)` save it with `tokenizer.save_pretrained(directory)`.{% if model_id == placeholder %} Replace `{{ placeholder }}` with the model's Hub id or its directory.{% endif %}
 
 ```python
 import staticlm

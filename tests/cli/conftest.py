@@ -57,7 +57,7 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
 @pytest.fixture
 def parse(tmp_path: Path) -> Parse:
     """`parse(config, *flags, suffix='.yaml')`: write `config` to a config file of that suffix and parse it the way
-    `staticlm-train` does."""
+    `staticlm train` does."""
 
     def parse(config: dict[str, Any], *flags: str, suffix: str = '.yaml') -> ParsedArguments:
         path = write_config(tmp_path / f'train{suffix}', config)

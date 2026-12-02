@@ -63,38 +63,40 @@ Python 3.12 以上が必要です。
 clone したリポジトリのルートで実行してください。`config/` は wheel に含まれません。
 
 ```bash
-staticlm-train config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習。outputs/lm_static に保存する
-staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/lm_static \
+staticlm train config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習。outputs/lm_static に保存する
+staticlm eval config/eval/lm.yaml --model_name_or_path outputs/lm_static \
     --output_file outputs/lm_static/eval.json                 # dev の CE
 ```
 
 transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/training.md](docs/ja/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
 
 ```bash
-staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
-staticlm-train config/train/lm_static_tied.yaml               # 入力と出力の両方で static な表を固定する
-staticlm-train config/train/lm_output_static_2m.yaml          # 出力は potion-base-2M の幅 64 の行と照合する
-staticlm-eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
-staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
-staticlm-train config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
-staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # 同じ学習を、文書を丸ごと詰めて行う(trl が必要)
-staticlm-eval config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
+staticlm train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
+staticlm train config/train/lm_static_tied.yaml               # 入力と出力の両方で static な表を固定する
+staticlm train config/train/lm_output_static_2m.yaml          # 出力は potion-base-2M の幅 64 の行と照合する
+staticlm eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
+staticlm eval config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
+staticlm train config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
+staticlm train config/train/lm_baseline_fineweb_packed.yaml   # 同じ学習を、文書を丸ごと詰めて行う(trl が必要)
+staticlm eval config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
 ```
 
 どちらのコマンドも、ファイルの値はコマンドラインの flag で上書きできます。モデルの config の項目は `--config_overrides` で、言語モデルの Transformer の項目は `--text_config_overrides`(たとえば `n_layer=4`)で変えます。
 
 ```bash
-staticlm-train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
+staticlm train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
-staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
+staticlm eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
     --output_file outputs/l4_cosine/eval.json
 ```
 
-`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm-train` と `staticlm-eval` はどちらも設定ファイルを 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/lm_static.yaml](config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
+`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[config/](config/) のファイルを写して使ってください。学習なら [config/train/lm_static.yaml](config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
-staticlm-train path/to/train.yaml
+staticlm train path/to/train.yaml
 ```
+
+`staticlm train --help` と `staticlm eval --help` は全引数を群ごとに表示します。`staticlm schema train` は学習の設定ファイルの JSON Schema を出力し、エディタはこれで設定ファイルを補完・検査できます([docs/ja/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
 
 設定ファイルを使わずに、下の Python API から使うこともできます。
 
@@ -203,7 +205,7 @@ src/staticlm/
   trainer.py         Trainer の派生
   optimization.py    Muon の optimizer
   evaluation.py      指標
-  cli/               引数、分散学習の検査、train()(staticlm-train)、evaluate()(staticlm-eval)
+  cli/               引数、分散学習の検査、train()(staticlm train)、evaluate()(staticlm eval)
 tests/     src/staticlm/ と同じ木構造。学習の run のテストは tests/cli/ の fixture を共有する
 docs/      英語の文書。docs/ja/ に日本語版
 research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コード

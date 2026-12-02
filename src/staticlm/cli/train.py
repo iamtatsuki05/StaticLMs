@@ -1,9 +1,7 @@
 import logging
-import sys
 from functools import partial
 from pathlib import Path
 
-import transformers
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
@@ -18,11 +16,9 @@ from transformers import (
 )
 
 from staticlm.cli.arguments import (
-    ArgumentsError,
     DataTrainingArguments,
     ModelArguments,
     ParsedArguments,
-    parse_arguments,
 )
 from staticlm.data import (
     first_blocks,
@@ -229,26 +225,3 @@ def train(arguments: ParsedArguments) -> Path:
     trainer = build_trainer(arguments)
     trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
     return save_final_model(trainer)
-
-
-def main(argv: list[str] | None = None) -> None:
-    """`staticlm-train [CONFIG_FILE] [--flag value ...]`: train from a flat YAML, JSON or TOML file plus flags."""
-    try:
-        arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
-    except ArgumentsError as error:
-        sys.exit(f'error: {error}')
-    training_args = arguments.training_args
-    logging.basicConfig(
-        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-        datefmt='%m/%d/%Y %H:%M:%S',
-        handlers=[logging.StreamHandler(sys.stdout)],
-    )
-    if training_args.should_log:
-        # The default of training_args.log_level is passive, so we set log level at info here to have that default.
-        transformers.utils.logging.set_verbosity_info()
-    log_level = training_args.get_process_log_level()
-    logging.getLogger('staticlm').setLevel(log_level)
-    transformers.utils.logging.set_verbosity(log_level)
-    transformers.utils.logging.enable_default_handler()
-    transformers.utils.logging.enable_explicit_format()
-    train(arguments)
