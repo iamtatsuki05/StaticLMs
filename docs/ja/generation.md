@@ -1,6 +1,6 @@
 # CPU での速い生成
 
-`StaticLMGenerator` は、保存した `StaticLMForCausalLM` で、名前で選んだ backend を使って文を生成します。`onnx` の backend は ONNX に書き出したモデルを ONNX Runtime で動かすもので、CPU での decode の 1 step が PyTorch より速く、greedy では同じトークン列を返します。
+`StaticLMGenerator` は、保存した `StaticLMForCausalLM` で、名前で選んだ backend を使って文を生成します。`onnx` の backend は ONNX に書き出したモデルを ONNX Runtime で動かすもので、CPU での decode の 1 step が PyTorch より速く、float32 の checkpoint なら greedy で同じトークン列を返します。
 
 ```python
 from transformers import AutoTokenizer
@@ -9,11 +9,12 @@ from staticlm import StaticLMGenerator
 
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx')
-ids = tokenizer(['The weather is'], return_tensors='np')['input_ids']
+# tokenizer が既定で付ける [SEP] を prompt の末尾に付けない。
+ids = tokenizer(['The weather is'], add_special_tokens=False, return_tensors='np')['input_ids']
 print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 ```
 
-`generate` は prompt と新しいトークンを numpy の配列で返します(`StaticLMForCausalLM.generate` は tensor で返します)。`do_sample=True` を渡さなければ greedy です。
+`generate` は prompt と新しいトークンを numpy の配列で返します(`StaticLMForCausalLM.generate` は tensor で返します)。
 
 ## backend の選び方
 
@@ -22,9 +23,20 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 | `torch`(既定) | PyTorch。`StaticLMForCausalLM.from_pretrained` で読み、キャッシュ付きの forward を呼ぶ | 追加なし | `generate` と同じ greedy の列。PyTorch が使える device ならどこでも |
 | `onnx` | ONNX Runtime。`onnx/model.onnx` を読む | `pip install 'staticlm[onnx]'` | CPU での速い生成 |
 
-x86 の CPU(AMD EPYC 7313P、batch 1、greedy、乱数の重み)で、基準の構成(入力も出力も `learned`、幅 256 の GPT-2 の 4 層、語彙 29,528)の decode 1 step は、この形で書き出したモデルを ONNX Runtime の 1 スレッドで動かすと 1.6 ms、PyTorch の `generate` では 4.0 ms でした。数字に頼る前に、自分のモデルとスレッド数で測ってください。
+x86 の CPU(AMD EPYC 7313P、4 物理コア)での decode 1 step の ms です。条件は、学習済みの重み(FineWeb を 1 周、入力は `static_small`、幅 256 の GPT-2 の 4 層)、batch 1、greedy、prompt 16 トークン、新しいトークン 256、prompt の step を除外、7 回の中央値、onnxruntime 1.32.0、torch 2.15.0 です。どの変種も `generate` と同じ列を出しました。
 
-どちらの backend もトークンを同じ方法で選びます。backend が次のトークンのスコアを出し、`StaticLMGenerator` が numpy で選びます。`torch` の greedy の列は `StaticLMForCausalLM.generate` と同じです。`do_sample=True` では、スコアを `temperature` で割り、上位 `top_k` 個と、確率の和が `top_p` 以上になる最少のトークンだけを残して、`numpy.random.default_rng(seed)` で引きます。同じ backend なら同じ seed で同じ列になります。backend の間ではスコアが 1e-6 ほど違うので、確率がほぼ並ぶところで別のトークンを引くことがあり、torch で引く `generate` の列とも一致しません。
+| 出力層 | `generate` 1 スレッド | `torch` 1 スレッド | `onnx` 1 スレッド | `onnx` 2 スレッド | `onnx` 4 スレッド |
+|---|---|---|---|---|---|
+| `learned` | 4.00 | 3.78 | 1.71 | 1.11 | 0.81 |
+| `small_only`、学習する列 128 | 2.77 | 2.58 | 0.99 | 0.84 | 0.70 |
+| `small_only`、学習する列 64 | 1.96 | 1.83 | 0.66 | 0.55 | 0.68 |
+| `static`、potion-base-2M の行を長さ 1 にしたもの | 2.02 | 1.89 | 0.66 | 0.52 | 0.66 |
+
+`onnx` は 1 スレッドで `generate` の 2.3〜3.1 倍、最良のスレッド数では 3.6〜4.9 倍の速さでした。PyTorch はスレッドを増やしても速くなりませんでした。数字に頼る前に、自分のモデルとマシンで測ってください。
+
+どちらの backend もトークンを同じ方法で選びます。backend が次のトークンのスコアを出し、`StaticLMGenerator` が numpy で選びます。`torch` の greedy の列は `StaticLMForCausalLM.generate` と同じです。`onnx` の列が同じになるのは float32 の checkpoint のときです。書き出しは float32 で、`torch` は保存された dtype のまま動くので、bfloat16 の checkpoint では列が変わることがあります。
+
+`do_sample`、`temperature`、`top_k`、`top_p` を渡さなければ、checkpoint の generation config の値を使い、そこにも無ければ transformers の既定を使います。`generate` と同じく、sampling しなければ greedy で、sampling するときの `top_k` は 50 です。sampling では、スコアを `temperature` で割り、上位 `top_k` 個(0 なら全部)と、確率の和が `top_p` 以上になる最少のトークンだけを残して、`numpy.random.default_rng(seed)` で引きます。残す最後のトークンと同点のトークンもすべて残します(transformers は sort で先に来たものを残します)。同じ backend なら同じ seed で同じ列になります。backend の間ではスコアが 1e-6 ほど違うので、確率がほぼ並ぶところで別のトークンを引くことがあり、torch で引く `generate` の列とも一致しません。
 
 行は、checkpoint の `eos_token_id` か、渡した `eos_token_id` で終わります。終わった行は、`generate` と同じく、全部の行が終わるまで pad のトークンで埋めます。
 
@@ -32,7 +44,7 @@ x86 の CPU(AMD EPYC 7313P、batch 1、greedy、乱数の重み)で、基準の�
 
 - pad を含む batch。行の長さはそろえます。`attention_mask` に 0 があると `ValueError` です。
 - prompt と新しいトークンが Transformer の `max_position_embeddings` より多くの位置を要るとき。生成の前に `ValueError` です。
-- beam search、stopping criteria、`repetition_penalty`。generation config のほかの設定は読みません。
+- generation config のほかの設定のうち、`generate` の結果を変えるもの。`repetition_penalty`、`no_repeat_ngram_size`、`bad_words_ids`、`sequence_bias`、`min_length`、`min_new_tokens`、`forced_bos_token_id`、`forced_eos_token_id`、`suppress_tokens`、`begin_suppress_tokens`、`exponential_decay_length_penalty`、`remove_invalid_values`、`guidance_scale`、`watermarking_config`、`min_p`、`top_h`、`typical_p`、`epsilon_cutoff`、`eta_cutoff`、beam search などほかの decoding、`num_return_sequences`、`max_time`、`stop_strings` です(一覧は `UNSUPPORTED_GENERATION_SETTINGS`)。`generation_config.json` がこれを設定している checkpoint では、`from_pretrained` が `ValueError` を出します。file から外すか、`StaticLMForCausalLM.generate` を使ってください。
 - masked 言語モデル。
 
 ## ONNX への書き出し
@@ -46,11 +58,17 @@ export_onnx_model('path/to/model')
 ```
 
 - `onnx/model.onnx`: モデルの forward。過去の key と value を入力に、現在の key と value を出力に持ちます。batch の大きさ、入力の長さ、過去の長さは動的なので、同じ graph に prompt 全体を 1 回で流し、その後 1 回に 1 トークンずつ流します。float32 で、dynamo の exporter(`torch.onnx.export(..., dynamo=True)`)、opset 20 で書き出します。ONNX Runtime 1.20 以降で動きます。
-- `onnx/export_config.json`: opset、torch・onnx・onnxscript・onnxruntime の版、入力と出力の名前。
+- `onnx/export_config.json`: opset、torch・onnx・onnxscript・onnxruntime の版、入力と出力の名前、書き出し元の `model.safetensors` の SHA-256。
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` は Hugging Face Hub のモデルを書き出し、そのリポジトリに `onnx/` を upload します。`create_pr` を付けると pull request になります。
 
 `StaticLMGenerator.from_pretrained(..., backend='onnx')` は、sentence-transformers と同じく、ONNX のファイルをモデルの root、次に `onnx/` の下で探します。無ければメモリ上で書き出して warning を出し、次に読むときに書き出し直さないよう `export_onnx_model` で保存するよう案内します。重みが 2 GiB 以上のモデルは書き出せません(ONNX の external data が要り、書き出しはそれを書きません)。
+
+次の ONNX のファイルは `ValueError` で断ります。メッセージは、書き出し直すか `model_kwargs={'export': True}` を渡すよう案内します。
+
+- 横に `export_config.json` が無いもの、または config の opset が違うもの。
+- モデルの `model.safetensors` が書き出し元と違うもの。たとえば同じディレクトリに学習を続けて保存したときです。ローカルのディレクトリではファイルの SHA-256 を比べます。Hub では、Hub がそのファイルに記録している hash を、ダウンロードせずに比べます。offline では Hub に問い合わせられないので比べません(cache の 1 つの revision のファイルは 1 つの commit のものです)。
+- 入力と出力が `export_onnx_model` の書くものと違うもの。
 
 extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 の時点で onnxruntime には Python 3.15 の wheel がありません。この backend には Python 3.12〜3.14 を使ってください。
 
@@ -73,7 +91,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 ## スレッド数
 
-batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の x86 の CPU で、以前に試した 1 トークンの step を固定の形で書き出した graph(`export_onnx_model` が書く graph とは別。こちらのスレッド数ごとの速さは x86 ではまだ測っていません)では、基準の構成は 4 スレッド(1 step 0.75 ms、1 スレッドでは 1.61 ms)、小さな出力層(学習する列 64 の `small_only` など)は 2 スレッド(0.64 ms、1 スレッドでは 0.76 ms)が最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
+batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の計測では、小さな出力層(学習する列 64 の `small_only`、potion-base-2M を読む `static`)は 2 スレッド、`learned` の出力は 4 スレッドが最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
 
 ## backend を足す
 

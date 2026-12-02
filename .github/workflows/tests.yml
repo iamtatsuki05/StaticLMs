@@ -47,4 +47,7 @@ jobs:
         run: uv run --extra onnx python -c "import onnx, onnxruntime, onnxscript"
 
       - name: Run tox -e ${{ matrix.toxenv }}
-        run: uv run ${{ matrix.extra && format('--extra {0}', matrix.extra) || '' }} tox -e ${{ matrix.toxenv }}
+        # The onnx job runs only the tests the extra adds or changes; the other py jobs run the whole suite.
+        run: >-
+          uv run ${{ matrix.extra && format('--extra {0}', matrix.extra) || '' }} tox -e ${{ matrix.toxenv }}
+          ${{ matrix.extra == 'onnx' && '-- tests/backend tests/test_generator.py tests/test_import.py' || '' }}
