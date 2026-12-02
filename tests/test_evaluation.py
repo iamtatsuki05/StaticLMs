@@ -1,8 +1,26 @@
+import json
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pytest
 import torch
+from transformers import GPT2Config, GPT2LMHeadModel
 
-from staticlm.evaluation import bootstrap_interval, token_cross_entropy
+import staticlm
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.data_collator import PackedCausalLMCollator
+from staticlm.evaluation import (
+    EvaluationResult,
+    NoBlocksError,
+    PerBlockMetrics,
+    bootstrap_interval,
+    causal_lm_metrics,
+    evaluate_language_model,
+    token_cross_entropy,
+)
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.text_data import save_tokenizer
 
 
 def test_bootstrap_interval_brackets_the_mean() -> None:
@@ -144,3 +162,150 @@ def test_token_cross_entropy_of_uniform_logits_is_log_vocab() -> None:
     ce = token_cross_entropy(torch.zeros(2, 5, 7), torch.zeros(2, 5, dtype=torch.long))
     assert ce.shape == (2, 5)
     torch.testing.assert_close(ce, torch.full((2, 5), float(np.log(7))))
+
+
+def _model() -> StaticLMForCausalLM:
+    torch.manual_seed(0)
+    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}
+    return StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=text_config), torch.randn(20, 4)
+    ).eval()
+
+
+def _rows(count: int = 10) -> list[dict[str, list[int]]]:
+    return [{'input_ids': row} for row in np.random.default_rng(0).integers(0, 20, (count, 16)).tolist()]
+
+
+def test_a_model_built_in_memory_is_scored_on_rows_of_input_ids() -> None:
+    model, rows = _model(), _rows()
+
+    result = evaluate_language_model(model, rows, batch_size=3, bootstrap_samples=50)
+
+    blocks = torch.tensor([row['input_ids'] for row in rows])
+    with torch.no_grad():
+        loss = model(blocks, labels=blocks).loss
+    assert result.metrics['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
+    assert (result.num_blocks, result.block_size, result.device) == (10, 16, 'cpu')
+    assert result.model_name_or_path is None and result.dataset_name is None
+    assert result.staticlm_version == staticlm.__version__
+
+
+def test_metrics_replace_the_cross_entropy_or_add_to_it() -> None:
+    model, rows = _model(), _rows()
+
+    def lengths(input_ids: torch.Tensor) -> PerBlockMetrics:
+        yield 'length', torch.full((len(input_ids),), float(input_ids.shape[1]))
+
+    def ce_and_firsts(input_ids: torch.Tensor) -> PerBlockMetrics:
+        yield from causal_lm_metrics(model, input_ids)
+        yield 'first', input_ids[:, 0].float()
+
+    replaced = evaluate_language_model(model, rows, batch_size=4, metrics=lengths)
+    added = evaluate_language_model(model, rows, batch_size=4, metrics=ce_and_firsts)
+
+    assert replaced.metrics == {'length': {'mean': 16.0, 'ci_low': 16.0, 'ci_high': 16.0}}
+    assert list(added.metrics) == ['ce', 'first']
+    assert added.metrics['ce'] == evaluate_language_model(model, rows, batch_size=4).metrics['ce']
+    assert added.metrics['first']['mean'] == pytest.approx(np.mean([row['input_ids'][0] for row in rows]))
+
+
+def test_an_empty_dataset_is_refused() -> None:
+    with pytest.raises(NoBlocksError, match='holds no block to score'):
+        evaluate_language_model(_model(), [])
+
+
+def test_packed_rows_refuse_other_metrics(tmp_path: Path) -> None:
+    packer = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    with pytest.raises(ValueError, match='packed rows are scored on their ce alone'):
+        evaluate_language_model(_model(), _rows(), data_collator=packer, metrics=lambda input_ids: iter([]))
+
+
+def test_packed_rows_need_a_static_lm_model(tmp_path: Path) -> None:
+    gpt2 = GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16))
+    packer = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    with pytest.raises(ValueError, match='packing supports static_lm models, not GPT2LMHeadModel'):
+        evaluate_language_model(gpt2, _rows(), data_collator=packer)
+
+
+def test_the_result_has_a_json_schema_and_leaves_out_unset_packing_fields() -> None:
+    schema = EvaluationResult.model_json_schema()
+    assert {'num_blocks', 'staticlm_version', 'metrics'} <= set(schema['required'])
+    assert {'packing_strategy', 'packing_mask_document_starts'} <= set(schema['properties'])
+
+    result = evaluate_language_model(_model(), _rows(), batch_size=4)
+    written = json.loads(result.model_dump_json())
+    assert 'packing_strategy' not in written and written['validation_file'] is None
+    assert EvaluationResult.model_validate(written) == result
+
+
+def test_a_model_in_training_mode_is_scored_in_eval_mode_and_given_back_in_its_modes() -> None:
+    dropout = {'resid_pdrop': 0.5, 'embd_pdrop': 0.5, 'attn_pdrop': 0.5}
+    torch.manual_seed(0)
+    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16} | dropout
+    model = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=text_config), torch.randn(20, 4)
+    )
+    expected = evaluate_language_model(model.eval(), _rows())
+    model.train()
+    model.lm_head.eval()
+    modes = [module.training for module in model.modules()]
+
+    result = evaluate_language_model(model, _rows())
+
+    assert result == expected  # no dropout
+    assert [module.training for module in model.modules()] == modes
+
+
+def test_the_modes_are_given_back_after_an_error() -> None:
+    model = _model().train()
+    with pytest.raises(ValueError, match='at least 2 tokens'):
+        evaluate_language_model(model, [{'input_ids': [3]}])
+    assert all(module.training for module in model.modules())
+
+
+def test_packed_rows_from_another_data_collator_are_refused(tmp_path: Path) -> None:
+    # Wrapped, the collator is not recognized, and its rows would be scored across their texts.
+    packer = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    rows = [{**row, 'seq_lengths': [8, 8]} for row in _rows()]
+    with pytest.raises(ValueError, match='with a PackedCausalLMCollator as data_collator'):
+        evaluate_language_model(_model(), rows, data_collator=lambda examples: packer(examples))
+
+
+@pytest.mark.parametrize('dataset', [torch.zeros(4, 16, dtype=torch.long), [torch.zeros(16, dtype=torch.long)]])
+def test_rows_without_input_ids_are_refused(dataset: Any) -> None:
+    with pytest.raises(TypeError, match='each row must be a mapping with input_ids, such as a dict, got Tensor'):
+        evaluate_language_model(_model(), dataset)
+
+
+@pytest.mark.parametrize('batch_size', [1, 4])
+def test_blocks_of_different_lengths_are_refused(batch_size: int) -> None:
+    rows = [{'input_ids': list(range(16))}, {'input_ids': list(range(12))}]
+    with pytest.raises(ValueError, match=r'one length, got \[12, 16\].*PackedCausalLMCollator'):
+        evaluate_language_model(_model(), rows, batch_size=batch_size)
+
+
+def test_blocks_of_one_token_are_refused() -> None:
+    with pytest.raises(ValueError, match='at least 2 tokens to score the next one, got 1'):
+        evaluate_language_model(_model(), [{'input_ids': [3]}])
+
+
+def test_the_callers_random_state_is_restored() -> None:
+    model, rows = _model(), _rows()
+    torch.manual_seed(123)
+    expected = torch.rand(3)
+    torch.manual_seed(123)
+
+    evaluate_language_model(model, rows, seed=0)
+
+    torch.testing.assert_close(torch.rand(3), expected)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason='needs MPS')
+def test_the_callers_mps_random_state_is_restored() -> None:
+    model, rows = _model(), _rows()
+    torch.mps.manual_seed(123)
+    expected = torch.mps.get_rng_state()
+
+    evaluate_language_model(model, rows, seed=0)
+
+    assert torch.equal(torch.mps.get_rng_state(), expected)

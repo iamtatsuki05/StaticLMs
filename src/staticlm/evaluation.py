@@ -1,16 +1,67 @@
-from collections.abc import Iterator
+"""Score a language model on blocks of text: per-block metrics, each reported as its mean over the blocks with a 95%
+bootstrap interval (`evaluate_language_model`, used by `staticlm-eval`)."""
 
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from functools import partial
+from typing import Any, TypedDict, cast
+
+import datasets
 import numpy as np
 import torch
 import torch.nn.functional as F
+from pydantic import BaseModel, ConfigDict, Field
+from torch.utils.data import DataLoader
+from torch.utils.data import Dataset as TorchDataset
+from transformers import PreTrainedModel, default_data_collator
 
+from staticlm import __version__
+from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 PerBlockMetrics = Iterator[tuple[str, torch.Tensor]]
 """What a metric function yields: `(name, (B,) values)`, one value per block."""
 
 
-def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 0) -> dict[str, float]:
+class Interval(TypedDict):
+    """The mean of a metric over the blocks and its 95% percentile bootstrap interval."""
+
+    mean: float
+    ci_low: float
+    ci_high: float
+
+
+class EvaluationResult(BaseModel):
+    """What `evaluate_language_model` measured, and what `staticlm-eval` writes as JSON.
+
+    The data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`) say how the blocks
+    were made, which only the caller knows: `evaluate_language_model` leaves them unset and `staticlm-eval` fills them.
+    """
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    model_name_or_path: str | None = Field(
+        description='Where the model was loaded from; unset for a model built in memory.'
+    )
+    dataset_name: str | None = None
+    dataset_config_name: str | None = None
+    validation_file: str | None = None
+    num_blocks: int = Field(description='Blocks scored. A packed row without a scored token is not counted.')
+    block_size: int = Field(
+        description='Tokens per block: the longest row scored, or the configured block_size in staticlm-eval.'
+    )
+    device: str = Field(description='The GPU name, or the device type.')
+    staticlm_version: str
+    metrics: dict[str, Interval]
+    packing_strategy: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    packing_mask_document_starts: bool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='Set for packed rows, whose ce is scored within each text and not comparable with that of blocks.',
+    )
+
+
+def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 0) -> Interval:
     """Mean and 95% percentile bootstrap interval, resampling whole evaluation blocks.
 
     Args:
@@ -78,3 +129,167 @@ def continuation_metrics(
     yield f'{label}/distinct', distinct_ratio(tokens[:, new])
     if label != 'gold':
         yield f'{label}/match_gold', (tokens[:, new] == reference[:, new]).float().mean(dim=1)
+
+
+def causal_lm_metrics(model: PreTrainedModel, input_ids: torch.Tensor) -> PerBlockMetrics:
+    """`ce`, the mean cross-entropy of each block's next tokens. The first token of a block is not scored."""
+    logits = model(input_ids).logits
+    assert logits is not None
+    yield 'ce', token_cross_entropy(logits[:, :-1], input_ids[:, 1:]).mean(dim=1)
+
+
+def _scored_rows(batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    # A row of one-token texts, whose only tokens start a text, has no scored token and no mean.
+    return (batch['labels'][:, 1:] != -100).any(dim=1)
+
+
+def _packed_causal_lm_metrics(model: StaticLMForCausalLM, batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
+    """`ce` of each packed row that has a scored token (`_scored_rows`): the mean over the tokens its `labels` score,
+    each predicted within its own text."""
+    logits = model(batch['input_ids'], document_ids=batch['document_ids']).logits
+    assert logits is not None
+    labels = batch['labels'][:, 1:]
+    scored = labels != -100
+    losses = token_cross_entropy(logits[:, :-1], labels)  # 0 at the labels -100
+    rows = _scored_rows(batch)
+    yield 'ce', losses.sum(dim=1)[rows] / scored.sum(dim=1)[rows]
+
+
+def _device_name(device: torch.device) -> str:
+    return torch.cuda.get_device_name(device) if device.type == 'cuda' else device.type
+
+
+class NoBlocksError(ValueError):
+    """`evaluate_language_model` found no block to score."""
+
+
+type Rows = Sequence[Mapping[str, Any]] | datasets.Dataset | datasets.IterableDataset
+
+
+def _checked_rows(
+    data_collator: Callable[[list[Any]], dict[str, torch.Tensor]], packed: bool
+) -> Callable[[list[Any]], dict[str, torch.Tensor]]:
+    """`data_collator` behind checks of the rows: mappings with `input_ids`, and, unless packed, every row as long as
+    the first and at least 2 tokens long."""
+    widths: set[int] = set()
+
+    def collate(rows: list[Any]) -> dict[str, torch.Tensor]:
+        for row in rows:
+            if not isinstance(row, Mapping) or 'input_ids' not in row:
+                raise TypeError(f'each row must be a mapping with input_ids, such as a dict, got {type(row).__name__}')
+            if packed:
+                continue
+            widths.add(len(row['input_ids']))
+            if len(widths) > 1:
+                raise ValueError(
+                    f'the blocks must all have one length, got {sorted(widths)} tokens; for rows of several texts '
+                    'packed together, pass data_collator=PackedCausalLMCollator(tokenizer)'
+                )
+            if min(widths) < 2:
+                raise ValueError(f'a block must hold at least 2 tokens to score the next one, got {min(widths)}')
+        return data_collator(rows)
+
+    return collate
+
+
+@contextmanager
+def _evaluation_state(model: PreTrainedModel, seed: int) -> Iterator[None]:
+    """`model` in eval mode and `torch` seeded with `seed`, both put back afterwards: the mode of every module, and
+    the CPU, CUDA and MPS generators."""
+    modes = [(module, module.training) for module in model.modules()]
+    mps_state = torch.mps.get_rng_state() if torch.backends.mps.is_available() else None
+    try:
+        with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
+            torch.manual_seed(seed)
+            model.eval()
+            yield
+    finally:
+        for module, training in modes:
+            module.training = training
+        if mps_state is not None:
+            torch.mps.set_rng_state(mps_state)
+
+
+@torch.no_grad()
+def evaluate_language_model(
+    model: PreTrainedModel,
+    dataset: Rows,
+    *,
+    batch_size: int = 16,
+    bootstrap_samples: int = 1000,
+    seed: int = 0,
+    data_collator: Callable[[list[Any]], dict[str, torch.Tensor]] | None = None,
+    metrics: Callable[[torch.Tensor], PerBlockMetrics] | None = None,
+) -> EvaluationResult:
+    """Score `model` on the blocks of `dataset`, in order, on the model's device.
+
+    Every metric is computed per block and reported as the mean over the blocks with a 95% bootstrap interval that
+    resamples whole blocks. Run it under `torch.autocast` to score in lower precision. The model is scored in eval
+    mode, and its modes and the random state of `torch` are put back afterwards.
+
+    Args:
+        model: A causal language model.
+        dataset: Rows with `input_ids`, such as a list of dicts or a `datasets.Dataset`: blocks of one length (as
+            `staticlm.data.tokenize_into_blocks` cuts them), or, with a `PackedCausalLMCollator`, packed rows. A
+            `labels` column is not read.
+        batch_size: Blocks per forward pass.
+        bootstrap_samples: Resamples for the intervals.
+        seed: Seed of `torch` during the run (sampling in `metrics`) and of the resampling.
+        data_collator: Batches the rows; `transformers.default_data_collator` when unset. A
+            `PackedCausalLMCollator` scores the packed rows of a `static_lm` model, each token within its own text.
+        metrics: The metrics of each batch of blocks `(B, T)`; `causal_lm_metrics` of `model` when unset. To add to
+            the cross-entropy, yield from `causal_lm_metrics(model, input_ids)` first.
+
+    Returns:
+        The metrics, with `model_name_or_path` from `model.name_or_path` and the data fields unset.
+
+    Raises:
+        TypeError: A row is not a mapping with `input_ids`.
+        ValueError: Blocks of different lengths or of fewer than 2 tokens; packed rows without a
+            `PackedCausalLMCollator`, or with `metrics` or for a model that is not `StaticLMForCausalLM`.
+        NoBlocksError: `dataset` holds no block to score.
+    """
+    packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
+    score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics]
+    if packer is not None:
+        if not isinstance(model, StaticLMForCausalLM):
+            raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
+        model.model.check_packing()
+        if metrics is not None:
+            raise ValueError('packed rows are scored on their ce alone; unset metrics')
+        score = partial(_packed_causal_lm_metrics, model)
+    else:
+        block_metrics = metrics or partial(causal_lm_metrics, model)
+
+        def score(batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
+            if 'document_ids' in batch:
+                raise ValueError('packed rows are scored with a PackedCausalLMCollator as data_collator')
+            return block_metrics(batch['input_ids'])
+
+    collate = _checked_rows(data_collator or default_data_collator, packed=packer is not None)
+    # DataLoader reads any sequence or iterable of rows, but its annotation names torch's Dataset alone.
+    loader = DataLoader(cast('TorchDataset[Any]', dataset), batch_size=batch_size, collate_fn=collate)
+    num_blocks, block_size = 0, 0
+    per_block: dict[str, list[torch.Tensor]] = {}
+    with _evaluation_state(model, seed):
+        for batch in loader:
+            batch = {name: values.to(model.device) for name, values in batch.items()}
+            input_ids = batch['input_ids']
+            num_blocks += int(_scored_rows(batch).sum()) if packer is not None else len(input_ids)
+            block_size = max(block_size, input_ids.shape[1])
+            for name, values in score(batch):
+                per_block.setdefault(name, []).append(values.float().cpu())
+    if not num_blocks:
+        raise NoBlocksError('the dataset holds no block to score')
+    return EvaluationResult(
+        model_name_or_path=model.name_or_path or None,
+        num_blocks=num_blocks,
+        block_size=block_size,
+        device=_device_name(model.device),
+        staticlm_version=__version__,
+        metrics={
+            name: bootstrap_interval(torch.cat(chunks).numpy(), bootstrap_samples, seed)
+            for name, chunks in per_block.items()
+        },
+        packing_mask_document_starts=packer.mask_document_starts if packer is not None else None,
+    )

@@ -281,10 +281,56 @@ The labels are `gold` (the reference continuation; `nll` and `distinct` only), a
   "num_blocks": 465,
   "block_size": 512,
   "device": "NVIDIA A100-SXM4-40GB",
+  "staticlm_version": "0.1.0",
   "metrics": {
     "ce": {"mean": 2.33, "ci_low": 2.31, "ci_high": 2.35}
   }
 }
 ```
 
-Every entry in `metrics` has the same three fields. The numbers above only show the shape.
+Every entry in `metrics` has the same three fields. The numbers above only show the shape. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
+
+### From Python
+
+`staticlm.evaluation.evaluate_language_model(model, blocks)` scores a model on rows with `input_ids` (a list of dicts or a `datasets.Dataset`) and returns the same `EvaluationResult` without the data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`). The example scores the blocks of `config/eval/lm.yaml`:
+
+```python
+from itertools import chain
+
+from transformers import AutoTokenizer
+
+from staticlm import StaticLMForCausalLM
+from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
+from staticlm.data_collator import PackedCausalLMCollator
+from staticlm.evaluation import causal_lm_metrics, distinct_ratio, evaluate_language_model
+
+model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline/final')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+data_args = DataArguments(
+    dataset_name='Salesforce/wikitext', dataset_config_name='wikitext-103-raw-v1', add_special_tokens=False
+)
+raw = load_raw_dataset(data_args, 'validation')
+blocks = first_blocks(tokenize_into_blocks(raw, tokenizer, 512, data_args, labels=False), 480)
+result = evaluate_language_model(model, blocks)
+print(result.metrics['ce'])  # {'mean': ..., 'ci_low': ..., 'ci_high': ...}
+
+
+# Further metrics, here next to the cross-entropy: yield (name, one value per block) pairs.
+def ce_and_distinct(input_ids):
+    return chain(causal_lm_metrics(model, input_ids), [('distinct', distinct_ratio(input_ids))])
+
+
+result = evaluate_language_model(model, blocks, metrics=ce_and_distinct)
+
+# Packed rows need the collator that marks each row's texts.
+packed_args = DataArguments(
+    dataset_name='Salesforce/wikitext',
+    dataset_config_name='wikitext-103-raw-v1',
+    add_special_tokens=False,
+    packing=True,
+)
+rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokenizer, 512, packed_args, labels=False)
+result = evaluate_language_model(model, rows, data_collator=PackedCausalLMCollator(tokenizer))
+```
+
+The blocks must all have one length. Packed rows need `data_collator=PackedCausalLMCollator(tokenizer)`; without it they are refused. For the same model and blocks it gives the numbers `staticlm-eval` writes, on the same device; `staticlm-eval` with `bf16: true` on CUDA scores under `torch.autocast(dtype=torch.bfloat16)`, so wrap the call in it to match. With packed rows, its `block_size` is the longest row scored, where `staticlm-eval` writes the configured `block_size`.

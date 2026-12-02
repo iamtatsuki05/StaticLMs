@@ -62,4 +62,4 @@ def test_evaluate_command_exits_cleanly_after_scoring_the_start_of_a_parquet_str
 
     assert run.returncode == 0, run.stderr[-2000:]
     streamed = json.loads((tmp_path / 'streamed.json').read_text())
-    assert {**streamed, 'validation_file': str(valid)} == expected
+    assert {**streamed, 'validation_file': str(valid)} == expected.model_dump(mode='json')

@@ -59,8 +59,8 @@ def test_rescan_decoder_metrics(tmp_path: Path) -> None:
 
     result = evaluate(*_arguments(tmp_path, noise_ratios=[0.2, 0.5], greedy=True))
 
-    assert result['num_blocks'] == 10 and result['block_size'] == 8
-    assert set(result['metrics']) == {
+    assert result.num_blocks == 10 and result.block_size == 8
+    assert set(result.metrics) == {
         'ce',
         'ce_q0',
         'ce_q1',
@@ -71,9 +71,9 @@ def test_rescan_decoder_metrics(tmp_path: Path) -> None:
         'gen_bag_overlap',
         'gen_bigram_overlap',
     }
-    ce = result['metrics']['ce']
+    ce = result.metrics['ce']
     assert ce['ci_low'] <= ce['mean'] <= ce['ci_high']
-    assert np.mean([result['metrics'][f'ce_q{i}']['mean'] for i in range(4)]) == pytest.approx(ce['mean'])
+    assert np.mean([result.metrics[f'ce_q{i}']['mean'] for i in range(4)]) == pytest.approx(ce['mean'])
 
 
 @pytest.mark.parametrize(
@@ -92,9 +92,9 @@ def test_span_model_metrics(tmp_path: Path, overrides: dict[str, Any], expected:
 
     result = evaluate(*_arguments(tmp_path))
 
-    assert set(result['metrics']) == expected
+    assert set(result.metrics) == expected
     for name in expected - {'ce'}:
-        assert -1.0 <= result['metrics'][name]['mean'] <= 1.0
+        assert -1.0 <= result.metrics[name]['mean'] <= 1.0
 
 
 def test_span_model_blocks_must_hold_whole_spans(tmp_path: Path) -> None:
@@ -127,7 +127,7 @@ def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
     flow = {f'flow{steps}/{m}' for steps in (4, 2) for m in ('nll', 'distinct', 'match_gold', 'cos_to_gold_code')}
     flow |= {f'flow{steps}/recode_cos_{part}' for steps in (4, 2) for part in 'co'}
     oracle = {f'oracle/{m}' for m in ('nll', 'distinct', 'match_gold')}
-    assert set(result['metrics']) == {'ce', 'gold/nll', 'gold/distinct'} | flow | oracle
+    assert set(result.metrics) == {'ce', 'gold/nll', 'gold/distinct'} | flow | oracle
 
 
 @pytest.mark.parametrize('overrides', [{'plan': 'joint'}, {}])
@@ -164,4 +164,4 @@ def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:
         StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'model')
-    assert set(evaluate(*_arguments(tmp_path))['metrics']) == {'ce'}
+    assert set(evaluate(*_arguments(tmp_path)).metrics) == {'ce'}
