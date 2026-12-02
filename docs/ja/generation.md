@@ -24,7 +24,7 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 x86 の CPU(AMD EPYC 7313P、batch 1、greedy、乱数の重み)で、基準の構成(入力も出力も `learned`、幅 256 の GPT-2 の 4 層、語彙 29,528)の decode 1 step は、この形で書き出したモデルを ONNX Runtime の 1 スレッドで動かすと 1.6 ms、PyTorch の `generate` では 4.0 ms でした。数字に頼る前に、自分のモデルとスレッド数で測ってください。
 
-どちらの backend もトークンを同じ方法で選びます。backend が次のトークンのスコアを出し、`StaticLMGenerator` が numpy で選びます。`torch` の greedy の列は `StaticLMForCausalLM.generate` と同じです。`do_sample=True` では、スコアを `temperature` で割り、上位 `top_k` 個と、確率の和が `top_p` 以上になる最少のトークンだけを残して、`numpy.random.default_rng(seed)` で引きます。同じ seed ならどの backend でも同じ列になりますが、torch で引く `generate` の列とは一致しません。
+どちらの backend もトークンを同じ方法で選びます。backend が次のトークンのスコアを出し、`StaticLMGenerator` が numpy で選びます。`torch` の greedy の列は `StaticLMForCausalLM.generate` と同じです。`do_sample=True` では、スコアを `temperature` で割り、上位 `top_k` 個と、確率の和が `top_p` 以上になる最少のトークンだけを残して、`numpy.random.default_rng(seed)` で引きます。同じ backend なら同じ seed で同じ列になります。backend の間ではスコアが 1e-6 ほど違うので、確率がほぼ並ぶところで別のトークンを引くことがあり、torch で引く `generate` の列とも一致しません。
 
 行は、checkpoint の `eos_token_id` か、渡した `eos_token_id` で終わります。終わった行は、`generate` と同じく、全部の行が終わるまで pad のトークンで埋めます。
 
@@ -60,7 +60,7 @@ extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 �
 
 | key | 既定 | 意味 |
 |---|---|---|
-| `file_name` | `model.onnx` | ONNX のファイル。root か `onnx/` の下。`onnx/model_qint8.onnx` とも書ける |
+| `file_name` | `model.onnx` | ONNX のファイル。root か `onnx/` の下。`onnx/other.onnx` のような path でも書ける |
 | `provider` | `CPUExecutionProvider` | ONNX Runtime の execution provider |
 | `export` | `False` | ONNX のファイルがあっても PyTorch の重みから書き出す |
 | `num_threads` | ONNX Runtime の既定 | ONNX Runtime の `intra_op_num_threads` |
@@ -73,7 +73,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 ## スレッド数
 
-batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の x86 の CPU で、1 トークンの step を固定の形で書き出した graph では、基準の構成は 4 スレッド(1 step 0.75 ms、1 スレッドでは 1.61 ms)、小さな出力層(学習する列 64 の `small_only` など)は 2 スレッド(0.64 ms、1 スレッドでは 0.76 ms)が最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
+batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の x86 の CPU で、以前に試した 1 トークンの step を固定の形で書き出した graph(`export_onnx_model` が書く graph とは別。こちらのスレッド数ごとの速さは x86 ではまだ測っていません)では、基準の構成は 4 スレッド(1 step 0.75 ms、1 スレッドでは 1.61 ms)、小さな出力層(学習する列 64 の `small_only` など)は 2 スレッド(0.64 ms、1 スレッドでは 0.76 ms)が最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
 
 ## backend を足す
 

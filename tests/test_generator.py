@@ -38,6 +38,19 @@ def test_a_row_that_ends_is_padded_as_generate_pads_it(tmp_path: Path) -> None:
     np.testing.assert_array_equal(out, expected.numpy())
 
 
+def test_ended_rows_take_the_pad_token_and_any_of_several_end_tokens_ends_a_row(tmp_path: Path) -> None:
+    model = save_model(tmp_path, pad_token_id=7)
+    ids = prompt(batch=3)
+    free = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=20)
+    eos = [int(free[0, ids.shape[1] + 3]), int(free[1, ids.shape[1] + 6])]
+    expected = model.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=20, eos_token_id=eos)
+
+    out = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=20, eos_token_id=eos)
+
+    np.testing.assert_array_equal(out, expected.numpy())
+    assert 7 in out[0, ids.shape[1] :]
+
+
 def test_generation_stops_at_the_checkpoint_eos(tmp_path: Path) -> None:
     save_model(tmp_path / 'free')
     ids = prompt(batch=1)

@@ -10,7 +10,7 @@ from typing import Any, Self
 import numpy as np
 import torch
 from huggingface_hub import HfApi, hf_hub_download
-from huggingface_hub.errors import EntryNotFoundError
+from huggingface_hub.errors import RemoteEntryNotFoundError
 from transformers import DynamicCache
 
 from staticlm.models.static_lm import StaticLMForCausalLM
@@ -160,7 +160,8 @@ def _find_onnx_file(
             continue
         try:
             return Path(hf_hub_download(model_name_or_path, candidate, revision=revision, token=token))
-        except EntryNotFoundError:
+        # Not EntryNotFoundError: its subclass LocalEntryNotFoundError means the Hub could not be reached.
+        except RemoteEntryNotFoundError:
             continue
     return None
 
@@ -219,13 +220,14 @@ class OnnxBackend:
         with tempfile.TemporaryDirectory() as directory:
             session = ort.InferenceSession(str(_export(model, Path(directory))), options, providers=[provider])
         save = (
-            f'export_onnx_model({model_name_or_path!r})'
+            f'`export_onnx_model({model_name_or_path!r})`'
             if Path(model_name_or_path).is_dir()
-            else f'export_onnx_model({model_name_or_path!r}, push_to_hub=True, create_pr=True)'
+            else f'`export_onnx_model({model_name_or_path!r}, push_to_hub=True, create_pr=True)` and merging the pull '
+            'request'
         )
         logger.warning(
             'Saving the exported ONNX model is heavily recommended to avoid having to export it again. '
-            f'Do so with `{save}`.'
+            f'Do so with {save}.'
         )
         return cls(session)
 

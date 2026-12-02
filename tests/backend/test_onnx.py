@@ -5,9 +5,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import numpy as np
 import pytest
 import torch
+from huggingface_hub.errors import LocalEntryNotFoundError, RemoteEntryNotFoundError
 
 from staticlm import StaticLMGenerator, export_onnx_model
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
@@ -18,6 +20,10 @@ pytest.importorskip('onnxruntime')
 pytest.importorskip('onnxscript')
 
 NEW_TOKENS = 40
+
+
+class Exported(Exception):
+    """Raised by a stand-in for the export, to stop there."""
 
 
 def step_logits(backend: Any, tokens: np.ndarray, prefill: int) -> np.ndarray:
@@ -106,6 +112,36 @@ def test_file_name_picks_another_onnx_file(tmp_path: Path, caplog: pytest.LogCap
     assert [r.message for r in caplog.records if r.name.startswith('staticlm')] == []
     assert isinstance(generator.backend, OnnxBackend)
     assert generator.backend.session.get_session_options().intra_op_num_threads == 2
+
+
+def test_a_hub_file_that_is_missing_is_exported_but_an_unreachable_hub_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(repo_id: str, filename: str, **kwargs: Any) -> str:
+        raise RemoteEntryNotFoundError(
+            '404', response=httpx2.Response(404, request=httpx2.Request('GET', 'https://hf.co'))
+        )
+
+    def offline(repo_id: str, filename: str, **kwargs: Any) -> str:
+        raise LocalEntryNotFoundError('offline and not in the cache')
+
+    exported: list[str] = []
+    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', missing)
+    monkeypatch.setattr(
+        'staticlm.backend.onnx.StaticLMForCausalLM.from_pretrained', lambda path, **kwargs: exported.append(path)
+    )
+
+    def export(model: object, directory: Path) -> Path:
+        raise Exported
+
+    monkeypatch.setattr('staticlm.backend.onnx._export', export)
+    with pytest.raises(Exported):
+        OnnxBackend.from_pretrained('user/model')
+    assert exported == ['user/model']
+
+    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', offline)
+    with pytest.raises(LocalEntryNotFoundError):
+        OnnxBackend.from_pretrained('user/model')
 
 
 def test_export_true_exports_even_with_a_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

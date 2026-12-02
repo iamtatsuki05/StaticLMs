@@ -24,7 +24,7 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 On an x86 CPU (AMD EPYC 7313P, batch 1, greedy, random weights), a decode step of the model exported this way took 1.6 ms with ONNX Runtime on 1 thread against 4.0 ms with PyTorch's `generate`, for the baseline configuration (`learned` input and output, 4 GPT-2 layers of width 256, 29,528 tokens). Measure your own model with your own thread count before you rely on a number.
 
-Both backends pick tokens the same way: the backend scores the next token, and `StaticLMGenerator` picks it with numpy. The greedy tokens of `torch` equal those of `StaticLMForCausalLM.generate`. With `do_sample=True`, the generator divides the scores by `temperature`, keeps the `top_k` highest and the fewest tokens whose probabilities sum to at least `top_p`, and draws with `numpy.random.default_rng(seed)`. The same seed gives the same tokens on every backend, but not the tokens `generate` draws with torch.
+Both backends pick tokens the same way: the backend scores the next token, and `StaticLMGenerator` picks it with numpy. The greedy tokens of `torch` equal those of `StaticLMForCausalLM.generate`. With `do_sample=True`, the generator divides the scores by `temperature`, keeps the `top_k` highest and the fewest tokens whose probabilities sum to at least `top_p`, and draws with `numpy.random.default_rng(seed)`. The same seed gives the same tokens on the same backend. Across backends the scores differ by about 1e-6, so a draw near a tie can pick another token; the samples also differ from those `generate` draws with torch.
 
 A row ends at the checkpoint's `eos_token_id`, or the `eos_token_id` you pass. A row that ends is filled with the pad token, as `generate` fills it, until every row has ended.
 
@@ -60,7 +60,7 @@ Pass them as `model_kwargs`, under the names sentence-transformers uses where it
 
 | Key | Default | Meaning |
 |---|---|---|
-| `file_name` | `model.onnx` | The ONNX file, under the root or `onnx/`. `onnx/model_qint8.onnx` also works. |
+| `file_name` | `model.onnx` | The ONNX file, under the root or `onnx/`; a path such as `onnx/other.onnx` also works. |
 | `provider` | `CPUExecutionProvider` | The ONNX Runtime execution provider. |
 | `export` | `False` | Export from the PyTorch weights even if the ONNX file exists. |
 | `num_threads` | ONNX Runtime's default | ONNX Runtime's `intra_op_num_threads`. |
@@ -73,7 +73,7 @@ For the `torch` backend, `model_kwargs` are the keyword arguments of `StaticLMFo
 
 ## Thread count
 
-More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. On the x86 CPU above, with a graph of a fixed one-token step, the fastest count was 4 threads for the baseline configuration (0.75 ms per step against 1.61 ms on 1 thread) and 2 threads for the smaller output layers, such as `small_only` with 64 learned columns (0.64 ms against 0.76 ms). Start from these and measure on your machine: ONNX Runtime's default uses every physical core, which can be slower than 2 or 4.
+More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. On the x86 CPU above, with an earlier graph of a fixed one-token step (not the graph `export_onnx_model` writes, whose thread scaling is not measured on x86 yet), the fastest count was 4 threads for the baseline configuration (0.75 ms per step against 1.61 ms on 1 thread) and 2 threads for the smaller output layers, such as `small_only` with 64 learned columns (0.64 ms against 0.76 ms). Start from these and measure on your machine: ONNX Runtime's default uses every physical core, which can be slower than 2 or 4.
 
 ## Add a backend
 
