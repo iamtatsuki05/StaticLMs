@@ -67,6 +67,11 @@ tracking = [
 packing = [
     "trl>=1.19.0",
 ]
+onnx = [
+    "onnx>=1.17.0",
+    "onnxruntime>=1.20.0",
+    "onnxscript>=0.2.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/staticlm"]

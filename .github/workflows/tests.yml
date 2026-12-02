@@ -8,7 +8,7 @@ on:
 
 jobs:
   tox:
-    name: ${{ matrix.toxenv }} (Python ${{ matrix.python-version }})
+    name: ${{ matrix.toxenv }} (Python ${{ matrix.python-version }}${{ matrix.extra && format(', extra {0}', matrix.extra) || '' }})
     # arm64 Linux matches the torch-cpu marker in [tool.uv.sources], so uv.lock installs CPU torch, not CUDA.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -22,6 +22,9 @@ jobs:
           - { toxenv: py, python-version: "3.13" }
           - { toxenv: py, python-version: "3.14" }
           - { toxenv: py, python-version: "3.15" }
+          # The onnx backend's tests, which skip without the extra. onnxruntime has arm64 Linux wheels for 3.12 to
+          # 3.14 but none for 3.15 (2026-12-02).
+          - { toxenv: py, python-version: "3.12", extra: onnx }
           - { toxenv: lint, python-version: "3.12" }
           - { toxenv: lint-research, python-version: "3.12" }
           - { toxenv: docs, python-version: "3.12" }
@@ -36,7 +39,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked ${{ matrix.extra && format('--extra {0}', matrix.extra) || '' }}
+
+      # The onnx tests skip when these do not import, which would leave the job green without running them.
+      - name: Check that the extra's packages import
+        if: matrix.extra == 'onnx'
+        run: uv run --extra onnx python -c "import onnx, onnxruntime, onnxscript"
 
       - name: Run tox -e ${{ matrix.toxenv }}
-        run: uv run tox -e ${{ matrix.toxenv }}
+        run: uv run ${{ matrix.extra && format('--extra {0}', matrix.extra) || '' }} tox -e ${{ matrix.toxenv }}
