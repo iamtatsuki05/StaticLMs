@@ -158,8 +158,7 @@ def test_muon_split_covers_every_trained_parameter_once(output_embedding: str) -
     together = members[ADAM] + members[MUON]
     assert len(together) == len(set(together))
     assert set(together) == {id(p) for p in model.parameters() if p.requires_grad}
-    assert id(model.model.static_table) not in together
-    assert all(id(p) not in together for name, p in model.named_parameters() if name.endswith('static_table'))
+    assert not any(name.endswith('static_table') for name, _ in model.named_parameters())
     # A matrix over the vocabulary stays with AdamW; the map of the other output layers to the width of their rows
     # goes to Muon.
     head = dict(model.lm_head.named_parameters())
@@ -263,7 +262,7 @@ def test_masked_lm_scores_against_unit_rows_and_keeps_them_through_loading(
     tmp_path: Path, output_embedding: str
 ) -> None:
     model = make_model(output_embedding=output_embedding)
-    stored = model.output_static_table if '2nd_table' in output_embedding else model.static_table
+    stored = frozen_tables(model)['output_static_table' if '2nd_table' in output_embedding else 'model.static_table']
     x = torch.randint(5, V, (2, T))
     model.save_pretrained(tmp_path)
 
@@ -288,9 +287,8 @@ def test_a_masked_lm_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
         StaticLMForMaskedLM.from_pretrained(tmp_path, dtype=dtype),
         AutoModelForMaskedLM.from_pretrained(tmp_path, dtype=dtype),
     ):
-        # Parameters and the table the output layer reads; a Transformer keeps buffers such as RoPE's in float32.
-        parameters = dict(loaded.named_parameters())
+        # Parameters, the static tables and the table the output layer reads; a Transformer keeps buffers such as
+        # RoPE's in float32.
         read = [t for t in [loaded.output_table] if t is not None]
-        assert {t.dtype for t in [*parameters.values(), *read]} == {dtype}
-        assert not any(t.requires_grad for name, t in parameters.items() if name.endswith('static_table'))
+        assert {t.dtype for t in [*loaded.parameters(), *frozen_tables(loaded).values(), *read]} == {dtype}
         torch.testing.assert_close(logits(loaded.eval(), x).float(), logits(model, x), rtol=0.1, atol=0.1)

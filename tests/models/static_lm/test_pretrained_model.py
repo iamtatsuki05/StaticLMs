@@ -36,11 +36,12 @@ def test_loaded_static_table_stays_frozen(tmp_path: Path, name: str) -> None:
     model.save_pretrained(tmp_path)
 
     for loaded in _loaders(tmp_path, type(model)):
-        # A trainable table would be fine-tuned along with the rest of the model.
-        assert isinstance(loaded.static_table, torch.nn.Parameter)
-        assert not loaded.static_table.requires_grad
-        assert torch.equal(loaded.static_table, model.static_table)
-        assert all(p is not loaded.static_table for p in loaded.parameters() if p.requires_grad)
+        # A table among the parameters would be fine-tuned along with the rest of the model.
+        table = loaded.static_table
+        assert table is not None and model.static_table is not None
+        assert dict(loaded.named_buffers())['model.static_table'] is table
+        assert torch.equal(table, model.static_table)
+        assert all(p is not table for p in loaded.parameters())
 
 
 @pytest.mark.parametrize('name', sorted(MODELS))

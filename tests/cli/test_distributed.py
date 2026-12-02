@@ -17,6 +17,27 @@ from tests.text_data import FIRST_WORD_ID, write_text
 CONFIG_DIR = Path(__file__).parents[2] / 'config'
 
 
+@pytest.mark.parametrize('shift', [False, True], ids=['same tables', 'rank 1 shifted'])
+def test_training_starts_only_when_every_process_holds_the_same_static_table(
+    train_config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shift: bool
+) -> None:
+    # DDP does not broadcast the table, a buffer, so a rank with other rows would train with them unnoticed.
+    train_config.update(config_overrides='input_embedding=static', max_steps=2)
+    del train_config['validation_file']
+    monkeypatch.setenv('SHIFT_STATIC_TABLE', str(int(shift)))
+    worker = str(Path(__file__).with_name('static_table_worker.py'))
+    root = Path(__file__).parents[2]
+
+    if shift:
+        with pytest.raises(RuntimeError, match=r"static tables \['model.static_table'\] differ between the processes"):
+            run_workers(train_config, tmp_path / 'ranks', nproc=2, num_batches=0, worker=worker, pythonpath=(root,))
+    else:
+        ranks = run_workers(
+            train_config, tmp_path / 'ranks', nproc=2, num_batches=0, worker=worker, pythonpath=(root,)
+        )
+        assert all(any('train_loss' in entry for entry in rank['log_history']) for rank in ranks)
+
+
 def test_every_process_reads_its_own_batch(tmp_path: Path) -> None:
     args = StaticLMTrainingArguments(output_dir=str(tmp_path), use_cpu=True)
     assert args.tensor_parallel_size() == 1

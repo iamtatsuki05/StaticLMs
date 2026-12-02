@@ -60,7 +60,7 @@ class StaticLMConfig(PreTrainedConfig):
             those two, 0 for the others.
         output_embedding_size: Width of a separate static table for the output. `None` (the default) scores against
             the input's table. Only for the output layers that use static rows: `static` and `static_small` read it,
-            held as the frozen parameter `output_static_table` beside the input's `static_table`, and `static_init`
+            held as the buffer `output_static_table` beside the input's `static_table`, and `static_init`
             copies its rows when the model is built.
         output_static_unit: Score against the fixed static rows scaled to length 1 (the rows the input `static_unit`
             reads) instead of the stored rows. For `static`, `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`,

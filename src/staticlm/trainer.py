@@ -1,3 +1,4 @@
+import hashlib
 import math
 import time
 from collections.abc import Mapping
@@ -212,6 +213,37 @@ class StaticLMTrainer(Trainer):
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
+
+    def train(self, *args: Any, **kwargs: Any) -> Any:
+        """`Trainer.train`, after checking that every process holds the same static tables.
+
+        Raises:
+            ValueError: A static table differs between the processes of a distributed run.
+        """
+        self._check_static_tables_match()
+        return super().train(*args, **kwargs)
+
+    def _check_static_tables_match(self) -> None:
+        # DDP and DeepSpeed broadcast no buffer, the static tables included, so each process trains with the tables
+        # it loaded: a static model cached at another revision on one node would train with other rows unnoticed.
+        if not torch.distributed.is_initialized() or torch.distributed.get_world_size() == 1:
+            return
+        assert self.model is not None
+        digests = {
+            name: hashlib.sha256(table.detach().cpu().contiguous().view(torch.uint8).numpy()).hexdigest()
+            for name, table in self.model.named_buffers()
+            if name.endswith('static_table')
+        }
+        gathered: list[dict[str, str] | None] = [None] * torch.distributed.get_world_size()
+        torch.distributed.all_gather_object(gathered, digests)
+        differ = sorted(
+            name for name in digests if any(other and other.get(name) != digests[name] for other in gathered)
+        )
+        if differ:
+            raise ValueError(
+                f'the static tables {differ} differ between the processes; load the same static model, at one '
+                'revision (static_model_revision), in every process'
+            )
 
     def training_step(
         self,
