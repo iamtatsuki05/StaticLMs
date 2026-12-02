@@ -281,10 +281,13 @@ trainer.train()
   "num_blocks": 465,
   "block_size": 512,
   "device": "NVIDIA A100-SXM4-40GB",
+  "staticlm_version": "0.1.0",
   "metrics": {
     "ce": {"mean": 2.33, "ci_low": 2.31, "ci_high": 2.35}
   }
 }
 ```
 
-`metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。
+`metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。形は `staticlm.evaluation.EvaluationResult` が定めます(`EvaluationResult.model_json_schema()`)。
+
+Python からは `staticlm.evaluation.evaluate_language_model(model, blocks)` で、`input_ids` を持つ行(`staticlm.data.tokenize_into_blocks` のブロックなど)についてモデルを評価できます。返り値は同じ `EvaluationResult` で、データの項目(`dataset_name`、`dataset_config_name`、`validation_file`、`packing_strategy`)は入りません。同じモデルとブロックで同じデバイスなら、`staticlm-eval` が書く値と一致します。CUDA で `bf16: true` の `staticlm-eval` は `torch.autocast(dtype=torch.bfloat16)` の中で評価するので、合わせるには呼び出しをその中に入れます。packing した行では、`block_size` は評価した行のうち最長のものの長さです。`staticlm-eval` は設定した `block_size` を書きます。

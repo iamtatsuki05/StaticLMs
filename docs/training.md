@@ -281,10 +281,13 @@ The labels are `gold` (the reference continuation; `nll` and `distinct` only), a
   "num_blocks": 465,
   "block_size": 512,
   "device": "NVIDIA A100-SXM4-40GB",
+  "staticlm_version": "0.1.0",
   "metrics": {
     "ce": {"mean": 2.33, "ci_low": 2.31, "ci_high": 2.35}
   }
 }
 ```
 
-Every entry in `metrics` has the same three fields. The numbers above only show the shape.
+Every entry in `metrics` has the same three fields. The numbers above only show the shape. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
+
+From Python, `staticlm.evaluation.evaluate_language_model(model, blocks)` scores a model on rows of `input_ids`, such as the blocks of `staticlm.data.tokenize_into_blocks`, and returns the same `EvaluationResult` without the data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`). For the same model and blocks it gives the numbers `staticlm-eval` writes, on the same device; `staticlm-eval` with `bf16: true` on CUDA scores under `torch.autocast(dtype=torch.bfloat16)`, so wrap the call in it to match. With packed rows, its `block_size` is the longest row scored, where `staticlm-eval` writes the configured `block_size`.

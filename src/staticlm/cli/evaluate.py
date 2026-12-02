@@ -4,13 +4,11 @@ import logging
 import sys
 from collections.abc import Callable, Mapping
 from functools import partial
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
 import torch
-from torch.utils.data import DataLoader
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, default_data_collator
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
 from staticlm.cli.eval_arguments import EvalArguments, parse_arguments
 from staticlm.data import (
@@ -21,7 +19,13 @@ from staticlm.data import (
     tokenize_into_blocks,
 )
 from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.evaluation import PerBlockMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
+from staticlm.evaluation import (
+    EvaluationResult,
+    PerBlockMetrics,
+    causal_lm_metrics,
+    continuation_metrics,
+    evaluate_language_model,
+)
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 logger = logging.getLogger(__name__)
@@ -34,27 +38,7 @@ def _autocast(device: torch.device, bf16: bool) -> contextlib.AbstractContextMan
 
 
 def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
-    # `logits[:, t]` predicts token `t + 1`, so the first token of each block is not scored.
-    logits = model(batch).logits
-    assert logits is not None
-    yield 'ce', token_cross_entropy(logits[:, :-1], batch[:, 1:]).mean(dim=1)
-
-
-def _packed_causal_lm_metrics(model: StaticLMForCausalLM, batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
-    """`ce` of each packed row that has a scored token (`_scored_rows`): the mean over the tokens its `labels` score,
-    each predicted within its own text."""
-    logits = model(batch['input_ids'], document_ids=batch['document_ids']).logits
-    assert logits is not None
-    labels = batch['labels'][:, 1:]
-    scored = labels != -100
-    losses = token_cross_entropy(logits[:, :-1], labels)  # 0 at the labels -100
-    rows = _scored_rows(batch)
-    yield 'ce', losses.sum(dim=1)[rows] / scored.sum(dim=1)[rows]
-
-
-def _scored_rows(batch: dict[str, torch.Tensor]) -> torch.Tensor:
-    # A row of one-token texts, whose only tokens start a text, has no scored token and no mean.
-    return (batch['labels'][:, 1:] != -100).any(dim=1)
+    return causal_lm_metrics(model, batch)
 
 
 def _lm_generation(
@@ -86,15 +70,13 @@ METRICS: Metrics = {StaticLMForCausalLM: (lambda args: None, _causal_lm_metrics)
 """Model class -> (check of the arguments, per-block metrics `(model, batch, args)`)."""
 
 
-@torch.no_grad()
 def evaluate(
     args: EvalArguments, data_args: DataArguments, metrics: Metrics = METRICS, generators: Generators = GENERATORS
-) -> dict[str, Any]:
+) -> EvaluationResult:
     """Score a trained model on the first blocks of the validation data and write the result as JSON.
 
     The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm-train` cuts
-    them. Every metric is computed per block and reported as the mean over blocks with a 95% bootstrap interval. See
-    `docs/training.md` for the schema.
+    them, and scored with `staticlm.evaluation.evaluate_language_model`. See `docs/training.md` for the schema.
 
     Args:
         args: Model and metric settings.
@@ -106,7 +88,6 @@ def evaluate(
         The result that was written to `args.output_file`.
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    torch.manual_seed(args.seed)
     config = AutoConfig.from_pretrained(args.model_name_or_path)
     scored = sorted(model_class.__name__ for model_class in metrics)
     # AutoModelForCausalLM would load a masked language model's checkpoint into StaticLMForCausalLM with a warning,
@@ -137,8 +118,8 @@ def evaluate(
             )
         generation_metrics = partial(generators[type(model)], model, evaluator, args=args)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
-    collate_fn: Callable[..., dict[str, torch.Tensor]] = default_data_collator
-    if data_args.packing:
+    collate_fn = None
+    if data_args.packing:  # evaluate_language_model checks these too, but only after the data is tokenized
         if type(model) is not StaticLMForCausalLM:
             raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
         model.model.check_packing()
@@ -149,45 +130,30 @@ def evaluate(
     dataset = first_blocks(
         tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
     )
-    num_blocks = 0
-    per_block: dict[str, list[torch.Tensor]] = {}
-    for batch in DataLoader(dataset, batch_size=args.per_device_eval_batch_size, collate_fn=collate_fn):
-        batch = {name: values.to(device) for name, values in batch.items()}
-        input_ids = batch['input_ids']
-        num_blocks += int(_scored_rows(batch).sum()) if data_args.packing else len(input_ids)
-        with _autocast(device, args.bf16):
-            if data_args.packing:
-                metrics_of_batch = _packed_causal_lm_metrics(model, batch)
-            else:
-                metrics_of_batch = per_block_metrics(model, input_ids, args)
-            if generation_metrics is not None:
-                metrics_of_batch = chain(metrics_of_batch, generation_metrics(input_ids))
-            for name, values in metrics_of_batch:
-                per_block.setdefault(name, []).append(values.float().cpu())
-    if not num_blocks:
-        raise ValueError(f'the validation data holds no block of {block_size} tokens')
-    metrics = {
-        name: bootstrap_interval(torch.cat(chunks).numpy(), args.bootstrap_samples, args.seed)
-        for name, chunks in per_block.items()
-    }
-    result = {
-        'model_name_or_path': args.model_name_or_path,
-        'dataset_name': data_args.dataset_name,
-        'dataset_config_name': data_args.dataset_config_name,
-        'validation_file': data_args.validation_file,
-        'num_blocks': num_blocks,
-        'block_size': block_size,
-        'device': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu',
-        'metrics': metrics,
-    }
-    if data_args.packing:
-        # Packed rows are scored within each text, so their ce is not comparable with that of blocks.
-        result['packing_strategy'] = data_args.packing_strategy
-        result['packing_mask_document_starts'] = data_args.packing_mask_document_starts
+    with _autocast(device, args.bf16):
+        result = evaluate_language_model(
+            model,
+            dataset,
+            batch_size=args.per_device_eval_batch_size,
+            bootstrap_samples=args.bootstrap_samples,
+            seed=args.seed,
+            collate_fn=collate_fn,
+            generation=generation_metrics,
+            metrics=None if data_args.packing else lambda batch: per_block_metrics(model, batch, args),
+        )
+    result = result.model_copy(
+        update={
+            'dataset_name': data_args.dataset_name,
+            'dataset_config_name': data_args.dataset_config_name,
+            'validation_file': data_args.validation_file,
+            'block_size': block_size,
+            'packing_strategy': data_args.packing_strategy if data_args.packing else None,
+        }
+    )
     output_file = Path(args.output_file)
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(json.dumps(result, indent=2))
-    logger.info(json.dumps({name: round(m['mean'], 4) for name, m in metrics.items()}))
+    output_file.write_text(json.dumps(result.model_dump(mode='json'), indent=2))
+    logger.info(json.dumps({name: round(m['mean'], 4) for name, m in result.metrics.items()}))
     return result
 
 

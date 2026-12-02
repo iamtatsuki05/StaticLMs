@@ -1,8 +1,24 @@
+import json
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pytest
 import torch
+from transformers import GPT2Config, GPT2LMHeadModel
 
-from staticlm.evaluation import bootstrap_interval, token_cross_entropy
+import staticlm
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.data_collator import PackedCausalLMCollator
+from staticlm.evaluation import (
+    EvaluationResult,
+    PerBlockMetrics,
+    bootstrap_interval,
+    evaluate_language_model,
+    token_cross_entropy,
+)
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.text_data import save_tokenizer
 
 
 def test_bootstrap_interval_brackets_the_mean() -> None:
@@ -144,3 +160,104 @@ def test_token_cross_entropy_of_uniform_logits_is_log_vocab() -> None:
     ce = token_cross_entropy(torch.zeros(2, 5, 7), torch.zeros(2, 5, dtype=torch.long))
     assert ce.shape == (2, 5)
     torch.testing.assert_close(ce, torch.full((2, 5), float(np.log(7))))
+
+
+def _model() -> StaticLMForCausalLM:
+    torch.manual_seed(0)
+    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}
+    return StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=text_config), torch.randn(20, 4)
+    ).eval()
+
+
+def _rows(count: int = 10) -> list[dict[str, list[int]]]:
+    return [{'input_ids': row} for row in np.random.default_rng(0).integers(0, 20, (count, 16)).tolist()]
+
+
+def test_a_model_built_in_memory_is_scored_on_rows_of_input_ids() -> None:
+    model, rows = _model(), _rows()
+
+    result = evaluate_language_model(model, rows, batch_size=3, bootstrap_samples=50)
+
+    blocks = torch.tensor([row['input_ids'] for row in rows])
+    with torch.no_grad():
+        loss = model(blocks, labels=blocks).loss
+    assert result.metrics['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
+    assert (result.num_blocks, result.block_size, result.device) == (10, 16, 'cpu')
+    assert result.model_name_or_path is None and result.dataset_name is None
+    assert result.staticlm_version == staticlm.__version__
+
+
+def test_metrics_and_generation_replace_and_add_to_the_cross_entropy() -> None:
+    def lengths(input_ids: torch.Tensor) -> PerBlockMetrics:
+        yield 'length', torch.full((len(input_ids),), float(input_ids.shape[1]))
+
+    def firsts(input_ids: torch.Tensor) -> PerBlockMetrics:
+        yield 'first', input_ids[:, 0].float()
+
+    rows = _rows()
+    result = evaluate_language_model(_model(), rows, batch_size=4, metrics=lengths, generation=firsts)
+
+    assert list(result.metrics) == ['length', 'first']
+    assert result.metrics['length'] == {'mean': 16.0, 'ci_low': 16.0, 'ci_high': 16.0}
+    assert result.metrics['first']['mean'] == pytest.approx(np.mean([row['input_ids'][0] for row in rows]))
+
+
+def test_an_empty_dataset_is_refused() -> None:
+    with pytest.raises(ValueError, match='holds no block to score'):
+        evaluate_language_model(_model(), [])
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'message'),
+    [
+        ({'generation': lambda input_ids: iter([])}, 'generation continues one text from a block'),
+        ({'metrics': lambda input_ids: iter([])}, 'packed rows are scored on their ce alone'),
+    ],
+)
+def test_packed_rows_refuse_other_metrics(tmp_path: Path, overrides: dict[str, Any], message: str) -> None:
+    collate_fn = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    with pytest.raises(ValueError, match=message):
+        evaluate_language_model(_model(), _rows(), collate_fn=collate_fn, **overrides)
+
+
+def test_packed_rows_need_a_static_lm_model(tmp_path: Path) -> None:
+    gpt2 = GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16))
+    collate_fn = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    with pytest.raises(ValueError, match='packing supports static_lm models, not GPT2LMHeadModel'):
+        evaluate_language_model(gpt2, _rows(), collate_fn=collate_fn)
+
+
+def test_the_result_has_a_json_schema_and_leaves_out_unset_packing_fields() -> None:
+    schema = EvaluationResult.model_json_schema()
+    assert {'num_blocks', 'staticlm_version', 'metrics'} <= set(schema['required'])
+    assert {'packing_strategy', 'packing_mask_document_starts'} <= set(schema['properties'])
+
+    result = evaluate_language_model(_model(), _rows(), batch_size=4)
+    written = json.loads(result.model_dump_json())
+    assert 'packing_strategy' not in written and written['validation_file'] is None
+    assert EvaluationResult.model_validate(written) == result
+
+
+def test_a_model_in_training_mode_is_refused() -> None:
+    with pytest.raises(ValueError, match=r'training mode.*call model.eval\(\)'):
+        evaluate_language_model(_model().train(), _rows())
+
+
+def test_packed_rows_from_another_collate_fn_are_refused(tmp_path: Path) -> None:
+    # Wrapped, the collator is not recognized, and its rows would be scored across their texts.
+    packer = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    rows = [{**row, 'seq_lengths': [8, 8]} for row in _rows()]
+    with pytest.raises(ValueError, match='with a PackedCausalLMCollator as collate_fn'):
+        evaluate_language_model(_model(), rows, collate_fn=lambda examples: packer(examples))
+
+
+def test_the_callers_random_state_is_restored() -> None:
+    model, rows = _model(), _rows()
+    torch.manual_seed(123)
+    expected = torch.rand(3)
+    torch.manual_seed(123)
+
+    evaluate_language_model(model, rows, seed=0)
+
+    torch.testing.assert_close(torch.rand(3), expected)

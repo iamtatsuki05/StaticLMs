@@ -9,12 +9,13 @@ import pytest
 import torch
 from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
+import staticlm
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.eval_arguments import EvalArguments
 from staticlm.cli.evaluate import _lm_generation, evaluate
-from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
+from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
 from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.evaluation import continuation_metrics
+from staticlm.evaluation import EvaluationResult, continuation_metrics, evaluate_language_model
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.slow_parquet import REPO_ROOT, write_parquet
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
@@ -52,11 +53,12 @@ def _lm_arguments(tmp_path: Path, max_eval_samples: int | None = 10, **overrides
 def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
     result = evaluate(*_lm_arguments(tmp_path))
 
-    assert json.loads((tmp_path / 'eval.json').read_text()) == result
-    assert result['num_blocks'] == 10 and result['block_size'] == 16
-    assert result['validation_file'] == str(tmp_path / 'valid.txt')
-    assert set(result['metrics']) == {'ce'}
-    ce = result['metrics']['ce']
+    assert json.loads((tmp_path / 'eval.json').read_text()) == result.model_dump(mode='json')
+    assert result.num_blocks == 10 and result.block_size == 16
+    assert result.validation_file == str(tmp_path / 'valid.txt')
+    assert result.staticlm_version == staticlm.__version__
+    assert set(result.metrics) == {'ce'}
+    ce = result.metrics['ce']
     assert ce['ci_low'] <= ce['mean'] <= ce['ci_high']
     # The blocks' mean cross-entropy is the model's own next-token loss on the first 160 tokens of the text.
     lines = (tmp_path / 'valid.txt').read_text().splitlines()
@@ -68,7 +70,7 @@ def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
 
 
 def test_evaluate_scores_every_block_without_max_eval_samples(tmp_path: Path) -> None:
-    assert evaluate(*_lm_arguments(tmp_path, max_eval_samples=None))['num_blocks'] == 30
+    assert evaluate(*_lm_arguments(tmp_path, max_eval_samples=None)).num_blocks == 30
 
 
 def test_evaluate_reads_the_text_while_scoring_with_streaming(tmp_path: Path) -> None:
@@ -110,7 +112,7 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
     assert run.returncode == 0, run.stderr[-2000:]
     streamed = json.loads((tmp_path / 'streamed.json').read_text())
     assert streamed['validation_file'] == f'slow://{data.validation_file}'
-    assert {**streamed, 'validation_file': data.validation_file} == expected
+    assert {**streamed, 'validation_file': data.validation_file} == expected.model_dump(mode='json')
 
 
 def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> None:
@@ -161,8 +163,8 @@ def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
 
     labels = ['gold', 'sample_t1.0', 'sample_t0.7']
     expected = {'ce'} | {f'{label}/{m}' for label in labels for m in ('nll', 'distinct', 'match_gold')}
-    assert set(result['metrics']) == expected - {'gold/match_gold'}
-    assert all(0 < result['metrics'][f'{label}/distinct']['mean'] <= 1 for label in labels)
+    assert set(result.metrics) == expected - {'gold/match_gold'}
+    assert all(0 < result.metrics[f'{label}/distinct']['mean'] <= 1 for label in labels)
 
 
 def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
@@ -215,7 +217,7 @@ def test_packed_rows_are_scored_within_each_text(tmp_path: Path) -> None:
 
     result = evaluate(args, data)
 
-    assert result['packing_strategy'] == 'bfd_split' and result['packing_mask_document_starts'] is True
+    assert result.packing_strategy == 'bfd_split' and result.packing_mask_document_starts is True
     # Each row's ce is the training loss of that row alone: its texts' tokens but the first, within each text.
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
     rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
@@ -223,8 +225,8 @@ def test_packed_rows_are_scored_within_each_text(tmp_path: Path) -> None:
     collate = PackedCausalLMCollator(tokenizer)
     with torch.no_grad():
         losses = [model(**collate([row])).loss.item() for row in rows]
-    assert result['num_blocks'] == len(losses)
-    assert result['metrics']['ce']['mean'] == pytest.approx(float(np.mean(losses)), rel=1e-5)
+    assert result.num_blocks == len(losses)
+    assert result.metrics['ce']['mean'] == pytest.approx(float(np.mean(losses)), rel=1e-5)
 
 
 def test_packing_refuses_generation(tmp_path: Path) -> None:
@@ -250,5 +252,51 @@ def test_packed_rows_without_a_scored_token_are_left_out(tmp_path: Path) -> None
         loss = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')(
             **PackedCausalLMCollator(tokenizer)([first])
         ).loss
-    assert result['num_blocks'] == 1
-    assert result['metrics']['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
+    assert result.num_blocks == 1
+    assert result.metrics['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
+
+
+def _blocks_as_staticlm_eval_cuts_them(tmp_path: Path, data: DataArguments) -> Any:
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
+    blocks = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
+    return first_blocks(blocks, data.max_eval_samples)
+
+
+DATA_FIELDS = {'dataset_name', 'dataset_config_name', 'validation_file', 'packing_strategy'}
+
+
+def test_a_direct_call_scores_as_the_command_does(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path)
+    written = evaluate(args, data)
+
+    model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
+    blocks = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
+    result = evaluate_language_model(model, blocks, batch_size=4, bootstrap_samples=50)
+
+    assert result.model_dump(exclude=DATA_FIELDS) == written.model_dump(exclude=DATA_FIELDS)
+    assert result.validation_file is None and written.validation_file == data.validation_file
+
+
+def test_a_direct_call_scores_packed_rows_as_the_command_does(tmp_path: Path) -> None:
+    args, _ = _lm_arguments(tmp_path, max_eval_samples=None)
+    lines = np.random.default_rng(0).integers(FIRST_WORD_ID, 20, (60, 6))
+    write_text(tmp_path / 'valid.txt', [line[: 1 + i % 6] for i, line in enumerate(lines)])
+    data = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True)
+    written = evaluate(args, data)
+
+    model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
+    rows = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
+    collate_fn = PackedCausalLMCollator(AutoTokenizer.from_pretrained(tmp_path / 'model'))
+    result = evaluate_language_model(model, rows, batch_size=4, bootstrap_samples=50, collate_fn=collate_fn)
+
+    assert result.model_dump(exclude=DATA_FIELDS) == written.model_dump(exclude=DATA_FIELDS)
+    assert result.packing_strategy is None and written.packing_strategy == 'bfd_split'
+
+
+def test_the_written_json_reads_back_into_the_result(tmp_path: Path) -> None:
+    result = evaluate(*_lm_arguments(tmp_path))
+
+    text = (tmp_path / 'eval.json').read_text()
+    assert EvaluationResult.model_validate_json(text) == result
+    # Without packing, the JSON holds no packing fields, as before EvaluationResult.
+    assert 'packing_strategy' not in json.loads(text)

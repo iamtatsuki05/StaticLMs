@@ -5,7 +5,6 @@ Scores what `staticlm-eval` scores, plus `ReScanDecoder` and `SpanLM`, with `Res
 
 import logging
 import sys
-from typing import Any
 
 from transformers import AutoConfig, HfArgumentParser
 from transformers.hf_argparser import DataClassType
@@ -14,6 +13,7 @@ from staticlm.cli import evaluate as run
 from staticlm.cli.arguments import read_arguments
 from staticlm.cli.eval_arguments import GENERATION_ARGUMENTS
 from staticlm.data import DataArguments
+from staticlm.evaluation import EvaluationResult
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.evaluation import (
     ResearchEvalArguments,
@@ -49,7 +49,7 @@ def check_decoder_options(args: ResearchEvalArguments) -> None:
         )
 
 
-def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> dict[str, Any]:
+def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> EvaluationResult:
     """`staticlm.cli.evaluate.evaluate`, also for `ReScanDecoder` and `SpanLM`."""
 
     def check_span_options(args: ResearchEvalArguments) -> None:
