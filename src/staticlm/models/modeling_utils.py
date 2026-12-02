@@ -90,9 +90,10 @@ class StaticTablePreTrainedModel(PreTrainedModel):
                 )
             raise ValueError(message)
         rows = sorted(key for key in loading_info['missing_keys'] if key.endswith('rows_table'))
+        rows += sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('rows_table'))
         if rows:
             raise ValueError(
-                f'the checkpoint has no {rows}: these trained copies of static rows start from the static table only '
+                f'the checkpoint has no {rows} of the shape the config states: these trained copies of static rows start from the static table only '
                 'when the model is built with it, and would stay all zero. Build the model with its tables '
                 f'({cls.__name__}(config, static_table, ...)) and load the checkpoint into it with '
                 'load_state_dict(state_dict, strict=False).'

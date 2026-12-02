@@ -176,6 +176,11 @@ def test_misspelled_model_config_keys_are_rejected(train_config: dict[str, Any],
         build_trainer(parse(train_config))
 
 
+READ_INPUTS = {'static', 'static_small', 'static_unit'}
+READ_OUTPUTS = {'static', 'static_small'}
+"""The modes that read the static table, so that the model saves it."""
+
+
 @pytest.mark.parametrize(
     ('input_embedding', 'output_embedding'),
     [('learned', 'learned'), ('static', 'learned'), ('static', 'static'), ('static_init', 'static')],
@@ -205,7 +210,11 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
     assert isinstance(loaded, StaticLMForCausalLM) and loaded.config.input_embedding == input_embedding
     assert loaded.config.output_embedding == output_embedding
     loaded_tables = {name: p for name, p in loaded.named_parameters() if name.endswith('static_table')}
-    assert loaded_tables.keys() == tables.keys() == ({'model.static_table'} if 'static' in input_embedding else set())
+    assert (
+        loaded_tables.keys()
+        == tables.keys()
+        == ({'model.static_table'} if input_embedding in READ_INPUTS or output_embedding in READ_OUTPUTS else set())
+    )
     assert all(torch.equal(p, tables[name]) for name, p in loaded_tables.items())
     assert loaded.config.static_model_name_or_path == train_config['static_model_name_or_path']
     tokenizer = AutoTokenizer.from_pretrained(Path(train_config['output_dir']) / 'final')

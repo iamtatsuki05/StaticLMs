@@ -23,7 +23,7 @@ A process that loads a saved model with the new name needs the same entry. `to_s
 
 ## Add an output layer to the language model
 
-1. Write an `nn.Module` with `__init__(self, vocab_size, embedding_size, hidden_size, small_size)` and `forward(self, hidden, static_table) -> (B, T, V)`. Under `TableUse.READ`, `static_table` is the output table: the separate one when the config names it, else the input's, and `embedding_size` is its width; otherwise it is `None`. A `cost() -> OutputCost` method is optional: `output_cost()` returns it, raises `NotImplementedError` without it, and `staticlm-train` logs it when the module has one. A parameter that `_init_weights` does not know, such as the learned table of `ProjectedOutput`, is initialized in `StaticLMHeadModel._init_weights`. A variant of the projected output is usually a `functools.partial` of `ProjectedOutput`.
+1. Write an `nn.Module` with `__init__(self, vocab_size, embedding_size, hidden_size, small_size)` and `forward(self, hidden, static_table) -> (B, T, V)`. Under `TableUse.READ`, `static_table` is the output table: the separate one when the config names it, else the input's, and `embedding_size` is its width; otherwise it is `None`. A `cost() -> OutputCost` method is optional: `output_cost()` returns it, raises `NotImplementedError` without it, and `staticlm-train` logs the cost, or that the module has none, before training. A parameter that `_init_weights` does not know, such as the learned table of `ProjectedOutput`, is initialized in `StaticLMHeadModel._init_weights`. A variant of the projected output is usually a `functools.partial` of `ProjectedOutput`.
 2. Register it under a name, with how it uses the output table and whether it takes `output_small_size`:
 
    ```python

@@ -23,7 +23,7 @@
 
 ## 言語モデルに出力層を足す
 
-1. `__init__(self, vocab_size, embedding_size, hidden_size, small_size)` と `forward(self, hidden, static_table) -> (B, T, V)` を持つ `nn.Module` を書く。`TableUse.READ` のとき `static_table` は出力の表で、config が別の表を指定していればそれ、なければ入力の表。`embedding_size` はその幅。それ以外のときは `None`。`cost() -> OutputCost` は任意で、`output_cost()` がこれを返す。ないと `output_cost()` は `NotImplementedError` を出し、`staticlm-train` はあるときだけログに書く。transformers の `_init_weights` が知らないパラメータ(`ProjectedOutput` の学習する表など)は `StaticLMHeadModel._init_weights` で初期化する。射影する出力層の変形は、多くの場合 `ProjectedOutput` の `functools.partial` で書ける。
+1. `__init__(self, vocab_size, embedding_size, hidden_size, small_size)` と `forward(self, hidden, static_table) -> (B, T, V)` を持つ `nn.Module` を書く。`TableUse.READ` のとき `static_table` は出力の表で、config が別の表を指定していればそれ、なければ入力の表。`embedding_size` はその幅。それ以外のときは `None`。`cost() -> OutputCost` は任意で、`output_cost()` がこれを返す。ないと `output_cost()` は `NotImplementedError` を出し、`staticlm-train` は学習の前に、その値か、`cost()` がないことをログに書く。transformers の `_init_weights` が知らないパラメータ(`ProjectedOutput` の学習する表など)は `StaticLMHeadModel._init_weights` で初期化する。射影する出力層の変形は、多くの場合 `ProjectedOutput` の `functools.partial` で書ける。
 2. 出力の表の使い方と、`output_small_size` を取るかどうかを添えて、名前で登録する。
 
    ```python

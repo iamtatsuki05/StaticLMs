@@ -97,7 +97,7 @@ Cost of the output layer. `model.output_cost()` returns the trained parameters o
 | `small_only` | - | 128 | 3,842,008 | 0 | 3,812,352 | 0.50 |
 | `small_only` | - | 64 | 1,935,768 | 0 | 1,906,176 | 0.25 |
 
-A table width of 128 or 64 is a separate output table (potion-base-4M or 2M) or a static model of that width for both sides. The `static_init` table is the trained copy; the frozen table it started from is not stored.
+A table width of 128 or 64 is a separate output table (potion-base-4M or 2M) or a static model of that width for both sides. The `static_init` table is the trained copy; the frozen table it started from is stored only when the input reads it, which with no separate output table is the input's own table.
 
 Trained and total parameter counts for the default Transformer (width 256, one layer) and the 29,528 x 256 table (measured from the built models; the total includes the frozen table, 7,559,168 values, when a mode reads it):
 

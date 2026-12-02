@@ -399,6 +399,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
     """
 
     static_table: torch.Tensor
+    input_table_use: TableUse
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
@@ -407,6 +408,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
             self._register_static_table(config, static_table)
         text_config = config.get_text_config()
         spec = INPUT_EMBEDDINGS[config.input_embedding]
+        # Held so that forward follows the module as built, whatever the registry holds later.
+        self.input_table_use = spec.table
         self.input_embedding = spec.build(config.vocab_size, config.embedding_size, text_config.hidden_size)
         if spec.table is TableUse.INIT:
             _start_rows(self.input_embedding, checked_static_table(config, static_table))
@@ -428,7 +431,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
     @property
     def input_table(self) -> torch.Tensor | None:
         """The static table the input embedding reads: `static_table` under `TableUse.READ`, else `None`."""
-        if INPUT_EMBEDDINGS[self.config.input_embedding].table is TableUse.READ:
+        if self.input_table_use is TableUse.READ:
             return self.static_table
         return None
 
@@ -544,6 +547,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     model: StaticLMModel
     output_static_table: torch.Tensor
     output_unit_table: torch.Tensor
+    output_table_use: TableUse
     # Every rank fills it from the same frozen table, so DDP need not broadcast its V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('output_unit_table',)
 
@@ -584,6 +588,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             self.register_buffer('output_unit_table', torch.empty_like(self._stored_output_table), persistent=False)
             self.register_load_state_dict_post_hook(_scale_output_rows)
         width = getattr(config, f'{prefix}embedding_size')
+        self.output_table_use = spec.table
         self.lm_head = spec.build(config.vocab_size, width, hidden_size, config.output_small_size)
         if spec.table is TableUse.INIT:
             _start_rows(self.lm_head, checked_static_table(config, table, prefix))
@@ -609,7 +614,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         """The `(V, D)` table the output layer scores against: the separate output table, else the input's table,
         with its rows scaled to length 1 under `config.output_static_unit`. `None` for a layer that reads no static
         rows (`TableUse.INIT` or `NONE`)."""
-        if OUTPUT_EMBEDDINGS[self.config.output_embedding].table is not TableUse.READ:
+        if self.output_table_use is not TableUse.READ:
             return None
         if self.config.output_static_unit:
             return self.output_unit_table

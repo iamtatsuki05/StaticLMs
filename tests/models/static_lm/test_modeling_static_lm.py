@@ -1118,6 +1118,15 @@ def test_from_pretrained_refuses_a_checkpoint_without_the_trained_rows_of_static
         StaticLMForCausalLM.from_pretrained(tmp_path, **fields)
 
 
+def test_from_pretrained_refuses_trained_rows_of_another_shape_even_when_mismatched_sizes_are_ignored(
+    tmp_path: Path,
+) -> None:
+    make_model('static_init').save_pretrained(tmp_path)
+
+    with pytest.raises(ValueError, match=r"has no \['model.input_embedding.rows_table'\] of the shape"):
+        StaticLMForCausalLM.from_pretrained(tmp_path, vocab_size=V + 2, ignore_mismatched_sizes=True)
+
+
 def test_a_static_init_model_built_from_the_table_takes_the_weights_of_a_static_one(tmp_path: Path) -> None:
     # The recipe of docs/architecture.md: build the static_init model from the table, then load the static one's
     # weights; the trained rows, which the static checkpoint lacks, keep the table they were built from.
