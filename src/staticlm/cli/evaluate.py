@@ -89,7 +89,7 @@ def evaluate(
         The result that was written to `args.output_file`.
     """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    # StaticLMForCausalLM.from_pretrained refuses a masked language model's checkpoint.
+    # StaticLMForCausalLM.from_pretrained refuses a masked language model's checkpoint by its weights.
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, device_map=device).eval()
     if type(model) not in metrics:
         scored = sorted(model_class.__name__ for model_class in metrics)

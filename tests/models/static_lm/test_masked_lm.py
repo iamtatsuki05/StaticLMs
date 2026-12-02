@@ -11,7 +11,7 @@ from transformers import AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM, 
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMPreTrainedModel
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm.optimization import ADAM, MUON, build_muon_optimizer
 from tests.models.static_lm.test_modeling_static_lm import frozen_tables, read_rows
 
@@ -194,37 +194,113 @@ def test_save_and_load_keep_logits_and_auto_classes_give_the_models(
         torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
 
 
-def _causal_model() -> StaticLMForCausalLM:
+GPT2 = DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 1, 'n_head': 2, 'n_positions': 16}
+OUTPUT_MODES = ['learned', 'static', 'static_small', 'static_init', 'small_only', 'static_small_2nd_table']
+
+
+def make_causal_model(output_embedding: str = 'learned') -> StaticLMForCausalLM:
+    """`make_model`'s config and tables under the causal head, with a GPT-2 body."""
     torch.manual_seed(0)
-    gpt2 = DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 1, 'n_head': 2, 'n_positions': 16}
-    return StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D, text_config=gpt2), torch.randn(V, D))
+    output = OUTPUTS[output_embedding]
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        output_embedding=output_embedding.removesuffix('_2nd_table').removesuffix('_unit'),
+        text_config=GPT2,
+        **output,
+    )
+    tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in output else {}
+    return StaticLMForCausalLM(config, torch.randn(V, D), **tables).eval()
 
 
-@pytest.mark.parametrize(
-    ('save', 'load_class', 'auto_class'),
-    [
-        (_causal_model, StaticLMForMaskedLM, AutoModelForMaskedLM),
-        (make_model, StaticLMForCausalLM, AutoModelForCausalLM),
-    ],
+def _set_architectures(path: Path, architectures: list[str] | None) -> None:
+    config = json.loads((path / 'config.json').read_text())
+    (path / 'config.json').write_text(json.dumps(config | {'architectures': architectures}))
+
+
+MASKED_REFUSAL = (
+    r'is of a StaticLMForMaskedLM.*not a {}: it holds \[.transform\.0\.bias.*'
+    r'Load it with StaticLMForMaskedLM\.from_pretrained, or StaticLMModel\.from_pretrained'
 )
-def test_a_checkpoint_of_the_other_head_is_refused(
-    tmp_path: Path, save: Any, load_class: type[StaticLMPreTrainedModel], auto_class: Any
+CAUSAL_REFUSAL = (
+    r'is of a StaticLMForCausalLM.*not a {}: it holds a trained lm_head but no \[.transform\.0\.bias.*'
+    r'Load it with StaticLMForCausalLM\.from_pretrained, or StaticLMModel\.from_pretrained'
+)
+
+
+def test_the_masked_head_modules_are_what_the_causal_head_lacks() -> None:
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, text_config=BERT)
+    masked, causal = StaticLMForMaskedLM(config, torch.randn(V, D)), StaticLMForCausalLM(config, torch.randn(V, D))
+    only_masked = masked.state_dict().keys() - causal.state_dict().keys()
+
+    prefixes = tuple(f'{name}.' for name in StaticLMForMaskedLM.masked_head_modules)
+    assert only_masked and all(key.startswith(prefixes) for key in only_masked)
+
+
+@pytest.mark.parametrize('output_embedding', OUTPUT_MODES)
+def test_a_checkpoint_of_the_other_head_is_refused(tmp_path: Path, output_embedding: str) -> None:
+    make_model(output_embedding=output_embedding).save_pretrained(tmp_path / 'masked')
+    make_causal_model(output_embedding).save_pretrained(tmp_path / 'causal')
+
+    for load in (StaticLMForCausalLM.from_pretrained, AutoModelForCausalLM.from_pretrained):
+        with pytest.raises(ValueError, match=MASKED_REFUSAL.format('StaticLMForCausalLM')):
+            load(tmp_path / 'masked')
+    for load in (StaticLMForMaskedLM.from_pretrained, AutoModelForMaskedLM.from_pretrained):
+        with pytest.raises(ValueError, match=CAUSAL_REFUSAL.format('StaticLMForMaskedLM')):
+            load(tmp_path / 'causal')
+
+
+@pytest.mark.parametrize('architectures', [None, ['MyMaskedLM']])
+def test_a_masked_checkpoint_is_refused_whatever_its_architectures(
+    tmp_path: Path, architectures: list[str] | None
 ) -> None:
-    saved = save()
-    saved.save_pretrained(tmp_path)
-    other = type(saved).__name__
+    make_model().save_pretrained(tmp_path)
+    _set_architectures(tmp_path, architectures)
+    config = StaticLMConfig.from_pretrained(tmp_path)
+    config.architectures = None
 
-    for load in (load_class.from_pretrained, auto_class.from_pretrained):
-        with pytest.raises(ValueError) as error:
-            load(tmp_path)
-        assert str(error.value) == (
-            f"the checkpoint holds a {other} (config.architectures is ['{other}']), not a {load_class.__name__}: "
-            'its head was trained for the other task, and loading would drop or newly initialize part of it. Load it '
-            f'with {other}.from_pretrained, or StaticLMModel.from_pretrained for the hidden states alone.'
-        )
+    loads: list[dict[str, Any]] = [{}, {'config': config}]
+    for kwargs in loads:
+        with pytest.raises(ValueError, match=MASKED_REFUSAL.format('StaticLMForCausalLM')) as error:
+            StaticLMForCausalLM.from_pretrained(tmp_path, **kwargs)
+        assert ('config.architectures' in str(error.value)) is (architectures is not None and not kwargs)
 
 
-@pytest.mark.parametrize('save', [_causal_model, make_model])
+@pytest.mark.parametrize('architectures', [None, ['MyCausalLM']])
+def test_a_causal_checkpoint_is_refused_whatever_its_architectures(
+    tmp_path: Path, architectures: list[str] | None
+) -> None:
+    make_causal_model().save_pretrained(tmp_path)
+    _set_architectures(tmp_path, architectures)
+    config = StaticLMConfig.from_pretrained(tmp_path)
+    config.architectures = None
+
+    loads: list[dict[str, Any]] = [{}, {'config': config}]
+    for kwargs in loads:
+        with pytest.raises(ValueError, match=CAUSAL_REFUSAL.format('StaticLMForMaskedLM')):
+            StaticLMForMaskedLM.from_pretrained(tmp_path, **kwargs)
+
+
+# A body checkpoint has no rows_table or separate output table, which static_init and _2nd_table refuse to start without.
+@pytest.mark.parametrize('output_embedding', ['learned', 'static', 'static_small', 'small_only'])
+def test_either_head_reads_a_checkpoint_of_the_body_alone(tmp_path: Path, output_embedding: str) -> None:
+    masked = make_model(output_embedding=output_embedding)
+    causal = make_causal_model(output_embedding)
+    masked.model.save_pretrained(tmp_path / 'masked')
+    causal.model.save_pretrained(tmp_path / 'causal')
+    x = torch.randint(0, V, (2, T))
+
+    for loaded, saved in (
+        (StaticLMForMaskedLM.from_pretrained(tmp_path / 'masked'), masked),
+        (StaticLMForCausalLM.from_pretrained(tmp_path / 'causal'), causal),
+    ):
+        with torch.no_grad():
+            torch.testing.assert_close(
+                loaded.model(x).last_hidden_state, saved.model(x).last_hidden_state, rtol=0, atol=0
+            )
+
+
+@pytest.mark.parametrize('save', [make_causal_model, make_model])
 def test_the_bare_model_reads_a_checkpoint_of_either_head(tmp_path: Path, save: Any) -> None:
     saved = save()
     saved.save_pretrained(tmp_path)
@@ -240,32 +316,18 @@ class ThirdPartyMaskedLM(StaticLMForMaskedLM):
     pass
 
 
-@pytest.mark.parametrize('architectures', [None, ['StaticLMModel'], ['ThirdPartyCausalLM']])
-def test_a_checkpoint_that_does_not_name_the_other_head_loads(tmp_path: Path, architectures: list[str] | None) -> None:
-    # A saved body, or a class outside staticlm whose head cannot be told from its name, is not refused.
-    saved = make_model()
-    saved.save_pretrained(tmp_path)
-    config = json.loads((tmp_path / 'config.json').read_text())
-    (tmp_path / 'config.json').write_text(json.dumps(config | {'architectures': architectures}))
-
-    loaded = StaticLMForMaskedLM.from_pretrained(tmp_path).eval()
-
-    x = torch.randint(0, V, (2, T))
-    torch.testing.assert_close(logits(loaded, x), logits(saved, x), rtol=0, atol=0)
-
-
 def test_a_subclass_of_a_head_loads_its_own_head_and_refuses_the_other(tmp_path: Path) -> None:
     saved = make_model()
     saved.save_pretrained(tmp_path / 'masked')
     config = StaticLMConfig(vocab_size=V, embedding_size=D, text_config=BERT)
     ThirdPartyMaskedLM(config, torch.randn(V, D)).save_pretrained(tmp_path / 'subclass')
-    _causal_model().save_pretrained(tmp_path / 'causal')
+    make_causal_model().save_pretrained(tmp_path / 'causal')
 
     assert type(StaticLMForMaskedLM.from_pretrained(tmp_path / 'subclass')) is StaticLMForMaskedLM
     loaded = ThirdPartyMaskedLM.from_pretrained(tmp_path / 'masked').eval()
     x = torch.randint(0, V, (2, T))
     torch.testing.assert_close(logits(loaded, x), logits(saved, x), rtol=0, atol=0)
-    with pytest.raises(ValueError, match='holds a StaticLMForCausalLM .* not a StaticLMForMaskedLM'):
+    with pytest.raises(ValueError, match=CAUSAL_REFUSAL.format('ThirdPartyMaskedLM')):
         ThirdPartyMaskedLM.from_pretrained(tmp_path / 'causal')
 
 

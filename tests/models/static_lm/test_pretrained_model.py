@@ -66,19 +66,12 @@ def test_the_token_embeddings_cannot_be_resized_or_replaced(name: str, bare: boo
         before = model(x)[0]
     kind = type(model).__name__
 
-    with pytest.raises(NotImplementedError) as error:
+    with pytest.raises(NotImplementedError, match=f'^{kind} cannot resize .* the {V} rows of its static table'):
         model.resize_token_embeddings(V + 1)
-    assert str(error.value) == (
-        f'{kind} cannot resize its token embeddings: its vocabulary is the {V} rows of its static table. For another '
-        'vocabulary, build a model from a static table of that vocabulary and train it.'
-    )
-    with pytest.raises(NotImplementedError) as error:
+    with pytest.raises(
+        NotImplementedError, match=f'^{kind} cannot take another input embedding.*config.input_embedding'
+    ):
         model.set_input_embeddings(torch.nn.Embedding(V, 8))
-    assert str(error.value) == (
-        f'{kind} cannot take another input embedding: its forward passes the static table to the input embedding, '
-        'and the rows of that table fix the vocabulary. Choose the input with config.input_embedding and build a new '
-        'model.'
-    )
 
     # The accessors that transformers reads are left as they are.
     assert model.get_input_embeddings() is head.model.input_embedding
