@@ -2,15 +2,19 @@ import json
 import math
 import time
 from collections.abc import Callable
+from itertools import accumulate
 from pathlib import Path
 from typing import Any
 
 import pytest
 import torch
 from datasets import Dataset
+from torch.overrides import TorchFunctionMode
+from transformers import DataCollatorForLanguageModeling, PreTrainedTokenizerBase, TrainingArguments
 
+from staticlm.cli.arguments import StaticLMTrainingArguments
 from staticlm.cli.train import build_trainer
-from staticlm.trainer import optimizer_state_metrics
+from staticlm.trainer import StaticLMTrainer, optimizer_state_metrics
 from tests.cli.conftest import Parse
 
 
@@ -81,7 +85,7 @@ def _check_token_counts(log_history: list[dict[str, Any]], first_step: int = 0) 
 @pytest.mark.parametrize(
     'batch', [{}, {'per_device_train_batch_size': 4, 'gradient_accumulation_steps': 4}], ids=['plain', 'accumulated']
 )
-def test_token_counts_follow_from_steps_without_the_trainers_count(
+def test_token_counts_add_up_the_batches_without_the_trainers_count(
     train_config: dict[str, Any], parse: Parse, batch: dict[str, int]
 ) -> None:
     train_config.update(max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, **batch)
@@ -93,34 +97,70 @@ def test_token_counts_follow_from_steps_without_the_trainers_count(
     assert trainer.state.num_input_tokens_seen == 20 * TOKENS_PER_STEP
 
 
-def test_token_counts_restart_from_the_checkpoint_step(train_config: dict[str, Any], parse: Parse) -> None:
+def test_token_counts_continue_from_the_checkpoint(train_config: dict[str, Any], parse: Parse) -> None:
     out = Path(train_config['output_dir'])
     train_config.update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=10)
-    build_trainer(parse(train_config)).train()
+    full = build_trainer(parse(train_config))
+    full.train()
     state_file = out / 'checkpoint-10' / 'trainer_state.json'
     saved = json.loads(state_file.read_text())
     assert saved['num_input_tokens_seen'] == 10 * TOKENS_PER_STEP
-    # A checkpoint saved without any token count, as staticlm saved them before it counted tokens itself.
-    state_file.write_text(json.dumps({**saved, 'num_input_tokens_seen': 0}))
 
     resumed = build_trainer(parse(train_config))
     resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
     _check_token_counts(resumed.state.log_history, first_step=10)
+    counts = [[(e['step'], e['num_input_tokens_seen']) for e in t.state.log_history] for t in (full, resumed)]
+    assert counts[1] == counts[0]
+
+    # The resume adds to the checkpoint's count rather than working it out from the step.
+    state_file.write_text(json.dumps({**saved, 'num_input_tokens_seen': saved['num_input_tokens_seen'] + 1000}))
+    offset = build_trainer(parse(train_config))
+    offset.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
+    assert offset.state.num_input_tokens_seen == 20 * TOKENS_PER_STEP + 1000
 
 
-def test_token_count_is_exact_when_the_partial_batch_is_dropped(
-    train_config: dict[str, Any], parse: Parse, tmp_path: Path
-) -> None:
-    # 40 blocks in batches of 16 end each epoch with a batch of 8; dataloader_drop_last skips it.
-    train_config.update(max_train_samples=40, max_steps=6, dataloader_drop_last=True)
+def test_a_partial_batch_counts_its_own_tokens(train_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    # 40 blocks in batches of 16 end each epoch with a batch of 8.
+    train_config.update(max_train_samples=40, max_steps=6)
     counted = build_trainer(parse(train_config))
     counted.train()
     train_config.update(output_dir=str(tmp_path / 'read'), include_num_input_tokens_seen='all')
     read = build_trainer(parse(train_config))
     read.train()
 
-    assert counted.state.epoch == 3
-    assert counted.state.num_input_tokens_seen == read.state.num_input_tokens_seen == 6 * TOKENS_PER_STEP
+    assert counted.state.epoch == 2
+    assert counted.state.num_input_tokens_seen == read.state.num_input_tokens_seen == 2 * 40 * 8
+
+
+class _HostReads(TorchFunctionMode):
+    """Record the calls that read a tensor's value on the host, which on a GPU wait for it."""
+
+    READS = frozenset({'item', 'tolist', 'cpu', 'numpy', '__bool__', '__int__', '__float__', '__index__'})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+
+    def __torch_function__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        if getattr(func, '__name__', None) in self.READS:
+            self.reads.append(func.__name__)
+        return func(*args, **(kwargs or {}))
+
+
+def test_counting_a_batch_reads_nothing_on_the_host(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(max_steps=4, logging_steps=2, gradient_accumulation_steps=2, per_device_train_batch_size=8)
+    trainer = build_trainer(parse(train_config))
+    add, spy = trainer.token_counter.add, _HostReads()
+
+    def watched_add(inputs: Any) -> None:
+        with spy:
+            add(inputs)
+
+    trainer.token_counter.add = watched_add  # type: ignore[method-assign]
+    trainer.train()
+
+    assert spy.reads == []
+    assert trainer.state.num_input_tokens_seen == 4 * TOKENS_PER_STEP
 
 
 def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str, Any], parse: Parse) -> None:
@@ -137,19 +177,44 @@ def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str,
     assert all(e['tokens_per_second'] * e['seconds_per_step'] < TOKENS_PER_STEP for e in train_logs)
 
 
-def test_counting_block_tokens_rejects_split_batches(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['accelerator_config'] = {'split_batches': True}
-    with pytest.raises(ValueError, match='split_batches'):
-        build_trainer(parse(train_config))
-
-
-def test_counting_block_tokens_needs_blocks_of_one_length(train_config: dict[str, Any], parse: Parse) -> None:
+def test_a_dataset_of_texts_of_any_length_is_counted_without_its_padding(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
     trainer = build_trainer(parse(train_config))
-    assert isinstance(trainer.train_dataset, Dataset)
-    texts = Dataset.from_dict({'input_ids': [[5, 6], [5, 6, 7]]})
-    for dataset in (texts, trainer.train_dataset.to_list()):
-        with pytest.raises(TypeError, match='include_num_input_tokens_seen'):
-            type(trainer)(model=trainer.model, args=trainer.args, train_dataset=dataset)
+    tokenizer = trainer.processing_class
+    assert isinstance(tokenizer, PreTrainedTokenizerBase)
+    texts = [' '.join(f'w{i % 30}' for i in range(n)) for n in (3, 1, 6, 4, 2, 5, 6, 1, 3)]
+    rows = tokenizer(texts)  # [CLS] and [SEP] around each, input_ids and attention_mask of any length
+    dataset = Dataset.from_dict(dict(rows))
+    args = StaticLMTrainingArguments(
+        output_dir=str(tmp_path / 'texts'), per_device_train_batch_size=4, max_steps=3, logging_steps=1, use_cpu=True
+    )
+    pad = DataCollatorForLanguageModeling(tokenizer, mlm=False)
+    batches = []
+
+    def collator(examples: list[dict[str, Any]]) -> dict[str, Any]:
+        batches.append(pad(examples))
+        return batches[-1]
+
+    texts_trainer = StaticLMTrainer(model=trainer.model, args=args, train_dataset=dataset, data_collator=collator)
+    texts_trainer.train()
+
+    # Batches of 4, 4 and 1 texts, each padded to its longest text; the padding is not counted.
+    assert [b['input_ids'].shape[0] for b in batches] == [4, 4, 1]
+    assert sum(b['input_ids'].numel() for b in batches) > sum(len(ids) for ids in rows['input_ids'])
+    expected = list(accumulate(int(b['attention_mask'].sum()) for b in batches))
+    assert [e['num_input_tokens_seen'] for e in texts_trainer.state.log_history if 'loss' in e] == expected
+    assert texts_trainer.state.num_input_tokens_seen == sum(len(ids) for ids in rows['input_ids'])
+
+
+def test_the_trainer_needs_staticlm_training_arguments(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_trainer(parse(train_config)).model
+    monkeypatch.chdir(tmp_path)  # the default arguments' output_dir, which the Trainer makes
+    with pytest.raises(ValueError, match='StaticLMTrainingArguments'):
+        StaticLMTrainer(model=model, args=TrainingArguments(output_dir=train_config['output_dir']))
+    assert isinstance(StaticLMTrainer(model=model).args, StaticLMTrainingArguments)
 
 
 def _nan_from_step(step: int, compute_loss: Callable[..., Any]) -> Callable[..., Any]:
