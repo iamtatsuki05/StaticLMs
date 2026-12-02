@@ -125,6 +125,17 @@ def test_bootstrap_of_one_window_has_no_width() -> None:
     assert bootstrap_interval(np.array([2.5])) == {'mean': 2.5, 'ci_low': 2.5, 'ci_high': 2.5}
 
 
+def test_bootstrap_rejects_no_values() -> None:
+    with pytest.raises(ValueError, match=r'non-empty 1-D array.*got shape \(0,\)'):
+        bootstrap_interval(np.array([]))
+
+
+@pytest.mark.parametrize('shape', [(4, 3), ()])
+def test_bootstrap_rejects_values_that_are_not_one_dimensional(shape: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match=r'non-empty 1-D array.*got shape'):
+        bootstrap_interval(np.ones(shape))
+
+
 def test_bootstrap_of_a_constant_has_no_width() -> None:
     assert bootstrap_interval(np.full(10, 3.0)) == {'mean': 3.0, 'ci_low': 3.0, 'ci_high': 3.0}
 

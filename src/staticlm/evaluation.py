@@ -22,6 +22,8 @@ def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 
         `{"mean", "ci_low", "ci_high"}`.
     """
     values = np.asarray(values, dtype=np.float64)
+    if values.ndim != 1 or len(values) == 0:
+        raise ValueError(f'values must be a non-empty 1-D array with one value per block, got shape {values.shape}')
     resampled = values[np.random.default_rng(seed).integers(0, len(values), (num_samples, len(values)))]
     ci_low, ci_high = np.percentile(resampled.mean(axis=-1), [2.5, 97.5])
     return {'mean': float(values.mean()), 'ci_low': float(ci_low), 'ci_high': float(ci_high)}
