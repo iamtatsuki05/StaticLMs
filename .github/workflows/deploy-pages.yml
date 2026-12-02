@@ -2,7 +2,7 @@ name: Deploy docs to GitHub Pages
 
 # Manual runs only. A Pages site built from a private repository is public on most plans, so a push trigger
 # could publish the docs before the code is meant to be public. Add `push: branches: [main]` once it is.
-# One-time setup: docs/en/guides/release.md.
+# One-time setup: "Docs site and releases" in CONTRIBUTING.md.
 on:
   workflow_dispatch:
 

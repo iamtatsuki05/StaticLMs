@@ -184,12 +184,11 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 ## Documentation
 
 - [Architecture](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/conceptual/architecture.md): data shapes, the language model and the masked language model, registries
-- [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/configuration.md): every config field
+- [Configuration](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/configuration.md): how config files and flags combine, where each argument is described, the config file schema
 - [Training and evaluation](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md): Trainer, schedules, optimizer, logged metrics, result schema
 - [Experiment tracking](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/tracking.md): W&B and TensorBoard, run names, offline mode
 - [Distributed training](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/distributed.md): more GPUs at a fixed global batch, DDP, DeepSpeed ZeRO, torch.compile
 - [Extending](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/extending.md): another Transformer, an input or output embedding or a head
-- [Docs site and releases](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/release.md): building the docs, GitHub Pages, PyPI Trusted Publishing, release steps
 
 Japanese versions are in [docs/ja/](https://github.com/iamtatsuki05/staticlm/tree/main/docs/ja). The research models, the reproduction of the preliminary experiment and AutoTP are documented in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md).
 
@@ -200,7 +199,7 @@ uv run tox                  # ruff check, ruff format --check, mypy, mypy on res
 sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
 
-See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIBUTING.md) for the workflow and [docs/en/guides/release.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/release.md) for releases.
+See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIBUTING.md) for the workflow, the docs site and releases.
 
 ## Layout
 

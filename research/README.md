@@ -91,6 +91,8 @@ The training settings of `sd.py --mode direct` map as follows. The model is not 
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `max_eval_samples: 480`, `per_device_eval_batch_size: 16` in `examples/config/eval/lm.yaml` |
 
+The GPT-2 layer of the default `text_config` has the same parameters as the prototype's block. The parameter counts in [docs/en/conceptual/architecture.md](../docs/en/conceptual/architecture.md#language-model) are each 256 lower than they were before staticlm took its Transformer from transformers: there is no BOS row or vector any more (`static_small` and `small_only` also lose the 64-wide BOS row of the small table).
+
 #### Two-stage language model
 
 The check builds `Span` with `--K 4 --T 16 --plan_layers 1` (four spans) for every `--plan` (`joint`, `detach`, `free`, `true`), `--cond` and `--target` with one realizer layer, plus `--plan true --noise 0.3` (both targets), `--mode planner` (both targets), a realizer with 0 layers, and `--lam 0.5 --gamma 0.85`: 22 cases, all within 3.6e-7 (most exactly 0.0). The noise cases run both models in training mode right after the same `torch.manual_seed`, so they draw the same noise.
@@ -492,6 +494,19 @@ DDP stays ahead. AutoTP gains more as the layers get wider, but at hidden 1024 i
 - **torch.compile** (measured: 1.73 times, peak memory 11.39 to 5.98 GiB). The likely reason (inferred): compilation fuses the float32 cast of the logits with the cross-entropy, so the float32 copy of the 32,768 x 29,528 logits is not written to memory, and that part dominates the step.
 
 Not measured: AutoTP against data parallelism on the same engine with 4 GPUs and with the deeper models (for example ZeRO-1 with the same `torch_autocast` config), and DDP against ZeRO-1 with the same gradient precision.
+
+## `dispatch_batches` with a stream
+
+`dispatch_batches` decides how accelerate hands an iterable dataset, such as `streaming: true`, to several processes: `true` (accelerate's default for an iterable dataset) has rank 0 read the blocks of every rank and send each rank its slice, `false` has every rank read the whole stream and keep its own slice (see [docs/en/guides/distributed.md](../docs/en/guides/distributed.md#data-loading)). `examples/config/train/lm_static_distributed.yaml` sets `false` because it was faster in every paired run below.
+
+These runs are not those of [Measurements](#measurements). They trained the ReScan decoder's default recipe (`research/config/train/distributed.yaml`) for 1,000 steps with DDP on 2 and 4 GPUs of one node, reading the endless window stream that staticlm read before the `datasets` pipeline, an iterable dataset like `streaming`. Each setting ran 4 times, alternating with the other. The record of these runs does not state the GPU model or the software versions. Step time in s/step:
+
+| GPUs | `true` (rank 0 reads), s/step | `false` (every rank reads), s/step |
+|---|---|---|
+| 2 | 0.0333, 0.0342, 0.0355, 0.0352 (mean 0.0346) | 0.0320, 0.0322, 0.0324, 0.0339 (mean 0.0326) |
+| 4 | 0.0215, 0.0240, 0.0231, 0.0228 (mean 0.0228) | 0.0208, 0.0216, 0.0224, 0.0224 (mean 0.0218) |
+
+Reading the windows cost little either way (0.5 ms per step on one GPU, done by the data loader workers). The likely cost of `true` (inferred, not profiled) is that every step waits for rank 0 to send the batch layout (`broadcast_object_list`) and then the batch itself. An earlier 200-step smoke run on 2 GPUs showed the opposite order (0.0332 against 0.0346 s/step, three logging intervals), so the gap is small. The 10,000-step DDP runs of [Measurements](#measurements) used `true`, accelerate's default.
 
 ## Extending
 

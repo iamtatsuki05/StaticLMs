@@ -2,7 +2,7 @@ name: Publish to PyPI
 
 # Runs when a GitHub release is published, or by hand. It uploads only when [project].version in
 # pyproject.toml is not on PyPI yet: PyPI refuses to replace an existing version, so a second run for the
-# same version skips the upload instead of failing. One-time setup: docs/en/guides/release.md.
+# same version skips the upload instead of failing. One-time setup: "Docs site and releases" in CONTRIBUTING.md.
 on:
   release:
     types: [published]
