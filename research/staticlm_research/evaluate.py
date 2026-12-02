@@ -1,15 +1,21 @@
-"""`python -m staticlm_research.evaluate [CONFIG_FILE] [--flag value ...]`: `staticlm-eval` for the research models.
+"""`python -m staticlm_research.evaluate [CONFIG] [--flag value ...]`: `staticlm eval` for the research models.
 
-Scores what `staticlm-eval` scores, plus `ReScanDecoder` and `SpanLM`, with `ResearchEvalArguments`.
+Scores what `staticlm eval` scores, plus `ReScanDecoder` and `SpanLM`, with `ResearchEvalArguments`.
 """
 
-import logging
 import sys
 
 from transformers import AutoConfig
 
 from staticlm.cli import evaluate as run
-from staticlm.cli.arguments import EVAL_GROUPS, GENERATION_ARGUMENTS, ArgumentsError, parse_eval_arguments
+from staticlm.cli import set_up_logging
+from staticlm.cli.arguments import (
+    EVAL_GROUPS,
+    GENERATION_ARGUMENTS,
+    ArgumentsError,
+    eval_log_level,
+    parse_eval_arguments,
+)
 from staticlm.data import DataArguments
 from staticlm.evaluation import EvaluationResult
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
@@ -60,18 +66,12 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Evaluate from a flat YAML, JSON or TOML file plus flags, as `staticlm-eval` does."""
+    """Evaluate from a flat YAML, JSON or TOML file plus flags, as `staticlm eval` does."""
     try:
         args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
-    logging.basicConfig(
-        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-        datefmt='%m/%d/%Y %H:%M:%S',
-        handlers=[logging.StreamHandler(sys.stdout)],
-    )
-    for name in ('staticlm', 'staticlm_research'):
-        logging.getLogger(name).setLevel(logging.INFO)
+    set_up_logging(eval_log_level(args), ('staticlm', 'staticlm_research'))
     evaluate(args, data_args)
 
 

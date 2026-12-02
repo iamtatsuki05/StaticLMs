@@ -1,4 +1,4 @@
-"""`python -m staticlm_research.train [CONFIG_FILE] [--flag value ...]`: `staticlm-train` for the research models.
+"""`python -m staticlm_research.train [CONFIG] [--flag value ...]`: `staticlm train` for the research models.
 
 The run is built from staticlm's parts in the order of `staticlm.cli.train.build_trainer`, with
 `ResearchTrainingArguments` and `ResearchTrainer`, plus what the research models need: the AutoTP check, blocks of
@@ -16,6 +16,7 @@ import transformers
 from datasets import Dataset
 from transformers import AutoTokenizer, PreTrainedModel, set_seed
 
+from staticlm.cli import set_up_logging
 from staticlm.cli.arguments import (
     TRAIN_GROUPS,
     ArgumentsError,
@@ -160,7 +161,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
 
 
 def train(arguments: ParsedArguments) -> Path:
-    """Train a model and save it at the root of `output_dir`, as `staticlm-train` does.
+    """Train a model and save it at the root of `output_dir`, as `staticlm train` does.
 
     Returns:
         `output_dir`, the directory of the saved model.
@@ -171,26 +172,16 @@ def train(arguments: ParsedArguments) -> Path:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Train from a flat YAML, JSON or TOML file plus flags, as `staticlm-train` does."""
+    """Train from a flat YAML, JSON or TOML file plus flags, as `staticlm train` does."""
     try:
         arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
     training_args = arguments.training_args
-    logging.basicConfig(
-        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
-        datefmt='%m/%d/%Y %H:%M:%S',
-        handlers=[logging.StreamHandler(sys.stdout)],
-    )
     if training_args.should_log:
         # The default of training_args.log_level is passive, so we set log level at info here to have that default.
         transformers.utils.logging.set_verbosity_info()
-    log_level = training_args.get_process_log_level()
-    for name in ('staticlm', 'staticlm_research'):
-        logging.getLogger(name).setLevel(log_level)
-    transformers.utils.logging.set_verbosity(log_level)
-    transformers.utils.logging.enable_default_handler()
-    transformers.utils.logging.enable_explicit_format()
+    set_up_logging(training_args.get_process_log_level(), ('staticlm', 'staticlm_research'))
     train(arguments)
 
 

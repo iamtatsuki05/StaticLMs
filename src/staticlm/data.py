@@ -10,7 +10,7 @@ batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF
 import logging
 from functools import partial
 from itertools import chain
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import pyarrow.compute as pc
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
@@ -37,7 +37,9 @@ def _extension(path: str) -> str:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class DataArguments:
-    """The text a model is scored on, and how it is cut into blocks. `staticlm-train` adds the training data."""
+    """The text a model is scored on, and how it is cut into blocks. `staticlm train` adds the training data."""
+
+    _argument_group_name: ClassVar[str] = 'data'
 
     dataset_name: Annotated[
         str | None,

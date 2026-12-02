@@ -1,5 +1,5 @@
 """Score a language model on blocks of text: per-block metrics, each reported as its mean over the blocks with a 95%
-bootstrap interval (`evaluate_language_model`, used by `staticlm-eval`)."""
+bootstrap interval (`evaluate_language_model`, used by `staticlm eval`)."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -32,10 +32,10 @@ class Interval(TypedDict):
 
 
 class EvaluationResult(BaseModel):
-    """What `evaluate_language_model` measured, and what `staticlm-eval` writes as JSON.
+    """What `evaluate_language_model` measured, and what `staticlm eval` writes as JSON.
 
     The data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`) say how the blocks
-    were made, which only the caller knows: `evaluate_language_model` leaves them unset and `staticlm-eval` fills them.
+    were made, which only the caller knows: `evaluate_language_model` leaves them unset and `staticlm eval` fills them.
     """
 
     model_config = ConfigDict(frozen=True, extra='forbid')
@@ -43,17 +43,23 @@ class EvaluationResult(BaseModel):
     model_name_or_path: str | None = Field(
         description='Where the model was loaded from; unset for a model built in memory.'
     )
-    dataset_name: str | None = None
-    dataset_config_name: str | None = None
-    validation_file: str | None = None
+    dataset_name: str | None = Field(default=None, description='The dataset the blocks were cut from, if any.')
+    dataset_config_name: str | None = Field(default=None, description='The configuration of dataset_name, if any.')
+    validation_file: str | None = Field(default=None, description='The file the blocks were cut from, if any.')
     num_blocks: int = Field(description='Blocks scored. A packed row without a scored token is not counted.')
     block_size: int = Field(
-        description='Tokens per block: the longest row scored, or the configured block_size in staticlm-eval.'
+        description='Tokens per block: the longest row scored, or the configured block_size in staticlm eval.'
     )
     device: str = Field(description='The GPU name, or the device type.')
-    staticlm_version: str
-    metrics: dict[str, Interval]
-    packing_strategy: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    staticlm_version: str = Field(description='The staticlm version that scored the model.')
+    metrics: dict[str, Interval] = Field(
+        description='Each metric by name, such as ce: its mean over the blocks and 95% bootstrap interval.'
+    )
+    packing_strategy: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='How the texts were packed into rows; left out of the JSON for blocks.',
+    )
     packing_mask_document_starts: bool | None = Field(
         default=None,
         exclude_if=lambda value: value is None,

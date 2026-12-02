@@ -9,8 +9,8 @@ from pydantic import TypeAdapter
 from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
+from staticlm.cli import main
 from staticlm.cli.arguments import TRAIN_GROUPS, ArgumentsError, argument_parser, parse_arguments, validate_arguments
-from staticlm.cli.train import main
 from staticlm.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
 from tests.config_files import to_toml, write_config
@@ -167,7 +167,7 @@ def test_a_config_file_that_cannot_be_read_is_an_error_naming_it(
     if text is not None:
         path.write_text(text)
     with pytest.raises(SystemExit) as exit_info:
-        main([str(path)])
+        main(['train', str(path)])
     assert isinstance(exit_info.value.code, str)
     assert exit_info.value.code.startswith(f'error: invalid arguments\n  {path}: {expected}')
 
@@ -204,7 +204,7 @@ def test_staticlm_train_exits_with_every_problem_by_name(
 ) -> None:
     config = {key: value for key, value in (train_config | change).items() if value is not None}
     with pytest.raises(SystemExit) as exit_info:
-        main([str(write_config(tmp_path / 'train.yaml', config))])
+        main(['train', str(write_config(tmp_path / 'train.yaml', config))])
     assert exit_info.value.code == '\n'.join(['error: invalid arguments', *(f'  {line}' for line in expected)])
 
 

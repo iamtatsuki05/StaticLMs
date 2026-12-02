@@ -19,7 +19,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 uv run pytest research/tests
 ```
 
-The two entry points read a config file and flags as `staticlm-train` and `staticlm-eval` do (see [docs/configuration.md](../docs/configuration.md)), take the arguments in [Configuration](#configuration) as well, and also train and score `static_lm` models. One process per GPU:
+The two entry points read a config file and flags as `staticlm train` and `staticlm eval` do (see [docs/configuration.md](../docs/configuration.md)), take the arguments in [Configuration](#configuration) as well, and also train and score `static_lm` models. One process per GPU:
 
 ```bash
 PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
@@ -134,7 +134,7 @@ These cases are not stored in `prelim_span_parity.npz`: the 1,024-wide MLP would
 | loss `ce + fl` | `plan_loss_weight: 1.0` |
 | `--flow_steps 32` and the fixed 8 | `flow_steps: [32, 8]` in `research/config/eval/lm_generation.yaml` |
 | `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`, `max_new_tokens: 64`, `max_eval_samples: 256` |
-| evaluator `sv_d_L8.pt` and the direct samples `sv_d_L1/L2/L8` | `evaluator_name_or_path` (an 8-layer `static_lm`); run `staticlm-eval` with each direct model as `model_name_or_path` for the `sample_t<T>` rows |
+| evaluator `sv_d_L8.pt` and the direct samples `sv_d_L1/L2/L8` | `evaluator_name_or_path` (an 8-layer `static_lm`); run `staticlm eval` with each direct model as `model_name_or_path` for the `sample_t<T>` rows |
 
 | `flow.py` `PlanFlow` | `SpanLM` |
 |---|---|
@@ -311,7 +311,7 @@ research/staticlm_research/
 
 ## Configuration
 
-The entry points take every argument of `staticlm-train` and `staticlm-eval` (see [docs/configuration.md](../docs/configuration.md)) and the ones below. `model_type` (without `config_name`) also takes `rescan` and `span_lm`. A config value the model rejects (an unknown `conditioning`, or a `span_lm` option that would have no effect with the chosen `plan`) is an error before training starts. `mlm: true` and `packing: true` are errors for `rescan` and `span_lm`, and `text_config_overrides` is an error for them too.
+The entry points take every argument of `staticlm train` and `staticlm eval` (see [docs/configuration.md](../docs/configuration.md)) and the ones below. `model_type` (without `config_name`) also takes `rescan` and `span_lm`. A config value the model rejects (an unknown `conditioning`, or a `span_lm` option that would have no effect with the chosen `plan`) is an error before training starts. `mlm: true` and `packing: true` are errors for `rescan` and `span_lm`, and `text_config_overrides` is an error for them too.
 
 `model_type: rescan` (ReScan decoder)
 
@@ -429,7 +429,7 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 
 ### Measurements
 
-All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`research/config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD with the cosine decay the config had then (it now decays linearly, see [training.md](../docs/training.md#learning-rate-schedules)), 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm-eval` on the first 4,000 windows of `valid.bin` (the token file of the pipeline before `datasets`; the same blocks as the first 4,000 of WikiText-103's validation split with `add_special_tokens: false`, up to the remainders described in [training.md](../docs/training.md#data)). Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`research/config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD with the cosine decay the config had then (it now decays linearly, see [training.md](../docs/training.md#learning-rate-schedules)), 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm eval` on the first 4,000 windows of `valid.bin` (the token file of the pipeline before `datasets`; the same blocks as the first 4,000 of WikiText-103's validation split with `add_special_tokens: false`, up to the remainders described in [training.md](../docs/training.md#data)). Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
 
 | Configuration | GPUs | Mixed precision | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
 |---|---|---|---|---|---|---|---|---|

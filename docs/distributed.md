@@ -13,7 +13,7 @@ gradient_accumulation_steps: 1
 
 staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `config/train/lm_static_distributed.yaml` is `lm_static.yaml` with `global_batch_size: 64`.
 
-The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm-train` run is one process. After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
+The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm train` run is one process. After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
 Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the shipped configs, on any number of GPUs.
 
@@ -22,11 +22,11 @@ Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the s
 One process per GPU:
 
 ```bash
-torchrun --standalone --nproc_per_node=4 --no-python staticlm-train config/train/lm_static_distributed.yaml
-accelerate launch --num_processes=4 --no_python staticlm-train config/train/lm_static_distributed.yaml
+torchrun --standalone --nproc_per_node=4 --no-python staticlm train config/train/lm_static_distributed.yaml
+accelerate launch --num_processes=4 --no_python staticlm train config/train/lm_static_distributed.yaml
 ```
 
-`--no-python` (`--no_python` for accelerate) runs the `staticlm-train` command itself instead of a Python script.
+`--no-python` (`--no_python` for accelerate) runs the `staticlm train` command itself instead of a Python script.
 
 ## Data loading
 
@@ -64,7 +64,7 @@ pip install 'staticlm[distributed]'
 Pass a config with `deepspeed`. The examples in `config/train/ds_config/` are `ds_zero1.json` and `ds_zero2.json`:
 
 ```bash
-torchrun --standalone --nproc_per_node=2 --no-python staticlm-train config/train/lm_static_distributed.yaml \
+torchrun --standalone --nproc_per_node=2 --no-python staticlm train config/train/lm_static_distributed.yaml \
     --deepspeed config/train/ds_config/ds_zero1.json
 ```
 

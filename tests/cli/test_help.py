@@ -23,7 +23,7 @@ def check_help_lists_every_argument_with_its_description(
 
     assert exit_info.value.code == 0
     out = capsys.readouterr().out
-    assert out.startswith('usage: ')
+    assert out.startswith('Usage: ')
     # argparse wraps the lines, also at hyphens.
     help_text = ''.join(out.split())
     for cls in groups.values():
@@ -39,7 +39,7 @@ def check_help_lists_every_argument_with_its_description(
 @pytest.mark.parametrize(
     ('parse', 'groups'),
     [(parse_arguments, TRAIN_GROUPS), (parse_eval_arguments, EVAL_GROUPS)],
-    ids=['staticlm-train', 'staticlm-eval'],
+    ids=['staticlm train', 'staticlm eval'],
 )
 def test_help_lists_every_argument_with_its_description(
     parse: Callable[[list[str]], Any], groups: dict[str, type[Any]], capsys: pytest.CaptureFixture[str]

@@ -88,7 +88,7 @@ def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path:
     )
     flags = ['--output_file', args.output_file, '--max_eval_samples', '5', '--bootstrap_samples', '50']
     # A separate process: the command configures the root logger, which must not leak into other tests.
-    code = f'from staticlm.cli.evaluate import main; main({[str(config), *flags]!r})'
+    code = f'from staticlm.cli import main; main({["eval", str(config), *flags]!r})'
     run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_blocks'] == 5
@@ -104,7 +104,7 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
         *('--streaming', 'true', '--max_eval_samples', '1800', '--per_device_eval_batch_size', '4'),
         *('--bootstrap_samples', '50', '--output_file', str(tmp_path / 'streamed.json')),
     ]
-    code = f'import tests.slow_parquet; from staticlm.cli.evaluate import main; main({flags!r})'
+    code = f'import tests.slow_parquet; from staticlm.cli import main; main({["eval", *flags]!r})'
     run = subprocess.run(
         [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT
     )
@@ -146,7 +146,7 @@ def test_a_model_staticlm_eval_does_not_score_is_refused_before_scoring(tmp_path
     )
 
     with pytest.raises(
-        ValueError, match=r'loads as a GPT2LMHeadModel, but staticlm-eval scores causal language models'
+        ValueError, match=r'loads as a GPT2LMHeadModel, but staticlm eval scores causal language models'
     ):
         evaluate(args, data)
     assert not (tmp_path / 'eval.json').exists()

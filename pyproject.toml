@@ -41,11 +41,11 @@ dependencies = [
     "pydantic>=2.12.0",
     # huggingface_hub.ModelCard.from_template renders the model card with it.
     "jinja2>=3.1.0",
+    "rich-argparse>=1.7.0",
 ]
 
 [project.scripts]
-staticlm-train = "staticlm.cli.train:main"
-staticlm-eval = "staticlm.cli.evaluate:main"
+staticlm = "staticlm.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/iamtatsuki05/staticlm"
@@ -148,6 +148,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "jsonschema>=4.23.0",
     "model2vec>=0.11.0",
     "mypy>=1.11.2",
     "pre-commit>=4.0.1",

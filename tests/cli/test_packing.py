@@ -1,4 +1,4 @@
-"""`staticlm-train` with `packing`: whole texts packed into rows, for a causal and a masked language model."""
+"""`staticlm train` with `packing`: whole texts packed into rows, for a causal and a masked language model."""
 
 import json
 from pathlib import Path

@@ -81,7 +81,7 @@ class StaticLMConfig(PreTrainedConfig):
         static_model_id: The Hub repository the static table was read from, or `None` when it was read from a local
             directory, whose path is not recorded: a saved config, and the Hub, would otherwise show a path of the
             machine that built the model. A record only, like the other fields below: loading a saved model reads
-            the table from its weights. `from_model2vec` (and so `staticlm-train`) sets them.
+            the table from its weights. `from_model2vec` (and so `staticlm train`) sets them.
         static_model_revision: The commit of `static_model_id` the table was read at: the requested branch or tag
             resolved, so that the record pins the table. `None` for a local directory.
         static_model_sha256: SHA-256 of the `model.safetensors` the table was read from, the digest the Hub shows

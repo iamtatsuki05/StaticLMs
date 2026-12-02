@@ -1,0 +1,113 @@
+"""The `staticlm` command: `staticlm train`, `staticlm eval` and `staticlm schema`.
+
+`staticlm train [CONFIG] [--flag value ...]` and `staticlm eval [CONFIG] [--flag value ...]` read a flat YAML, JSON or
+TOML file plus flags (`staticlm.cli.arguments.read_arguments`). `staticlm schema train|eval|result` prints the JSON
+Schema of a config file of either command, or of the JSON that `staticlm eval` writes.
+"""
+
+import argparse
+import json
+import logging
+import sys
+from collections.abc import Iterable
+
+import transformers
+from rich_argparse import RichHelpFormatter
+
+SCHEMAS = ('train', 'eval', 'result')
+"""What `staticlm schema` describes: the config file of `staticlm train` or `staticlm eval`, or the result."""
+
+
+def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlm',)) -> None:
+    """Log at `log_level`, in the format of transformers' `run_clm.py`: the records of `loggers` to standard output,
+    and transformers' own to standard error through its default handler."""
+    logging.basicConfig(
+        format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
+        datefmt='%m/%d/%Y %H:%M:%S',
+        handlers=[logging.StreamHandler(sys.stdout)],
+    )
+    for name in loggers:
+        logging.getLogger(name).setLevel(log_level)
+    transformers.utils.logging.set_verbosity(log_level)
+    transformers.utils.logging.enable_default_handler()
+    transformers.utils.logging.enable_explicit_format()
+
+
+def _train(argv: list[str]) -> None:
+    from staticlm.cli.arguments import ArgumentsError, parse_arguments
+    from staticlm.cli.train import train
+
+    try:
+        arguments = parse_arguments(argv, prog='staticlm train')
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
+    training_args = arguments.training_args
+    if training_args.should_log:
+        # The default of training_args.log_level is passive, so we set log level at info here to have that default.
+        transformers.utils.logging.set_verbosity_info()
+    set_up_logging(training_args.get_process_log_level())
+    train(arguments)
+
+
+def _evaluate(argv: list[str]) -> None:
+    from staticlm.cli.arguments import ArgumentsError, eval_log_level, parse_eval_arguments
+    from staticlm.cli.evaluate import evaluate
+
+    try:
+        args, data_args = parse_eval_arguments(argv, prog='staticlm eval')
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
+    set_up_logging(eval_log_level(args))
+    evaluate(args, data_args)
+
+
+def _schema(of: str) -> dict[str, object]:
+    if of == 'result':
+        from staticlm.evaluation import EvaluationResult
+
+        return EvaluationResult.model_json_schema()
+    from staticlm.cli.arguments import EVAL_GROUPS, TRAIN_GROUPS, config_schema
+
+    return config_schema({'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS}[of], title=f'staticlm {of} config file')
+
+
+def main(argv: list[str] | None = None) -> None:
+    """`staticlm train|eval|schema`, the entry point of the `staticlm` command."""
+    parser = argparse.ArgumentParser(
+        prog='staticlm',
+        description='Train and evaluate language models whose embeddings read a static table.',
+        formatter_class=RichHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
+    # train and eval parse their own flags, --help included, from what follows the command.
+    commands.add_parser(
+        'train', add_help=False, help='Train a model from a config file and flags; see staticlm train --help.'
+    )
+    commands.add_parser(
+        'eval', add_help=False, help='Score a trained model from a config file and flags; see staticlm eval --help.'
+    )
+    schema = commands.add_parser(
+        'schema',
+        help='Print a JSON Schema, for editor completion and checks of config files.',
+        description='Print the JSON Schema of a config file of staticlm train or staticlm eval, or of the result '
+        'JSON of staticlm eval.',
+        formatter_class=RichHelpFormatter,
+    )
+    schema.add_argument(
+        'of',
+        choices=SCHEMAS,
+        metavar='{' + ','.join(SCHEMAS) + '}',
+        help='The config file of train or eval, or the evaluation result.',
+    )
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0].startswith('-') and argv[0] not in ('-h', '--help'):
+        # parse_known_args would move such a flag after the command, ahead of the config file, or take its value
+        # for the command.
+        parser.error(f'{argv[0]}: flags go after the command: staticlm COMMAND [CONFIG] [--flag value ...]')
+    args, rest = parser.parse_known_args(argv)
+    if args.command == 'schema':
+        if rest:
+            schema.error(f'unrecognized arguments: {" ".join(rest)}')
+        print(json.dumps(_schema(args.of), indent=2))
+        return
+    (_train if args.command == 'train' else _evaluate)(argv[1:])

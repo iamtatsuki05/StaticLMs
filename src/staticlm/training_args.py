@@ -9,7 +9,7 @@ size and rejects DeepSpeed settings that would silently change the run.
 import importlib.util
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from accelerate.utils.deepspeed import HfDeepSpeedConfig
 from transformers import TrainingArguments
@@ -39,7 +39,7 @@ def autotp_size(deepspeed_config: dict[str, Any] | None) -> int:
 
 def world_size() -> int:
     """Number of processes. `torchrun`, `accelerate launch` and the `deepspeed` launcher set `WORLD_SIZE` in every
-    process; a plain `python` or `staticlm-train` run is one process."""
+    process; a plain `python` or `staticlm train` run is one process."""
     return int(os.environ.get('WORLD_SIZE', '1'))
 
 
@@ -82,6 +82,8 @@ class StaticLMTrainingArguments(TrainingArguments):
     `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
     `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
     """
+
+    _argument_group_name: ClassVar[str] = 'training'
 
     global_batch_size: int | None = field(
         default=None,

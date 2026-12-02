@@ -1,4 +1,4 @@
-"""`staticlm-train` with `mlm`: a masked language model trained on masked blocks."""
+"""`staticlm train` with `mlm`: a masked language model trained on masked blocks."""
 
 import json
 from pathlib import Path

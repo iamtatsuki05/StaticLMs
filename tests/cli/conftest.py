@@ -21,6 +21,14 @@ LINE = list(range(FIRST_WORD_ID, V))
 Parse = Callable[..., ParsedArguments]
 
 
+@pytest.fixture(autouse=True)
+def plain_wide_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Help without colour, one line per argument at most, whatever the terminal of the test run."""
+    monkeypatch.setenv('COLUMNS', '400')
+    monkeypatch.delenv('FORCE_COLOR', raising=False)
+    monkeypatch.setenv('NO_COLOR', '1')
+
+
 @pytest.fixture
 def train_config(tmp_path: Path) -> dict[str, Any]:
     """A tiny CPU run: a repeating token pattern the decoder can learn in a few dozen steps.
@@ -57,7 +65,7 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
 @pytest.fixture
 def parse(tmp_path: Path) -> Parse:
     """`parse(config, *flags, suffix='.yaml')`: write `config` to a config file of that suffix and parse it the way
-    `staticlm-train` does."""
+    `staticlm train` does."""
 
     def parse(config: dict[str, Any], *flags: str, suffix: str = '.yaml') -> ParsedArguments:
         path = write_config(tmp_path / f'train{suffix}', config)
