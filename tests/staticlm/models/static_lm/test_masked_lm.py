@@ -269,3 +269,24 @@ def test_masked_lm_scores_against_unit_rows_and_keeps_them_through_loading(
     for other in (model, loaded):
         assert torch.equal(other.output_table, F.normalize(stored, dim=-1))
     torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('dtype', [torch.bfloat16, torch.float16], ids=str)
+@pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_a_masked_lm_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
+    tmp_path: Path, body: str, output_embedding: str, dtype: torch.dtype
+) -> None:
+    model = make_model(body, output_embedding=output_embedding)
+    x = torch.randint(5, V, (2, T))
+    model.save_pretrained(tmp_path)
+
+    for loaded in (
+        StaticLMForMaskedLM.from_pretrained(tmp_path, dtype=dtype),
+        AutoModelForMaskedLM.from_pretrained(tmp_path, dtype=dtype),
+    ):
+        # Parameters and the table the output layer reads; a Transformer keeps buffers such as RoPE's in float32.
+        parameters = dict(loaded.named_parameters())
+        assert {t.dtype for t in [*parameters.values(), loaded.output_table]} == {dtype}
+        assert not any(t.requires_grad for name, t in parameters.items() if name.endswith('static_table'))
+        torch.testing.assert_close(logits(loaded.eval(), x).float(), logits(model, x), rtol=0.1, atol=0.1)

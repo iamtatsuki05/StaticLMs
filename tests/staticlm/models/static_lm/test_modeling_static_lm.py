@@ -900,6 +900,32 @@ def test_output_layers_run_under_bf16_autocast_and_torch_compile(output_embeddin
     assert all(p.grad is not None for p in model.parameters() if p.requires_grad)
 
 
+@pytest.mark.parametrize('dtype', [torch.bfloat16, torch.float16], ids=str)
+@pytest.mark.parametrize(
+    ('input_embedding', 'output_embedding'),
+    [(e.value, 'learned') for e in InputEmbedding] + [('static_small', name) for name in sorted(OUTPUTS)],
+)
+def test_a_model_loaded_in_half_precision_holds_and_runs_every_tensor_in_it(
+    tmp_path: Path, input_embedding: str, output_embedding: str, dtype: torch.dtype
+) -> None:
+    model = make_output_model(output_embedding) if input_embedding == 'static_small' else make_model(input_embedding)
+    x = torch.randint(0, V, (2, T))
+    document_ids = torch.tensor([[0, 0, 0, 1, 1, 1], [0] * T])
+    model.save_pretrained(tmp_path)
+
+    for loaded in (
+        StaticLMForCausalLM.from_pretrained(tmp_path, dtype=dtype),
+        AutoModelForCausalLM.from_pretrained(tmp_path, dtype=dtype),
+    ):
+        # Parameters and the table the output layer reads; a Transformer keeps buffers such as RoPE's in float32.
+        parameters = dict(loaded.named_parameters())
+        assert {t.dtype for t in [*parameters.values(), loaded.output_table]} == {dtype}
+        assert not any(t.requires_grad for name, t in parameters.items() if name.endswith('static_table'))
+        for kwargs in ({}, {'document_ids': document_ids}):
+            low = logits(loaded.eval(), x, **kwargs)
+            torch.testing.assert_close(low.float(), logits(model, x, **kwargs), rtol=0.1, atol=0.1)
+
+
 @pytest.mark.parametrize(
     ('fields', 'message'),
     [
