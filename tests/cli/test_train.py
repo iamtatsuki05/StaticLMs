@@ -54,21 +54,25 @@ def test_the_card_names_a_hub_dataset_but_not_a_local_one(
         assert card_datasets(parse(train_config | files | {'dataset_name': dataset_name}).data_args) == datasets
 
 
+# Without hub_model_id the Trainer creates a repository named after output_dir in the user's namespace.
+@pytest.mark.parametrize(
+    ('hub_model_id', 'repo_id'), [('someone/tiny-staticlm', 'someone/tiny-staticlm'), (None, 'someone/out')]
+)
 def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
-    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, hub_model_id: str | None, repo_id: str
 ) -> None:
     uploads: list[str] = []
 
     class Api:
         def create_repo(self, repo_id: str, **kwargs: Any) -> Any:
-            return SimpleNamespace(repo_id=repo_id)
+            return SimpleNamespace(repo_id=repo_id if '/' in repo_id else f'someone/{repo_id}')
 
         def upload_folder(self, *, folder_path: str, **kwargs: Any) -> str:
             uploads.append((Path(folder_path) / 'README.md').read_text())
             return 'commit'
 
     monkeypatch.setattr('transformers.trainer.hf_api', Api)
-    train_config.update(push_to_hub=True, hub_model_id='someone/tiny-staticlm', hub_strategy='end', max_steps=2)
+    train_config.update(push_to_hub=True, hub_model_id=hub_model_id, hub_strategy='end', max_steps=2)
     trainer = build_trainer(parse(train_config))
     trainer.card_datasets = ['org/corpus']
     trainer.train()
@@ -80,7 +84,7 @@ def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
     card = ModelCard.load(output_dir / 'README.md')
     assert card.data.datasets == ['org/corpus']
     # The usage examples name the Hub id with its namespace, which pipeline() can read.
-    assert "model='someone/tiny-staticlm'" in card.text
+    assert f"model='{repo_id}'" in card.text
 
 
 def test_the_card_reports_the_evaluation_of_the_best_step_whose_weights_are_saved(

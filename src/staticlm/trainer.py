@@ -322,7 +322,8 @@ class StaticLMTrainer(Trainer):
         write_model_card(
             model,
             self.args.output_dir,
-            model_id=self.args.hub_model_id,
+            # The repository the Trainer pushes to: init_hf_repo resolves its namespace, also without hub_model_id.
+            model_id=self.hub_model_id or self.args.hub_model_id,
             language=language,
             license=license,
             tags=[tags] if isinstance(tags, str) else tags,

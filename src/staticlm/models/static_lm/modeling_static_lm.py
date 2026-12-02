@@ -396,7 +396,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
 
         The card names staticlm as the library (`staticlm.model_card.write_model_card`). It replaces only a card
         staticlm wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
-        the training arguments. A Trainer checkpoint (a directory named `checkpoint-*`) gets no card. With
+        the training arguments; saving the model again in its directory goes back to the card without them. A Trainer
+        checkpoint (a directory named `checkpoint-*`) gets no card. With
         `push_to_hub=True`, transformers uploads before this card is written.
         """
         super().save_pretrained(save_directory, is_main_process, *args, **kwargs)
