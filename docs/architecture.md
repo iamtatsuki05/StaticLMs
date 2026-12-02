@@ -15,17 +15,14 @@ A training batch is `{"input_ids": (B, T), "labels": (B, T)}`. The model reads t
 
 ## Language model
 
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="_static/brand/diagrams/overview-dark.svg">
+    <img alt="A token, &quot;cat&quot;, is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, &quot;sat&quot;. Shown with input_embedding and output_embedding set to static." src="_static/brand/diagrams/overview-light.svg" width="830">
+  </picture>
+</p>
+
 `StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long blocks (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
-
-```{image} /_static/brand/diagrams/overview-light.svg
-:alt: A token, "cat", is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, "sat". Shown with input_embedding and output_embedding set to static.
-:class: only-light
-```
-
-```{image} /_static/brand/diagrams/overview-dark.svg
-:alt: A token, "cat", is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, "sat". Shown with input_embedding and output_embedding set to static.
-:class: only-dark
-```
 
 ```
 inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
@@ -44,15 +41,12 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 
 `input_embedding` decides what a token read at a position becomes. This is the axis of experiment C.
 
-```{image} /_static/brand/diagrams/embeddings-light.svg
-:alt: The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E.
-:class: only-light
-```
-
-```{image} /_static/brand/diagrams/embeddings-dark.svg
-:alt: The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E.
-:class: only-dark
-```
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="_static/brand/diagrams/embeddings-dark.svg">
+    <img alt="The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E." src="_static/brand/diagrams/embeddings-light.svg" width="830">
+  </picture>
+</p>
 
 | Name | Input at a position reading token `x` | Trained |
 |---|---|---|
@@ -122,17 +116,14 @@ A `static_init` model stores the table twice, the frozen one and the trained cop
 
 ## Masked language model
 
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="_static/brand/diagrams/objectives-dark.svg">
+    <img alt="Two models on the same static input embedding. StaticLMForCausalLM reads &quot;the cat sat on&quot; and predicts each next token, &quot;cat sat on mat&quot;; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads &quot;the [MASK] sat on&quot; in both directions and predicts the masked token, &quot;cat&quot;; its trained body is a sentence encoder." src="_static/brand/diagrams/objectives-light.svg" width="830">
+  </picture>
+</p>
+
 `StaticLMForMaskedLM` is the encoder made of the same parts as the language model, for a bidirectional Transformer in `text_config` (`bert`, `modernbert`, ...). Training masks a share of each block's tokens and scores each chosen position on its original token (see [training.md](training.md#masked-language-model)):
-
-```{image} /_static/brand/diagrams/objectives-light.svg
-:alt: Two models on the same static input embedding. StaticLMForCausalLM reads "the cat sat on" and predicts each next token, "cat sat on mat"; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads "the [MASK] sat on" in both directions and predicts the masked token, "cat"; its trained body is a sentence encoder.
-:class: only-light
-```
-
-```{image} /_static/brand/diagrams/objectives-dark.svg
-:alt: Two models on the same static input embedding. StaticLMForCausalLM reads "the cat sat on" and predicts each next token, "cat sat on mat"; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads "the [MASK] sat on" in both directions and predicts the masked token, "cat"; its trained body is a sentence encoder.
-:class: only-dark
-```
 
 ```
 hidden = StaticLMModel(input_ids, attention_mask).last_hidden_state   # (B, T, H); every position reads every other

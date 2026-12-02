@@ -59,8 +59,8 @@ The wordmark is Outfit (weight 700), copyright 2021 The Outfit Project Authors, 
 From the repository root:
 
 ```bash
-uv run --no-project --with uharfbuzz --with fonttools python -I tools/brand/build.py
-uv run --no-project --with resvg-py --with pillow python -I tools/brand/render.py
+uv run --no-project --with uharfbuzz==0.57.0 --with fonttools==4.69.1 python -I tools/brand/build.py
+uv run --no-project --with resvg-py==0.5.0 --with pillow==13.0.0 python -I tools/brand/render.py
 ```
 
 `tools/brand/build.py` holds the palette; the tokens and every SVG in this folder are generated from it. `tools/brand/render.py` renders `favicon.ico`, `apple-touch-icon.png`, `pypi-logo.png` and `social-preview.png` from the SVG sources in each `src/` folder.

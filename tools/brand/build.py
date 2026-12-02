@@ -1,6 +1,6 @@
 """Generate the staticlm identity into docs/_static/brand: logos, favicon and social sources, diagrams and tokens.
 
-    uv run --no-project --with uharfbuzz --with fonttools python -I tools/brand/build.py
+    uv run --no-project --with uharfbuzz==0.57.0 --with fonttools==4.69.1 python -I tools/brand/build.py
 
 Every colour comes from PALETTE below; tokens/tokens.css and tokens/tokens.json are written from it too.
 All text is converted to outlines (glyph paths in <defs>, placed with <use>), so no SVG needs a font.
@@ -11,6 +11,7 @@ tools/brand/fonts/ (gitignored) and checked against their SHA-256.
 import hashlib
 import itertools
 import json
+import math
 import urllib.request
 from pathlib import Path
 
@@ -98,16 +99,19 @@ def fine(v: float) -> str:
 
 
 def font_path(file: str) -> Path:
-    """The font file, downloaded on first use. A file whose SHA-256 differs from the pin is an error."""
+    """The font file, downloaded on first use and kept only when its SHA-256 matches the pin."""
     url, sha256 = FONT_SOURCES[file]
     path = FONTS / file
+    data = path.read_bytes() if path.exists() else None
+    if data is None:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != sha256:
+        raise SystemExit(f'{file}: SHA-256 {digest}, expected {sha256}; delete {path} to download it again')
     if not path.exists():
         FONTS.mkdir(exist_ok=True)
-        with urllib.request.urlopen(url) as response:
-            path.write_bytes(response.read())
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest != sha256:
-        raise SystemExit(f'{path}: SHA-256 {digest}, expected {sha256}; delete the file to download it again')
+        path.write_bytes(data)
     return path
 
 
@@ -373,8 +377,6 @@ def dpal(theme: str) -> dict:
 
 
 def arrow(d: Doc, x1: float, y1: float, x2: float, y2: float, col: str, dash: bool = False) -> None:
-    import math
-
     a = math.atan2(y2 - y1, x2 - x1)
     hx, hy = x2 - 4 * math.cos(a), y2 - 4 * math.sin(a)
     l, s = 10, 0.55
@@ -428,7 +430,6 @@ def diagram_overview(theme: str) -> str:
     p = dpal(theme)
     d = Doc(1040, 380, 'How a staticlm language model predicts the next token')
     cy, c, g = 118, 18, 5
-    steps = []
 
     def table(x: float, hi_row: int) -> float:
         w, _ = grid(d, x - 56, cy - 56, 5, 5, c, g, p['mid'], hi_row, p['accent'])
@@ -462,7 +463,6 @@ def diagram_overview(theme: str) -> str:
         arrow(d, a + 12, cy, b - 12, cy, p['muted'])
     d.add(f'<path d="M24 296H1016" stroke="{p["line"]}" stroke-width="1.5"/>')
     legend(d, p, 24, 336, [(p['mid'], 'frozen'), (p['ink'], 'trained'), (p['accent'], 'looked-up row / chosen token')])
-    x = 1016 - BODY.width('shown with input_embedding and output_embedding: static', 17)
     d.text(BODY, 'shown with input_embedding and output_embedding: static', 17, 1016, 336, p['muted'], 'end')
     return d.svg()
 

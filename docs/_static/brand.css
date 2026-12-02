@@ -8,3 +8,23 @@
 .highlight {
   background: var(--color-code-background) !important;
 }
+
+/* Diagrams are <picture> elements so that GitHub shows them too, and a <picture> picks its source by the
+   system colour scheme, not by furo's theme switch. When the two disagree, the diagram keeps the page colour
+   it was drawn for. */
+.slm-figure img {
+  max-width: 100%;
+  height: auto;
+}
+@media (prefers-color-scheme: light) {
+  body[data-theme="dark"] .slm-figure img {
+    background: #ffffff;
+    border-radius: 12px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  body[data-theme="light"] .slm-figure img {
+    background: #0d1117;
+    border-radius: 12px;
+  }
+}

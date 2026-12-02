@@ -48,17 +48,14 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 ### packing
 
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../_static/brand/diagrams/packing-dark.svg">
+    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。" src="../_static/brand/diagrams/packing-light.svg" width="830">
+  </picture>
+</p>
+
 `packing: true` にすると、テキストの連結をブロックに切る代わりに、テキストを丸ごと行に詰め、各トークンが自分のテキストのトークンだけに attention を向けるようにします。trl 1.19 以降(`pip install 'staticlm[packing]'`)と、Transformer の全層が系列全体に attention を向ける `static_lm` のモデル(GPT-2 や BERT)が必要です。窓の中だけに attention を向ける層を持つ Transformer(ModernBERT の `local_attention`、`sliding_window`)は、テキストをトークン化する前にエラーにします。直すには `packing: false` にするか、ModernBERT なら `text_config` で `global_attn_every_n_layers: 1` にします。`sliding_window` は `block_size` 以上で影響がないときもエラーにします。因果言語モデルと masked language model のどちらにも使えます。
-
-```{image} /_static/brand/diagrams/packing-light.svg
-:alt: 6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。
-:class: only-light
-```
-
-```{image} /_static/brand/diagrams/packing-dark.svg
-:alt: 6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。
-:class: only-dark
-```
 
 ```bash
 staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # FineWeb の因果言語モデル

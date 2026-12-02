@@ -1,6 +1,6 @@
 """Render the raster files in docs/_static/brand from the SVG sources that build.py wrote.
 
-    uv run --no-project --with resvg-py --with pillow python -I tools/brand/render.py
+    uv run --no-project --with resvg-py==0.5.0 --with pillow==13.0.0 python -I tools/brand/render.py
 
 System fonts are disabled, so any text left as <text> would vanish instead of falling back.
 """
