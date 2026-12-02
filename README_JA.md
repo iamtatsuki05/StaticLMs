@@ -16,7 +16,7 @@
 
 <p align="center"><a href="README.md">English</a> / 日本語</p>
 
-- ドキュメント: <https://iamtatsuki05.github.io/staticlm/>(ガイドと API リファレンス。日本語のページもあります)
+- ドキュメント: [docs/ja/](docs/ja/)(ガイド。API リファレンスを含むサイトはまだ公開していません)
 - リポジトリ: <https://github.com/iamtatsuki05/staticlm>
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
