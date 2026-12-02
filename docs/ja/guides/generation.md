@@ -85,7 +85,7 @@ extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 �
 | `file_name` | `model.onnx` | ONNX のファイル。root か `onnx/` の下。`onnx/other.onnx` のような path でも書ける |
 | `provider` | `CPUExecutionProvider` | ONNX Runtime の execution provider |
 | `export` | `False` | ONNX のファイルがあっても PyTorch の重みから書き出す |
-| `num_threads` | ONNX Runtime の既定 | ONNX Runtime の `intra_op_num_threads` |
+| `num_threads` | 4 と、プロセスが使える CPU の数の小さいほう | ONNX Runtime の `intra_op_num_threads`。`0` で ONNX Runtime の既定になる。[スレッド数](#スレッド数) を参照 |
 
 ```python
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', model_kwargs={'num_threads': 2})
@@ -95,7 +95,20 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 ## スレッド数
 
-batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の計測では、学習する列 64 の `small_only` と potion-base-2M を読む `static` は 2 スレッド、`learned` の出力と学習する列 128 の `small_only` は 4 スレッドが最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
+`onnx` の backend は、既定では ONNX Runtime を 4 と、プロセスが使える CPU の数の小さいほうのスレッド数で動かします。使える CPU は、プラットフォームに CPU affinity があればそれ(Linux)、なければマシンの全 CPU です。`num_threads=0` で選べる ONNX Runtime 自身の既定は、マシンの物理コアごとにスレッドを 1 つ立て、それぞれをコアに固定します。Slurm のジョブ、CPU セットを指定したコンテナ、`taskset` の下のように、プロセスが CPU の一部しか使えないとき、この既定は遅く、ONNX Runtime は固定できなかったスレッドごとに `pthread_setaffinity_np failed` を出力します。スレッド数を明示すると、どのスレッドも固定しません。
+
+学習済みの重み(float32)、batch 1、prompt 16 トークン、新しいトークン 256、5 回の中央値、onnxruntime 1.32.0、呼び出し側でのスレッド固定なしで測った decode の 1 step の時間(ms)です。AMD の行は 2 回の計測の範囲です。
+
+| マシン | 出力層 | ONNX Runtime の既定 | 1 スレッド | 4 スレッド | 8 スレッド |
+|---|---|---|---|---|---|
+| AMD EPYC 7313P、論理 CPU 32 のうち 16 を使用可 | `learned` | 4.53〜7.65 | 1.72〜1.74 | 0.79〜0.90 | 0.78〜0.84 |
+| 同上 | `small_only`、学習する列 64 | 1.12〜1.31 | 0.76〜0.77 | 0.56〜0.70 | 0.75〜0.78 |
+| Intel Xeon E5-2620 v4、論理 CPU 16 をすべて使用可 | `learned` | 2.08 | 4.42 | 2.21 | 2.07 |
+| 同上 | `small_only`、学習する列 64 | 1.57 | 2.01 | 1.28 | 1.24 |
+| Apple M1 Max、論理 CPU 10 をすべて使用可 | `learned` | 0.96 | 1.41 | 1.02 | 1.09 |
+| 同上 | `small_only`、学習する列 64 | 0.69 | 0.78 | 0.72 | 0.67 |
+
+各計測で最速の設定と比べると、ONNX Runtime の既定は、CPU を制限した環境で 1.6〜9.7 倍、マシン全体を使える環境で 1.0〜1.3 倍の時間がかかりました。4 スレッドはどの環境でも 1.0〜1.2 倍、1 スレッドは最大 2.2 倍です。batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。最速のスレッド数はマシンとモデルで変わります。このページの最初の計測では、学習する列 64 の `small_only` と potion-base-2M を読む `static` は 2 スレッドが最速でした。`num_threads` を 1、2、4、8 と `0` にして、自分の環境で測ってください。
 
 ## backend を足す
 

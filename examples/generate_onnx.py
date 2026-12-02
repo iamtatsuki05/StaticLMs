@@ -27,7 +27,11 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument('model', help='directory of a saved StaticLMForCausalLM, with its tokenizer')
 parser.add_argument('--prompt', default='The history of')
 parser.add_argument('--max_new_tokens', type=int, default=64)
-parser.add_argument('--num_threads', type=int, help="ONNX Runtime's threads; its default uses every physical core")
+parser.add_argument(
+    '--num_threads',
+    type=int,
+    help="ONNX Runtime's threads (default: the smaller of 4 and the usable CPUs; 0: its own)",
+)
 args = parser.parse_args()
 
 export_onnx_model(args.model)

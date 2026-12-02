@@ -160,7 +160,8 @@ class StaticLMGenerator:
             model_kwargs (`dict[str, Any]`, *optional*):
                 Keyword arguments of the backend's `from_pretrained`. For `torch`, those of
                 `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `provider`, `export` and `num_threads`
-                (see `OnnxBackend.from_pretrained`).
+                (see `OnnxBackend.from_pretrained`). `num_threads` defaults to the smaller of 4 and the CPUs the
+                process may use; `0` takes ONNX Runtime's default.
             revision (`str`, *optional*):
                 The Hub revision (branch, tag or commit).
             token (`str` or `bool`, *optional*):
