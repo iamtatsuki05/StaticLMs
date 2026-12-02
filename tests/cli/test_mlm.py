@@ -1,6 +1,10 @@
 """`staticlm train` with `mlm`: a masked language model trained on masked blocks."""
 
 import json
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +16,7 @@ from transformers import AutoModelForMaskedLM
 from staticlm import StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_trainer, train
+from staticlm.model_card import PLACEHOLDER
 from tests.cli.conftest import Parse, run_card_usage
 
 SPECIAL_IDS = torch.tensor([0, 1, 2, 3, 4])  # [PAD], [UNK], [CLS], [SEP], [MASK] in the fixture's vocabulary
@@ -113,3 +118,19 @@ def test_the_card_usage_runs_against_the_saved_directory(mlm_config: dict[str, A
 
     # The fill-mask example; the sentence-transformers one runs only where that library is installed.
     assert run_card_usage(output_dir) >= 1
+
+
+def test_the_cards_sentence_encoder_takes_a_text_longer_than_the_model(
+    mlm_config: dict[str, Any], parse: Parse
+) -> None:
+    pytest.importorskip('sentence_transformers')
+    model_config = json.loads(Path(mlm_config['config_name']).read_text())
+    model_config['text_config']['max_position_embeddings'] = 16
+    Path(mlm_config['config_name']).write_text(json.dumps(model_config))
+    output_dir = train(parse(mlm_config | {'max_steps': 1}))
+    examples = re.findall(r'```python\n(.*?)```', (output_dir / 'README.md').read_text(), re.DOTALL)
+    (example,) = [example for example in examples if 'sentence_transformers' in example]
+    # 40 words: without the model's length limit, sentence-transformers passes them all and the model raises.
+    code = example.replace(PLACEHOLDER, str(output_dir)).replace("'The cat sat on the mat.'", "' '.join(['w1'] * 40)")
+
+    subprocess.run([sys.executable, '-c', code], check=True, env=os.environ | {'HF_HUB_OFFLINE': '1'})
