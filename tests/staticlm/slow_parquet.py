@@ -20,7 +20,8 @@ from fsspec.implementations.local import LocalFileOpener, LocalFileSystem
 from tests.staticlm.text_data import FIRST_WORD_ID
 
 FAST_BYTES = 16 << 20
-SLOW_SECONDS = 2.0
+SLOW_SECONDS = 30.0
+"""Longer than a process takes from the end of the stream to its exit, so the read is still running then."""
 ROWS = 4000
 ROWS_PER_GROUP = 100
 FILLER_BYTES = 10_000
