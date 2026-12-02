@@ -11,7 +11,6 @@ from datasets import Dataset
 
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.train import build_trainer
-from staticlm.data_collator import mean_row_length
 from tests.cli.conftest import LINE, Parse
 from tests.text_data import write_text
 
@@ -82,16 +81,26 @@ def test_packed_masked_lm_run_lowers_the_loss(packed_config: dict[str, Any], par
     assert losses[-1] < losses[0] - 0.5
 
 
-def test_packed_tokens_are_counted_at_the_mean_row_length(packed_config: dict[str, Any], parse: Parse) -> None:
-    trainer = build_trainer(parse(packed_config | {'max_steps': 6, 'logging_steps': 2}))
+def test_packed_tokens_are_counted_without_the_padding(packed_config: dict[str, Any], parse: Parse) -> None:
+    config = packed_config | {'max_steps': -1, 'num_train_epochs': 1, 'logging_steps': 2}
+    trainer = build_trainer(parse(config))
     assert isinstance(trainer.train_dataset, Dataset)
-    per_step = 16 * mean_row_length(trainer.train_dataset)  # per_device_train_batch_size of the fixture
-    assert per_step < 16 * BLOCK
+    collate, batches = trainer.data_collator, []
+
+    def collator(examples: list[dict[str, Any]]) -> dict[str, Any]:
+        batches.append(collate(examples))
+        return batches[-1]
+
+    trainer.data_collator = collator
 
     trainer.train()
 
+    real = [int((batch['document_ids'] >= 0).sum()) for batch in batches]
+    assert sum(real) < sum(batch['input_ids'].numel() for batch in batches)  # the rows are padded to the longest
     logged = [(e['step'], e['num_input_tokens_seen']) for e in trainer.state.log_history if 'loss' in e]
-    assert logged == [(step, round(step * per_step)) for step in (2, 4, 6)]
+    assert logged == [(step, sum(real[: int(step)])) for step, _ in logged]
+    rows = trainer.train_dataset
+    assert trainer.state.num_input_tokens_seen == sum(real) == sum(len(ids) for ids in rows['input_ids'])
 
 
 def test_a_packed_run_resumes_where_it_left_off(packed_config: dict[str, Any], parse: Parse) -> None:
@@ -121,9 +130,7 @@ def test_the_trainers_non_padding_count_counts_the_tokens_of_the_rows(
     assert isinstance(trainer.train_dataset, Dataset)
     trainer.train()
 
-    assert trainer.state.num_input_tokens_seen == round(
-        mean_row_length(trainer.train_dataset) * len(trainer.train_dataset)
-    )
+    assert trainer.state.num_input_tokens_seen == sum(len(ids) for ids in trainer.train_dataset['input_ids'])
 
 
 def test_unpacked_blocks_are_unchanged_by_the_packing_arguments(packed_config: dict[str, Any], parse: Parse) -> None:

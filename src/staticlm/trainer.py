@@ -1,50 +1,76 @@
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Mapping
 from typing import Any
 
 import torch
-from datasets import Dataset, List
+from accelerate import Accelerator
+from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
-from transformers.trainer_pt_utils import AcceleratorConfig
 
 from staticlm.cli.arguments import StaticLMTrainingArguments
-from staticlm.data_collator import SEQ_LENGTHS, mean_row_length
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
 
 
-class BlockTokenCounter(TrainerCallback):
-    """Keep `state.num_input_tokens_seen` at optimizer steps x blocks per step x tokens per block.
+def input_tokens(inputs: Mapping[str, Any]) -> torch.Tensor | int:
+    """Input tokens of one batch that are not padding, without reading the batch's values on the host.
 
-    Every training block has the same length, so the count follows from the step without reading the batch. The
-    Trainer's own count (`include_num_input_tokens_seen`) calls `.item()` at every step, which waits for the GPU.
-    Counted from the step, a resume restarts from the checkpoint's step, and the tensor-parallel ranks that share
-    a batch count it once.
+    The padding is what `attention_mask` leaves out, or in packed rows the tokens of document -1. A batch without
+    either, such as blocks of one length, is all tokens.
+    """
+    if 'attention_mask' in inputs:
+        return inputs['attention_mask'].sum(dtype=torch.long)
+    if 'document_ids' in inputs:
+        return (inputs['document_ids'] >= 0).sum()
+    return inputs['input_ids'].numel()
 
-    The count assumes that every batch is full. The last batch of an epoch holds the blocks left over and is counted
-    as a full batch, unless `dataloader_drop_last` drops it, which makes the count exact.
 
-    Args:
-        tokens_per_step: Input tokens of one optimizer step over all data-parallel processes. Asked at every step,
-            because `auto_find_batch_size` can halve the batch. Packed rows differ in length, so for them it takes
-            the mean length of the training rows: an estimate at each step whose errors cancel over an epoch.
+class InputTokenCounter(TrainerCallback):
+    """Add up the input tokens of every batch on the device, and move them to `state.num_input_tokens_seen` only
+    when `read`.
+
+    The Trainer's own count (`include_num_input_tokens_seen`) calls `.item()` after every micro-batch, which makes the
+    CPU wait for the GPU. The tokens of a step count once its optimizer step ran, so that a checkpoint saved within a
+    step (`enable_jit_checkpoint`) leaves them to the step that the resume runs again.
     """
 
-    def __init__(self, tokens_per_step: Callable[[], float]) -> None:
-        self.tokens_per_step = tokens_per_step
-
-    def _count(self, state: TrainerState) -> None:
-        state.num_input_tokens_seen = round(state.global_step * self.tokens_per_step())
+    def __init__(self) -> None:
+        self._step: torch.Tensor | None = None
+        self._done: torch.Tensor | None = None
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        self._count(state)
+        # auto_find_batch_size starts training again from the saved state after an out-of-memory step.
+        self._step = self._done = None
 
-    def on_step_end(
+    def add(self, inputs: Mapping[str, Any]) -> None:
+        if self._step is None or self._done is None:
+            self._step = torch.zeros((), dtype=torch.long, device=inputs['input_ids'].device)
+            self._done = torch.zeros_like(self._step)
+        self._step += input_tokens(inputs)
+
+    def on_optimizer_step(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        self._count(state)
+        if self._step is not None and self._done is not None:
+            self._done += self._step
+            self._step.zero_()
+
+    def read(self, state: TrainerState, accelerator: Accelerator, readers_per_batch: int) -> None:
+        """Add the tokens of the steps since the last read, summed over all processes, to
+        `state.num_input_tokens_seen`.
+
+        Every process must call it at the same points, since it all-reduces.
+
+        Args:
+            readers_per_batch: The tensor, context and sequence parallel sizes multiplied, by which transformers
+                divides its count of the items in a batch.
+        """
+        if self._done is None:
+            return
+        state.num_input_tokens_seen += accelerator.reduce(self._done, reduction='sum').item() // readers_per_batch
+        self._done.zero_()
 
 
 class StepTimer(TrainerCallback):
@@ -157,37 +183,54 @@ class StaticLMTrainer(Trainer):
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names. Every log also gets
-    `num_input_tokens_seen`, counted by `BlockTokenCounter` unless `include_num_input_tokens_seen` turns on the
+    `num_input_tokens_seen`, counted by `InputTokenCounter` unless `include_num_input_tokens_seen` turns on the
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
+
+    Raises:
+        ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
+            defaults.
     """
 
     args: StaticLMTrainingArguments
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        features = getattr(self.train_dataset, 'features', None) or {}
-        packed = SEQ_LENGTHS in features
-        if self.args.include_num_input_tokens_seen == 'no':
-            input_ids = features.get('input_ids')
-            if not packed and (not isinstance(input_ids, List) or input_ids.length < 1):
-                raise TypeError(
-                    'staticlm counts input tokens as blocks x block_size, which needs a datasets dataset whose '
-                    f'input_ids feature has one length, as staticlm.data makes it; got {input_ids!r}. '
-                    'Set include_num_input_tokens_seen to count them from the batches'
-                )
-            assert isinstance(self.args.accelerator_config, AcceleratorConfig)  # resolved by __post_init__
-            if self.args.accelerator_config.split_batches:
-                # The Trainer's total train batch size then counts every process's share as a whole batch.
-                raise ValueError(
-                    'staticlm counts input tokens from the total train batch size, which split_batches makes too '
-                    'large; set include_num_input_tokens_seen to count them from the batches'
-                )
-            assert isinstance(self.train_dataset, Dataset) or not packed  # packing refuses streaming
-            tokens_per_block = mean_row_length(self.train_dataset) if packed else input_ids.length
-            # Added before the timer, which reads the count in the same events.
-            self.add_callback(BlockTokenCounter(lambda: self.get_total_train_batch_size(self.args) * tokens_per_block))
+    def __init__(
+        self,
+        model: PreTrainedModel | nn.Module | None = None,
+        args: TrainingArguments | None = None,
+        *rest: Any,
+        **kwargs: Any,
+    ) -> None:
+        if args is None:
+            args = StaticLMTrainingArguments()
+        elif not isinstance(args, StaticLMTrainingArguments):
+            raise ValueError(
+                f'StaticLMTrainer needs a StaticLMTrainingArguments, got a {type(args).__name__}; make the arguments '
+                'with StaticLMTrainingArguments, which takes every TrainingArguments argument'
+            )
+        super().__init__(model, args, *rest, **kwargs)
+        self.token_counter = InputTokenCounter()
+        self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
+
+    def training_step(
+        self,
+        model: nn.Module,
+        inputs: dict[str, torch.Tensor | Any],
+        num_items_in_batch: torch.Tensor | int | None = None,
+    ) -> torch.Tensor:
+        if self.args.include_num_input_tokens_seen == 'no':
+            self.token_counter.add(inputs)
+        return super().training_step(model, inputs, num_items_in_batch)
+
+    def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
+        # trainer_state.json, saved with the checkpoint, holds the count a resume continues from.
+        self._read_token_count()
+        super()._save_checkpoint(model, trial)
+
+    def _read_token_count(self) -> None:
+        readers_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
+        self.token_counter.read(self.state, self.accelerator, readers_per_batch)
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         if not self.args.use_muon or self.optimizer is not None:
@@ -207,6 +250,7 @@ class StaticLMTrainer(Trainer):
         return self.optimizer
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
+        self._read_token_count()
         logs['num_input_tokens_seen'] = self.state.num_input_tokens_seen
         if 'loss' in logs:
             logs.update(self.training_metrics(logs['loss']))

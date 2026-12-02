@@ -60,6 +60,16 @@ def test_global_and_per_device_batch_sizes_are_exclusive(train_config: dict[str,
     assert parse(train_config).training_args.per_device_train_batch_size == 16
 
 
+@pytest.mark.parametrize('batch', [{'global_batch_size': 16}, {}], ids=['global', 'per device'])
+def test_split_batches_is_refused(train_config: dict[str, Any], parse: Parse, batch: dict[str, int]) -> None:
+    # It splits each batch across the processes, so the logged batch_size and consumed_samples would be too large.
+    if batch:
+        del train_config['per_device_train_batch_size']
+    train_config.update(accelerator_config={'split_batches': True}, **batch)
+    with pytest.raises(ValueError, match='split_batches splits each batch across the processes'):
+        parse(train_config)
+
+
 @pytest.mark.parametrize('section', ['optimizer', 'scheduler'])
 def test_deepspeed_optimizer_and_scheduler_sections_are_rejected(tmp_path: Path, section: str) -> None:
     with pytest.raises(ValueError, match=section):

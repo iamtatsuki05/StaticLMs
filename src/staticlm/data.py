@@ -2,21 +2,26 @@
 
 The texts are read with `datasets.load_dataset`, tokenized with the model's tokenizer (which puts its special tokens
 around every text), concatenated and cut into blocks of `block_size` tokens (`group_texts`), or with `packing`, packed
-whole into rows of at most `block_size` tokens (`staticlm.data_collator`). Both `datasets.map` steps cache their result
-in the `datasets` cache (`HF_DATASETS_CACHE`), except with `streaming`.
+whole into rows of at most `block_size` tokens (`pack_documents`), which the collators of `staticlm.data_collator`
+batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF_DATASETS_CACHE`), except with
+`streaming`.
 """
 
+import logging
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain
 from typing import Any, Literal
 
+import pyarrow.compute as pc
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
-from staticlm.data_collator import PACKING_STRATEGIES, TRL_REQUIREMENT, pack_documents
+from staticlm.data_collator import PACKING_STRATEGIES, TRL_REQUIREMENT
 from staticlm.parquet import SynchronousParquet
+
+logger = logging.getLogger(__name__)
 
 type Split = Literal['train', 'validation']
 type TextDataset = Dataset | IterableDataset
@@ -226,13 +231,36 @@ def group_texts(examples: dict[str, list[list[int]]], block_size: int, labels: b
     return result
 
 
+def _token_count(rows: Dataset) -> int:
+    lengths = pc.list_value_length(rows.with_format('arrow')['input_ids'])
+    return int(pc.sum(lengths).as_py() or 0)
+
+
+def pack_documents(documents: Dataset, block_size: int, strategy: str, map_kwargs: dict[str, Any]) -> Dataset:
+    """Pack tokenized documents (`input_ids` alone) into rows of at most `block_size` tokens.
+
+    Each row holds `input_ids` and `seq_lengths`, the lengths of its documents in order. Documents are packed within
+    each `datasets.map` batch of 1,000. Logs how many tokens `bfd` cut off and how full the rows are.
+    """
+    from trl.data_utils import pack_dataset
+
+    rows = pack_dataset(documents, block_size, strategy=strategy, map_kwargs=map_kwargs)
+    tokens, kept = _token_count(documents), _token_count(rows)
+    logger.info(
+        f'packed {len(documents)} documents ({tokens} tokens) into {len(rows)} rows of at most {block_size} tokens '
+        f'(strategy={strategy}); cut {tokens - kept} tokens ({100 * (tokens - kept) / max(tokens, 1):.2f}%) off '
+        f'documents longer than a row; the rows are {100 * kept / max(len(rows) * block_size, 1):.2f}% full'
+    )
+    return rows
+
+
 def tokenize_into_blocks(
     raw: TextDataset, tokenizer: PreTrainedTokenizerBase, block_size: int, args: DataArguments, labels: bool
 ) -> TextDataset:
     """Tokenize every non-empty text of `raw` and cut the tokens into blocks of `block_size` (`group_texts`).
 
     Each block holds `input_ids` and, with `labels`, `labels`, both declared as lists of exactly `block_size` ids.
-    With `args.packing`, the texts are packed instead (`staticlm.data_collator.pack_documents`): each row holds
+    With `args.packing`, the texts are packed instead (`pack_documents`): each row holds
     `input_ids` and `seq_lengths`, and the packed collators make the labels.
     """
     if args.packing and labels:

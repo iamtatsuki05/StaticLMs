@@ -16,7 +16,7 @@ from transformers import BertTokenizer, DynamicCache, PreTrainedModel
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import DataTrainingArguments
 from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
-from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, mean_row_length
+from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
 
@@ -156,12 +156,6 @@ def test_packing_needs_a_recent_trl(monkeypatch: pytest.MonkeyPatch, installed: 
         DataArguments(validation_file='valid.txt', packing=True)
     # What was found stays in the chained error.
     assert message in str(raised.value.__cause__)
-
-
-def test_mean_row_length_counts_the_tokens_of_the_rows_taken() -> None:
-    rows = Dataset.from_dict({'input_ids': [[1] * 8, [1] * 5, [1] * 2], 'seq_lengths': [[8], [3, 2], [2]]})
-    assert mean_row_length(rows) == 5
-    assert mean_row_length(rows.select([1, 2])) == 3.5
 
 
 ROWS = [

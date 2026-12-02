@@ -28,7 +28,7 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 - ファイルは `.parquet`(FineWeb)でも構いません。`dataset_name` とファイルを一緒に指定すると、ファイルを無視するのではなくエラーにします。`train_file` と `validation_file` は別々に読むので、評価しない run は validation のファイルを読みません。
 - `streaming` には validation の split がある data(`validation_file`、またはその split を持つ dataset)が必要で、ないときはエラーにします。`run_clm.py` は stream の行を番号で振り分けますが、dataloader の worker はそれぞれ自分の shard の行を 0 から数えるので、学習と `staticlm-eval` で別の行を取り分けることになるためです。
 - トークン化するのは run が使う split だけです。train の split と、Trainer が評価するとき(`eval_strategy`)の validation の split です。`run_clm.py` はすべての split をトークン化します。
-- ブロックは、ちょうど `block_size` 個の int32 の id の list として保存します。log のトークン数はこの長さを前提にしています([トークン数](#トークン数) を参照)。
+- ブロックは、ちょうど `block_size` 個の int32 の id の list として保存します。
 
 捨てる余りの量は、テキストが 1,000 個ずつの batch にどう分かれるかで変わります(`preprocessing_num_workers` もテキストをその数の連続した shard に分けるので影響します)。平均すると 1 batch あたり半ブロックを捨てます。FineWeb の 1,048,581 文書(約 706M トークン)のファイルなら、約 1,049 batch x 256 = 270k トークン、つまりトークンの 0.04% です(見積もり。先頭 20,000 文書の標本では、1 batch あたり平均 320 トークンを捨てました)。以前のパイプラインはファイル全体を 1 本に連結してから切っていたので、捨てるのは 512 トークン未満でした。
 
@@ -165,7 +165,7 @@ lr_scheduler_kwargs: {}
 CPU は、GPU が今の step を計算している間に次の step の処理を GPU に積みます。ただし step の中で GPU 上の値を読むと、そこで GPU を待ちます。Trainer の次の 2 つの設定は毎 step 値を読むので、staticlm は両方を無効にしています。
 
 - `logging_nan_inf_filter` は毎 step の loss が NaN か inf かを確かめます。staticlm は既定値を `false` にしています(Trainer の既定は `true`)。NaN や無限大の loss が出ると、次の log で学習が止まります([NaN や無限大の loss で学習が止まる](#nan-や無限大の-loss-で学習が止まる) を参照)。
-- `include_num_input_tokens_seen` は batch ごとのトークン数を `.item()` で数えます。Trainer の既定は `no` で、同梱の設定でも指定しなくなりました。staticlm は代わりに step からトークン数を数え、同じ名前で log します。どの batch も満杯として数えるので、epoch の最後の半端な batch の分だけ値が少し多くなります。`dataloader_drop_last: true` にすると正確になります([トークン数](#トークン数) を参照)。
+- `include_num_input_tokens_seen` は batch ごとのトークン数を `.item()` で数えます。Trainer の既定は `no` で、同梱の設定でも指定しなくなりました。staticlm は代わりに各 batch のトークン数を device 上で数え、log と checkpoint の保存のときだけ読み、同じ名前で log します([トークン数](#トークン数) を参照)。
 
 RTX 3090 で Trainer を使い、交互に 3 回ずつ測った値は、両方有効で 442.5k トークン/秒、両方無効で 450.6k トークン/秒(+1.8%)でした。loss と重みはビット単位で同じです。Trainer の動作に戻すには、設定ファイルかフラグで `logging_nan_inf_filter: true` または `include_num_input_tokens_seen: true` を指定してください。
 
@@ -176,7 +176,7 @@ RTX 3090 で Trainer を使い、交互に 3 回ずつ測った値は、両方�
 - `gradient_accumulation_steps: k` は、`per_device_train_batch_size` 個のブロックの micro-batch を `k` 回流してから optimizer の step を 1 回進めます。モデルの loss は同じ長さのブロックの平均で、Trainer は micro-batch ごとの loss を `k` で割るので、`B/4` の micro-batch 4 回の蓄積は、`B` の batch 1 回と同じ勾配になります。同じブロックを SGD で学習してこれを確かめるテストがあります(重みの差は 1e-7 以内)。`max_steps`、`logging_steps`、`save_steps`、scheduler が数えるのは optimizer の step で、micro-batch ではありません。
 - `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。
 
-- `global_batch_size: N`(staticlm の引数。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりのブロックの数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` を既定(8)以外の値にした場合はエラーです。[distributed.md](distributed.md) を参照。
+- `global_batch_size: N`(staticlm の引数。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりのブロックの数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` を既定(8)以外の値にした場合はエラーです。[distributed.md](distributed.md) を参照。`accelerator_config.split_batches: true` は、batch の設定によらずエラーです。各 batch をプロセス間で分けますが、`global_batch_size` と、log の `batch_size`、`consumed_samples`、`samples_per_second` は、`per_device_train_batch_size` を各プロセスが読むブロックの数とみなすためです。
 
 optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、`global_batch_size` を指定したときは `global_batch_size x block_size` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)です。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 16` と `gradient_accumulation_steps: 4`、または `global_batch_size: 64` と `gradient_accumulation_steps: 4` を組み合わせます。
 
@@ -199,7 +199,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `muon_learning_rate` | `use_muon` のとき。Trainer の `learning_rate`(もう一方の optimizer のもの)と同じ step での Muon の学習率。torch が行列ごとにかける `sqrt(max(1, 行数 / 列数))` 倍の補正の前の値 |
 | `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint より前に読んだ batch を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
 | `samples_per_second` | 間隔内の 1 秒あたりのブロックの数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step` |
-| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`samples_per_second x block_size` |
+| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`num_input_tokens_seen` と同じ数え方 |
 | `num_input_tokens_seen` | ここまでに学習した入力トークン数。評価と最後の log を含むすべての log に付く。[トークン数](#トークン数) を参照 |
 | `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |
 | `eval_perplexity` | `exp(eval_loss)`。評価のたびに log する |
@@ -208,11 +208,11 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ### トークン数
 
-学習のブロックはどれも同じ長さ `block_size` なので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x block_size` です。`block_size` は学習の dataset の `input_ids` の feature から読みます。この feature は、`staticlm.data` が作るとおり全ブロックに共通の長さを宣言しています(`List(Value('int32'), length=block_size)`。`streaming` でも同じ)。長さが 1 つに決まらない dataset はエラーになり、そのメッセージは `include_num_input_tokens_seen` を案内します。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log と `trainer_state.json` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
+staticlm は、モデルが学習する各 batch の入力トークンのうち、padding でないものを数えます。padding は、batch の `attention_mask` が除くトークンと、packing した行(`packing: true`、[packing](#packing) を参照)の最後の文書より後ろのトークンです。どちらも持たない batch(`staticlm.data` が作る、長さのそろったブロックなど)は全トークンを数えます。そのため、ブロックの batch が満杯なら `num_input_tokens_seen` は `global_step x batch_size x block_size` になり、epoch の最後の batch は持っているブロックの分だけを数え、packing した行は padding を除いたトークンを数えます。行の長さにかかわらず、どの `datasets` の dataset でも動きます。
 
-この数え方は、どの batch も満杯だと仮定しています。epoch の最後の batch は残りのブロックだけを持ち、`batch_size` より少ないのに、満杯の batch として数えます。そのため、数えた値は epoch ごとに 1 batch 未満だけ実際より多くなります。同梱の設定では 0.03% 未満です(推定。どの設定も 10,000 step 以上を学習し、その間に始まる epoch は 3 つ以下です)。一方で、40 個のブロックを 16 個ずつの batch で 6 step 学習すると 20% 多くなります。正確な値が必要なときは、最後の batch を読み飛ばす `dataloader_drop_last: true` にするか(数えた値が Trainer の値と一致することをテストで確かめています)、Trainer 自身の数え方を使ってください。
+micro-batch ごとの数は device 上の tensor に足し、どの step もその値を読みません。staticlm は log のたびと checkpoint を保存する前にだけ値を読み、`state.num_input_tokens_seen` に足して 0 に戻します。そのため log と `trainer_state.json` には同じ値が載り、再開したときは checkpoint の値から続けて数えます。DDP や DeepSpeed の ZeRO では、各プロセスが自分の batch を数え、読むときに 1 回の all-reduce で全プロセスの値を合計します。log の値は全プロセスの合計です。合計は、transformers が batch の要素の数を割るのと同じく、テンソル並列、コンテキスト並列、系列並列の大きさで割ります。step のトークンは、その optimizer の step が済んでから数えます。そのため step の途中で保存した checkpoint(`enable_jit_checkpoint`)にはその step の分は入らず、再開でその step をやり直すときに数えます。値を読む処理はプロセス間の集団通信なので、`trainer.log` を自分で呼ぶコードは、Trainer と同じく全プロセスで呼んでください。
 
-packing した行(`packing: true`、[packing](#packing) を参照)は長さがそろわないので、staticlm は平均の長さで数えます。`num_input_tokens_seen = round(global_step x batch_size x 行の平均の長さ)` で、行の平均の長さは、学習の行のトークン数(padding を除く)を行の数で割った値です。学習の開始時に一度だけ求めます。どの step も batch を読みません。batch には平均と違う長さの行が入るので、step ごとの値は推定です。epoch を通せば誤差は打ち消し合います(上で述べた最後の batch の分は残ります)。再開したときは checkpoint の step から数え直します。`include_num_input_tokens_seen: true` は各 batch の padding も数えます。`non_padding` は `[PAD]` でない id を数えます。packing の batch は `attention_mask` を持たないからです。そのため数は行のトークンから、本文中の `[PAD]`(potion の tokenizer はこれも id 0 にします)を引いたものになります(本文に `[PAD]` がないテキストで、1 epoch で一致することをテストで確かめています)。
+`include_num_input_tokens_seen: true` は各 batch の padding も数えます。`non_padding` は `[PAD]` でない id を数えます。packing の batch は `attention_mask` を持たないからです。そのため数は行のトークンから、本文中の `[PAD]`(potion の tokenizer はこれも id 0 にします)を引いたものになります(本文に `[PAD]` がないテキストで、1 epoch で一致することをテストで確かめています)。
 
 Trainer 自身の数え方を使わないのは、micro-batch ごとに `.item()` を呼び、そのたびに CPU が GPU を待つからです([GPU を待つ step](#gpu-を待つ-step) を参照)。Trainer の数え方を使うには `include_num_input_tokens_seen: true`(または `non_padding`)にします。このとき staticlm は数えず、log と `trainer_state.json` の `num_input_tokens_seen` には Trainer の値が入ります。`tokens_per_second` は間隔内の Trainer の値を秒で割ったものになり、学習の各 log に Trainer の `train_runtime` と `train_tokens_per_second` も付きます。
 
