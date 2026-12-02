@@ -8,6 +8,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 
 ### Changed
 
+- staticlm requires huggingface-hub 2.0 or later (before: 1.31): the `onnx` backend tells an unreachable Hub from other Hub errors by the connection errors of `httpx2`, the HTTP client of huggingface-hub 2, which `staticlm.backend.onnx` imports. transformers 5.24.1 also accepts huggingface-hub 1.31 to 1.x, so an environment pinned to those must upgrade.
 - `staticlm-train` and `python -m staticlm_research.train` save the trained model, its tokenizer and its model card at the root of `output_dir`, as transformers' `run_clm.py` does (before: `<output_dir>/final`, which is no longer written or read). `train()` returns `output_dir`, and `staticlm.cli.train.FINAL_DIR` is removed. The shipped eval configs, the docs and the README read the model from `outputs/<name>`.
 - `StaticLMTrainer.train` writes the tokenizer's pad token id into the model's `text_config` and `generation_config` when they have none, where `generate` and the Trainer read it. Before, the Trainer did the same and warned at every run: `The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. ... Updated tokens: {'pad_token_id': 0}`. The saved configs are the same as before.
 - `staticlm-train` writes the `[SEP]` id as `generation_config.eos_token_id` of a causal language model trained with `add_special_tokens: true` (the default), whose texts all end in `[SEP]`, so `generate` stops there. With `add_special_tokens: false` it writes none.
