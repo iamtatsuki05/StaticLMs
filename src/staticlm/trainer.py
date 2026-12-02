@@ -19,7 +19,7 @@ def input_tokens(inputs: Mapping[str, Any]) -> torch.Tensor | int:
     either, such as blocks of one length, is all tokens.
     """
     if 'attention_mask' in inputs:
-        return inputs['attention_mask'].sum()
+        return inputs['attention_mask'].sum(dtype=torch.long)
     if 'document_ids' in inputs:
         return (inputs['document_ids'] >= 0).sum()
     return inputs['input_ids'].numel()
@@ -30,36 +30,47 @@ class InputTokenCounter(TrainerCallback):
     when `read`.
 
     The Trainer's own count (`include_num_input_tokens_seen`) calls `.item()` after every micro-batch, which makes the
-    CPU wait for the GPU.
+    CPU wait for the GPU. The tokens of a step count once its optimizer step ran, so that a checkpoint saved within a
+    step (`enable_jit_checkpoint`) leaves them to the step that the resume runs again.
     """
 
     def __init__(self) -> None:
-        self._pending: torch.Tensor | None = None
+        self._step: torch.Tensor | None = None
+        self._done: torch.Tensor | None = None
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
         # auto_find_batch_size starts training again from the saved state after an out-of-memory step.
-        self._pending = None
+        self._step = self._done = None
 
     def add(self, inputs: Mapping[str, Any]) -> None:
-        if self._pending is None:
-            self._pending = torch.zeros((), dtype=torch.long, device=inputs['input_ids'].device)
-        self._pending += input_tokens(inputs)
+        if self._step is None or self._done is None:
+            self._step = torch.zeros((), dtype=torch.long, device=inputs['input_ids'].device)
+            self._done = torch.zeros_like(self._step)
+        self._step += input_tokens(inputs)
+
+    def on_optimizer_step(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if self._step is not None and self._done is not None:
+            self._done += self._step
+            self._step.zero_()
 
     def read(self, state: TrainerState, accelerator: Accelerator, readers_per_batch: int) -> None:
-        """Add the tokens counted since the last read, summed over all processes, to `state.num_input_tokens_seen`.
+        """Add the tokens of the steps since the last read, summed over all processes, to
+        `state.num_input_tokens_seen`.
 
         Every process must call it at the same points, since it all-reduces.
 
         Args:
-            readers_per_batch: Processes that read the same batch (tensor, context and sequence parallel ranks),
-                which is counted once.
+            readers_per_batch: The tensor, context and sequence parallel sizes multiplied, by which transformers
+                divides its count of the items in a batch.
         """
-        if self._pending is None:
+        if self._done is None:
             return
-        state.num_input_tokens_seen += accelerator.reduce(self._pending, reduction='sum').item() // readers_per_batch
-        self._pending.zero_()
+        state.num_input_tokens_seen += accelerator.reduce(self._done, reduction='sum').item() // readers_per_batch
+        self._done.zero_()
 
 
 class StepTimer(TrainerCallback):

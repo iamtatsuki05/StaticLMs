@@ -17,6 +17,7 @@ from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
 import yaml
 from transformers import HfArgumentParser, TrainingArguments
 from transformers.hf_argparser import DataClassType
+from transformers.trainer_pt_utils import AcceleratorConfig
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
@@ -213,6 +214,13 @@ class StaticLMTrainingArguments(TrainingArguments):
         if self.global_batch_size is not None:
             self._set_per_device_batch_size(self.global_batch_size)
         super().__post_init__()
+        assert isinstance(self.accelerator_config, AcceleratorConfig)  # resolved by TrainingArguments.__post_init__
+        if self.accelerator_config.split_batches:
+            raise ValueError(
+                'accelerator_config.split_batches splits each batch across the processes, but global_batch_size and '
+                'the logged batch_size, consumed_samples and samples_per_second take per_device_train_batch_size as '
+                'the blocks that each process reads; leave split_batches off'
+            )
         if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
             # The others take the model or build their own parameter groups, which the split would bypass.
             raise ValueError(

@@ -17,7 +17,6 @@ from staticlm.data import (
     first_blocks,
     group_texts,
     load_raw_dataset,
-    mean_row_length,
     resolve_block_size,
     tokenize_into_blocks,
 )
@@ -36,12 +35,6 @@ def _blocks(
     args: DataArguments, tokenizer: BertTokenizer, block_size: int, labels: bool = True
 ) -> list[dict[str, Any]]:
     return list(tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, block_size, args, labels))
-
-
-def test_mean_row_length_counts_the_tokens_of_the_rows_taken() -> None:
-    rows = Dataset.from_dict({'input_ids': [[1] * 8, [1] * 5, [1] * 2], 'seq_lengths': [[8], [3, 2], [2]]})
-    assert mean_row_length(rows) == 5
-    assert mean_row_length(rows.select([1, 2])) == 3.5
 
 
 def test_group_texts_concatenates_a_batch_and_drops_its_remainder() -> None:

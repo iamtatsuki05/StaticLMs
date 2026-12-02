@@ -254,11 +254,6 @@ def pack_documents(documents: Dataset, block_size: int, strategy: str, map_kwarg
     return rows
 
 
-def mean_row_length(rows: Dataset) -> float:
-    """Mean number of tokens of the packed `rows`, padding not counted."""
-    return _token_count(rows) / len(rows)
-
-
 def tokenize_into_blocks(
     raw: TextDataset, tokenizer: PreTrainedTokenizerBase, block_size: int, args: DataArguments, labels: bool
 ) -> TextDataset:

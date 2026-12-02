@@ -1,5 +1,6 @@
 import json
 import math
+import sys
 import time
 from collections.abc import Callable
 from itertools import accumulate
@@ -8,13 +9,21 @@ from typing import Any
 
 import pytest
 import torch
+from accelerate import Accelerator
 from datasets import Dataset
 from torch.overrides import TorchFunctionMode
-from transformers import DataCollatorForLanguageModeling, PreTrainedTokenizerBase, TrainingArguments
+from transformers import (
+    DataCollatorForLanguageModeling,
+    PreTrainedTokenizerBase,
+    TrainerCallback,
+    TrainerState,
+    TrainingArguments,
+)
 
+import staticlm.trainer
 from staticlm.cli.arguments import StaticLMTrainingArguments
 from staticlm.cli.train import build_trainer
-from staticlm.trainer import StaticLMTrainer, optimizer_state_metrics
+from staticlm.trainer import InputTokenCounter, StaticLMTrainer, optimizer_state_metrics
 from tests.cli.conftest import Parse
 
 
@@ -132,35 +141,107 @@ def test_a_partial_batch_counts_its_own_tokens(train_config: dict[str, Any], par
     assert counted.state.num_input_tokens_seen == read.state.num_input_tokens_seen == 2 * 40 * 8
 
 
-class _HostReads(TorchFunctionMode):
-    """Record the calls that read a tensor's value on the host, which on a GPU wait for it."""
+class _CounterHostReads(TorchFunctionMode):
+    """Count the calls in staticlm.trainer that read a tensor's value on the host, which on a GPU wait for it,
+    leaving out the logged metrics (`training_metrics`), which read their values at each log by design."""
 
     READS = frozenset({'item', 'tolist', 'cpu', 'numpy', '__bool__', '__int__', '__float__', '__index__'})
 
     def __init__(self) -> None:
         super().__init__()
-        self.reads: list[str] = []
+        self.reads = 0
 
     def __torch_function__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
         if getattr(func, '__name__', None) in self.READS:
-            self.reads.append(func.__name__)
+            frame = sys._getframe(1)
+            names = []
+            caller = frame.f_code.co_filename
+            while frame is not None:
+                names.append(frame.f_code.co_name)
+                frame = frame.f_back
+            if caller == staticlm.trainer.__file__ and 'training_metrics' not in names:
+                self.reads += 1
         return func(*args, **(kwargs or {}))
 
 
-def test_counting_a_batch_reads_nothing_on_the_host(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config.update(max_steps=4, logging_steps=2, gradient_accumulation_steps=2, per_device_train_batch_size=8)
+def test_the_token_count_is_read_on_the_host_only_to_log_and_save(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(
+        max_steps=4,
+        logging_steps=2,
+        save_strategy='steps',
+        save_steps=2,
+        gradient_accumulation_steps=2,
+        per_device_train_batch_size=8,
+    )
     trainer = build_trainer(parse(train_config))
-    add, spy = trainer.token_counter.add, _HostReads()
+    spy = _CounterHostReads()
+    with spy:
+        trainer.train()
 
-    def watched_add(inputs: Any) -> None:
-        with spy:
-            add(inputs)
+    logs = [e for e in trainer.state.log_history if 'loss' in e or 'train_loss' in e]
+    assert len(logs) == 3
+    assert spy.reads == len(logs) + 2  # checkpoint-2 and checkpoint-4
+    assert trainer.state.num_input_tokens_seen == 4 * TOKENS_PER_STEP
 
-    trainer.token_counter.add = watched_add  # type: ignore[method-assign]
+
+def test_a_checkpoint_holds_the_tokens_of_its_steps(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(max_steps=6, logging_steps=4, save_strategy='steps', save_steps=3)
+    build_trainer(parse(train_config)).train()
+
+    saved = json.loads((Path(train_config['output_dir']) / 'checkpoint-3' / 'trainer_state.json').read_text())
+    assert saved['num_input_tokens_seen'] == 3 * TOKENS_PER_STEP
+
+
+def test_a_checkpoint_saved_within_a_step_leaves_out_its_micro_batches(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    # enable_jit_checkpoint saves before the optimizer step, after the step's micro-batches were read.
+    train_config.update(max_steps=3, gradient_accumulation_steps=2, per_device_train_batch_size=8)
+    trainer = build_trainer(parse(train_config))
+    saved = []
+
+    class SaveBeforeTheOptimizerStep(TrainerCallback):
+        def on_pre_optimizer_step(self, args: Any, state: TrainerState, control: Any, **kwargs: Any) -> None:
+            if state.global_step == 2:
+                assert trainer.model is not None
+                trainer._save_checkpoint(trainer.model, trial=None)
+                saved.append(state.num_input_tokens_seen)
+
+    trainer.add_callback(SaveBeforeTheOptimizerStep())
     trainer.train()
 
-    assert spy.reads == []
-    assert trainer.state.num_input_tokens_seen == 4 * TOKENS_PER_STEP
+    assert saved == [2 * TOKENS_PER_STEP]
+    assert trainer.state.num_input_tokens_seen == 3 * TOKENS_PER_STEP
+
+
+def test_a_retry_with_a_smaller_batch_counts_only_its_own_tokens(train_config: dict[str, Any], parse: Parse) -> None:
+    # auto_find_batch_size shrinks the batch and trains again from the start after an out-of-memory error.
+    train_config.update(max_steps=4, logging_steps=10, auto_find_batch_size=True)
+    trainer = build_trainer(parse(train_config))
+    compute_loss, calls = trainer.compute_loss, [0]
+
+    def out_of_memory_once(*args: Any, **kwargs: Any) -> Any:
+        calls[0] += 1
+        if calls[0] == 3:
+            raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+        return compute_loss(*args, **kwargs)
+
+    trainer.compute_loss = out_of_memory_once  # type: ignore[method-assign]
+    trainer.train()
+
+    assert trainer._train_batch_size == 14  # accelerate takes 90% of the batch
+    assert trainer.state.num_input_tokens_seen == 4 * 14 * 8
+
+
+def test_a_float_attention_mask_is_counted() -> None:
+    counter = InputTokenCounter()
+    counter.add(
+        {'input_ids': torch.ones(2, 3, dtype=torch.long), 'attention_mask': torch.tensor([[1.0, 1, 0], [1, 0, 0]])}
+    )
+    counter.on_optimizer_step(None, TrainerState(), None)  # type: ignore[arg-type]
+    state = TrainerState()
+    counter.read(state, Accelerator(cpu=True), readers_per_batch=1)
+    assert state.num_input_tokens_seen == 3
 
 
 def test_the_trainers_own_token_count_replaces_staticlms(train_config: dict[str, Any], parse: Parse) -> None:

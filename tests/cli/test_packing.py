@@ -11,7 +11,6 @@ from datasets import Dataset
 
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.train import build_trainer
-from staticlm.data import mean_row_length
 from tests.cli.conftest import LINE, Parse
 from tests.text_data import write_text
 
@@ -101,7 +100,7 @@ def test_packed_tokens_are_counted_without_the_padding(packed_config: dict[str, 
     logged = [(e['step'], e['num_input_tokens_seen']) for e in trainer.state.log_history if 'loss' in e]
     assert logged == [(step, sum(real[: int(step)])) for step, _ in logged]
     rows = trainer.train_dataset
-    assert trainer.state.num_input_tokens_seen == sum(real) == round(mean_row_length(rows) * len(rows))
+    assert trainer.state.num_input_tokens_seen == sum(real) == sum(len(ids) for ids in rows['input_ids'])
 
 
 def test_a_packed_run_resumes_where_it_left_off(packed_config: dict[str, Any], parse: Parse) -> None:
@@ -131,9 +130,7 @@ def test_the_trainers_non_padding_count_counts_the_tokens_of_the_rows(
     assert isinstance(trainer.train_dataset, Dataset)
     trainer.train()
 
-    assert trainer.state.num_input_tokens_seen == round(
-        mean_row_length(trainer.train_dataset) * len(trainer.train_dataset)
-    )
+    assert trainer.state.num_input_tokens_seen == sum(len(ids) for ids in trainer.train_dataset['input_ids'])
 
 
 def test_unpacked_blocks_are_unchanged_by_the_packing_arguments(packed_config: dict[str, Any], parse: Parse) -> None:
