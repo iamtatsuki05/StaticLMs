@@ -2,7 +2,7 @@
 
 The texts are read with `datasets.load_dataset`, tokenized with the model's tokenizer (which puts its special tokens
 around every text), concatenated and cut into blocks of `block_size` tokens (`group_texts`), or with `packing`, packed
-whole into rows of at most `block_size` tokens (`staticlm.data.packing`). Both `datasets.map` steps cache their result
+whole into rows of at most `block_size` tokens (`staticlm.data_collator`). Both `datasets.map` steps cache their result
 in the `datasets` cache (`HF_DATASETS_CACHE`), except with `streaming`.
 """
 
@@ -15,8 +15,8 @@ from datasets import Dataset, Features, IterableDataset, List, Value, load_datas
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
-from staticlm.data.packing import PACKING_STRATEGIES, TRL_REQUIREMENT, pack_documents
-from staticlm.data.parquet import SynchronousParquet
+from staticlm.data_collator import PACKING_STRATEGIES, TRL_REQUIREMENT, pack_documents
+from staticlm.parquet import SynchronousParquet
 
 type Split = Literal['train', 'validation']
 type TextDataset = Dataset | IterableDataset
@@ -232,7 +232,7 @@ def tokenize_into_blocks(
     """Tokenize every non-empty text of `raw` and cut the tokens into blocks of `block_size` (`group_texts`).
 
     Each block holds `input_ids` and, with `labels`, `labels`, both declared as lists of exactly `block_size` ids.
-    With `args.packing`, the texts are packed instead (`staticlm.data.packing.pack_documents`): each row holds
+    With `args.packing`, the texts are packed instead (`staticlm.data_collator.pack_documents`): each row holds
     `input_ids` and `seq_lengths`, and the packed collators make the labels.
     """
     if args.packing and labels:

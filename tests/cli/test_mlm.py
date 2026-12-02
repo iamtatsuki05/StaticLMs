@@ -10,8 +10,8 @@ from datasets import Dataset
 from transformers import AutoModelForMaskedLM
 
 from staticlm import StaticLMForMaskedLM
-from staticlm.train.run import build_trainer
-from tests.staticlm.train.conftest import Parse
+from staticlm.cli.train import build_trainer
+from tests.cli.conftest import Parse
 
 SPECIAL_IDS = torch.tensor([0, 1, 2, 3, 4])  # [PAD], [UNK], [CLS], [SEP], [MASK] in the fixture's vocabulary
 

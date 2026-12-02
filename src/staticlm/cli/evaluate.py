@@ -12,16 +12,16 @@ import torch
 from torch.utils.data import DataLoader
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, default_data_collator
 
-from staticlm.data.language_modeling import (
+from staticlm.cli.eval_arguments import EvalArguments, parse_arguments
+from staticlm.data import (
     DataArguments,
     first_blocks,
     load_raw_dataset,
     resolve_block_size,
     tokenize_into_blocks,
 )
-from staticlm.data.packing import PackedCausalLMCollator
-from staticlm.eval.arguments import EvalArguments, parse_arguments
-from staticlm.eval.metrics import PerBlockMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
+from staticlm.data_collator import PackedCausalLMCollator
+from staticlm.evaluation import PerBlockMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 logger = logging.getLogger(__name__)

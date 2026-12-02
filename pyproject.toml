@@ -42,8 +42,8 @@ dependencies = [
 ]
 
 [project.scripts]
-staticlm-train = "staticlm.train.run:main"
-staticlm-eval = "staticlm.eval.run:main"
+staticlm-train = "staticlm.cli.train:main"
+staticlm-eval = "staticlm.cli.evaluate:main"
 
 [project.urls]
 Homepage = "https://github.com/iamtatsuki05/staticlm"

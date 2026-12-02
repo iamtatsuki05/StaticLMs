@@ -4,8 +4,8 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm.data.language_modeling import DataArguments
-from staticlm.eval.arguments import EvalArguments, parse_arguments
+from staticlm.cli.eval_arguments import EvalArguments, parse_arguments
+from staticlm.data import DataArguments
 
 REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.txt', 'output_file': 'eval.json'}
 EVALUATOR = {'evaluator_name_or_path': 'evaluator'}

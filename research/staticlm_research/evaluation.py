@@ -11,8 +11,8 @@ from itertools import pairwise
 import torch
 import torch.nn.functional as F
 
-from staticlm.eval.arguments import EvalArguments
-from staticlm.eval.metrics import PerBlockMetrics, continuation_metrics, token_cross_entropy
+from staticlm.cli.eval_arguments import EvalArguments
+from staticlm.evaluation import PerBlockMetrics, continuation_metrics, token_cross_entropy
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.rescan.modeling_rescan import ReScanDecoder
 from staticlm_research.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource

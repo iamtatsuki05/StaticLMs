@@ -14,11 +14,11 @@ from datasets import Dataset
 from transformers import BertTokenizer, DynamicCache, PreTrainedModel
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.data.language_modeling import DataArguments, load_raw_dataset, tokenize_into_blocks
-from staticlm.data.packing import PackedCausalLMCollator, PackedMaskedLMCollator, mean_row_length
+from staticlm.cli.arguments import DataTrainingArguments
+from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
+from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, mean_row_length
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from staticlm.train.arguments import DataTrainingArguments
-from tests.staticlm.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
+from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
 
 V = 20
 PAD, CLS, SEP, MASK = 0, 2, 3, 4

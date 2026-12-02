@@ -5,8 +5,8 @@ from dataclasses import dataclass, field
 from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
-from staticlm.data.language_modeling import DataArguments
-from staticlm.train.arguments import read_arguments
+from staticlm.cli.arguments import read_arguments
+from staticlm.data import DataArguments
 
 GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures')
 """Arguments that only `evaluator_name_or_path` puts to use."""
@@ -54,7 +54,7 @@ class EvalArguments:
 
 def parse_arguments(argv: list[str]) -> tuple[EvalArguments, DataArguments]:
     """Parse `[CONFIG_FILE] [--flag value ...]` into `EvalArguments` and `DataArguments`; see
-    `staticlm.train.arguments.read_arguments`.
+    `staticlm.cli.arguments.read_arguments`.
 
     Setting a generation argument without `evaluator_name_or_path` is an error, since nothing would be generated.
     """

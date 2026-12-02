@@ -10,11 +10,11 @@ from typing import Any
 from transformers import AutoConfig, HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
-from staticlm.data.language_modeling import DataArguments
-from staticlm.eval import run
-from staticlm.eval.arguments import GENERATION_ARGUMENTS
+from staticlm.cli import evaluate as run
+from staticlm.cli.arguments import read_arguments
+from staticlm.cli.eval_arguments import GENERATION_ARGUMENTS
+from staticlm.data import DataArguments
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm.train.arguments import read_arguments
 from staticlm_research.evaluation import (
     ResearchEvalArguments,
     flow_generation,
@@ -29,7 +29,7 @@ GENERATORS: run.Generators = {**run.GENERATORS, SpanLM: flow_generation}
 
 
 def parse_arguments(argv: list[str]) -> tuple[ResearchEvalArguments, DataArguments]:
-    """`staticlm.eval.arguments.parse_arguments` with `ResearchEvalArguments`."""
+    """`staticlm.cli.eval_arguments.parse_arguments` with `ResearchEvalArguments`."""
     parser = HfArgumentParser([DataClassType(ResearchEvalArguments), DataClassType(DataArguments)])
     given = read_arguments(parser, argv)
     unused = [name for name in (*GENERATION_ARGUMENTS, 'flow_steps') if name in given]
@@ -50,7 +50,7 @@ def check_decoder_options(args: ResearchEvalArguments) -> None:
 
 
 def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> dict[str, Any]:
-    """`staticlm.eval.run.evaluate`, also for `ReScanDecoder` and `SpanLM`."""
+    """`staticlm.cli.evaluate.evaluate`, also for `ReScanDecoder` and `SpanLM`."""
 
     def check_span_options(args: ResearchEvalArguments) -> None:
         check_decoder_options(args)

@@ -11,8 +11,8 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm_research import ReScanConfig, ReScanDecoder
 from staticlm_research.train import build_trainer, check_autotp
 from staticlm_research.training_args import ResearchTrainingArguments
-from tests.staticlm.text_data import FIRST_WORD_ID, write_text
-from tests.staticlm.train.conftest import Parse
+from tests.cli.conftest import Parse
+from tests.text_data import FIRST_WORD_ID, write_text
 
 from research_distributed_worker import run_research_workers  # isort: skip
 

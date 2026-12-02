@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm.eval.metrics import bootstrap_interval, token_cross_entropy
+from staticlm.evaluation import bootstrap_interval, token_cross_entropy
 
 
 def test_bootstrap_interval_brackets_the_mean() -> None:

@@ -10,14 +10,14 @@ import torch
 from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.data.language_modeling import DataArguments, load_raw_dataset, tokenize_into_blocks
-from staticlm.data.packing import PackedCausalLMCollator
-from staticlm.eval.arguments import EvalArguments
-from staticlm.eval.metrics import continuation_metrics
-from staticlm.eval.run import _lm_generation, evaluate
+from staticlm.cli.eval_arguments import EvalArguments
+from staticlm.cli.evaluate import _lm_generation, evaluate
+from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
+from staticlm.data_collator import PackedCausalLMCollator
+from staticlm.evaluation import continuation_metrics
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from tests.staticlm.slow_parquet import REPO_ROOT, write_parquet
-from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
+from tests.slow_parquet import REPO_ROOT, write_parquet
+from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 Arguments = tuple[EvalArguments, DataArguments]
 
@@ -86,11 +86,11 @@ def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path:
     )
     flags = ['--output_file', args.output_file, '--max_eval_samples', '5', '--bootstrap_samples', '50']
     # A separate process: the command configures the root logger, which must not leak into other tests.
-    code = f'from staticlm.eval.run import main; main({[str(config), *flags]!r})'
+    code = f'from staticlm.cli.evaluate import main; main({[str(config), *flags]!r})'
     run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_blocks'] == 5
-    assert ' - INFO - staticlm.eval.run - {"ce": ' in run.stdout
+    assert ' - INFO - staticlm.cli.evaluate - {"ce": ' in run.stdout
 
 
 def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_path: Path) -> None:
@@ -102,7 +102,7 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
         *('--streaming', 'true', '--max_eval_samples', '1800', '--per_device_eval_batch_size', '4'),
         *('--bootstrap_samples', '50', '--output_file', str(tmp_path / 'streamed.json')),
     ]
-    code = f'import tests.staticlm.slow_parquet; from staticlm.eval.run import main; main({flags!r})'
+    code = f'import tests.slow_parquet; from staticlm.cli.evaluate import main; main({flags!r})'
     run = subprocess.run(
         [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT
     )

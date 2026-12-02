@@ -19,8 +19,8 @@ from typing import Any
 import torch
 from transformers import Trainer
 
-from staticlm.train.arguments import ParsedArguments, parse_arguments
-from staticlm.train.run import build_trainer
+from staticlm.cli.arguments import ParsedArguments, parse_arguments
+from staticlm.cli.train import build_trainer
 
 
 def main(

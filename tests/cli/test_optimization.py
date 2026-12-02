@@ -5,11 +5,11 @@ import pytest
 import torch
 from torch import nn
 
-from staticlm.train.arguments import ParsedArguments
-from staticlm.train.optimizers import ChainedOptimizer, muon_parameter_names
-from staticlm.train.run import build_trainer
-from staticlm.train.trainer import optimizer_state_metrics
-from tests.staticlm.train.conftest import Parse
+from staticlm.cli.arguments import ParsedArguments
+from staticlm.cli.train import build_trainer
+from staticlm.optimization import ChainedOptimizer, muon_parameter_names
+from staticlm.trainer import optimizer_state_metrics
+from tests.cli.conftest import Parse
 
 LM_TEXT_CONFIG = 'n_embd=32,n_layer=1,n_head=2,n_positions=8'
 

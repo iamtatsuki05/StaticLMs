@@ -5,7 +5,7 @@ import pytest
 import torch
 from safetensors.numpy import save_file
 
-from staticlm.models.static_table import load_static_table
+from staticlm.static_table import load_static_table
 
 
 def _model2vec_dir(path: Path, rows: np.ndarray) -> Path:

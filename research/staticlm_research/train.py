@@ -1,6 +1,6 @@
 """`python -m staticlm_research.train [CONFIG_FILE] [--flag value ...]`: `staticlm-train` for the research models.
 
-The run is built from staticlm's parts in the order of `staticlm.train.run.build_trainer`, with
+The run is built from staticlm's parts in the order of `staticlm.cli.train.build_trainer`, with
 `ResearchTrainingArguments` and `ResearchTrainer`, plus what the research models need: the AutoTP check, blocks of
 whole spans for a span_lm model, and the flow standardization fitted on training blocks before training.
 """
@@ -17,7 +17,10 @@ from datasets import Dataset
 from transformers import AutoTokenizer, HfArgumentParser, PreTrainedModel, set_seed
 from transformers.hf_argparser import DataClassType
 
-from staticlm.data.language_modeling import (
+from staticlm.cli.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, read_arguments
+from staticlm.cli.distributed import autotp_size, load_deepspeed_config
+from staticlm.cli.train import FINAL_DIR, build_collator, build_model
+from staticlm.data import (
     TextDataset,
     first_blocks,
     load_raw_dataset,
@@ -25,9 +28,6 @@ from staticlm.data.language_modeling import (
     tokenize_into_blocks,
 )
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
-from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, read_arguments
-from staticlm.train.distributed import autotp_size, load_deepspeed_config
-from staticlm.train.run import FINAL_DIR, build_collator, build_model
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
@@ -42,7 +42,7 @@ FIT_BLOCKS = 256
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """`staticlm.train.arguments.parse_arguments` with `ResearchTrainingArguments`."""
+    """`staticlm.cli.arguments.parse_arguments` with `ResearchTrainingArguments`."""
     parser = HfArgumentParser(
         [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, ResearchTrainingArguments)]
     )

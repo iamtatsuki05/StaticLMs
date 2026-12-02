@@ -4,8 +4,8 @@ from typing import Any
 import pytest
 import torch
 
-from staticlm.train.run import build_trainer
-from tests.staticlm.train.conftest import Parse
+from staticlm.cli.train import build_trainer
+from tests.cli.conftest import Parse
 
 
 def _train(train_config: dict[str, Any], parse: Parse, **training: Any) -> tuple[list[float], dict[str, torch.Tensor]]:

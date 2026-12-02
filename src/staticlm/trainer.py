@@ -8,9 +8,9 @@ from datasets import Dataset, List
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 from transformers.trainer_pt_utils import AcceleratorConfig
 
-from staticlm.data.packing import SEQ_LENGTHS, mean_row_length
-from staticlm.train.arguments import StaticLMTrainingArguments
-from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
+from staticlm.cli.arguments import StaticLMTrainingArguments
+from staticlm.data_collator import SEQ_LENGTHS, mean_row_length
+from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
 
 
 class BlockTokenCounter(TrainerCallback):
@@ -172,7 +172,7 @@ class StaticLMTrainer(Trainer):
             if not packed and (not isinstance(input_ids, List) or input_ids.length < 1):
                 raise TypeError(
                     'staticlm counts input tokens as blocks x block_size, which needs a datasets dataset whose '
-                    f'input_ids feature has one length, as staticlm.data.language_modeling makes it; got {input_ids!r}. '
+                    f'input_ids feature has one length, as staticlm.data makes it; got {input_ids!r}. '
                     'Set include_num_input_tokens_seen to count them from the batches'
                 )
             assert isinstance(self.args.accelerator_config, AcceleratorConfig)  # resolved by __post_init__

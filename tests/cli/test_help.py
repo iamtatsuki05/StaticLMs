@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from staticlm.eval import arguments as eval_arguments
-from staticlm.train import arguments as train_arguments
+from staticlm.cli import arguments as train_arguments
+from staticlm.cli import eval_arguments
 
 
 @pytest.mark.parametrize(

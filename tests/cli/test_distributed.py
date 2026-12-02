@@ -7,14 +7,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-from staticlm.train.arguments import StaticLMTrainingArguments
-from staticlm.train.distributed import per_device_batch_size
-from staticlm.train.run import build_trainer
-from tests.staticlm.text_data import FIRST_WORD_ID, write_text
-from tests.staticlm.train.conftest import Parse
-from tests.staticlm.train.distributed_worker import run_workers
+from staticlm.cli.arguments import StaticLMTrainingArguments
+from staticlm.cli.distributed import per_device_batch_size
+from staticlm.cli.train import build_trainer
+from tests.cli.conftest import Parse
+from tests.cli.distributed_worker import run_workers
+from tests.text_data import FIRST_WORD_ID, write_text
 
-CONFIG_DIR = Path(__file__).parents[3] / 'config'
+CONFIG_DIR = Path(__file__).parents[2] / 'config'
 
 
 def test_every_process_reads_its_own_batch(tmp_path: Path) -> None:

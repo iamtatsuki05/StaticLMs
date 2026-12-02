@@ -11,7 +11,8 @@ import pytest
 from datasets import Dataset, List, Value
 from transformers import BertTokenizer
 
-from staticlm.data.language_modeling import (
+from staticlm.cli.arguments import DataTrainingArguments
+from staticlm.data import (
     DataArguments,
     first_blocks,
     group_texts,
@@ -19,9 +20,8 @@ from staticlm.data.language_modeling import (
     resolve_block_size,
     tokenize_into_blocks,
 )
-from staticlm.train.arguments import DataTrainingArguments
-from tests.staticlm.slow_parquet import REPO_ROOT, write_parquet
-from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
+from tests.slow_parquet import REPO_ROOT, write_parquet
+from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V = 20
 
@@ -113,9 +113,9 @@ def test_a_process_exits_cleanly_after_reading_part_of_a_parquet_stream(tmp_path
     path = write_parquet(tmp_path / 'valid.parquet', V)
     # 1,800 blocks are the first 3,000 texts, in the first range pyarrow reads; it reads the next one meanwhile.
     code = f"""
-import tests.staticlm.slow_parquet
+import tests.slow_parquet
 from transformers import AutoTokenizer
-from staticlm.data.language_modeling import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
+from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
 args = DataArguments(validation_file='slow://{path}', streaming=True)
 tokenizer = AutoTokenizer.from_pretrained({str(tmp_path / 'tokenizer')!r})
 blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 16, args, labels=False)

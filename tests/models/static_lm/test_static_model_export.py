@@ -17,7 +17,7 @@ from staticlm import (
     StaticLMPreTrainedModel,
 )
 from staticlm.models.static_lm import modeling_static_lm
-from tests.staticlm.models.static_lm.test_modeling_static_lm import BERT, OUTPUTS, D, H, V, gpt2, make_output_model
+from tests.models.static_lm.test_modeling_static_lm import BERT, OUTPUTS, D, H, V, gpt2, make_output_model
 
 WORDS = ['the', 'cat', 'sat', 'on', 'a', 'mat', 'dog', 'ran', 'to', 'red', 'big', 'small', 'old', 'new', 'sun', 'sky']
 TOKENS = ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', *WORDS, '##s', '##ed']

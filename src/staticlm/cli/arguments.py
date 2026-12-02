@@ -20,14 +20,14 @@ from transformers.hf_argparser import DataClassType
 from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
-from staticlm.data.language_modeling import FILE_BUILDERS, DataArguments
-from staticlm.train.distributed import (
+from staticlm.cli.distributed import (
     autotp_size,
     check_deepspeed_config,
     load_deepspeed_config,
     per_device_batch_size,
     world_size,
 )
+from staticlm.data import FILE_BUILDERS, DataArguments
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,

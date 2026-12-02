@@ -9,9 +9,9 @@ import pytest
 import torch
 from datasets import Dataset
 
-from staticlm.train.run import build_trainer
-from staticlm.train.trainer import optimizer_state_metrics
-from tests.staticlm.train.conftest import Parse
+from staticlm.cli.train import build_trainer
+from staticlm.trainer import optimizer_state_metrics
+from tests.cli.conftest import Parse
 
 
 def test_optimizer_state_metrics_match_adam_state() -> None:

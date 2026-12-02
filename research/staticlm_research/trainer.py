@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from staticlm.train.trainer import StaticLMTrainer
+from staticlm.trainer import StaticLMTrainer
 from staticlm_research.schedulers import build_custom_scheduler
 from staticlm_research.training_args import ResearchTrainingArguments
 

@@ -8,13 +8,13 @@ import yaml
 from transformers import SchedulerType
 
 from staticlm import StaticLMForMaskedLM
-from staticlm.eval import arguments
-from staticlm.train.arguments import parse_arguments
-from staticlm.train.distributed import REPLACING_SECTIONS, load_deepspeed_config
-from staticlm.train.run import build_model
-from tests.staticlm.config_files import write_config
+from staticlm.cli import eval_arguments as arguments
+from staticlm.cli.arguments import parse_arguments
+from staticlm.cli.distributed import REPLACING_SECTIONS, load_deepspeed_config
+from staticlm.cli.train import build_model
+from tests.config_files import write_config
 
-CONFIG_DIR = Path(__file__).parents[2] / 'config'
+CONFIG_DIR = Path(__file__).parents[1] / 'config'
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train').glob('*.yaml')), ids=lambda p: p.name)
@@ -25,9 +25,9 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     assert arguments.training_args.include_num_input_tokens_seen == 'no'
     assert arguments.training_args.logging_nan_inf_filter is False
     monkeypatch.chdir(CONFIG_DIR.parent)  # config_name is relative to the repository root
-    monkeypatch.setattr('staticlm.train.run.load_static_table', lambda *args, **kwargs: torch.zeros(40, 8))
-    # It reads the tokenizers of both static models; tests/staticlm/train/test_run.py checks it on local ones.
-    monkeypatch.setattr('staticlm.train.run.check_same_vocabulary', lambda *args: None)
+    monkeypatch.setattr('staticlm.cli.train.load_static_table', lambda *args, **kwargs: torch.zeros(40, 8))
+    # It reads the tokenizers of both static models; tests/cli/test_train.py checks it on local ones.
+    monkeypatch.setattr('staticlm.cli.train.check_same_vocabulary', lambda *args: None)
     model = build_model(arguments.model_args, arguments.data_args.mlm)
     assert model.config.vocab_size == 40
     assert isinstance(model, StaticLMForMaskedLM) == arguments.data_args.mlm

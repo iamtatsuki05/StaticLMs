@@ -7,6 +7,6 @@ import staticlm
 
 
 def test_version_matches_pyproject() -> None:
-    pyproject = Path(__file__).resolve().parents[2] / 'pyproject.toml'
+    pyproject = Path(__file__).resolve().parents[1] / 'pyproject.toml'
     with pyproject.open('rb') as f:
         assert staticlm.__version__ == tomllib.load(f)['project']['version']

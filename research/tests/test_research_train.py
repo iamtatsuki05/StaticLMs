@@ -15,7 +15,7 @@ from staticlm_research import ReScanDecoder, SpanLM
 from staticlm_research.train import build_trainer, check_whole_spans, fit_sample, main, train
 from staticlm_research.trainer import ResearchTrainer
 from staticlm_research.training_args import ResearchTrainingArguments
-from tests.staticlm.train.conftest import Parse
+from tests.cli.conftest import Parse
 
 
 def _losses(trainer: Any) -> list[float]:

@@ -3,8 +3,8 @@ from typing import Any
 
 import pytest
 
-from staticlm.train.run import build_trainer
-from tests.staticlm.train.conftest import Parse
+from staticlm.cli.train import build_trainer
+from tests.cli.conftest import Parse
 
 TRACKING_VARIABLES = (
     'WANDB_PROJECT',

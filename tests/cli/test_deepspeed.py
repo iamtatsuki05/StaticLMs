@@ -1,7 +1,7 @@
 """DeepSpeed runs against a single-GPU run. They need Linux, two CUDA GPUs and the `distributed` extra.
 
 DeepSpeed does not install on macOS, so these tests are skipped there and on CPU-only machines; run them on a
-GPU node with `pytest tests/staticlm/train/test_deepspeed.py`.
+GPU node with `pytest tests/cli/test_deepspeed.py`.
 """
 
 import copy
@@ -16,10 +16,10 @@ import pytest
 import torch
 
 from staticlm import StaticLMForCausalLM
-from tests.staticlm.text_data import FIRST_WORD_ID, write_text
-from tests.staticlm.train.distributed_worker import run_workers
+from tests.cli.distributed_worker import run_workers
+from tests.text_data import FIRST_WORD_ID, write_text
 
-CONFIG_DIR = Path(__file__).parents[3] / 'config'
+CONFIG_DIR = Path(__file__).parents[2] / 'config'
 
 pytestmark = pytest.mark.skipif(
     sys.platform != 'linux' or torch.cuda.device_count() < 2 or importlib.util.find_spec('deepspeed') is None,

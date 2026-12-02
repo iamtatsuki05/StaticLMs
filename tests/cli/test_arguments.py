@@ -4,9 +4,9 @@ from typing import Any
 
 import pytest
 
-from staticlm.train.arguments import parse_arguments
-from tests.staticlm.config_files import to_toml
-from tests.staticlm.train.conftest import Parse
+from staticlm.cli.arguments import parse_arguments
+from tests.cli.conftest import Parse
+from tests.config_files import to_toml
 
 SUFFIXES = ['.yaml', '.json', '.toml']
 

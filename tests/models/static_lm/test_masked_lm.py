@@ -10,7 +10,7 @@ from transformers import AutoModel, AutoModelForMaskedLM, BertTokenizer
 
 from staticlm import InputEmbedding, StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from staticlm.train.optimizers import ADAM, MUON, build_muon_optimizer
+from staticlm.optimization import ADAM, MUON, build_muon_optimizer
 
 V, D, H, T = 23, 8, 16, 6
 S, D_OUT = 5, 4

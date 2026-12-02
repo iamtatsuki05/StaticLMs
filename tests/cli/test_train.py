@@ -14,10 +14,10 @@ from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
 
 from staticlm import StaticLMForCausalLM
+from staticlm.cli.train import build_trainer, main, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
-from staticlm.models.static_table import load_static_table
-from staticlm.train.run import build_trainer, main, train
-from tests.staticlm.train.conftest import Parse
+from staticlm.static_table import load_static_table
+from tests.cli.conftest import Parse
 
 
 def test_train_saves_a_loadable_model(train_config: dict[str, Any], parse: Parse) -> None:
@@ -223,8 +223,8 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
         downloads.append((name, 'tokenizer', str(revision)))
         return load_tokenizer(local)
 
-    monkeypatch.setattr('staticlm.models.static_table.hf_hub_download', hub_download)
-    monkeypatch.setattr('staticlm.train.run.AutoTokenizer.from_pretrained', hub_tokenizer)
+    monkeypatch.setattr('staticlm.static_table.hf_hub_download', hub_download)
+    monkeypatch.setattr('staticlm.cli.train.AutoTokenizer.from_pretrained', hub_tokenizer)
     del train_config['config_overrides']
     train_config.update(
         model_type='static_lm',

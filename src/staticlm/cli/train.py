@@ -17,18 +17,18 @@ from transformers import (
     set_seed,
 )
 
-from staticlm.data.language_modeling import (
+from staticlm.cli.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
+from staticlm.data import (
     first_blocks,
     load_raw_dataset,
     resolve_block_size,
     tokenize_into_blocks,
 )
-from staticlm.data.packing import PackedCausalLMCollator, PackedMaskedLMCollator
+from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
-from staticlm.models.static_table import load_static_table
-from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
-from staticlm.train.trainer import StaticLMTrainer
+from staticlm.static_table import load_static_table
+from staticlm.trainer import StaticLMTrainer
 
 logger = logging.getLogger(__name__)
 
