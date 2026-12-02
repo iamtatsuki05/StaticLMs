@@ -9,6 +9,7 @@ from pathlib import Path
 import staticlm
 
 PUBLIC = {
+    'GENERATION_BACKENDS',
     'INPUT_EMBEDDINGS',
     'OUTPUT_EMBEDDINGS',
     'EvaluationResult',
@@ -19,6 +20,7 @@ PUBLIC = {
     'StaticLMConfig',
     'StaticLMForCausalLM',
     'StaticLMForMaskedLM',
+    'StaticLMGenerator',
     'StaticLMModel',
     'StaticLMPreTrainedModel',
     'StaticLMTrainer',
@@ -26,6 +28,7 @@ PUBLIC = {
     'TableUse',
     '__version__',
     'evaluate_language_model',
+    'export_onnx_model',
     'load_static_table',
 }
 
@@ -34,9 +37,9 @@ def test_import_does_not_load_the_training_side() -> None:
     # A separate process: other tests import these modules.
     code = (
         'import sys, staticlm\n'
-        "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('datasets', 'pyarrow', 'pydantic') "
-        "or m.startswith(('staticlm.cli', 'staticlm.trainer', 'staticlm.training_args', 'staticlm.evaluation', "
-        "'staticlm.data'))))\n"
+        "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('datasets', 'pyarrow', 'pydantic', 'onnx', "
+        "'onnxruntime', 'onnxscript') or m.startswith(('staticlm.cli', 'staticlm.trainer', 'staticlm.training_args', "
+        "'staticlm.evaluation', 'staticlm.data', 'staticlm.generator', 'staticlm.backend'))))\n"
     )
     out = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True).stdout
     assert out.split() == []

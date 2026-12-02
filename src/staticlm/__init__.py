@@ -21,8 +21,10 @@ from staticlm.models.static_lm.modeling_static_lm import (
 from staticlm.static_table import load_static_table
 
 if TYPE_CHECKING:
+    from staticlm.backend.onnx import export_onnx_model
     from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
     from staticlm.evaluation import EvaluationResult, evaluate_language_model
+    from staticlm.generator import GENERATION_BACKENDS, StaticLMGenerator
     from staticlm.trainer import StaticLMTrainer
     from staticlm.training_args import StaticLMTrainingArguments
 
@@ -33,12 +35,15 @@ AutoModel.register(StaticLMConfig, StaticLMModel)
 AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 
-# Imported on first access, so that `import staticlm` does not load datasets, pyarrow or pydantic.
+# Imported on first access, so that `import staticlm` does not load datasets, pyarrow, pydantic or the ONNX packages.
 _LAZY_IMPORTS = {
+    'export_onnx_model': 'staticlm.backend.onnx',
     'PackedCausalLMCollator': 'staticlm.data_collator',
     'PackedMaskedLMCollator': 'staticlm.data_collator',
     'EvaluationResult': 'staticlm.evaluation',
     'evaluate_language_model': 'staticlm.evaluation',
+    'GENERATION_BACKENDS': 'staticlm.generator',
+    'StaticLMGenerator': 'staticlm.generator',
     'StaticLMTrainer': 'staticlm.trainer',
     'StaticLMTrainingArguments': 'staticlm.training_args',
 }
@@ -58,6 +63,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    'GENERATION_BACKENDS',
     'INPUT_EMBEDDINGS',
     'OUTPUT_EMBEDDINGS',
     'EvaluationResult',
@@ -68,6 +74,7 @@ __all__ = [
     'StaticLMConfig',
     'StaticLMForCausalLM',
     'StaticLMForMaskedLM',
+    'StaticLMGenerator',
     'StaticLMModel',
     'StaticLMPreTrainedModel',
     'StaticLMTrainer',
@@ -75,5 +82,6 @@ __all__ = [
     'TableUse',
     '__version__',
     'evaluate_language_model',
+    'export_onnx_model',
     'load_static_table',
 ]

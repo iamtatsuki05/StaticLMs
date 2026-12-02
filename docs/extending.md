@@ -45,6 +45,24 @@ A process that loads a saved model with the new name needs the same entry. `to_s
 
 A task that needs to see later tokens, as masked language modeling does, needs a bidirectional `text_config` such as `bert`.
 
+## Add a generation backend
+
+`StaticLMGenerator` runs a model on a backend from the `GENERATION_BACKENDS` registry (see [generation.md](generation.md)). A backend is a class with three methods:
+
+- `from_pretrained(model_name_or_path, *, revision=None, token=None, **model_kwargs)`, a classmethod that loads it from a local directory or a Hub repository. `model_kwargs` are those the user passes to `StaticLMGenerator.from_pretrained`; name the ones you take, so that a misspelled one raises `TypeError`.
+- `logits(input_ids, position_ids) -> (B, V)`: the float32 scores of the token after the last of `input_ids` `(B, T)`, at positions `position_ids` `(B, T)`, both int64. The backend keeps the keys and values of the tokens it has seen: the first call gets the whole prompt, each later call one token per row.
+- `reset()`: forget the tokens seen, before a new batch.
+
+Register it under a name:
+
+```python
+from staticlm import GENERATION_BACKENDS
+
+GENERATION_BACKENDS['openvino'] = OpenVINOBackend
+```
+
+`StaticLMGenerator.from_pretrained(path, backend='openvino')` then loads it, and the generator picks the tokens from its scores as for the shipped backends. Import the backend's own packages inside `from_pretrained`, so that `import staticlm` does not load them.
+
 ## Research models
 
 Conditioning modes, backbones and learning-rate schedules belong to the research models in the repository's `research/` directory; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#extending).

@@ -81,6 +81,8 @@ def run_card_usage(directory: Path) -> int:
     for example in examples:
         if 'sentence_transformers' in example and importlib.util.find_spec('sentence_transformers') is None:
             continue
+        if "backend='onnx'" in example and importlib.util.find_spec('onnxruntime') is None:
+            continue
         code = example.replace(PLACEHOLDER, str(directory))
         subprocess.run([sys.executable, '-c', code], check=True, env=os.environ | {'HF_HUB_OFFLINE': '1'})
         run += 1

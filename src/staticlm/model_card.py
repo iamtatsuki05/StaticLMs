@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 TEMPLATE = Path(__file__).with_name('model_card_template.md')
 
 INSTALL = 'pip install git+https://github.com/iamtatsuki05/staticlm'
+INSTALL_ONNX = "pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm'"
 
 MARKER = '<!-- Written by staticlm, which rewrites this card when it saves the model here. Remove this line to keep '
 MARKER += 'your edits. -->'
@@ -133,6 +134,7 @@ def write_model_card(
         placeholder=PLACEHOLDER,
         architecture=type(model).__name__,
         install=INSTALL,
+        install_onnx=INSTALL_ONNX,
         transformer=f'`{text_config.model_type}`, hidden size {text_config.hidden_size}, '
         f'{text_config.num_hidden_layers} layer{"" if text_config.num_hidden_layers == 1 else "s"}',
         config=config,

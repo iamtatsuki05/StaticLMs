@@ -35,7 +35,7 @@ dependencies = [
     "accelerate>=1.6.0",
     "numpy>=2.2.0",
     "pyyaml>=6.0",
-    "huggingface-hub>=1.31.0",
+    "huggingface-hub>=2.0.0",
     "safetensors>=0.4.0",
     "datasets>=4.0.0",
     "pydantic>=2.12.0",
@@ -66,6 +66,11 @@ tracking = [
 ]
 packing = [
     "trl>=1.19.0",
+]
+onnx = [
+    "onnx>=1.17.0",
+    "onnxruntime>=1.20.0",
+    "onnxscript>=0.2.0",
 ]
 
 [tool.hatch.build.targets.wheel]

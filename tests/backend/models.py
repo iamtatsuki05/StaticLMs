@@ -1,0 +1,61 @@
+"""Small saved causal language models for the generation tests."""
+
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+
+V, D, D_OUT, H, S = 60, 8, 6, 16, 4
+MAX_POSITIONS = 64
+BODIES: dict[str, dict[str, Any]] = {
+    'gpt2': DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': MAX_POSITIONS},
+    'llama': {
+        'model_type': 'llama',
+        'hidden_size': H,
+        'num_hidden_layers': 2,
+        'num_attention_heads': 4,
+        # Fewer key and value heads than query heads, so the cache shape differs from the attention's.
+        'num_key_value_heads': 2,
+        'intermediate_size': 2 * H,
+        'max_position_embeddings': MAX_POSITIONS,
+        'vocab_size': 1,
+        'pad_token_id': None,
+        'bos_token_id': None,
+        'eos_token_id': None,
+    },
+}
+OUTPUTS: dict[str, dict[str, Any]] = {
+    'learned': {'output_embedding': 'learned'},
+    'small_only': {'output_embedding': 'small_only', 'output_small_size': S},
+    'static': {'output_embedding': 'static'},
+    'static_unit': {'output_embedding': 'static', 'output_static_unit': True},
+    'static_small': {'output_embedding': 'static_small', 'output_small_size': S},
+    'static_init': {'output_embedding': 'static_init'},
+    'static_2nd_table': {'output_embedding': 'static', 'output_embedding_size': D_OUT},
+}
+"""The output layers by test id, with their config fields; `static_2nd_table` scores against a separate table."""
+
+
+def save_model(directory: Path, body: str = 'gpt2', output: str = 'learned', **config: Any) -> StaticLMForCausalLM:
+    """Save a model with a `static_small` input under `directory` and return it, in evaluation mode."""
+    torch.manual_seed(0)
+    fields = OUTPUTS[output]
+    model_config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding='static_small',
+        text_config=BODIES[body],
+        **fields,
+        **config,
+    )
+    tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in fields else {}
+    model = StaticLMForCausalLM(model_config, torch.randn(V, D), **tables).eval()
+    model.save_pretrained(directory)
+    return model
+
+
+def prompt(batch: int = 2, length: int = 5, seed: int = 1) -> torch.Tensor:
+    return torch.randint(0, V, (batch, length), generator=torch.Generator().manual_seed(seed))

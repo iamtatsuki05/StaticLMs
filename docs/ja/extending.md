@@ -45,6 +45,24 @@
 
 masked language model のように後ろのトークンも見るタスクには、`bert` のような双方向の `text_config` が要ります。
 
+## 生成の backend を足す
+
+`StaticLMGenerator` は、registry `GENERATION_BACKENDS` の backend でモデルを動かします([generation.md](generation.md))。backend は次の 3 つのメソッドを持つクラスです。
+
+- `from_pretrained(model_name_or_path, *, revision=None, token=None, **model_kwargs)`: ローカルのディレクトリか Hub のリポジトリから読む classmethod。`model_kwargs` は利用者が `StaticLMGenerator.from_pretrained` に渡したもの。受け取る名前は引数に書き、綴りの誤りが `TypeError` になるようにする。
+- `logits(input_ids, position_ids) -> (B, V)`: `input_ids` `(B, T)` の最後のトークンの次のトークンの float32 のスコア。位置は `position_ids` `(B, T)`。どちらも int64。backend はそれまでに見たトークンの key と value を持つ。最初の呼び出しには prompt 全体が、その後は 1 行に 1 トークンずつ渡る。
+- `reset()`: 新しい batch の前に、見たトークンを忘れる。
+
+名前を付けて登録します。
+
+```python
+from staticlm import GENERATION_BACKENDS
+
+GENERATION_BACKENDS['openvino'] = OpenVINOBackend
+```
+
+これで `StaticLMGenerator.from_pretrained(path, backend='openvino')` がその backend を読み、同梱の backend と同じようにスコアからトークンを選びます。backend 自身のパッケージは `from_pretrained` の中で import し、`import staticlm` で読まれないようにします。
+
 ## 研究用のモデル
 
 条件づけ、backbone、学習率の scheduler は、リポジトリの `research/` ディレクトリにある研究用のモデルの拡張点です([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#拡張) を参照)。

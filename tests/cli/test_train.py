@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -119,7 +120,8 @@ def test_the_card_usage_runs_against_the_saved_directory(train_config: dict[str,
     train_config.update(text_config_overrides='n_embd=32,n_layer=1,n_positions=64', max_steps=1)
     output_dir = train(parse(train_config))
 
-    assert run_card_usage(output_dir) == 1
+    # The pipeline's example, and the ONNX Runtime one when the onnx extra is installed.
+    assert run_card_usage(output_dir) == 1 + (importlib.util.find_spec('onnxruntime') is not None)
 
 
 def test_a_readme_of_your_own_stays_through_a_resumed_run(train_config: dict[str, Any], parse: Parse) -> None:
