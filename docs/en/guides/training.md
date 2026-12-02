@@ -98,7 +98,9 @@ import staticlm  # registers static_lm with the Auto classes
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
-body = Transformer('outputs/mlm_static')  # loads the trained StaticLMModel through AutoModel
+# Loads the trained StaticLMModel through AutoModel. max_seq_length is the max_position_embeddings of
+# examples/config/model/mlm_static.json: sentence-transformers reads its limit from the tokenizer, not the model.
+body = Transformer('outputs/mlm_static', max_seq_length=512)
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 256)
 encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that directory) loads it again
