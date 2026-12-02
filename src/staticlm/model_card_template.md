@@ -34,7 +34,21 @@ extractor = pipeline('feature-extraction', model='{{ model_id }}')
 print(extractor('The cat sat on the mat.'))
 {%- endif %}
 ```
-{% if pipeline_tag == 'fill-mask' %}
+{% if pipeline_tag == 'text-generation' %}
+To generate faster on a CPU, run the model in ONNX Runtime with `StaticLMGenerator`, which needs the `onnx` extra (`{{ install_onnx }}`). When the model's files hold no ONNX export, the first load exports it in memory; `staticlm.export_onnx_model(directory)` saves it beside the weights. See [fast generation on a CPU](https://github.com/iamtatsuki05/staticlm/blob/main/docs/generation.md).
+
+```python
+from transformers import AutoTokenizer
+
+from staticlm import StaticLMGenerator
+
+tokenizer = AutoTokenizer.from_pretrained('{{ model_id }}')
+generator = StaticLMGenerator.from_pretrained('{{ model_id }}', backend='onnx')
+ids = tokenizer(['The history of'], add_special_tokens=False, return_tensors='np')['input_ids']
+print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=32)))
+```
+{% endif %}
+{%- if pipeline_tag == 'fill-mask' %}
 The body is a sentence encoder for [sentence-transformers](https://sbert.net):
 
 ```python

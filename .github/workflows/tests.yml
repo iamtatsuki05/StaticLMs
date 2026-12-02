@@ -24,7 +24,13 @@ jobs:
           - { toxenv: py, python-version: "3.15" }
           # The onnx backend's tests, which skip without the extra. onnxruntime has arm64 Linux wheels for 3.12 to
           # 3.14 but none for 3.15 (2026-12-02).
-          - { toxenv: py, python-version: "3.12", extra: onnx }
+          # Only the tests the extra adds or changes; the other py jobs run the whole suite.
+          - toxenv: py
+            python-version: "3.12"
+            extra: onnx
+            tests: >-
+              tests/backend tests/test_generator.py tests/test_import.py tests/test_model_card.py
+              tests/cli/test_train.py::test_the_card_usage_runs_against_the_saved_directory
           - { toxenv: lint, python-version: "3.12" }
           - { toxenv: lint-research, python-version: "3.12" }
           - { toxenv: docs, python-version: "3.12" }
@@ -47,7 +53,6 @@ jobs:
         run: uv run --extra onnx python -c "import onnx, onnxruntime, onnxscript"
 
       - name: Run tox -e ${{ matrix.toxenv }}
-        # The onnx job runs only the tests the extra adds or changes; the other py jobs run the whole suite.
         run: >-
           uv run ${{ matrix.extra && format('--extra {0}', matrix.extra) || '' }} tox -e ${{ matrix.toxenv }}
-          ${{ matrix.extra == 'onnx' && '-- tests/backend tests/test_generator.py tests/test_import.py' || '' }}
+          ${{ matrix.tests && format('-- {0}', matrix.tests) || '' }}

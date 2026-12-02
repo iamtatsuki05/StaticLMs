@@ -53,6 +53,9 @@ def test_save_pretrained_writes_a_card_that_names_staticlm(tmp_path: Path, model
     assert 'pip install git+https://github.com/iamtatsuki05/staticlm' in card.text
     assert 'import staticlm' in card.text and f"pipeline('{task}'" in card.text
     assert ('SentenceTransformer' in card.text) == (model_class is StaticLMForMaskedLM)
+    assert ("StaticLMGenerator.from_pretrained('<hub id or directory>', backend='onnx')" in card.text) == (
+        model_class is StaticLMForCausalLM
+    )
 
 
 def test_the_card_names_a_hub_table_as_the_base_model(tmp_path: Path) -> None:
