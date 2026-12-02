@@ -23,7 +23,7 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 | `torch` (default) | PyTorch, through `StaticLMForCausalLM.from_pretrained` and its forward with a cache | nothing extra | the same greedy tokens as `generate`, on any device PyTorch supports |
 | `onnx` | ONNX Runtime, from `onnx/model.onnx` | `pip install 'staticlm[onnx]'` | faster generation on a CPU |
 
-Decode step in ms on an x86 CPU (AMD EPYC 7313P, 4 physical cores), with trained weights (one pass over FineWeb; a `static_small` input and 4 GPT-2 layers of width 256), batch 1, greedy, a prompt of 16 tokens, 256 new tokens, the prompt's step excluded, median of 7 runs, onnxruntime 1.32.0 and torch 2.15.0. Every variant gave the tokens of `generate`.
+Decode step in ms on an x86 CPU (AMD EPYC 7313P, 4 physical cores), with trained weights (one pass over FineWeb; a `static_small` input and 4 GPT-2 layers of width 256), batch 1, greedy, a prompt of 16 tokens, 256 new tokens, the prompt's step excluded, median of 7 runs, onnxruntime 1.32.0 and torch 2.15.0. The machine's load average was 5.4 to 6.3 during the runs, which bears on the results with more threads. Every variant gave the tokens of `generate`.
 
 | Output layer | `generate`, 1 thread | `torch`, 1 thread | `onnx`, 1 thread | `onnx`, 2 threads | `onnx`, 4 threads |
 |---|---|---|---|---|---|
@@ -70,6 +70,8 @@ An ONNX file is refused with `ValueError`, which says to export again or to pass
 - the model's `model.safetensors` is not the file it was exported from, as when you train on and save into the same directory. In a local directory the file's SHA-256 is compared. On the Hub, the hash the Hub records for the file is compared, without downloading it. When the Hub cannot be reached (offline, or a machine without internet), nothing is compared: the files of one cached revision come from one commit.
 - its inputs and outputs are not those `export_onnx_model` writes.
 
+On a machine without internet, set `HF_HUB_OFFLINE=1`. Without it, huggingface_hub retries its first request to the Hub before it reads the cache: a load of a cached model waited about 23 seconds in one measurement.
+
 The `onnx` extra installs onnxruntime, onnx and onnxscript. On 2026-12-02, onnxruntime had no wheel for Python 3.15; use Python 3.12 to 3.14 for this backend.
 
 ## Options of the onnx backend
@@ -91,7 +93,7 @@ For the `torch` backend, `model_kwargs` are the keyword arguments of `StaticLMFo
 
 ## Thread count
 
-More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. In the measurement above, 2 threads were fastest for the small output layers (`small_only` with 64 learned columns, `static` over potion-base-2M) and 4 threads for the `learned` output. Start from these and measure on your machine: ONNX Runtime's default uses every physical core, which can be slower than 2 or 4.
+More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. In the measurement above, 2 threads were fastest for `small_only` with 64 learned columns and for `static` over potion-base-2M, and 4 threads for the `learned` output and `small_only` with 128 learned columns. Start from these and measure on your machine: ONNX Runtime's default uses every physical core, which can be slower than 2 or 4.
 
 ## Add a backend
 

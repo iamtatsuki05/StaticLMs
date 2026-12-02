@@ -23,7 +23,7 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 | `torch`(既定) | PyTorch。`StaticLMForCausalLM.from_pretrained` で読み、キャッシュ付きの forward を呼ぶ | 追加なし | `generate` と同じ greedy の列。PyTorch が使える device ならどこでも |
 | `onnx` | ONNX Runtime。`onnx/model.onnx` を読む | `pip install 'staticlm[onnx]'` | CPU での速い生成 |
 
-x86 の CPU(AMD EPYC 7313P、4 物理コア)での decode 1 step の ms です。条件は、学習済みの重み(FineWeb を 1 周、入力は `static_small`、幅 256 の GPT-2 の 4 層)、batch 1、greedy、prompt 16 トークン、新しいトークン 256、prompt の step を除外、7 回の中央値、onnxruntime 1.32.0、torch 2.15.0 です。どの変種も `generate` と同じ列を出しました。
+x86 の CPU(AMD EPYC 7313P、4 物理コア)での decode 1 step の ms です。条件は、学習済みの重み(FineWeb を 1 周、入力は `static_small`、幅 256 の GPT-2 の 4 層)、batch 1、greedy、prompt 16 トークン、新しいトークン 256、prompt の step を除外、7 回の中央値、onnxruntime 1.32.0、torch 2.15.0 です。計測中の node の load average は 5.4〜6.3 で、スレッドを増やした結果はこの影響を受けます。どの変種も `generate` と同じ列を出しました。
 
 | 出力層 | `generate` 1 スレッド | `torch` 1 スレッド | `onnx` 1 スレッド | `onnx` 2 スレッド | `onnx` 4 スレッド |
 |---|---|---|---|---|---|
@@ -70,6 +70,8 @@ export_onnx_model('path/to/model')
 - モデルの `model.safetensors` が書き出し元と違うもの。たとえば同じディレクトリに学習を続けて保存したときです。ローカルのディレクトリではファイルの SHA-256 を比べます。Hub では、Hub がそのファイルに記録している hash を、ダウンロードせずに比べます。Hub に届かないとき(offline や、インターネットに出られない計算ノード)は比べません(cache の 1 つの revision のファイルは 1 つの commit のものです)。
 - 入力と出力が `export_onnx_model` の書くものと違うもの。
 
+インターネットに出られない計算機では `HF_HUB_OFFLINE=1` を立ててください。立てないと、huggingface_hub が cache を読む前に Hub への最初の問い合わせを retry し、cache にあるモデルの読み込みが 1 回の計測で約 23 秒待たされました。
+
 extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 の時点で onnxruntime には Python 3.15 の wheel がありません。この backend には Python 3.12〜3.14 を使ってください。
 
 ## onnx の backend の設定
@@ -91,7 +93,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 ## スレッド数
 
-batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の計測では、小さな出力層(学習する列 64 の `small_only`、potion-base-2M を読む `static`)は 2 スレッド、`learned` の出力は 4 スレッドが最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
+batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。上の計測では、学習する列 64 の `small_only` と potion-base-2M を読む `static` は 2 スレッド、`learned` の出力と学習する列 128 の `small_only` は 4 スレッドが最速でした。ここから始めて、自分のマシンで測ってください。ONNX Runtime の既定は物理コアをすべて使い、2 や 4 より遅いことがあります。
 
 ## backend を足す
 
