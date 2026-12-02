@@ -2,7 +2,7 @@
 # blocks of 512 tokens of a held-out FineWeb file, which are its first 3,000 documents (the 3 batches of 1,000 that
 # group_texts cuts, each without its last partial block). streaming reads only those documents instead of
 # tokenizing the whole 2 GB file into the datasets cache.
-model_name_or_path: outputs/lm_baseline_fineweb/final
+model_name_or_path: outputs/lm_baseline_fineweb
 validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
 streaming: true
 add_special_tokens: true  # as the model was trained (config/train/)

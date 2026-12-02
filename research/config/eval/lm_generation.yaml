@@ -4,7 +4,7 @@
 #   staticlm-train config/train/lm_baseline.yaml --text_config_overrides n_layer=8 --output_dir outputs/lm_baseline_l8
 # For a span_lm model with plan: flow, flow_steps lists the sampler's Euler steps (plus the oracle decoding of the
 # true span vectors). For a static_lm model (the direct baselines), temperatures lists the sampling temperatures.
-model_name_or_path: outputs/lm_flow/final
+model_name_or_path: outputs/lm_flow
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false  # as the model was trained (research/config/train/)
@@ -14,7 +14,7 @@ per_device_eval_batch_size: 64
 bf16: true
 bootstrap_samples: 1000
 seed: 0
-evaluator_name_or_path: outputs/lm_baseline_l8/final
+evaluator_name_or_path: outputs/lm_baseline_l8
 prefix_length: 256
 max_new_tokens: 64
 temperatures: [1.0, 0.7]

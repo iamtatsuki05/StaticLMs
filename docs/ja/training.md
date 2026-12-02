@@ -98,7 +98,7 @@ import staticlm  # static_lm を Auto クラスに登録する
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
-body = Transformer('outputs/mlm_static/final')  # 学習した StaticLMModel を AutoModel で読む
+body = Transformer('outputs/mlm_static')  # 学習した StaticLMModel を AutoModel で読む
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 256)
 encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(このディレクトリ) で読み直せる
@@ -115,8 +115,8 @@ import staticlm  # static_lm を Auto クラスに登録する
 from model2vec import StaticModel
 from transformers import AutoModel, AutoTokenizer
 
-model = AutoModel.from_pretrained('outputs/lm_baseline/final')
-tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+model = AutoModel.from_pretrained('outputs/lm_baseline')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline')
 model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_baseline/model2vec')
 static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
@@ -224,6 +224,17 @@ staticlm は `logging_nan_inf_filter: false` にしています(Trainer の既�
 
 `logging_nan_inf_filter: true` にすると、Trainer は NaN や無限大の step の loss を、その間隔のそれまでの step の平均で置き換え、学習は `max_steps` まで続きます。評価でも NaN や無限大のブロックを `eval_loss` から除きます。重みが NaN になると以降の step はすべて NaN になり、log される `loss` は `0.0`(`perplexity` は 1.0)、`grad_norm` は NaN になります。fp16 で loss scaler にそのような step を飛ばさせて学習を続けたい場合は `true` にしてください。
 
+## 保存と共有
+
+`staticlm-train` は、学習したモデルを transformers の `run_clm.py` と同じく `output_dir` の直下に、Trainer の `checkpoint-*` のディレクトリと並べて保存します。中身は `config.json`、`generation_config.json`、`model.safetensors`、static なモデルの tokenizer、model card の `README.md` です。`push_to_hub: true` なら、学習の最後に Trainer がこのディレクトリを `hub_model_id` に上げます。
+
+- 学習は tokenizer の pad token(potion では `[PAD]`、id 0)を Transformer の config と `generation_config.json` に書きます。`generate` と `pipeline` はここから読み、Trainer が揃えたことを知らせる警告も出なくなります。`add_special_tokens: true`(既定)では因果言語モデルは各テキストを `[SEP]` で終えることを学ぶので、`staticlm-train` は `[SEP]` の id を `generation_config.eos_token_id` に書き、`generate` はそこで止まります。`false` では書きません。
+- staticlm のどのモデルも、`save_pretrained` は `README.md` の無いディレクトリに model card を書きます(自分で書いた card は残ります)。`staticlm-train` と `Trainer.push_to_hub` が呼ぶ `StaticLMTrainer.create_model_card` は、学習の引数(学習率、batch の大きさ、step 数、optimizer、schedule)と最後の学習・評価の loss を足した card を書き直します。どちらの card にも path は入りません。ローカルの static なモデルやデータセットは metadata に載せず、ローカルの表は SHA-256 だけで示します。
+- card の metadata は `library_name: staticlm`、task(`pipeline_tag`: `text-generation`、`fill-mask`、`feature-extraction`)、Hub から読んだ表なら `base_model` です。大きさは 2 つ書きます。学習するパラメータ数(`num_parameters()`)と、重みのファイルにある値の数です。後者は Hub がモデルの大きさとして示す数で、固定した static な表も数えます。
+- `library_name: staticlm` の Hub での意味: staticlm が Hub のライブラリの一覧に登録されるまで、モデルのページに "Use this model" の snippet は出ません。task を省いた `pipeline(model=id)` は "This model is meant to be used with staticlm" で止まり、`pipeline('text-generation', model=id)` は動きます。`import staticlm` が無いと transformers はこのアーキテクチャを認識しません。そのため card は `pip install` の行と `import staticlm` から始めます。download 数は transformers のモデルと同じく `config.json` の取得で数えます。
+- push は、transformers と同じく `output_dir` のうち `checkpoint-*` と `_` で始まる名前を除く全部を上げます。同梱の設定で 1 回学習したとき(transformers 5.24)、直下の file には、下の例外を除いてホスト名、ユーザー名、ホームディレクトリは入っていませんでした。`training_args.bin` は Trainer の引数をそのまま持ち、書いたとおりの `output_dir` と、そこに書いた場合は `hub_token` も含みます。`output_dir` は同梱の設定のように相対 path で書き、token は `HF_TOKEN` で渡してください。`report_to: tensorboard` では Trainer が `output_dir` の `runs/<日時>_<ホスト名>/` に log を書き、そのディレクトリ名と file 名にはマシンのホスト名が入ります。push はこれも上げます。
+- `model.push_to_hub(repo_id)` は transformers のもので、repository にある card を、新しい repository なら transformers の既定の card を上げ、staticlm の card は上げません。`save_pretrained` で保存してディレクトリを上げるか、Trainer から push してください。
+
 ## 好きな step で保存する
 
 `save_strategy: steps` のとき、Trainer は `save_steps` ごとに保存します。学習の序盤に対数間隔で保存するなど、別の step で保存したい場合は、自分の `TrainerCallback` で `control.should_save` を決めてください。後から足した callback は Trainer の規則の後に動くので、その値が使われます。同梱の設定は checkpoint を 1 つだけ残す(`save_total_limit: 1`)ので、序盤の checkpoint を残すには上限を上げます。
@@ -274,7 +285,7 @@ trainer.train()
 
 ```json
 {
-  "model_name_or_path": "outputs/lm_baseline/final",
+  "model_name_or_path": "outputs/lm_baseline",
   "dataset_name": "Salesforce/wikitext",
   "dataset_config_name": "wikitext-103-raw-v1",
   "validation_file": null,
@@ -304,8 +315,8 @@ from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokeniz
 from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.evaluation import causal_lm_metrics, distinct_ratio, evaluate_language_model
 
-model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline/final')
-tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline')
 data_args = DataArguments(
     dataset_name='Salesforce/wikitext', dataset_config_name='wikitext-103-raw-v1', add_special_tokens=False
 )

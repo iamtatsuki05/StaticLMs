@@ -22,7 +22,7 @@ from staticlm.cli.arguments import (
     ParsedArguments,
 )
 from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
-from staticlm.cli.train import FINAL_DIR, build_collator, build_model, log_output_cost
+from staticlm.cli.train import build_collator, build_model, log_output_cost, save_final_model
 from staticlm.data import (
     TextDataset,
     first_blocks,
@@ -160,19 +160,14 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
 
 
 def train(arguments: ParsedArguments) -> Path:
-    """Train a model and save the final weights with `save_pretrained`.
+    """Train a model and save it at the root of `output_dir`, as `staticlm-train` does.
 
     Returns:
-        Directory of the saved model (`<output_dir>/final`).
+        `output_dir`, the directory of the saved model.
     """
     trainer = build_trainer(arguments)
     trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
-    output_dir = trainer.args.output_dir
-    assert output_dir is not None  # TrainingArguments fills in a default
-    final_dir = Path(output_dir) / FINAL_DIR
-    trainer.save_model(str(final_dir))
-    logger.info(f'Saved model to {final_dir}')
-    return final_dir
+    return save_final_model(trainer, arguments.data_args)
 
 
 def main(argv: list[str] | None = None) -> None:

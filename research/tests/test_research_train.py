@@ -24,10 +24,12 @@ def _losses(trainer: Any) -> list[float]:
 
 
 def test_train_saves_a_loadable_model(train_config: dict[str, Any], parse: Parse) -> None:
-    final_dir = train(parse(train_config))
+    saved = train(parse(train_config))
 
-    model = ReScanDecoder.from_pretrained(final_dir)
-    assert final_dir == Path(train_config['output_dir']) / 'final'
+    model = ReScanDecoder.from_pretrained(saved)
+    assert saved == Path(train_config['output_dir'])
+    # The Trainer's card would name the config file as the base model; a research model gets none.
+    assert not (saved / 'README.md').exists()
     assert model.config.vocab_size == 40 and model.config.conditioning == 'residual'
 
 
@@ -40,7 +42,7 @@ def test_main_trains_from_a_config_file_and_flags(
         'sys.argv', ['staticlm-research-train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)]
     )
     main()
-    assert (output_dir / 'final' / 'model.safetensors').exists()
+    assert (output_dir / 'model.safetensors').exists()
 
 
 def test_the_trainer_and_arguments_are_the_research_ones(train_config: dict[str, Any], parse: Parse) -> None:

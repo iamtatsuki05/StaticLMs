@@ -62,19 +62,19 @@ Python 3.12 or later is required.
 Run these from the root of a cloned repository. The `config/` files are not part of the wheel.
 
 ```bash
-staticlm-train config/train/lm_static.yaml                    # tokenize WikiText-103, train; saves outputs/lm_static/final
-staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/lm_static/final \
+staticlm-train config/train/lm_static.yaml                    # tokenize WikiText-103, train; saves outputs/lm_static
+staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/lm_static \
     --output_file outputs/lm_static/eval.json                 # dev cross-entropy
 ```
 
 As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#data). The other configs read the same data:
 
 ```bash
-staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline/final
+staticlm-train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline
 staticlm-train config/train/lm_static_tied.yaml               # static table fixed at the input and the output
 staticlm-train config/train/lm_output_static_2m.yaml          # output scored against the 64-wide potion-base-2M rows
 staticlm-eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
-staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline/final
+staticlm-eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline
 staticlm-train config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
 staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # the same, each document packed whole (needs trl)
 staticlm-eval config/eval/lm_fineweb.yaml                     # dev cross-entropy on a held-out FineWeb file
@@ -85,7 +85,7 @@ Command-line flags override the values in the file, for both commands. Fields of
 ```bash
 staticlm-train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
-staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine/final \
+staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
     --output_file outputs/l4_cosine/eval.json
 ```
 
@@ -105,7 +105,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 import staticlm  # registers the models with the Auto classes
 
 tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
-model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline/final').eval()
+model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline').eval()
 # Without add_special_tokens=False the prompt would end in [SEP], which starts a new document.
 ids = tokenizer('the cat sat on', add_special_tokens=False, return_tensors='pt').input_ids
 

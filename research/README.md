@@ -171,7 +171,7 @@ for c in residual raw; do
 done
 for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
   uv run python -m staticlm_research.evaluate research/config/eval/default.yaml \
-      --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
+      --model_name_or_path outputs/$name --output_file outputs/$name/eval.json
 done
 ```
 
@@ -224,7 +224,7 @@ from transformers import AutoModel, AutoTokenizer
 import staticlm_research  # registers rescan and span_lm with the Auto classes
 
 tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
-model = AutoModel.from_pretrained('outputs/default/final').eval()  # a ReScanDecoder
+model = AutoModel.from_pretrained('outputs/default').eval()  # a ReScanDecoder
 ids = tokenizer('the cat sat on the mat', add_special_tokens=False, return_tensors='pt').input_ids
 
 z = model.sentence_embedding(ids)  # (1, 256): sum of the static rows
@@ -423,7 +423,7 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 
 - AutoTP gives each rank whole attention heads: `num_attention_heads` must be divisible by `autotp_size` (an error otherwise), so 4 heads allow at most 4 ranks.
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_hidden_layers: 0` are errors.
-- AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The saved `final/` model is whole and loads on one GPU.
+- AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The model saved at the root of `output_dir` is whole and loads on one GPU.
 - The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `research/config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
 - staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [training.md](../docs/training.md#token-counts)). The `optimizer/*` statistics cover only the part of the parameters each process holds.
 

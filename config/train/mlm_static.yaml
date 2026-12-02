@@ -1,7 +1,7 @@
 # Masked language model (BERT-style encoder) with the input embedding fixed to the static table: one bidirectional
 # BERT layer of width 256, 512-token blocks, 15% of the tokens to predict, WSD schedule. Width, depth, blocks, token
 # budget and schedule are those of lm_static.yaml, so the two objectives can be compared.
-# The trained model's body (<output_dir>/final) is a sentence encoder for sentence-transformers (docs/training.md).
+# The trained model's body (saved at the root of output_dir) is a sentence encoder for sentence-transformers (docs/training.md).
 # input_embedding picks the variant, as in lm_static.yaml (for example --config_overrides input_embedding=static_small).
 # For depth, add --text_config_overrides num_hidden_layers=4.
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.

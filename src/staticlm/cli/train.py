@@ -32,13 +32,16 @@ from staticlm.data import (
 )
 from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMHeadModel
+from staticlm.models.static_lm.modeling_static_lm import (
+    StaticLMForCausalLM,
+    StaticLMForMaskedLM,
+    StaticLMHeadModel,
+    StaticLMPreTrainedModel,
+)
 from staticlm.static_table import load_static_table
 from staticlm.trainer import StaticLMTrainer
 
 logger = logging.getLogger(__name__)
-
-FINAL_DIR = 'final'
 
 
 def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
@@ -146,6 +149,9 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
             f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
         )
+    if data_args.add_special_tokens and model.can_generate():
+        # Every text of the training data ends in [SEP], so generate stops where the model writes one.
+        model.generation_config.eos_token_id = tokenizer.sep_token_id
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
     block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
@@ -186,20 +192,36 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     return trainer
 
 
-def train(arguments: ParsedArguments) -> Path:
-    """Train a model and save the final weights with `save_pretrained`.
+def save_final_model(trainer: StaticLMTrainer, data_args: DataTrainingArguments) -> Path:
+    """Save the trained model and its tokenizer at the root of `output_dir`, as `run_clm.py` does, with the model
+    card of a staticlm model (`StaticLMTrainer.create_model_card`).
+
+    A research model gets no card: the Trainer's card for it would name its config file, a local path, as the base
+    model.
 
     Returns:
-        Directory of the saved model (`<output_dir>/final`).
+        `output_dir`.
+    """
+    trainer.save_model()
+    if isinstance(trainer.model, StaticLMPreTrainedModel):
+        dataset = data_args.dataset_name
+        # A local dataset directory is left out of the card, which a push would publish.
+        trainer.create_model_card(dataset=None if dataset is None or Path(dataset).exists() else dataset)
+    output_dir = trainer.args.output_dir
+    assert output_dir is not None  # TrainingArguments fills in a default
+    logger.info(f'Saved model to {output_dir}')
+    return Path(output_dir)
+
+
+def train(arguments: ParsedArguments) -> Path:
+    """Train a model and save it, with its tokenizer and model card, at the root of `output_dir`.
+
+    Returns:
+        `output_dir`, the directory of the saved model.
     """
     trainer = build_trainer(arguments)
     trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
-    output_dir = trainer.args.output_dir
-    assert output_dir is not None  # TrainingArguments fills in a default
-    final_dir = Path(output_dir) / FINAL_DIR
-    trainer.save_model(str(final_dir))
-    logger.info(f'Saved model to {final_dir}')
-    return final_dir
+    return save_final_model(trainer, arguments.data_args)
 
 
 def main(argv: list[str] | None = None) -> None:

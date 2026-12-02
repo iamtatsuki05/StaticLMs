@@ -62,19 +62,19 @@ Python 3.12 以上が必要です。
 clone したリポジトリのルートで実行してください。`config/` は wheel に含まれません。
 
 ```bash
-staticlm-train config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習。outputs/lm_static/final に保存する
-staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/lm_static/final \
+staticlm-train config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習。outputs/lm_static に保存する
+staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/lm_static \
     --output_file outputs/lm_static/eval.json                 # dev の CE
 ```
 
 transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/training.md](docs/ja/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
 
 ```bash
-staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline/final に保存する
+staticlm-train config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
 staticlm-train config/train/lm_static_tied.yaml               # 入力と出力の両方で static な表を固定する
 staticlm-train config/train/lm_output_static_2m.yaml          # 出力は potion-base-2M の幅 64 の行と照合する
 staticlm-eval config/eval/lm_generation.yaml                  # 生成した文を 8 層の言語モデルで採点する
-staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline/final の dev の CE
+staticlm-eval config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
 staticlm-train config/train/lm_baseline_fineweb.yaml          # FineWeb のファイル 1 つ(約 706M トークン)で 1 epoch 学習する
 staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # 同じ学習を、文書を丸ごと詰めて行う(trl が必要)
 staticlm-eval config/eval/lm_fineweb.yaml                     # 学習に使っていない FineWeb のファイルでの dev の CE
@@ -85,7 +85,7 @@ staticlm-eval config/eval/lm_fineweb.yaml                     # 学習に使っ�
 ```bash
 staticlm-train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
-staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine/final \
+staticlm-eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
     --output_file outputs/l4_cosine/eval.json
 ```
 
@@ -105,7 +105,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 import staticlm  # Auto のクラスに登録される
 
 tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
-model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline/final').eval()
+model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline').eval()
 # add_special_tokens=False にしないと、プロンプトの末尾に新しい文書の始まりを表す [SEP] が付く
 ids = tokenizer('the cat sat on', add_special_tokens=False, return_tensors='pt').input_ids
 

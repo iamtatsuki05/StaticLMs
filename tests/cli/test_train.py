@@ -11,24 +11,72 @@ import numpy as np
 import pytest
 import torch
 from datasets import Dataset
+from huggingface_hub import ModelCard
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GenerationConfig
 
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_model, build_trainer, main, train
+from staticlm.cli.train import build_model, build_trainer, main, save_final_model, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
 from tests.cli.conftest import Parse
 
 
-def test_train_saves_a_loadable_model(train_config: dict[str, Any], parse: Parse) -> None:
-    final_dir = train(parse(train_config))
+def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    train_config['learning_rate'] = 2e-3
 
-    model = StaticLMForCausalLM.from_pretrained(final_dir)
-    assert final_dir == Path(train_config['output_dir']) / 'final'
+    saved = train(parse(train_config))
+
+    assert saved == Path(train_config['output_dir'])
+    model = StaticLMForCausalLM.from_pretrained(saved)
     assert model.config.vocab_size == 40 and model.config.input_embedding == 'learned'
+    assert AutoTokenizer.from_pretrained(saved).convert_tokens_to_ids(['[PAD]', '[SEP]']) == [0, 3]
+    assert not (saved / 'final').exists()
+    card = ModelCard.load(saved / 'README.md')
+    assert (card.data.library_name, card.data.pipeline_tag) == ('staticlm', 'text-generation')
+    # The table is a local directory, so no base model, and the card shows no path of this machine.
+    assert card.data.base_model is None and card.data.datasets is None
+    assert '- learning_rate: 0.002' in card.text and '- training_steps: 40' in card.text
+    assert '- train_loss: ' in card.text
+    assert str(Path(train_config['output_dir']).parent) not in card.content
+
+
+def test_the_card_names_a_hub_dataset_but_not_a_local_one(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    trainer = build_trainer(parse(train_config | {'max_steps': 1}))
+    trainer.train()
+    files = {'train_file': None, 'validation_file': None}
+    for dataset_name, datasets in (('org/corpus', ['org/corpus']), (str(tmp_path), None)):
+        data_args = parse(train_config | files | {'dataset_name': dataset_name}).data_args
+        save_final_model(trainer, data_args)
+        assert ModelCard.load(tmp_path / 'out' / 'README.md').data.datasets == datasets
+
+
+@pytest.mark.parametrize(('add_special_tokens', 'eos_token_id'), [(True, 3), (False, None)])
+def test_generation_stops_at_sep_when_the_texts_end_in_it(
+    train_config: dict[str, Any], parse: Parse, add_special_tokens: bool, eos_token_id: int | None
+) -> None:
+    saved = train(parse(train_config | {'add_special_tokens': add_special_tokens, 'max_steps': 1}))
+
+    assert GenerationConfig.from_pretrained(saved).eos_token_id == eos_token_id
+
+
+def test_training_records_the_pad_token_without_the_trainers_warning(
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr('transformers.trainer_utils.logger.warning', lambda message, *args: warnings.append(message))
+
+    saved = train(parse(train_config | {'max_steps': 1}))
+
+    assert not [w for w in warnings if 'PAD/BOS/EOS' in w]
+    loaded = StaticLMForCausalLM.from_pretrained(saved)
+    assert loaded.config.get_text_config().pad_token_id == loaded.generation_config.pad_token_id == 0
 
 
 def test_main_trains_from_a_config_file_and_flags(
@@ -38,7 +86,7 @@ def test_main_trains_from_a_config_file_and_flags(
     output_dir = tmp_path / 'from_flags'
     monkeypatch.setattr('sys.argv', ['staticlm-train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)])
     main()
-    assert (output_dir / 'final' / 'model.safetensors').exists()
+    assert (output_dir / 'model.safetensors').exists()
 
 
 def _write_lm_config(path: Path, **text_config: Any) -> str:
