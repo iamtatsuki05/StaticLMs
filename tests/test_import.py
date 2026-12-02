@@ -40,7 +40,8 @@ def test_import_does_not_load_the_training_side() -> None:
         'import sys, staticlm\n'
         "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('datasets', 'pyarrow', 'pydantic', 'onnx', "
         "'onnxruntime', 'onnxscript', 'rich', 'rich_argparse') or m.startswith(('staticlm.cli', 'staticlm.trainer', "
-        "'staticlm.training_args', 'staticlm.evaluation', 'staticlm.data', 'staticlm.generator', 'staticlm.backend'))))\n"
+        "'staticlm.training_args', 'staticlm.evaluation', 'staticlm.data', 'staticlm.generator', "
+        "'staticlm.backend'))))\n"
     )
     out = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True).stdout
     assert out.split() == []
