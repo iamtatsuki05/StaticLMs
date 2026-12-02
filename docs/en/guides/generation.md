@@ -64,7 +64,7 @@ export_onnx_model('path/to/model')
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` exports a Hugging Face Hub model and uploads `onnx/` to its repository, as a pull request with `create_pr`.
 
-`StaticLMGenerator.from_pretrained(..., backend='onnx')` looks for the ONNX file under the model's root and then under `onnx/`, as sentence-transformers does. When there is none, it exports the model in memory, logs a warning, and asks you to save the export with `export_onnx_model`, so that the next load does not export again. A model of 2 GiB of weights or more cannot be exported: ONNX would need external data, which the export does not write.
+`StaticLMGenerator.from_pretrained(..., backend='onnx')` looks for the ONNX file under the model's root and then under `onnx/`, as sentence-transformers does. When there is no `model.onnx`, it exports the model in memory, logs a warning, and asks you to save the export with `export_onnx_model`, so that the next load does not export again. Any other `file_name` that is not found, such as a quantized file, raises `FileNotFoundError` instead of exporting the float model in its place. A model of 2 GiB of weights or more cannot be exported: ONNX would need external data, which the export does not write.
 
 An ONNX file is refused with `ValueError`, which says to export again or to pass `model_kwargs={'export': True}`, when:
 
@@ -91,10 +91,10 @@ generator = StaticLMGenerator.from_pretrained(
 
 `layers` picks the matrices:
 
-- `'output'` (the default): only the output layer's matrices, those with a column per token. Writes `onnx/model_qint8_output.onnx`.
+- `'output'` (the default): only the output layer's matrices, whose products become the scores with no layer after them (one matrix, two for `static_small`). Writes `onnx/model_qint8_output.onnx`.
 - `'linear'`: every linear layer: the input projection, the Transformer's layers and the output layer. Writes `onnx/model_qint8_linear.onnx`.
 
-The embedding tables stay float32 in both: in the same measurement, quantizing only the tables left the step as it was (1.70 ms against 1.73 for `learned` on 1 thread). `file_suffix='name'` writes `onnx/model_name.onnx` instead. `push_to_hub=True` and `create_pr=True` upload the file as `export_onnx_model` does, with `onnx/model.onnx` and `onnx/export_config.json` when the repository has none.
+The embedding tables stay float32 in both: in the same measurement, quantizing only the tables left the step as it was (1.70 ms against 1.73 for `learned` on 1 thread). `push_to_hub=True` and `create_pr=True` upload the file as `export_onnx_model` does, with `onnx/model.onnx` and `onnx/export_config.json` when the repository has none.
 
 A quantized model does not give the greedy tokens of PyTorch, even when its loss barely moves. Measured on one x86 CPU (AMD EPYC 7313P, the process pinned to 4 cores, load average 8 to 12), onnxruntime 1.32.0 and the recipe above, with trained weights (one pass over FineWeb; a `static_small` input and 4 GPT-2 layers of width 256). Dev cross-entropy on 100 blocks of 512 tokens (51,100 scored tokens), as the change from the PyTorch forward on the same tokens. Same tokens: how many of 200 prompts (16 tokens, 64 new tokens) gave exactly the greedy tokens of `generate`. Step: the decode step in ms, a prompt of 16 tokens and 256 steps, median of 5 interleaved runs.
 
@@ -113,7 +113,7 @@ A quantized model does not give the greedy tokens of PyTorch, even when its loss
 | | `layers='output'` | 53.8 | +0.0005 | 172 | 0.56 | 0.42 |
 | | `layers='linear'` | 44.1 | +0.0156 | 80 | 0.40 | 0.39 |
 
-`'output'` raised the loss by 0.0005 to 0.0095 and made the step 1.25 to 2.4 times as fast on 1 thread. `'linear'` raised it by 0.016 to 0.036, most of it from the linear layers other than the output layer, for a step of 0.40 to 0.46 ms. These numbers come from one CPU, one quantization recipe and these four models. Other CPUs, Arm in particular, were not measured: ONNX Runtime runs other int8 kernels there. Per-channel quantization (one scale per column) raised the loss of one of these models by 0.76, so it is not offered.
+`'output'` raised the loss by 0.0005 to 0.0095 and made the step 1.2 to 2.4 times as fast on 1 thread. `'linear'` raised it by 0.016 to 0.036, most of it from the linear layers other than the output layer, for a step of 0.40 to 0.46 ms. These numbers come from one x86 CPU, one quantization recipe and these four models. On an Apple M1 Max (Arm), with the same trained weights and metric but threads not pinned and other load on the machine (so read the step times as ratios within the run), `'output'` raised the loss by 0.0043 (`learned`) and 0.0055 (`small_only`, 64 learned columns) and took the step at 1 thread from 1.44 to 0.89 ms and from 0.83 to 0.74 ms; `'linear'` raised it by 0.021 and 0.023, for steps of 0.65 and 0.47 ms. Per-channel quantization (one scale per column) raised the loss of one of these models by 0.76, so it is not offered.
 
 Check your own model's loss before you rely on a quantized file: score held-out text with the float file and with the quantized one, and compare.
 

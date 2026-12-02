@@ -35,6 +35,24 @@ def _import_quantization() -> tuple[Any, Any, Any]:
     return onnx, QuantType, quantize_dynamic
 
 
+def _output_layer(graph: Any, weights: dict[str, tuple[int, ...]]) -> list[Any]:
+    """The MatMul nodes with a weight from which the graph's `logits` follow through Gather (the last position) and
+    Add (a bias, or the two parts of `static_small`) nodes alone: the output layer's matrices."""
+    producer = {output: node for node in graph.node for output in node.output}
+    found, names = [], ['logits']
+    while names:
+        node = producer.get(names.pop())
+        if node is None:
+            continue
+        if node.op_type == 'MatMul' and node.input[1] in weights:
+            found.append(node)
+        elif node.op_type == 'Gather':
+            names.append(node.input[0])
+        elif node.op_type == 'Add':
+            names.extend(name for name in node.input if name not in weights)
+    return found
+
+
 def _quantize(float_path: Path, path: Path, layers: QuantizedLayers, weights_sha256: str | None) -> None:
     """Write to `path` the graph at `float_path` with the weights of the selected matrices in int8, and record in its
     metadata the SHA-256 of the weights it comes from.
@@ -53,16 +71,13 @@ def _quantize(float_path: Path, path: Path, layers: QuantizedLayers, weights_sha
     selected = [n for n in graph.node if n.op_type in ('MatMul', 'Gemm') and n.input[1] in weights]
     nodes_to_quantize = None
     if layers == 'output':
-        logits = next((o for o in graph.output if o.name == 'logits'), None)
-        vocab_size = logits.type.tensor_type.shape.dim[-1].dim_value if logits is not None else 0
-        # The output layer multiplies the hidden states by matrices with a column per token; the input tables are
-        # Gather nodes. Its MatMul nodes keep their names through quantize_dynamic, which renames only Gemm nodes.
-        selected = [n for n in selected if n.op_type == 'MatMul' and weights[n.input[1]][-1] == vocab_size]
+        selected = _output_layer(graph, weights)
         if not selected:
             raise ValueError(
-                f'cannot find the output layer in {float_path}: no MatMul has a weight of {vocab_size} columns, the '
-                'vocabulary size'
+                f'cannot find the output layer in {float_path}: no MatMul with a weight leads to the logits through '
+                'Gather and Add nodes alone'
             )
+        # MatMul nodes keep their names through quantize_dynamic, which renames only Gemm nodes.
         nodes_to_quantize = [n.name for n in selected]
     if not selected:
         raise ValueError(f'{float_path} has no MatMul or Gemm with a weight to quantize')
@@ -103,7 +118,6 @@ def export_dynamic_quantized_onnx_model(
     layers: QuantizedLayers = 'output',
     push_to_hub: bool = False,
     create_pr: bool = False,
-    file_suffix: str | None = None,
 ) -> None:
     """Write `onnx/model_qint8_<layers>.onnx`, the exported graph of a saved `StaticLMForCausalLM` with the weights of
     some matrices in int8 (ONNX Runtime's dynamic quantization, signed int8 per tensor), exporting `onnx/model.onnx`
@@ -116,13 +130,12 @@ def export_dynamic_quantized_onnx_model(
     Args:
         model_name_or_path: A directory written by `save_pretrained`, where the file is written; or, with
             `push_to_hub`, a Hugging Face Hub repository id, to which it is uploaded.
-        layers: `'output'`: only the output layer's matrices, those with a column per token. `'linear'`: every
-            linear layer: the input projection, the Transformer's and the output layer's. The embedding tables stay
-            float32 in both.
+        layers: `'output'`: only the output layer's matrices, those whose products reach the scores through
+            no other layer. `'linear'`: every linear layer: the input projection, the Transformer's and the output
+            layer's. The embedding tables stay float32 in both.
         push_to_hub: Upload the file to the Hub repository `model_name_or_path`, with `onnx/model.onnx` and
             `onnx/export_config.json` when the repository has no ONNX export.
         create_pr: Upload as a pull request on the Hub repository.
-        file_suffix: Name the file `onnx/model_<file_suffix>.onnx` instead.
 
     Raises:
         ValueError: `layers` is not `'output'` or `'linear'`; without `push_to_hub`, `model_name_or_path` is not a
@@ -133,7 +146,7 @@ def export_dynamic_quantized_onnx_model(
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
-    file_name = f'model_{f"qint8_{layers}" if file_suffix is None else file_suffix}.onnx'
+    file_name = f'model_qint8_{layers}.onnx'
     float_file = f'{ONNX_DIR}/{ONNX_FILE_NAME}'
     if not push_to_hub:
         if create_pr:

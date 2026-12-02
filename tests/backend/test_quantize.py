@@ -14,7 +14,7 @@ from transformers.pytorch_utils import Conv1D
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
 from staticlm.backend.quantize import QuantizedLayers
-from tests.backend.models import BODIES, H, S, V, prompt, save_model
+from tests.backend.models import BODIES, D, H, S, V, prompt, save_model
 from tests.backend.test_onnx import retrain, serve_as_hub, step_logits
 
 onnx = pytest.importorskip('onnx')
@@ -29,6 +29,18 @@ def int8_matrices(path: Path) -> tuple[int, list[tuple[int, ...]]]:
     return sum(n.op_type == 'MatMulInteger' for n in graph.node), sorted(shapes)
 
 
+def quantized_tables(path: Path) -> list[tuple[int, ...]]:
+    """The shapes of the tables of the graph at `path` that are not float32: the tensors with a row per token, and the
+    tensors a Gather reads directly (the position table). quantize_dynamic stores a quantized table as uint8."""
+    graph = onnx.load(path).graph
+    gathered = {n.input[0] for n in graph.node if n.op_type == 'Gather'}
+    return [
+        tuple(t.dims)
+        for t in graph.initializer
+        if (t.dims[:1] == [V] or t.name in gathered) and t.data_type != onnx.TensorProto.FLOAT
+    ]
+
+
 def linear_matrices(model: StaticLMForCausalLM, output: str) -> list[tuple[int, ...]]:
     """The `(in, out)` shapes of every matrix that multiplies the hidden states in `model`: its linear layers, GPT-2's
     `Conv1D` layers and the output layer's learned table, which is not a module of its own."""
@@ -39,8 +51,14 @@ def linear_matrices(model: StaticLMForCausalLM, output: str) -> list[tuple[int, 
     return sorted(shapes)
 
 
-OUTPUT_LAYER = {'learned': [(H, V)], 'small_only': [(S, V)]}
-"""The `(in, out)` shape of the output layer's matrix in the models of `tests.backend.models`."""
+OUTPUT_LAYER = {
+    'learned': [(H, V)],
+    'small_only': [(S, V)],
+    'static': [(D, V)],
+    'static_init': [(D, V)],
+    'static_small': [(S, V), (D, V)],
+}
+"""The sorted `(in, out)` shapes of the output layer's matrices in the models of `tests.backend.models`."""
 
 
 @pytest.mark.parametrize('layers', ['output', 'linear'])
@@ -55,10 +73,8 @@ def test_the_selected_matrices_are_int8_and_the_file_generates(
 
     path = tmp_path / 'onnx' / f'model_qint8_{layers}.onnx'
     expected = OUTPUT_LAYER[output] if layers == 'output' else linear_matrices(model, output)
+    assert quantized_tables(path) == []
     assert int8_matrices(path) == (len(expected), expected)
-    graph = onnx.load(path).graph
-    tables = {n.input[0] for n in graph.node if n.op_type == 'Gather'}
-    assert {t.data_type for t in graph.initializer if t.name in tables} == {onnx.TensorProto.FLOAT}
     assert onnx.load(path).opset_import[0].version == ONNX_OPSET
     file_name = f'onnx/model_qint8_{layers}.onnx'
     generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs={'file_name': file_name})
@@ -68,20 +84,45 @@ def test_the_selected_matrices_are_int8_and_the_file_generates(
     float_scores = step_logits(OnnxBackend.from_pretrained(str(tmp_path)), tokens, ids.shape[1])
     int8_scores = step_logits(generator.backend, tokens, ids.shape[1])
     # Per-tensor int8 weights and uint8 activations each round to 1/255 of their range, and the errors add up over the
-    # layers: on these random weights a score moved by at most 1.5% of the scores' spread (0.3% to 1.5% over these 8
-    # cases), and by 65% to 99% when the scores were shuffled. 5% fails a wrong graph, not the rounding.
+    # layers: on these random weights a score moved by at most 2.1% of the scores' spread, and by 65% to 99% when the
+    # scores were shuffled. 5% catches gross errors, such as scores that do not follow the float graph's; which
+    # matrices are int8 is pinned by the exact shapes above, and a scale a few percent off would pass.
     spread = float_scores.max() - float_scores.min()
     assert np.abs(int8_scores - float_scores).max() <= 0.05 * spread
 
 
-def test_a_file_suffix_names_the_file(tmp_path: Path) -> None:
-    save_model(tmp_path)
+@pytest.mark.parametrize(
+    ('body', 'output'),
+    # Two output matrices; scores against the input's own table; a trained copy of the table.
+    [('gpt2', 'static_small'), ('llama', 'static'), ('gpt2', 'static_init')],
+)
+def test_the_output_layer_of_a_static_output_is_int8_and_its_tables_are_not(
+    tmp_path: Path, body: str, output: str
+) -> None:
+    save_model(tmp_path, body, output)
 
-    export_dynamic_quantized_onnx_model(str(tmp_path), file_suffix='int8_head')
+    export_dynamic_quantized_onnx_model(str(tmp_path))
 
-    assert sorted(p.name for p in (tmp_path / 'onnx').iterdir()) == [
-        'export_config.json', 'model.onnx', 'model_int8_head.onnx',
-    ]  # fmt: skip
+    path = tmp_path / 'onnx' / 'model_qint8_output.onnx'
+    assert int8_matrices(path) == (len(OUTPUT_LAYER[output]), OUTPUT_LAYER[output])
+    assert quantized_tables(path) == []
+    file_name = {'file_name': 'onnx/model_qint8_output.onnx'}
+    generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs=file_name)
+    assert generator.generate(prompt().numpy(), max_new_tokens=5).shape == (2, 10)
+
+
+@pytest.mark.parametrize(
+    ('body', 'width'), [('gpt2', {'n_inner': V}), ('llama', {'intermediate_size': V})], ids=['gpt2', 'llama']
+)
+def test_a_body_layer_as_wide_as_the_vocabulary_stays_float(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, width: dict[str, int]
+) -> None:
+    monkeypatch.setitem(BODIES, body, BODIES[body] | width)
+    save_model(tmp_path, body)
+
+    export_dynamic_quantized_onnx_model(str(tmp_path))
+
+    assert int8_matrices(tmp_path / 'onnx' / 'model_qint8_output.onnx') == (1, OUTPUT_LAYER['learned'])
 
 
 def test_an_existing_float_export_is_quantized_as_it_is(tmp_path: Path) -> None:
@@ -123,14 +164,17 @@ def test_a_graph_without_an_output_layer_is_an_error(tmp_path: Path) -> None:
     save_model(tmp_path)
     export_onnx_model(str(tmp_path))
     helper = onnx.helper
-    x = helper.make_tensor_value_info('x', onnx.TensorProto.FLOAT, ['batch', V])
+    x = helper.make_tensor_value_info('x', onnx.TensorProto.FLOAT, ['batch', H])
     logits = helper.make_tensor_value_info('logits', onnx.TensorProto.FLOAT, ['batch', V])
-    graph = helper.make_graph([helper.make_node('Identity', ['x'], ['logits'])], 'other', [x], [logits])
+    weight = helper.make_tensor('w', onnx.TensorProto.FLOAT, [H, V], np.zeros(H * V).tolist())
+    # A matrix of a column per token, but another layer between it and the scores.
+    nodes = [helper.make_node('MatMul', ['x', 'w'], ['h']), helper.make_node('Tanh', ['h'], ['logits'])]
+    graph = helper.make_graph(nodes, 'other', [x], [logits], [weight])
     onnx.save(
         helper.make_model(graph, opset_imports=[helper.make_opsetid('', ONNX_OPSET)]), tmp_path / 'onnx/model.onnx'
     )
 
-    with pytest.raises(ValueError, match='no MatMul has a weight of 60 columns, the vocabulary size'):
+    with pytest.raises(ValueError, match='no MatMul with a weight leads to the logits through Gather and Add'):
         export_dynamic_quantized_onnx_model(str(tmp_path))
 
 

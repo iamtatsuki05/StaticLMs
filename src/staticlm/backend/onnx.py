@@ -312,7 +312,8 @@ class OnnxBackend:
             token: The Hub token.
             file_name: The ONNX file, looked up under the root and then under `onnx/`.
             provider: The ONNX Runtime execution provider.
-            export: Export from the PyTorch weights even if the ONNX file exists.
+            export: Export from the PyTorch weights even if the ONNX file exists. Without it, a missing
+                `onnx/model.onnx` is exported with a warning, and any other missing `file_name` is an error.
             num_threads: ONNX Runtime's `intra_op_num_threads`. `None` uses the smaller of 4 and the CPUs this
                 process may use; `0` uses ONNX Runtime's default, a thread per physical core, each pinned to a core.
 
@@ -325,6 +326,7 @@ class OnnxBackend:
                 inputs and outputs are not those of an exported graph; or a file written by
                 `export_dynamic_quantized_onnx_model` was quantized from other weights than `export_config.json`
                 records.
+            FileNotFoundError: `file_name` is not `model.onnx`, `export` is not set, and the file is not found.
             huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and the ONNX file is not in
                 the cache.
         """
@@ -346,6 +348,12 @@ class OnnxBackend:
                     'with export_dynamic_quantized_onnx_model'
                 )
             return cls(session)
+        if not export and file_name != ONNX_FILE_NAME:
+            # Exporting would return the float model in place of the file asked for, such as a quantized one.
+            raise FileNotFoundError(
+                f'No {file_name!r} found in {model_name_or_path!r}; write it with export_dynamic_quantized_onnx_model '
+                'for a quantized file, or check file_name'
+            )
         if not export:
             logger.warning(f'No {file_name!r} found in {model_name_or_path!r}. Exporting the model to ONNX.')
         model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
