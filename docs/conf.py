@@ -4,8 +4,15 @@ scripts/build_docs.sh regenerates docs/api/ from src/staticlm with sphinx-apidoc
 directory; the Markdown guides here and in docs/ja/ are read by myst-parser as they are.
 """
 
+import dataclasses
+import inspect
 import json
+import typing
 from pathlib import Path
+from typing import Any
+
+from sphinx.application import Sphinx
+from sphinx.util.typing import stringify_annotation
 
 project = 'staticlm'
 author = 'The staticlm authors'
@@ -97,3 +104,21 @@ html_theme_options = {
     },
     'dark_css_variables': _furo_colours(_tokens['color']['dark']),
 }
+
+
+def _types_without_field_info(app: Sphinx, what: str, name: str, obj: Any, *args: Any) -> None:
+    # The argument dataclasses declare their fields as Annotated[T, Field(description=...)], whose FieldInfo repr
+    # autodoc would print as the type of the parameters and the attributes. Show T alone; this changes the classes
+    # only in the process that builds the docs, after pydantic has built them.
+    if what != 'class' or not dataclasses.is_dataclass(obj) or not hasattr(obj, '__pydantic_fields__'):
+        return
+    hints = typing.get_type_hints(obj)
+    obj.__annotations__ = {field: hints[field] for field in inspect.get_annotations(obj)}
+    annotations = app.env.current_document.autodoc_annotations.get(name, {})
+    for field, hint in hints.items():
+        if field in annotations:
+            annotations[field] = stringify_annotation(hint, 'smart')
+
+
+def setup(app: Sphinx) -> None:
+    app.connect('autodoc-process-signature', _types_without_field_info)

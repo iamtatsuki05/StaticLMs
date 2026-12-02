@@ -17,7 +17,13 @@ from transformers import (
     set_seed,
 )
 
-from staticlm.cli.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
+from staticlm.cli.arguments import (
+    ArgumentsError,
+    DataTrainingArguments,
+    ModelArguments,
+    ParsedArguments,
+    parse_arguments,
+)
 from staticlm.data import (
     first_blocks,
     load_raw_dataset,
@@ -239,7 +245,10 @@ def train(arguments: ParsedArguments) -> Path:
 
 def main(argv: list[str] | None = None) -> None:
     """`staticlm-train [CONFIG_FILE] [--flag value ...]`: train from a flat YAML, JSON or TOML file plus flags."""
-    arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
+    try:
+        arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
     training_args = arguments.training_args
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',

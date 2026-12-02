@@ -14,11 +14,14 @@ from typing import Any
 import torch
 import transformers
 from datasets import Dataset
-from transformers import AutoTokenizer, HfArgumentParser, PreTrainedModel, set_seed
-from transformers.hf_argparser import DataClassType
+from transformers import AutoTokenizer, PreTrainedModel, set_seed
 
-from staticlm.cli.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, read_arguments
-from staticlm.cli.distributed import autotp_size, load_deepspeed_config
+from staticlm.cli.arguments import (
+    TRAIN_GROUPS,
+    ArgumentsError,
+    ParsedArguments,
+)
+from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
 from staticlm.cli.train import FINAL_DIR, build_collator, build_model, log_output_cost
 from staticlm.data import (
     TextDataset,
@@ -28,6 +31,7 @@ from staticlm.data import (
     tokenize_into_blocks,
 )
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
+from staticlm.training_args import autotp_size, load_deepspeed_config
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
@@ -43,14 +47,7 @@ FIT_BLOCKS = 256
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
     """`staticlm.cli.arguments.parse_arguments` with `ResearchTrainingArguments`."""
-    parser = HfArgumentParser(
-        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, ResearchTrainingArguments)]
-    )
-    given = read_arguments(parser, argv)
-    if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
-        raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
-    model_args, data_args, training_args = parser.parse_dict(given)
-    return ParsedArguments(model_args, data_args, training_args)
+    return parse_staticlm_arguments(argv, TRAIN_GROUPS | {'training': ResearchTrainingArguments})
 
 
 def check_autotp(model: PreTrainedModel, deepspeed_config: dict[str, Any] | None) -> None:
@@ -180,7 +177,10 @@ def train(arguments: ParsedArguments) -> Path:
 
 def main(argv: list[str] | None = None) -> None:
     """Train from a flat YAML, JSON or TOML file plus flags, as `staticlm-train` does."""
-    arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
+    try:
+        arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
     training_args = arguments.training_args
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',

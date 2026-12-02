@@ -7,8 +7,7 @@ from typing import Any
 from transformers import TrainingArguments
 from transformers.trainer_utils import SchedulerType
 
-from staticlm.cli.arguments import StaticLMTrainingArguments
-from staticlm.cli.distributed import autotp_size, load_deepspeed_config, world_size
+from staticlm.training_args import StaticLMTrainingArguments, autotp_size, load_deepspeed_config, world_size
 from staticlm_research.schedulers import CUSTOM_SCHEDULERS
 
 

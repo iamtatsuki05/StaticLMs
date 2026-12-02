@@ -6,12 +6,10 @@ Scores what `staticlm-eval` scores, plus `ReScanDecoder` and `SpanLM`, with `Res
 import logging
 import sys
 
-from transformers import AutoConfig, HfArgumentParser
-from transformers.hf_argparser import DataClassType
+from transformers import AutoConfig
 
 from staticlm.cli import evaluate as run
-from staticlm.cli.arguments import read_arguments
-from staticlm.cli.eval_arguments import GENERATION_ARGUMENTS
+from staticlm.cli.arguments import EVAL_GROUPS, GENERATION_ARGUMENTS, ArgumentsError, parse_eval_arguments
 from staticlm.data import DataArguments
 from staticlm.evaluation import EvaluationResult
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
@@ -29,15 +27,12 @@ GENERATORS: run.Generators = {**run.GENERATORS, SpanLM: flow_generation}
 
 
 def parse_arguments(argv: list[str]) -> tuple[ResearchEvalArguments, DataArguments]:
-    """`staticlm.cli.eval_arguments.parse_arguments` with `ResearchEvalArguments`."""
-    parser = HfArgumentParser([DataClassType(ResearchEvalArguments), DataClassType(DataArguments)])
-    given = read_arguments(parser, argv)
-    unused = [name for name in (*GENERATION_ARGUMENTS, 'flow_steps') if name in given]
-    if unused and given.get('evaluator_name_or_path') is None:
-        raise ValueError(f'{unused} only apply to generation, which needs evaluator_name_or_path')
-    if given.get('dataset_name') is None and given.get('validation_file') is None:
-        raise ValueError('set dataset_name or validation_file')
-    args, data_args = parser.parse_dict(given)
+    """`staticlm.cli.arguments.parse_eval_arguments` with `ResearchEvalArguments`, whose `flow_steps` also needs
+    `evaluator_name_or_path`."""
+    args, data_args = parse_eval_arguments(
+        argv, EVAL_GROUPS | {'eval': ResearchEvalArguments}, (*GENERATION_ARGUMENTS, 'flow_steps')
+    )
+    assert isinstance(args, ResearchEvalArguments)
     return args, data_args
 
 
@@ -66,7 +61,10 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
 
 def main(argv: list[str] | None = None) -> None:
     """Evaluate from a flat YAML, JSON or TOML file plus flags, as `staticlm-eval` does."""
-    args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    try:
+        args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
         datefmt='%m/%d/%Y %H:%M:%S',

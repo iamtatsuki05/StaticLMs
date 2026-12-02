@@ -21,9 +21,9 @@ from transformers import (
 )
 
 import staticlm.trainer
-from staticlm.cli.arguments import StaticLMTrainingArguments
 from staticlm.cli.train import build_trainer
 from staticlm.trainer import InputTokenCounter, StaticLMTrainer, optimizer_state_metrics
+from staticlm.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
 
 

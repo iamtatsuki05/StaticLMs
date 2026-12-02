@@ -1,34 +1,31 @@
-"""Arguments of `staticlm-train`, in the form of transformers' `run_clm.py`: three dataclasses read by `HfArgumentParser`.
+"""Arguments of `staticlm-train` and `staticlm-eval`, in the form of transformers' `run_clm.py`: dataclasses read by
+`HfArgumentParser`.
 
-`parse_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
-command-line flags, which take precedence.
+`read_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
+command-line flags, which take precedence. `validate_arguments` builds each dataclass with pydantic, which converts
+the values to the declared types and reports every problem by the argument's name.
 """
 
 import argparse
+import dataclasses
+import difflib
 import json
-import os
 import tomllib
-from collections.abc import Callable
-from dataclasses import dataclass, field, fields
+import typing
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import UnionType
-from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, NamedTuple
 
 import yaml
-from transformers import HfArgumentParser, TrainingArguments
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic.dataclasses import dataclass
+from pydantic_core import ErrorDetails
+from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
-from transformers.trainer_pt_utils import AcceleratorConfig
-from transformers.training_args import OptimizerNames
-from transformers.utils import strtobool
 
-from staticlm.cli.distributed import (
-    autotp_size,
-    check_deepspeed_config,
-    load_deepspeed_config,
-    per_device_batch_size,
-    world_size,
-)
 from staticlm.data import FILE_BUILDERS, DataArguments
+from staticlm.training_args import StaticLMTrainingArguments
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
@@ -37,111 +34,111 @@ CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.toml': tomllib.loads,
 }
 """How `read_arguments` reads a config file, by its suffix."""
-YAML_SUFFIXES = ('.yaml', '.yml')
 
 
-@dataclass
+@dataclass(config=ConfigDict(extra='forbid'))
 class ModelArguments:
     """Which model to train from scratch, and the static table it holds."""
 
-    static_model_name_or_path: str = field(
-        metadata={
-            'help': 'model2vec model (Hub id such as minishlab/potion-base-8M, or local directory) whose embedding '
+    static_model_name_or_path: Annotated[
+        str,
+        Field(
+            description='model2vec model (Hub id such as minishlab/potion-base-8M, or local directory) whose embedding '
             "matrix is the static table and whose tokenizer is saved with the model. The table sets the config's "
             'vocab_size and embedding_size.'
-        }
-    )
-    static_model_revision: str | None = field(
-        default=None,
-        metadata={
-            'help': 'Branch, tag or commit of static_model_name_or_path on the Hub, to pin the table and tokenizer. '
-            'Not allowed with a local directory.'
-        },
-    )
-    output_static_model_name_or_path: str | None = field(
-        default=None,
-        metadata={
-            'help': 'model2vec model whose embedding matrix is a separate output table, scored against by '
+        ),
+    ]
+    static_model_revision: Annotated[
+        str | None,
+        Field(
+            description='Branch, tag or commit of static_model_name_or_path on the Hub, to pin the table and '
+            'tokenizer. Not allowed with a local directory.'
+        ),
+    ] = None
+    output_static_model_name_or_path: Annotated[
+        str | None,
+        Field(
+            description='model2vec model whose embedding matrix is a separate output table, scored against by '
             'output_embedding=static, static_small or static_init in place of the input table (for example '
             'minishlab/potion-base-2M beside minishlab/potion-base-8M). Its tokenizer must give every token the id '
             "that static_model_name_or_path gives it. Sets the config's output_embedding_size. "
             'static_table_random_seed does not apply to it.'
-        },
-    )
-    output_static_model_revision: str | None = field(
-        default=None,
-        metadata={
-            'help': 'Branch, tag or commit of output_static_model_name_or_path on the Hub. Not allowed with a local '
-            'directory.'
-        },
-    )
-    config_name: str | None = field(
-        default=None,
-        metadata={'help': 'Model config JSON file (see config/model/). Its model_type picks the model class.'},
-    )
-    model_type: str = field(
-        default='static_lm',
-        metadata={'help': 'Model type whose default config is used when config_name is not set.'},
-    )
-    config_overrides: str | None = field(
-        default=None,
-        metadata={
-            'help': 'Comma-separated key=value pairs applied to the config after it is loaded, for example '
+        ),
+    ] = None
+    output_static_model_revision: Annotated[
+        str | None,
+        Field(
+            description='Branch, tag or commit of output_static_model_name_or_path on the Hub. Not allowed with a '
+            'local directory.'
+        ),
+    ] = None
+    config_name: Annotated[
+        str | None,
+        Field(description='Model config JSON file (see config/model/). Its model_type picks the model class.'),
+    ] = None
+    model_type: Annotated[
+        str, Field(description='Model type whose default config is used when config_name is not set.')
+    ] = 'static_lm'
+    config_overrides: Annotated[
+        str | None,
+        Field(
+            description='Comma-separated key=value pairs applied to the config after it is loaded, for example '
             'input_embedding=static,output_embedding=static.'
-        },
-    )
-    text_config_overrides: str | None = field(
-        default=None,
-        metadata={
-            'help': "Comma-separated key=value pairs applied to a static_lm model's text_config (the Transformer), "
-            'for example n_layer=4 for GPT-2. config_overrides cannot reach into text_config.'
-        },
-    )
-    static_table_random_seed: int | None = field(
-        default=None,
-        metadata={'help': 'Replace the static table with Gaussian noise from this seed (control condition).'},
-    )
+        ),
+    ] = None
+    text_config_overrides: Annotated[
+        str | None,
+        Field(
+            description="Comma-separated key=value pairs applied to a static_lm model's text_config (the "
+            'Transformer), for example n_layer=4 for GPT-2. config_overrides cannot reach into text_config.'
+        ),
+    ] = None
+    static_table_random_seed: Annotated[
+        int | None,
+        Field(description='Replace the static table with Gaussian noise from this seed (control condition).'),
+    ] = None
 
 
 @dataclass
 class DataTrainingArguments(DataArguments):
     """The text a model is trained (and evaluated during training) on, as blocks, and whether the blocks are masked."""
 
-    train_file: str | None = field(
-        default=None,
-        metadata={
-            'help': f'Text file to train on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// path. '
-            'The column text is read, or the first column if there is none.'
-        },
-    )
-    max_train_samples: int | None = field(
-        default=None,
-        metadata={
-            'help': 'Train only on this many blocks, the first ones of the training data. With packing, the first '
-            'rows, which hold the longest texts of the first batches of 1,000 texts.'
-        },
-    )
-    mlm: bool = field(
-        default=False,
-        metadata={
-            'help': 'Train a masked language model (AutoModelForMaskedLM, for a bidirectional Transformer such as '
+    train_file: Annotated[
+        str | None,
+        Field(
+            description=f'Text file to train on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// '
+            'path. The column text is read, or the first column if there is none.'
+        ),
+    ] = None
+    max_train_samples: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            description='Train only on this many blocks, the first ones of the training data. With packing, the '
+            'first rows, which hold the longest texts of the first batches of 1,000 texts.',
+        ),
+    ] = None
+    mlm: Annotated[
+        bool,
+        Field(
+            description='Train a masked language model (AutoModelForMaskedLM, for a bidirectional Transformer such as '
             'bert) on blocks masked by DataCollatorForLanguageModeling, instead of a causal language model.'
-        },
-    )
-    mlm_probability: float = field(
-        default=0.15,
-        metadata={
-            'help': 'Share of tokens to predict when mlm is set; the collator turns 80 percent of them into [MASK], 10 '
-            'percent into a random token and leaves 10 percent. Special tokens are never chosen.'
-        },
-    )
+        ),
+    ] = False
+    mlm_probability: Annotated[
+        float,
+        Field(
+            ge=0,
+            le=1,
+            description='Share of tokens to predict when mlm is set; the collator turns 80 percent of them into '
+            '[MASK], 10 percent into a random token and leaves 10 percent. Special tokens are never chosen.',
+        ),
+    ] = 0.15
 
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.dataset_name is None and self.train_file is None:
             raise ValueError('set dataset_name or train_file')
-        if self.max_train_samples is not None and self.max_train_samples < 1:
-            raise ValueError(f'max_train_samples must be positive, got {self.max_train_samples}')
         if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
             raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
         if self.mlm and not self.packing_mask_document_starts:
@@ -152,115 +149,40 @@ class DataTrainingArguments(DataArguments):
         return files if self.train_file is None else {'train': self.train_file} | files
 
 
-MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
-"""Values of `optim` that `use_muon` can pair with Muon."""
+GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures')
+"""Arguments that only `evaluator_name_or_path` puts to use."""
 
 
-@dataclass
-class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with staticlm's batch and optimizer options.
+@dataclass(config=ConfigDict(extra='forbid'))
+class EvalArguments:
+    """Which model to score, and the generation settings. `DataArguments` say on which blocks.
 
-    `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
-    `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
+    With `evaluator_name_or_path` set, each block's first `prefix_length` tokens are also a prompt: the model appends
+    `max_new_tokens` tokens and the evaluator, a separately trained `static_lm` model, scores them, as in the
+    preliminary experiment's `flow.py`. The model samples at each of `temperatures`.
     """
 
-    global_batch_size: int | None = field(
-        default=None,
-        metadata={
-            'help': 'Blocks per optimizer step over all processes. Sets per_device_train_batch_size to '
-            'global_batch_size / (data-parallel processes x gradient_accumulation_steps); leave '
-            'per_device_train_batch_size at its default when you set this.'
-        },
-    )
-    logging_nan_inf_filter: bool = field(
-        default=False,
-        metadata={
-            'help': "The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step "
-            'checks its loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average '
-            'of the others, and leaves NaN or inf blocks out of eval_loss. When false, a NaN or inf training loss '
-            'stops training at the next log.'
-        },
-    )
-
-    use_muon: bool = field(
-        default=False,
-        metadata={
-            'help': 'Update the nn.Linear and GPT-2 Conv1D weight matrices (all but the vocabulary projection) with '
-            'torch.optim.Muon and every other parameter with `optim`.'
-        },
-    )
-    muon_learning_rate: float = field(
-        default=0.02, metadata={'help': 'Peak learning rate of Muon; the schedule scales it like learning_rate.'}
-    )
-    muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
+    model_name_or_path: Annotated[str, Field(description='Directory written by save_pretrained, or a Hub id.')]
+    output_file: Annotated[str, Field(description='Where to write the JSON result.')]
+    per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Blocks per forward pass.')] = 256
+    bf16: Annotated[bool, Field(description='Run under bfloat16 autocast on CUDA. Ignored on CPU.')] = True
+    bootstrap_samples: Annotated[int, Field(ge=1, description='Resamples for the confidence intervals.')] = 1000
+    seed: Annotated[int, Field(description='Seed for the noise, the sampling and the bootstrap.')] = 0
+    evaluator_name_or_path: Annotated[
+        str | None,
+        Field(description='A saved static_lm model that scores generated tokens. Unset, nothing is generated.'),
+    ] = None
+    prefix_length: Annotated[int, Field(ge=1, description='Prompt tokens per block.')] = 256
+    max_new_tokens: Annotated[int, Field(ge=2, description='Tokens to generate.')] = 64
+    # The values name metrics (sample_t1.0), so an integer from a YAML file becomes a float.
+    temperatures: Annotated[
+        list[Annotated[float, Field(gt=0)]], Field(description='Sampling temperatures for static_lm.')
+    ] = dataclasses.field(default_factory=lambda: [1.0, 0.7])
 
     def __post_init__(self) -> None:
-        if self.use_muon and self.deepspeed is not None:
-            raise ValueError('use_muon cannot be combined with deepspeed, which wraps a single optimizer')
-        if self.use_muon and self.muon_learning_rate <= 0:
-            raise ValueError(f'muon_learning_rate must be positive, got {self.muon_learning_rate}')
-        if self.use_muon and not 0 <= self.muon_momentum < 1:
-            raise ValueError(f'muon_momentum must be in [0, 1), got {self.muon_momentum}')
-        if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
-            raise ValueError(
-                'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
-                "staticlm's checks; pass the DeepSpeed config with the deepspeed argument instead"
-            )
-        if self.deepspeed is not None:
-            deepspeed_config = load_deepspeed_config(self.deepspeed)
-            assert deepspeed_config is not None
-            self.tensor_parallel_size()
-            check_deepspeed_config(deepspeed_config)
-        if self.global_batch_size is not None:
-            self._set_per_device_batch_size(self.global_batch_size)
-        super().__post_init__()
-        assert isinstance(self.accelerator_config, AcceleratorConfig)  # resolved by TrainingArguments.__post_init__
-        if self.accelerator_config.split_batches:
-            raise ValueError(
-                'accelerator_config.split_batches splits each batch across the processes, but global_batch_size and '
-                'the logged batch_size, consumed_samples and samples_per_second take per_device_train_batch_size as '
-                'the blocks that each process reads; leave split_batches off'
-            )
-        if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
-            # The others take the model or build their own parameter groups, which the split would bypass.
-            raise ValueError(
-                f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
-                f'{OptimizerNames(self.optim).value!r}'
-            )
-
-    def tensor_parallel_size(self) -> int:
-        """Processes that read one batch together, by which the world size is divided to get the data-parallel
-        processes for `global_batch_size`: 1, since staticlm refuses DeepSpeed AutoTP.
-
-        Raises:
-            ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1.
-        """
-        tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
-        if tensor_parallel != 1:
-            raise ValueError(
-                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) has not been checked with staticlm '
-                'models; use DDP or ZeRO'
-            )
-        return 1
-
-    def _set_per_device_batch_size(self, global_batch_size: int) -> None:
-        if global_batch_size < 1:
-            raise ValueError(f'global_batch_size must be a positive integer, got {global_batch_size!r}')
-        if self.per_device_train_batch_size != TrainingArguments.per_device_train_batch_size:
-            raise ValueError(
-                'set global_batch_size or per_device_train_batch_size, not both (leave per_device_train_batch_size '
-                f'at its default {TrainingArguments.per_device_train_batch_size})'
-            )
-        if self.auto_find_batch_size:
-            raise ValueError(
-                'auto_find_batch_size halves per_device_train_batch_size after running out of memory, '
-                'which would shrink global_batch_size; use gradient_accumulation_steps instead'
-            )
-        self.per_device_train_batch_size = per_device_batch_size(
-            global_batch_size,
-            world_size() // self.tensor_parallel_size(),
-            self.gradient_accumulation_steps,
-        )
+        # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
+        if len(set(self.temperatures)) != len(self.temperatures):
+            raise ValueError(f'temperatures must be distinct, got {self.temperatures}')
 
 
 class ParsedArguments(NamedTuple):
@@ -271,63 +193,72 @@ class ParsedArguments(NamedTuple):
     training_args: StaticLMTrainingArguments
 
 
-SCALAR_CHECKS: dict[Any, Callable[[Any], bool]] = {
-    bool: lambda value: isinstance(value, bool),
-    int: lambda value: isinstance(value, int) and not isinstance(value, bool),
-    # YAML reads 1 as an int, which is a valid float; a bool is an int in Python but never a number here.
-    float: lambda value: isinstance(value, int | float) and not isinstance(value, bool),
-    str: lambda value: isinstance(value, str),
+TRAIN_GROUPS: dict[str, type[Any]] = {
+    'model': ModelArguments,
+    'data': DataTrainingArguments,
+    'training': StaticLMTrainingArguments,
 }
+"""The argument groups of `staticlm-train`. An error of a check across a group's arguments names the group by its key."""
+EVAL_GROUPS: dict[str, type[Any]] = {'eval': EvalArguments, 'data': DataArguments}
+"""The groups of `staticlm-eval`."""
 
 
-def value_check(hint: Any) -> Callable[[Any], bool] | None:
-    """Test of whether a value has the declared type `hint`, or `None` for a type it cannot decide.
+class ArgumentsError(ValueError):
+    """Every problem found in the given arguments, one per line, each named by its argument, or by its group in
+    parentheses for a check across the group's arguments."""
 
-    Decided are bool, int, float and str, their `| None` forms, and lists and dicts of them. Other types (enums
-    given by name, unions such as `dict | str`) are left to the dataclass.
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__('invalid arguments\n' + '\n'.join(f'  {problem}' for problem in problems))
+        self.problems = problems
+
+
+def argument_parser(dataclass_types: Iterable[type[Any]]) -> HfArgumentParser:
+    """`HfArgumentParser` over the groups, with the `description` of each pydantic field as its help.
+
+    Build the parser of argument groups with this function. `HfArgumentParser` reads a field's help from
+    `metadata['help']` only, and rewrites `dataclasses.Field.type` in place (`dict | str | None` to `str`,
+    `Annotated[...]` to the bare type), also on the fields that `TrainingArguments` and a pydantic dataclass share
+    with their subclasses; this function sets the types back once the parser is built. A subclass defined after a
+    plain `HfArgumentParser` has run would inherit the rewritten types and lose their constraints.
     """
-    if hint in SCALAR_CHECKS:
-        return SCALAR_CHECKS[hint]
-    origin, args = get_origin(hint), get_args(hint)
-    if origin in (Union, UnionType) and len(args) == 2 and type(None) in args:
-        inner = value_check(next(arg for arg in args if arg is not type(None)))
-        return None if inner is None else lambda value: value is None or inner(value)
-    if origin is list and len(args) == 1 and args[0] in SCALAR_CHECKS:
-        item = SCALAR_CHECKS[args[0]]
-        return lambda value: isinstance(value, list) and all(item(x) for x in value)
-    if origin is dict and len(args) == 2 and all(arg in SCALAR_CHECKS for arg in args):
-        key, item = SCALAR_CHECKS[args[0]], SCALAR_CHECKS[args[1]]
-        return lambda value: isinstance(value, dict) and all(key(k) and item(x) for k, x in value.items())
-    return None
+    types = list(dataclass_types)
+    try:
+        parser = HfArgumentParser([DataClassType(cls) for cls in types])
+    finally:
+        for cls in types:
+            _declare_types(cls)
+    descriptions = {
+        name: info.description
+        for cls in types
+        for name, info in getattr(cls, '__pydantic_fields__', {}).items()
+        if info.description
+    }
+    for action in parser._actions:
+        if action.dest in descriptions:
+            action.help = descriptions[action.dest]
+    return parser
 
 
-def check_value_types(parser: HfArgumentParser, given: dict[str, Any], yaml_file: bool) -> None:
-    """Raise `ValueError` for a value whose type is not its field's, as `value_check` decides it.
+def _declare_types(cls: type[Any]) -> None:
+    """Set every `dataclasses.Field.type` of `cls` back to its annotation, which no `HfArgumentParser` rewrites, so
+    that a `TypeAdapter` validates the declared types whichever parsers were built before."""
+    hints = typing.get_type_hints(cls, include_extras=True)
+    for f in dataclasses.fields(cls):
+        f.type = hints[f.name]
 
-    `parse_dict` passes values to the dataclasses unconverted, so a file's `bf16: "false"` would be a true string.
-    `yaml_file` adds to the message for a string how YAML reads numbers.
-    """
-    for dataclass_type in parser.dataclass_types:
-        hints = get_type_hints(dataclass_type)
-        for dataclass_field in fields(dataclass_type):
-            name = dataclass_field.name
-            check = value_check(hints[name])
-            if name not in given or check is None or check(given[name]):
-                continue
-            hint, value = hints[name], given[name]
-            expected = hint.__name__ if isinstance(hint, type) else str(hint)
-            message = f'{name} must be {expected}, got {value!r} ({type(value).__name__})'
-            if yaml_file and isinstance(value, str):
-                message += '; YAML reads quoted values and numbers such as 1e-3 as strings (write 1.0e-3)'
-            raise ValueError(message)
+
+def _field_names(cls: type[Any]) -> set[str]:
+    return {f.name for f in dataclasses.fields(cls) if f.init}
 
 
 def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
-    """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for `parser.parse_dict`.
+    """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for
+    `validate_arguments`.
 
     `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) mapping from argument name to
-    value, read by its suffix. Flags override its values. A file the format cannot parse, an unknown key or flag, and
-    a value whose type is not its field's (see `check_value_types`) are errors.
+    value, read by its suffix. Flags override its values. A file that cannot be read or parsed or holds no mapping,
+    and a key that is no field of the parser's dataclasses, are an `ArgumentsError`; argparse exits on an unknown or
+    malformed flag.
 
     Returns:
         The arguments as given, without the defaults.
@@ -338,31 +269,116 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
     if config_file is not None:
         try:
             given = CONFIG_FILE_LOADERS[suffix](Path(config_file).read_text(encoding='utf-8'))
+        except OSError as error:
+            raise ArgumentsError([f'{config_file}: cannot read it: {error}']) from error
         except (yaml.YAMLError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
-            raise ValueError(f'cannot parse {config_file}: {error}') from error
+            raise ArgumentsError([f'{config_file}: cannot parse it: {error}']) from error
         if not isinstance(given, dict):
-            raise TypeError(f'{config_file} must hold a mapping of argument names to values')
-        # Checked before parse_dict, which would first fail on the required arguments a stale file lacks.
-        unknown = given.keys() - {action.dest for action in parser._actions}
+            raise ArgumentsError([f'{config_file}: must hold a mapping of argument names to values'])
+        known = set().union(*(_field_names(cls) for cls in parser.dataclass_types))
+        unknown = sorted(given.keys() - known)
         if unknown:
-            raise ValueError(f'{config_file} has keys not used by the HfArgumentParser: {sorted(unknown)}')
+            raise ArgumentsError([_unknown(key, known) for key in unknown])
         argv = argv[1:]
     if not {'-h', '--help'} & set(argv):
         # The flags must come out of argparse alone, so that the file's values only yield to flags actually given.
         for action in parser._actions:
             action.default, action.required = argparse.SUPPRESS, False
-    given |= vars(parser.parse_args(argv))
-    check_value_types(parser, given, yaml_file=suffix in YAML_SUFFIXES)
-    return given
+    return given | vars(parser.parse_args(argv))
 
 
-def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses, as `read_arguments` reads them."""
-    parser = HfArgumentParser(
-        [DataClassType(cls) for cls in (ModelArguments, DataTrainingArguments, StaticLMTrainingArguments)]
-    )
-    given = read_arguments(parser, argv)
+def _unknown(key: str, known: set[str]) -> str:
+    # A high cutoff, so that an argument of the other command gets no unrelated suggestion.
+    near = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+    return f'{key}: unknown argument' + (f'; did you mean {near[0]}?' if near else '')
+
+
+def validate_arguments(groups: Mapping[str, type[Any]], given: Mapping[str, Any]) -> list[Any]:
+    """Build each group's dataclass from the given values of its fields, with pydantic in its lax mode (a YAML
+    `'1e-3'` is the float 0.001, `'false'` the bool `False`), and run its `__post_init__`. A bool given for an int or
+    a float, which the lax mode would read as 1 or 0, is an error.
+
+    Raises:
+        ArgumentsError: Every problem of every group. A group's `__post_init__` runs only once its fields are valid.
+        AssertionError: An assertion in a `__post_init__` failed, a bug rather than a wrong argument.
+    """
+    built, problems = [], []
+    for group, cls in groups.items():
+        names = _field_names(cls)
+        values = {name: value for name, value in given.items() if name in names}
+        _declare_types(cls)
+        hints = typing.get_type_hints(cls)
+        booleans = [
+            f'{name}: a bool is not a number (got {value!r})'
+            for name, value in values.items()
+            if _bool_for_number(hints[name], value)
+        ]
+        if booleans:
+            problems += booleans
+            continue
+        try:
+            built.append(TypeAdapter(cls).validate_python(values))
+        except ValidationError as error:
+            details = error.errors(include_url=False)
+            for detail in details:
+                if detail['type'] == 'assertion_error':
+                    raise detail['ctx']['error'] from error
+            problems += [_problem(group, detail) for detail in details]
+    if problems:
+        raise ArgumentsError(problems)
+    return built
+
+
+def _bool_for_number(hint: Any, value: Any) -> bool:
+    """Whether `value` holds a bool where `hint`, an int, a float, a list of either or their `| None` forms, wants a
+    number."""
+    args = [arg for arg in typing.get_args(hint) if arg is not type(None)]
+    if typing.get_origin(hint) in (typing.Union, UnionType) and len(args) == 1:
+        hint = args[0]
+    if typing.get_origin(hint) is list:
+        return isinstance(value, list) and any(_bool_for_number(typing.get_args(hint)[0], item) for item in value)
+    return hint in (int, float) and isinstance(value, bool)
+
+
+def _problem(group: str, details: ErrorDetails) -> str:
+    where = '.'.join(str(part) for part in details['loc']) or f'({group})'
+    raised = details.get('ctx', {}).get('error')  # what a __post_init__ raised
+    if raised is not None:
+        return f'{where}: {raised}'
+    if details['type'] == 'missing':
+        return f'{where}: {details["msg"]}'
+    return f'{where}: {details["msg"]} (got {details["input"]!r})'
+
+
+def parse_arguments(argv: list[str], groups: Mapping[str, type[Any]] = TRAIN_GROUPS) -> ParsedArguments:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses of `staticlm-train`, as
+    `read_arguments` reads them and `validate_arguments` builds them. `groups` can replace a group by a subclass."""
+    given = read_arguments(argument_parser(groups.values()), argv)
     if 'global_batch_size' in given and 'per_device_train_batch_size' in given:
-        raise ValueError('set global_batch_size or per_device_train_batch_size, not both')
-    model_args, data_args, training_args = parser.parse_dict(given)
+        raise ArgumentsError(['(training): set global_batch_size or per_device_train_batch_size, not both'])
+    model_args, data_args, training_args = validate_arguments(groups, given)
     return ParsedArguments(model_args, data_args, training_args)
+
+
+def parse_eval_arguments(
+    argv: list[str],
+    groups: Mapping[str, type[Any]] = EVAL_GROUPS,
+    generation_arguments: Iterable[str] = GENERATION_ARGUMENTS,
+) -> tuple[EvalArguments, DataArguments]:
+    """Parse `[CONFIG_FILE] [--flag value ...]` into `EvalArguments` and `DataArguments`, as `parse_arguments` does
+    for `staticlm-train`.
+
+    Setting one of `generation_arguments` without `evaluator_name_or_path` is an error, since nothing would be
+    generated, and so is data without `DataArguments.dataset_name` or `DataArguments.validation_file`.
+    """
+    given = read_arguments(argument_parser(groups.values()), argv)
+    problems = []
+    unused = [name for name in generation_arguments if name in given]
+    if unused and given.get('evaluator_name_or_path') is None:
+        problems.append(f'(eval): {unused} only apply to generation, which needs evaluator_name_or_path')
+    if given.get('dataset_name') is None and given.get('validation_file') is None:
+        problems.append('(data): set dataset_name or validation_file')
+    if problems:
+        raise ArgumentsError(problems)
+    args, data_args = validate_arguments(groups, given)
+    return args, data_args
