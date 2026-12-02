@@ -143,7 +143,9 @@ class ProjectedInput(nn.Module):
             table = static_table if self.rows_table is None else self.rows_table
             assert table is not None
             rows = table[input_ids]
-            parts.append(F.normalize(rows, dim=-1) if self.rows == 'unit' else rows)
+            rows = F.normalize(rows, dim=-1) if self.rows == 'unit' else rows
+            # DeepSpeed's bf16 and fp16 cast the parameters and leave the frozen table, a buffer, in float32.
+            parts.append(rows.to(self.proj.weight.dtype))
         if self.small is not None:
             parts.append(self.small(input_ids))
         return self.proj(torch.cat(parts, dim=-1))
@@ -232,8 +234,12 @@ class ProjectedOutput(nn.Module):
         if not self.rows:
             assert self.small is not None
             return F.linear(z, self.small, self.bias)
-        rows = static_table if self.rows_table is None else self.rows_table
-        assert rows is not None
+        if self.rows_table is None:
+            assert static_table is not None
+            # DeepSpeed's bf16 and fp16 cast the parameters and leave the frozen table, a buffer, in float32.
+            rows = static_table.to(z.dtype)
+        else:
+            rows = self.rows_table
         if self.small is None:
             return F.linear(z, rows, self.bias)
         z_rows, z_small = z.split([rows.shape[1], self.small.shape[1]], dim=-1)

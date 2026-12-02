@@ -158,7 +158,6 @@ def test_muon_split_covers_every_trained_parameter_once(output_embedding: str) -
     together = members[ADAM] + members[MUON]
     assert len(together) == len(set(together))
     assert set(together) == {id(p) for p in model.parameters() if p.requires_grad}
-    assert id(model.model.static_table) not in together
     assert not any(name.endswith('static_table') for name, _ in model.named_parameters())
     # A matrix over the vocabulary stays with AdamW; the map of the other output layers to the width of their rows
     # goes to Muon.

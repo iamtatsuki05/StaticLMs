@@ -1,5 +1,5 @@
-"""A copy of staticlm's `StaticTablePreTrainedModel`, so that the research models keep their static tables as frozen
-parameters, which DeepSpeed AutoTP saves, whatever staticlm does with its own tables."""
+"""The base of the research models' static tables, held as frozen parameters, which DeepSpeed AutoTP saves. staticlm's
+own models hold their tables as buffers."""
 
 from typing import Any, cast
 

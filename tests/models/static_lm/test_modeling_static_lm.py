@@ -192,6 +192,38 @@ def test_a_model_saves_the_tables_its_modes_read_and_reads_every_table_it_saves(
             table.copy_(kept)
 
 
+CAST_MODES = MODES + [
+    (input_embedding, output_embedding, fields | {'output_static_unit': True})
+    for input_embedding, output_embedding, fields in MODES
+    if OUTPUT_EMBEDDINGS[output_embedding].table is TableUse.READ
+]
+"""`MODES`, and each output mode that reads a table once more with `output_static_unit`."""
+
+
+@pytest.mark.parametrize(
+    ('input_embedding', 'output_embedding', 'fields'),
+    CAST_MODES,
+    ids=MODE_IDS
+    + [f'{name}-unit' for name, (_, o, _) in zip(MODE_IDS, MODES) if OUTPUT_EMBEDDINGS[o].table is TableUse.READ],
+)
+def test_a_model_trains_with_its_parameters_alone_in_bf16(
+    input_embedding: str, output_embedding: str, fields: dict[str, Any]
+) -> None:
+    # DeepSpeed's bf16 casts the parameters and leaves the buffers, the static tables among them, in float32.
+    model = make_mode_model(input_embedding, output_embedding, fields).train()
+    for parameter in model.parameters():
+        parameter.data = parameter.data.to(torch.bfloat16)
+    x = torch.randint(0, V, (2, T))
+
+    out = model(x, labels=x)
+    assert out.loss is not None and out.logits is not None
+    out.loss.backward()
+
+    assert out.logits.dtype == torch.bfloat16 and torch.isfinite(out.loss)
+    assert all(t.dtype == torch.float32 for t in frozen_tables(model).values())
+    assert [n for n, p in model.named_parameters() if p.grad is None] == []
+
+
 @pytest.mark.parametrize(
     ('input_embedding', 'output_embedding', 'expected'),
     [
