@@ -18,7 +18,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutpu
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.static_table import load_static_table
 
 if TYPE_CHECKING:
@@ -408,22 +408,36 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             config: The model config. `None` builds `StaticLMConfig(**config_kwargs)`, which with no keywords is the
                 default one-layer GPT-2 and the `static_small` input. The model gets a copy; this one is not changed.
             **config_kwargs: `StaticLMConfig` fields, such as `input_embedding='static'` or `text_config`, when
-                `config` is `None`.
+                `config` is `None`. Other keywords are refused: loading options such as `device_map` or `token` do
+                not apply. Move the built model with `.to(...)`; the Hub reads its credentials from the Hugging Face
+                environment variables (`HF_TOKEN`).
 
         Returns:
             The model.
 
         Raises:
-            TypeError: Both `config` and `config_kwargs` are given.
-            ValueError: The output table's vocabulary differs from the input's (rows or token ids), its width differs
+            TypeError: Both `config` and `config_kwargs` are given, `config` is not a `StaticLMConfig`, or the class
+                is a base class (`StaticLMPreTrainedModel`, `StaticLMHeadModel`).
+            ValueError: A keyword is not a `StaticLMConfig` field, the output table's vocabulary differs from the input's (rows or token ids), its width differs
                 from the `output_embedding_size` the config states, the config states one without an output table,
                 `output_revision` is given without `output_model_name_or_path`, `output_model_name_or_path` is given to
                 a model without an output layer (`StaticLMModel`), or the config is invalid.
         """
+        if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
+            raise TypeError(
+                f'{cls.__name__} is a base class without a model of its own; call from_model2vec on StaticLMModel, '
+                'StaticLMForCausalLM or StaticLMForMaskedLM'
+            )
         if config is None:
-            config = cls.config_class(**config_kwargs)
+            check_known_keys(StaticLMConfig, config_kwargs, 'from_model2vec')
+            config = StaticLMConfig(**config_kwargs)
+        elif not isinstance(config, StaticLMConfig):
+            raise TypeError(f'config must be a StaticLMConfig, got {type(config).__name__}')
         elif config_kwargs:
-            raise TypeError(f'give config or StaticLMConfig fields, not both: {sorted(config_kwargs)}')
+            raise TypeError(
+                f'from_model2vec got both config and the config fields {sorted(config_kwargs)}: the keywords build '
+                'a config when none is given; set the fields on config instead'
+            )
         else:
             config = copy.deepcopy(config)
         if output_model_name_or_path is None and output_revision is not None:

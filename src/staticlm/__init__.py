@@ -44,10 +44,17 @@ _LAZY_IMPORTS = {
 }
 
 
-def __getattr__(name: str) -> Any:
-    if name not in _LAZY_IMPORTS:
-        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
-    return getattr(importlib.import_module(_LAZY_IMPORTS[name]), name)
+if not TYPE_CHECKING:
+    # Defined only at run time, so that type checkers see the names imported above and reject unknown ones.
+
+    def __getattr__(name: str) -> Any:
+        if name not in _LAZY_IMPORTS:
+            raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+        return getattr(importlib.import_module(_LAZY_IMPORTS[name]), name)
+
+
+def __dir__() -> list[str]:
+    return sorted(globals().keys() | _LAZY_IMPORTS.keys())
 
 
 __all__ = [

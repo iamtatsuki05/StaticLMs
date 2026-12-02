@@ -31,7 +31,7 @@ from staticlm.data import (
     tokenize_into_blocks,
 )
 from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMHeadModel
 from staticlm.static_table import load_static_table
 from staticlm.trainer import StaticLMTrainer
@@ -39,13 +39,6 @@ from staticlm.trainer import StaticLMTrainer
 logger = logging.getLogger(__name__)
 
 FINAL_DIR = 'final'
-
-
-def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> None:
-    # The loader turns any key into an attribute, so a misspelled field would silently keep its default.
-    unknown = config.to_dict().keys() - type(config)().to_dict().keys()
-    if unknown:
-        raise ValueError(f'{source} has keys that {type(config).__name__} lacks: {sorted(unknown)}')
 
 
 def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
@@ -61,9 +54,10 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
         raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
     if model_args.config_name is not None:
         config = AutoConfig.from_pretrained(model_args.config_name)
-        _check_known_keys(config, model_args.config_name)
+        check_known_keys(type(config), config.to_dict(), model_args.config_name)
         if isinstance(config, StaticLMConfig):
-            _check_known_keys(config.get_text_config(), f'text_config of {model_args.config_name}')
+            text_config = config.get_text_config()
+            check_known_keys(type(text_config), text_config.to_dict(), f'text_config of {model_args.config_name}')
     else:
         config = AutoConfig.for_model(model_args.model_type)
     if model_args.config_overrides is not None:
@@ -73,6 +67,11 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
             raise ValueError(f'text_config_overrides needs a static_lm model, got model_type={config.model_type!r}')
         config.get_text_config().update_from_string(model_args.text_config_overrides)
     if isinstance(config, StaticLMConfig):
+        if config.output_embedding_size is not None and model_args.output_static_model_name_or_path is None:
+            raise ValueError(
+                f'the model config states output_embedding_size={config.output_embedding_size}, a separate output '
+                'table, but output_static_model_name_or_path is not set'
+            )
         model_class = StaticLMForMaskedLM if mlm else StaticLMForCausalLM
         return model_class.from_model2vec(
             model_args.static_model_name_or_path,

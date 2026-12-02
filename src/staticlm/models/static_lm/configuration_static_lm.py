@@ -1,3 +1,5 @@
+import difflib
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from huggingface_hub.dataclasses import strict
@@ -161,3 +163,33 @@ class StaticLMConfig(PreTrainedConfig):
         misplaced = [name for name in TEXT_CONFIG_FIELDS if name in self.__dict__]
         if misplaced:
             raise ValueError(f'{misplaced} describe the Transformer and belong in text_config')
+
+
+def check_known_keys(config_class: type[PreTrainedConfig], keys: Iterable[str], source: str) -> None:
+    """Raise `ValueError` if a key is not a field of `config_class`, naming a close field when there is one.
+
+    transformers keeps any key as an attribute, so a misspelled field would silently keep its default. The fields are
+    those `config_class().to_dict()` holds. For `StaticLMConfig`, a field of the default Transformer (`n_layer`,
+    say) is pointed to `text_config`.
+
+    Args:
+        config_class: The config class the keys are meant for.
+        keys: The keys given.
+        source: What gave the keys, for the message.
+    """
+    known = config_class().to_dict().keys()
+    unknown = sorted(set(keys) - known)
+    if not unknown:
+        return
+    text_fields: set[str] = set()
+    if issubclass(config_class, StaticLMConfig):
+        text_config = StaticLMConfig().get_text_config()
+        text_fields = set(type(text_config)().to_dict()) | set(TEXT_CONFIG_FIELDS)
+    hints = []
+    for name in unknown:
+        if name in text_fields:
+            hints.append(f'{name} describes the Transformer and belongs in text_config')
+        elif close := difflib.get_close_matches(name, known, n=1):
+            hints.append(f'{name}: did you mean {close[0]}?')
+    message = f'{source} has keys that {config_class.__name__} lacks: {unknown}'
+    raise ValueError(f'{message} ({"; ".join(hints)})' if hints else message)

@@ -354,7 +354,11 @@ def test_separate_output_table_must_share_the_vocabulary(
     ('model_config', 'given', 'message'),
     [
         ({'output_embedding': 'static', 'output_embedding_size': 6}, True, 'has width 4, but the model config states'),
-        ({'output_embedding': 'static', 'output_embedding_size': 4}, False, 'output_model_name_or_path is not given'),
+        (
+            {'output_embedding': 'static', 'output_embedding_size': 4},
+            False,
+            'output_static_model_name_or_path is not set',
+        ),
         ({'output_embedding': 'small_only', 'output_small_size': 4}, True, 'reads no static rows'),
         (None, True, "needs a static_lm model, got model_type='gpt2'"),
     ],
@@ -406,7 +410,7 @@ BERT = {
         (StaticLMForMaskedLM, {'input_embedding': 'static', 'text_config': BERT}, False, None),
     ],
 )
-def test_from_model2vec_builds_what_staticlm_train_builds(
+def test_from_model2vec_keywords_build_what_a_staticlm_train_config_file_builds(
     train_config: dict[str, Any],
     parse: Parse,
     tmp_path: Path,

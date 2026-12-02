@@ -1,7 +1,9 @@
 """What `import staticlm` gives: the public names, without loading the training and evaluation dependencies."""
 
+import ast
 import subprocess
 import sys
+from pathlib import Path
 
 import staticlm
 
@@ -46,3 +48,24 @@ def test_every_public_name_is_importable() -> None:
 
 def test_other_names_are_not_attributes() -> None:
     assert not hasattr(staticlm, 'DEFAULT_TEXT_CONFIG')
+
+
+def test_lazy_names_are_public_and_typed() -> None:
+    # The lazy names are written three times in staticlm/__init__.py; a name missing from one place fails here.
+    tree = ast.parse(Path(staticlm.__file__).read_text())
+    typed = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == 'TYPE_CHECKING'
+        for statement in node.body
+        if isinstance(statement, ast.ImportFrom)
+        for alias in statement.names
+    }
+    lazy = staticlm._LAZY_IMPORTS
+    assert lazy.keys() == typed
+    assert lazy.keys() <= set(staticlm.__all__)
+    assert all(name in vars(sys.modules[module]) for name, module in lazy.items())
+
+
+def test_dir_lists_the_lazy_names() -> None:
+    assert set(staticlm.__all__) <= set(dir(staticlm))

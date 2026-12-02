@@ -160,19 +160,15 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 
 - `StaticLMConfig`(`model_type = "static_lm"`)は `PreTrainedConfig` です。`StaticLMConfig` が持つのは、`text_config`(transformers のマルチモーダルのモデルと同じ形の下位の設定。`get_text_config()` がこれを返し、`generate` はこれを通して Transformer の設定を読みます)、`vocab_size` と `embedding_size`(static 埋め込みの表)、`input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`(出力用の別の表の幅。なければ `null`)、`output_static_unit`(固定の出力の行を長さ 1 に揃える)、表の出所の記録である `static_model_name_or_path`、`static_model_revision`、`output_static_model_name_or_path`、`output_static_model_revision`(`from_model2vec` が書き込む。`staticlm-train` もこれを通る)です。`num_hidden_layers` のような Transformer の項目は `text_config` に書きます。上の階層に書くと config を拒否します。
 - `import staticlm` で設定が `AutoConfig` に登録されます。`StaticLMModel` は `AutoModel` に、`StaticLMForCausalLM` は `AutoModelForCausalLM` に、`StaticLMForMaskedLM` は `AutoModelForMaskedLM` に登録されるので、どちらの checkpoint を `AutoModel.from_pretrained` で読んでも、sentence-transformers が想定するとおり出力層のないモデルになります。`staticlm-eval` はどのモデルも `AutoModelForCausalLM` で読みます。研究用のモデルは `import staticlm_research` で登録されます。
-- モデルは、方式が読む static 埋め込みの表を persistent な buffer `static_table` として持ちます。出力用の別の表を読む言語モデルの head は `output_static_table` も持ちます。名前が `static_table` で終わる buffer が、こうした表です。buffer は重みと一緒に保存されますがパラメータではないので、optimizer は学習せず、`num_parameters()` は数えず、DDP も DeepSpeed も、step ごとにもモデルを包むときにも broadcast しません(`_ddp_params_and_buffers_to_ignore`)。代わりに `StaticLMTrainer.train` が、分散学習の開始時に 1 回だけ、すべての process が同じ表を持つことを確かめ、違えば `ValueError` で止めます。node によって cache にある static なモデルの版が違う場合などです。どの方式も表を読まないモデル(`learned` と `learned` など)は表を持たず、`static_table` は `None` です。出力用の別の表を持たない head の `output_static_table` も `None` です。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻ります。モデルが持つ表がない checkpoint は、表がゼロのまま残るので拒否します。`static_init` の学習する行 `rows_table` がない checkpoint(`static` の checkpoint を `input_embedding='static_init'` で読むなど)も拒否します。モデルがこの行を表から写すのは、表を渡して作るときだけだからです。学習した `static` のモデルから `static_init` のモデルを始めるには、config に記録された static なモデルから `from_model2vec` で作り、もう一方の重みを読み込みます。`strict=False` で、`static_init` のモデルが持たない固定の表を飛ばし、行は作ったときのままにします。config は `static_table_random_seed` を記録しないので、乱数の表で学習したモデルからは `random_seed` も渡してください。
+- モデルは、方式が読む static 埋め込みの表を persistent な buffer `static_table` として持ちます。出力用の別の表を読む言語モデルの head は `output_static_table` も持ちます。名前が `static_table` で終わる buffer が、こうした表です。buffer は重みと一緒に保存されますがパラメータではないので、optimizer は学習せず、`num_parameters()` は数えず、DDP も DeepSpeed も、step ごとにもモデルを包むときにも broadcast しません(`_ddp_params_and_buffers_to_ignore`)。代わりに `StaticLMTrainer.train` が、分散学習の開始時に 1 回だけ、すべての process が同じ表を持つことを確かめ、違えば `ValueError` で止めます。node によって cache にある static なモデルの版が違う場合などです。どの方式も表を読まないモデル(`learned` と `learned` など)は表を持たず、`static_table` は `None` です。出力用の別の表を持たない head の `output_static_table` も `None` です。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻ります。モデルが持つ表がない checkpoint は、表がゼロのまま残るので拒否します。`static_init` の学習する行 `rows_table` がない checkpoint(`static` の checkpoint を `input_embedding='static_init'` で読むなど)も拒否します。モデルがこの行を表から写すのは、表を渡して作るときだけだからです。学習した `static` のモデルから `static_init` のモデルを始めるには、表を渡して作り、もう一方の重みを読み込みます。`strict=False` で、`static_init` のモデルが持たない固定の表を飛ばし、行は作ったときのままにします。
 
   ```python
   config = StaticLMConfig.from_dict(static.config.to_dict() | {'input_embedding': 'static_init'})
-  model = StaticLMForCausalLM.from_model2vec(
-      static.config.static_model_name_or_path,
-      revision=static.config.static_model_revision,
-      output_model_name_or_path=static.config.output_static_model_name_or_path,
-      output_revision=static.config.output_static_model_revision,
-      config=config,
-  )
+  model = StaticLMForCausalLM(config, static.static_table)
   model.load_state_dict(static.state_dict(), strict=False)
   ```
+
+  学習したモデルからではなく model2vec のモデルから新しく `static_init` のモデルを作るなら、`StaticLMForCausalLM.from_model2vec(name, input_embedding='static_init')` です。
 - `staticlm-train` は static なモデルの tokenizer をモデルと同じディレクトリに保存します。自分でモデルを作ったときは `tokenizer.save_pretrained(path)` で保存してください。`AutoTokenizer.from_pretrained(path)` で特殊トークンの id ごと読み直せます。`minishlab/potion-base-8M` では `[PAD]` が 0、`[CLS]` が 2、`[SEP]` が 3、`[MASK]` が 4 です。
 - 言語モデルの Transformer は自分の初期化を使います(GPT-2 では正規分布、標準偏差 0.02。各層の出力の射影は深さに応じて小さくする)。staticlm が足す層は transformers の既定で、行列と表は正規分布(標準偏差 0.02)、bias はゼロです。例外は出力層 `static_small` と `small_only` の学習する表 `S` で、標準偏差 `1 / sqrt(s)` の正規分布から取ります([言語モデル](#言語モデル) を参照)。
 - `attn_implementation`(既定の `sdpa` か `eager`)は Transformer まで届きます。flash attention と flex attention は、対応する Transformer で確かめるまで拒否します。activation checkpointing は transformers のものを使います。
