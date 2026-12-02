@@ -195,7 +195,7 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 ## 開発
 
 ```bash
-uv run tox                  # ruff check、ruff format --check、mypy、pytest -n auto、ドキュメントのビルド
+uv run tox                  # ruff check、ruff format --check、mypy、research/ の mypy(lint-research)、pytest -n auto、ドキュメントのビルド
 sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html にビルド
 ```
 

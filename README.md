@@ -195,7 +195,7 @@ Japanese versions are in [docs/ja/](https://github.com/iamtatsuki05/staticlm/tre
 ## Development
 
 ```bash
-uv run tox                  # ruff check, ruff format --check, mypy, pytest -n auto, docs build
+uv run tox                  # ruff check, ruff format --check, mypy, mypy on research/ (lint-research), pytest -n auto, docs build
 sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
 
