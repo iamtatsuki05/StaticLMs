@@ -19,8 +19,8 @@ SCHEMAS = ('train', 'eval', 'result')
 
 
 def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlm',)) -> None:
-    """Log the records of `loggers` and of transformers at `log_level` to standard output, in the format of
-    transformers' `run_clm.py`."""
+    """Log at `log_level`, in the format of transformers' `run_clm.py`: the records of `loggers` to standard output,
+    and transformers' own to standard error through its default handler."""
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
         datefmt='%m/%d/%Y %H:%M:%S',
@@ -93,15 +93,21 @@ def main(argv: list[str] | None = None) -> None:
         'JSON of staticlm eval.',
         formatter_class=RichHelpFormatter,
     )
-    schema.add_argument('of', choices=SCHEMAS, help='The config file of train or eval, or the evaluation result.')
+    schema.add_argument(
+        'of',
+        choices=SCHEMAS,
+        metavar='{' + ','.join(SCHEMAS) + '}',
+        help='The config file of train or eval, or the evaluation result.',
+    )
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0].startswith('-') and argv[0] not in ('-h', '--help'):
+        # parse_known_args would move such a flag after the command, ahead of the config file, or take its value
+        # for the command.
+        parser.error(f'{argv[0]}: flags go after the command: staticlm COMMAND [CONFIG] [--flag value ...]')
     args, rest = parser.parse_known_args(argv)
     if args.command == 'schema':
         if rest:
-            parser.error(f'unrecognized arguments: {" ".join(rest)}')
+            schema.error(f'unrecognized arguments: {" ".join(rest)}')
         print(json.dumps(_schema(args.of), indent=2))
         return
-    if argv[0] != args.command:
-        # parse_known_args would move a flag given before the command after it, ahead of the config file.
-        parser.error(f'unrecognized arguments: {" ".join(argv[: argv.index(args.command)])}')
     (_train if args.command == 'train' else _evaluate)(argv[1:])

@@ -8,7 +8,7 @@ from safetensors.numpy import save_file
 
 from staticlm.cli.arguments import ParsedArguments
 from staticlm_research.train import parse_arguments
-from tests.cli.conftest import Parse
+from tests.cli.conftest import Parse, plain_wide_help  # noqa: F401 (autouse: the help of the entry points)
 from tests.config_files import write_config
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 

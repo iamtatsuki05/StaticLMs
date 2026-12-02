@@ -1,4 +1,4 @@
-"""`python -m staticlm_research.train [CONFIG_FILE] [--flag value ...]`: `staticlm train` for the research models.
+"""`python -m staticlm_research.train [CONFIG] [--flag value ...]`: `staticlm train` for the research models.
 
 The run is built from staticlm's parts in the order of `staticlm.cli.train.build_trainer`, with
 `ResearchTrainingArguments` and `ResearchTrainer`, plus what the research models need: the AutoTP check, blocks of

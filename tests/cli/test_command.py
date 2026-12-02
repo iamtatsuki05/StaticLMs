@@ -12,6 +12,7 @@ from typing import Any
 import jsonschema
 import pytest
 import yaml
+from transformers.training_args import trainer_log_levels
 
 from staticlm.cli import main
 from staticlm.cli.arguments import EVAL_GROUPS, TRAIN_GROUPS
@@ -20,14 +21,6 @@ from tests.cli.test_evaluate import _lm_arguments
 from tests.slow_parquet import REPO_ROOT
 
 GROUPS = {'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS}
-
-
-@pytest.fixture(autouse=True)
-def plain_wide_help(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Help without colour, one line per argument at most, whatever the terminal of the test run."""
-    monkeypatch.setenv('COLUMNS', '400')
-    monkeypatch.delenv('FORCE_COLOR', raising=False)
-    monkeypatch.setenv('NO_COLOR', '1')
 
 
 def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
@@ -91,6 +84,9 @@ def test_the_schema_of_a_config_file_describes_every_argument_and_checks_the_bun
     assert not validator.is_valid({'learnig_rate': 0.001})
     # Flags can give what a file leaves out, as --model_name_or_path to config/eval/lm.yaml.
     assert validator.is_valid({})
+    defaults: dict[str, dict[str, Any]] = {'train': {'include_for_metrics': []}, 'eval': {'temperatures': [1.0, 0.7]}}
+    expected_defaults = defaults[command]
+    assert {name: schema['properties'][name].get('default') for name in expected_defaults} == expected_defaults
 
 
 def test_the_schema_of_the_result_describes_every_field_and_checks_a_result(
@@ -114,12 +110,60 @@ def test_schema_takes_one_choice(capsys: pytest.CaptureFixture[str]) -> None:
     assert 'unrecognized arguments: eval' in capsys.readouterr().err
 
 
-def test_a_flag_before_the_command_is_an_error(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize('argv', [['--do_train', 'train', 'train.yaml'], ['--seed', '1', 'train', 'train.yaml']])
+def test_a_flag_before_the_command_is_an_error_that_says_where_flags_go(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     # Handed on, it would land ahead of the config file, which then would not be read as one.
     with pytest.raises(SystemExit) as exit_info:
-        main(['--do_train', 'train', 'train.yaml'])
+        main(argv)
     assert exit_info.value.code == 2
-    assert 'unrecognized arguments: --do_train' in capsys.readouterr().err
+    assert f'staticlm: error: {argv[0]}: flags go after the command: staticlm COMMAND [CONFIG] [--flag value ...]' in (
+        capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    ('argv', 'expected'),
+    [
+        (['schema'], 'staticlm schema: error: the following arguments are required: {train,eval,result}'),
+        (['schema', 'training'], "staticlm schema: error: argument {train,eval,result}: invalid choice: 'training'"),
+        (['schema', 'train', 'extra'], 'staticlm schema: error: unrecognized arguments: extra'),
+    ],
+)
+def test_an_error_of_schema_names_its_choices_and_shows_its_usage(
+    argv: list[str], expected: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith('Usage: staticlm schema [-h] {train,eval,result}\n')
+    assert expected in err
+
+
+def _entry(help_text: str, flag: str) -> str:
+    """The entry of `flag` in the help: its line, and the line of its help when the flags fill the first."""
+    lines = help_text.splitlines()
+    [start] = [i for i, line in enumerate(lines) if line.startswith((f'  {flag} ', f'  {flag},'))]
+    end = next(i for i in range(start + 1, len(lines)) if not lines[i].startswith(' ' * 10))
+    return ' '.join(line.strip() for line in lines[start:end])
+
+
+def test_the_help_shows_no_default_for_a_required_argument_or_a_no_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    train, evaluate = _run(['train', '--help'], capsys), _run(['eval', '--help'], capsys)
+
+    for help_text, flag in [
+        (train, '--static_model_name_or_path'),
+        (evaluate, '--model_name_or_path'),
+        (evaluate, '--output_file'),
+        (evaluate, '--no_bf16'),
+        (train, '--no_remove_unused_columns'),
+    ]:
+        assert '(default:' not in _entry(help_text, flag), flag
+    assert _entry(evaluate, '--bf16').endswith('(default: True)')
+    assert _entry(train, '--max_steps').endswith('(default: -1)')
+    assert _entry(train, '--remove_unused_columns').endswith('(default: True)')
 
 
 def test_staticlm_is_the_only_command() -> None:
@@ -127,14 +171,22 @@ def test_staticlm_is_the_only_command() -> None:
     assert pyproject['project']['scripts'] == {'staticlm': 'staticlm.cli:main'}
 
 
-def test_no_file_names_the_removed_commands_but_the_changelog() -> None:
+def test_eval_takes_the_log_levels_of_transformers(capsys: pytest.CaptureFixture[str]) -> None:
+    main(['schema', 'eval'])
+    assert json.loads(capsys.readouterr().out)['properties']['log_level']['enum'] == list(trainer_log_levels)
+
+
+def test_no_file_names_the_removed_commands() -> None:
     skipped = {'__pycache__', '_build', 'api', 'dist', 'outputs'}
     named = [
         path.relative_to(REPO_ROOT)
         for path in REPO_ROOT.rglob('*')
         if path.suffix in {'.md', '.py', '.yaml', '.yml', '.json', '.toml', '.txt', '.ini', '.sh', '.cfg'}
-        and not any(part.startswith('.') or part in skipped for part in path.relative_to(REPO_ROOT).parts)
-        and path.name != 'CHANGELOG.md'
+        # .github holds the workflows; other hidden directories are tools' state, or other worktrees.
+        and not any(
+            (part.startswith('.') and part != '.github') or part in skipped
+            for part in path.relative_to(REPO_ROOT).parts
+        )
         and re.search(r'staticlm-(train|eval)\b', path.read_text(errors='replace'))
     ]
     assert named == []

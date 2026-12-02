@@ -5,10 +5,10 @@
 ## 学習(`staticlm train`)
 
 ```bash
-staticlm train [CONFIG_FILE] [--引数 値 ...]
+staticlm train [CONFIG] [--flag value ...]
 ```
 
-`CONFIG_FILE` は省略できる平坦な YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のファイルで、引数名から値への対応を書きます。どの形式で読むかは拡張子で決まります。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。形式として読めないファイルも、ファイル名を示すエラーになります。flag は argparse が引数の型に変換します。ファイルの値は pydantic(lax モード)が変換します。文字列の `"false"` は bool の `false` に、文字列の `"1e-3"` は float の 0.001 になり、float の引数には int も書けます。変換できない値、数値の引数に書いた bool、引数の範囲を外れる値は、その引数名を示すエラーになります。検査はファイルの読み込み、未知のキー、引数をまたぐ検査、値の順に進み、コマンドは最初に失敗した段階のエラーをまとめて表示して、終了コード 1 で終わります。`staticlm train --help` で全引数と既定値を一覧できます。
+`CONFIG` は省略できる平坦な YAML(`.yaml`、`.yml`)、JSON(`.json`)、TOML(`.toml`)のファイルで、引数名から値への対応を書きます。どの形式で読むかは拡張子で決まります。コマンドラインの flag はファイルの値より優先され、引数にないキーや flag はその名前を示すエラーになります。形式として読めないファイルも、ファイル名を示すエラーになります。flag は argparse が引数の型に変換します。ファイルの値は pydantic(lax モード)が変換します。文字列の `"false"` は bool の `false` に、文字列の `"1e-3"` は float の 0.001 になり、float の引数には int も書けます。変換できない値、数値の引数に書いた bool、引数の範囲を外れる値は、その引数名を示すエラーになります。検査はファイルの読み込み、未知のキー、引数をまたぐ検査、値の順に進み、コマンドは最初に失敗した段階のエラーをまとめて表示して、終了コード 1 で終わります。`staticlm train --help` で全引数と既定値を一覧できます。
 
 同じ内容なら、3 つの形式のどれで書いても同じ引数になります。次の 3 つのファイルも同じ引数になります。形式によって読み方が違う値は次のとおりです。
 
@@ -139,7 +139,7 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 
 ## 評価(`staticlm eval`)
 
-`staticlm eval` は `staticlm train` と同じく `[CONFIG_FILE] [--argument value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。ログは `staticlm train` と同じく、INFO か `--log_level` で指定した level で出し、staticlm のものは標準出力に、transformers のものは標準エラーに出します。
+`staticlm eval` は `staticlm train` と同じく `[CONFIG] [--flag value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。ログは `staticlm train` と同じく、INFO か `--log_level` で指定した level で出し、staticlm のものは標準出力に、transformers のものは標準エラーに出します。
 
 言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
@@ -193,4 +193,4 @@ staticlm schema train > train.schema.json
 static_model_name_or_path: minishlab/potion-base-8M
 ```
 
-schema は型を厳密に検査します。YAML の文字列 `1e-3` を float の引数に書くと、コマンドは変換して受け付けますが、エディタは誤りとして示します。`1.0e-3` と書いてください。schema が扱うのは staticlm の引数だけで、研究用の入口に固有の引数は未知のキーになります。
+schema は型を厳密に検査します。YAML の文字列 `1e-3` を float の引数に書くと、コマンドは変換して受け付けますが、エディタは誤りとして示します。`1.0e-3` と書いてください。逆に、`lr_scheduler_type` や `optim` のように名前か任意の文字列を受け取る引数は、schema ではどんな文字列も通り、知らない名前はコマンドが拒否します。schema が扱うのは staticlm の引数だけで、研究用の入口に固有の引数は未知のキーになります。

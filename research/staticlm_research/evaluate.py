@@ -1,4 +1,4 @@
-"""`python -m staticlm_research.evaluate [CONFIG_FILE] [--flag value ...]`: `staticlm eval` for the research models.
+"""`python -m staticlm_research.evaluate [CONFIG] [--flag value ...]`: `staticlm eval` for the research models.
 
 Scores what `staticlm eval` scores, plus `ReScanDecoder` and `SpanLM`, with `ResearchEvalArguments`.
 """

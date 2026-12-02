@@ -5,10 +5,10 @@
 ## Training (`staticlm train`)
 
 ```bash
-staticlm train [CONFIG_FILE] [--argument value ...]
+staticlm train [CONFIG] [--flag value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type by argparse. Values in the file are converted by pydantic (in its lax mode): the string `"false"` is the bool `false`, the string `"1e-3"` the float 0.001, and an int is accepted where a float is expected. A value that cannot be converted, a bool given for a number, or a value outside the argument's range is an error that names the argument; the command prints the errors of the first failing check (reading the file, its unknown keys, the checks across arguments, then the values) and exits with status 1. `staticlm train --help` lists every argument with its default.
+`CONFIG` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type by argparse. Values in the file are converted by pydantic (in its lax mode): the string `"false"` is the bool `false`, the string `"1e-3"` the float 0.001, and an int is accepted where a float is expected. A value that cannot be converted, a bool given for a number, or a value outside the argument's range is an error that names the argument; the command prints the errors of the first failing check (reading the file, its unknown keys, the checks across arguments, then the values) and exits with status 1. `staticlm train --help` lists every argument with its default.
 
 The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
 
@@ -139,7 +139,7 @@ W&B and TensorBoard take their settings from their own environment variables (`W
 
 ## Evaluation (`staticlm eval`)
 
-`staticlm eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs as `staticlm train` does, at INFO or the level of `--log_level`: staticlm's messages to standard output, transformers' to standard error.
+`staticlm eval` takes `[CONFIG] [--flag value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs as `staticlm train` does, at INFO or the level of `--log_level`: staticlm's messages to standard output, transformers' to standard error.
 
 See `config/eval/lm.yaml` for the language models, `config/eval/lm_generation.yaml` for generation quality and `config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
@@ -193,4 +193,4 @@ staticlm schema train > train.schema.json
 static_model_name_or_path: minishlab/potion-base-8M
 ```
 
-The schema checks the types strictly. A value that the command converts, such as YAML's string `1e-3` for a float argument, is flagged by the editor and still accepted by the command; write `1.0e-3`. The schemas cover staticlm's arguments; a research entry point's own arguments are unknown keys to them.
+The schema checks the types strictly. A value that the command converts, such as YAML's string `1e-3` for a float argument, is flagged by the editor and still accepted by the command; write `1.0e-3`. The other way round, an argument that takes a name or any string, such as `lr_scheduler_type` or `optim`, passes the schema with any string, and the command rejects a name it does not know. The schemas cover staticlm's arguments; a research entry point's own arguments are unknown keys to them.

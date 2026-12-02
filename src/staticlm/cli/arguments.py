@@ -17,12 +17,12 @@ import typing
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, ClassVar, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
 
 import yaml
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.dataclasses import dataclass
-from pydantic_core import ErrorDetails
+from pydantic_core import ErrorDetails, to_jsonable_python
 from rich_argparse import ArgumentDefaultsRichHelpFormatter
 from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
@@ -44,6 +44,19 @@ class _HelpFormatter(ArgumentDefaultsRichHelpFormatter):
     # The help is plain text: as rich markup, the [packing] of 'staticlm[packing]' would be dropped as a style.
     help_markup = False
     text_markup = False
+
+    def _get_help_string(self, action: argparse.Action) -> str | None:
+        # A required argument has no default, and the default of a --no_ flag is its store_false's, not the field's.
+        if action.required or (action.option_strings and action.option_strings[0].startswith('--no_')):
+            return action.help
+        return super()._get_help_string(action)
+
+
+if TYPE_CHECKING:
+    LogLevel = str
+else:
+    LogLevel = Literal[tuple(trainer_log_levels)]
+"""The names of `TrainingArguments.log_level`, which `EvalArguments.log_level` takes too."""
 
 
 @dataclass(config=ConfigDict(extra='forbid'))
@@ -193,7 +206,7 @@ class EvalArguments:
         list[Annotated[float, Field(gt=0)]], Field(description='Sampling temperatures for static_lm.')
     ] = dataclasses.field(default_factory=lambda: [1.0, 0.7])
     log_level: Annotated[
-        Literal['detail', 'debug', 'info', 'warning', 'error', 'critical', 'passive'],
+        LogLevel,
         Field(
             description="Level of staticlm's and transformers' log messages, as TrainingArguments.log_level: passive "
             'logs at info.'
@@ -219,7 +232,8 @@ TRAIN_GROUPS: dict[str, type[Any]] = {
     'data': DataTrainingArguments,
     'training': StaticLMTrainingArguments,
 }
-"""The argument groups of `staticlm train`. An error of a check across a group's arguments names the group by its key."""
+"""The argument groups of `staticlm train`. An error of a check across a group's arguments names the group by its
+key."""
 EVAL_GROUPS: dict[str, type[Any]] = {'eval': EvalArguments, 'data': DataArguments}
 """The groups of `staticlm eval`."""
 
@@ -281,10 +295,10 @@ def _field_names(cls: type[Any]) -> set[str]:
 
 
 def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
-    """Read `[CONFIG_FILE] [--flag value ...]` into one mapping from argument name to value, for
+    """Read `[CONFIG] [--flag value ...]` into one mapping from argument name to value, for
     `validate_arguments`.
 
-    `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) mapping from argument name to
+    `CONFIG` is a flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) mapping from argument name to
     value, read by its suffix. Flags override its values. A file that cannot be read or parsed or holds no mapping,
     and a key that is no field of the parser's dataclasses, are an `ArgumentsError`; argparse exits on an unknown or
     malformed flag.
@@ -382,7 +396,7 @@ def _problem(group: str, details: ErrorDetails) -> str:
 def parse_arguments(
     argv: list[str], groups: Mapping[str, type[Any]] = TRAIN_GROUPS, prog: str | None = None
 ) -> ParsedArguments:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into the three argument dataclasses of `staticlm train`, as
+    """Parse `[CONFIG] [--flag value ...]` into the three argument dataclasses of `staticlm train`, as
     `read_arguments` reads them and `validate_arguments` builds them. `groups` can replace a group by a subclass;
     `prog` names the command in the help."""
     given = read_arguments(argument_parser(groups.values(), prog), argv)
@@ -398,7 +412,7 @@ def parse_eval_arguments(
     generation_arguments: Iterable[str] = GENERATION_ARGUMENTS,
     prog: str | None = None,
 ) -> tuple[EvalArguments, DataArguments]:
-    """Parse `[CONFIG_FILE] [--flag value ...]` into `EvalArguments` and `DataArguments`, as `parse_arguments` does
+    """Parse `[CONFIG] [--flag value ...]` into `EvalArguments` and `DataArguments`, as `parse_arguments` does
     for `staticlm train`.
 
     Setting one of `generation_arguments` without `evaluator_name_or_path` is an error, since nothing would be
@@ -436,6 +450,10 @@ def config_schema(groups: Mapping[str, type[Any]], title: str) -> dict[str, Any]
         _declare_types(cls)
         schema = TypeAdapter(cls).json_schema()
         helps: dict[str, str] = {f.name: f.metadata['help'] for f in dataclasses.fields(cls) if 'help' in f.metadata}
+        for f in dataclasses.fields(cls):
+            if f.name in schema['properties'] and f.default_factory is not dataclasses.MISSING:
+                # pydantic leaves out a default that a factory makes.
+                schema['properties'][f.name].setdefault('default', to_jsonable_python(f.default_factory()))
         for name, field_schema in schema['properties'].items():
             if 'description' not in field_schema and name in helps:
                 # argparse formats the help with %, so a literal % is written %%.
