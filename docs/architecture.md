@@ -56,6 +56,16 @@ The Transformer block (`CausalSelfAttention`, `TransformerLayer`) is about 40 li
 
 `StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long blocks (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
 
+```{image} /_static/brand/diagrams/overview-light.svg
+:alt: A token, "cat", is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, "sat". Shown with input_embedding and output_embedding set to static.
+:class: only-light
+```
+
+```{image} /_static/brand/diagrams/overview-dark.svg
+:alt: A token, "cat", is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, "sat". Shown with input_embedding and output_embedding set to static.
+:class: only-dark
+```
+
 ```
 inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
 hidden        = AutoModel.from_config(text_config)(inputs_embeds=inputs_embeds, attention_mask=...).last_hidden_state
@@ -72,6 +82,16 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 `StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt and reuses the Transformer's key and value cache between steps. The tokens with and without the cache are the same. A prompt plus the new tokens must fit in the Transformer's positions (`n_positions` for GPT-2). With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm-eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature, as in the prototype's `flow.py`. The generation config has no end-of-sequence token, so `generate` always adds `max_new_tokens` tokens. Build a prompt with `add_special_tokens=False`: with the default, the tokenizer ends it with `[SEP]`, which in the training data starts a new document.
 
 `input_embedding` decides what a token read at a position becomes. This is the axis of experiment C.
+
+```{image} /_static/brand/diagrams/embeddings-light.svg
+:alt: The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E.
+:class: only-light
+```
+
+```{image} /_static/brand/diagrams/embeddings-dark.svg
+:alt: The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E.
+:class: only-dark
+```
 
 | Name | Input at a position reading token `x` | Trained |
 |---|---|---|
@@ -142,6 +162,16 @@ A `static_init` model stores the table twice, the frozen one and the trained cop
 ## Masked language model
 
 `StaticLMForMaskedLM` is the encoder made of the same parts as the language model, for a bidirectional Transformer in `text_config` (`bert`, `modernbert`, ...). Training masks a share of each block's tokens and scores each chosen position on its original token (see [training.md](training.md#masked-language-model)):
+
+```{image} /_static/brand/diagrams/objectives-light.svg
+:alt: Two models on the same static input embedding. StaticLMForCausalLM reads "the cat sat on" and predicts each next token, "cat sat on mat"; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads "the [MASK] sat on" in both directions and predicts the masked token, "cat"; its trained body is a sentence encoder.
+:class: only-light
+```
+
+```{image} /_static/brand/diagrams/objectives-dark.svg
+:alt: Two models on the same static input embedding. StaticLMForCausalLM reads "the cat sat on" and predicts each next token, "cat sat on mat"; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads "the [MASK] sat on" in both directions and predicts the masked token, "cat"; its trained body is a sentence encoder.
+:class: only-dark
+```
 
 ```
 hidden = StaticLMModel(input_ids, attention_mask).last_hidden_state   # (B, T, H); every position reads every other

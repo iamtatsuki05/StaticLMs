@@ -1,0 +1,10 @@
+/* The brand accent marks the current page in the sidebar, as the pulled row does in the mark. */
+.sidebar-tree .current-page > .reference {
+  box-shadow: inset 3px 0 0 var(--slm-accent);
+}
+
+/* Code blocks on the brand's code surface. The Pygments stylesheet sets its own background under theme
+   selectors that outrank a plain class selector, so this one is marked important. */
+.highlight {
+  background: var(--color-code-background) !important;
+}

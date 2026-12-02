@@ -1,0 +1,7 @@
+{% extends "!base.html" %}
+{#- html_favicon gives the SVG; these serve browsers without SVG favicons and the iOS home screen. -#}
+{%- block extrahead %}
+{{ super() }}
+<link rel="icon" href="{{ pathto('_static/brand/favicon/favicon.ico', 1) }}" sizes="32x32">
+<link rel="apple-touch-icon" href="{{ pathto('_static/brand/favicon/apple-touch-icon.png', 1) }}">
+{%- endblock %}

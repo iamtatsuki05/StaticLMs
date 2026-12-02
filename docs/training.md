@@ -52,6 +52,16 @@ The `.bin` files of the old `staticlm-prepare` cannot be read anymore. To get th
 
 `packing: true` packs whole texts into rows instead of cutting their concatenation into blocks, and lets each token attend only to the tokens of its own text. It needs trl 1.19 or later (`pip install 'staticlm[packing]'`) and a `static_lm` model whose Transformer attends to the whole sequence in every layer, such as GPT-2 or BERT. `rescan` and `span_lm` refuse it, and so does a Transformer with windowed layers (ModernBERT's `local_attention`, a `sliding_window`), before any text is tokenized: set `packing: false`, or for ModernBERT `global_attn_every_n_layers: 1` in `text_config`. A `sliding_window` is refused even when it is no shorter than `block_size`, where it would change nothing. Both objectives take it:
 
+```{image} /_static/brand/diagrams/packing-light.svg
+:alt: Three texts of 6, 5 and 4 tokens and one padding token are packed into one row of 16 tokens. document_ids gives each token's text (-1 for the padding), and position_ids restart at 0 with each text. The attention masks are block diagonal: under a causal Transformer (GPT-2) each block is lower triangular, under a bidirectional one (BERT) each block is full, and no token attends across a text boundary.
+:class: only-light
+```
+
+```{image} /_static/brand/diagrams/packing-dark.svg
+:alt: Three texts of 6, 5 and 4 tokens and one padding token are packed into one row of 16 tokens. document_ids gives each token's text (-1 for the padding), and position_ids restart at 0 with each text. The attention masks are block diagonal: under a causal Transformer (GPT-2) each block is lower triangular, under a bidirectional one (BERT) each block is full, and no token attends across a text boundary.
+:class: only-dark
+```
+
 ```bash
 staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # causal language model on FineWeb
 staticlm-train config/train/mlm_static_fineweb_packed.yaml    # masked language model on FineWeb

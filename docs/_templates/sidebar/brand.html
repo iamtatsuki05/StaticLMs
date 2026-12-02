@@ -1,0 +1,8 @@
+{#- furo's brand block, with the project name as the logos' alt text: the name is in the logo, not beside it. -#}
+{% extends "!sidebar/brand.html" %}
+{%- block brand_content %}
+<div class="sidebar-logo-container">
+  <img class="sidebar-logo only-light" src="{{ pathto('_static/' + theme_light_logo, 1) }}" alt="{{ project }}"/>
+  <img class="sidebar-logo only-dark" src="{{ pathto('_static/' + theme_dark_logo, 1) }}" alt="{{ project }}"/>
+</div>
+{%- endblock brand_content %}
