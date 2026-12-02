@@ -190,7 +190,9 @@ def test_the_staticlm_command_lines_parse(
     monkeypatch.chdir(REPOSITORY)  # the commands name examples/config/... from the repository root
     command, args = argv[0], argv[1 : argv.index('>') if '>' in argv else None]
     if command == 'train':
-        parse_arguments(args)
+        # The shipped configs train in bf16 on a GPU, which TrainingArguments refuses on a machine without one, such
+        # as CI's; these flags come after the page's, as tests/test_configs.py passes them.
+        parse_arguments([*args, '--bf16', 'false', '--use_cpu', 'true'])
     elif command == 'eval':
         parse_eval_arguments(args)
     else:
