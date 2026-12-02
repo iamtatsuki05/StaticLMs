@@ -10,8 +10,8 @@ from transformers import SchedulerType
 from staticlm import StaticLMForMaskedLM
 from staticlm.cli import eval_arguments as arguments
 from staticlm.cli.arguments import parse_arguments
-from staticlm.cli.distributed import REPLACING_SECTIONS, load_deepspeed_config
 from staticlm.cli.train import build_model
+from staticlm.training_args import REPLACING_SECTIONS, load_deepspeed_config
 from tests.config_files import write_config
 
 CONFIG_DIR = Path(__file__).parents[1] / 'config'

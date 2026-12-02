@@ -18,7 +18,6 @@ from transformers import AutoTokenizer, HfArgumentParser, PreTrainedModel, set_s
 from transformers.hf_argparser import DataClassType
 
 from staticlm.cli.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, read_arguments
-from staticlm.cli.distributed import autotp_size, load_deepspeed_config
 from staticlm.cli.train import FINAL_DIR, build_collator, build_model, log_output_cost
 from staticlm.data import (
     TextDataset,
@@ -28,6 +27,7 @@ from staticlm.data import (
     tokenize_into_blocks,
 )
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
+from staticlm.training_args import autotp_size, load_deepspeed_config
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM

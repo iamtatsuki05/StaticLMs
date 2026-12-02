@@ -9,8 +9,8 @@ from accelerate import Accelerator
 from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
-from staticlm.cli.arguments import StaticLMTrainingArguments
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
+from staticlm.training_args import StaticLMTrainingArguments
 
 
 def input_tokens(inputs: Mapping[str, Any]) -> torch.Tensor | int:

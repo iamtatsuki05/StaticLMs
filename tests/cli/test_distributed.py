@@ -7,9 +7,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from staticlm.cli.arguments import StaticLMTrainingArguments
-from staticlm.cli.distributed import per_device_batch_size
 from staticlm.cli.train import build_trainer
+from staticlm.training_args import StaticLMTrainingArguments, per_device_batch_size
 from tests.cli.conftest import Parse
 from tests.cli.distributed_worker import run_workers
 from tests.text_data import FIRST_WORD_ID, write_text

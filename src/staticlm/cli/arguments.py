@@ -6,7 +6,6 @@ command-line flags, which take precedence.
 
 import argparse
 import json
-import os
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
@@ -15,20 +14,11 @@ from types import UnionType
 from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
 
 import yaml
-from transformers import HfArgumentParser, TrainingArguments
+from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
-from transformers.trainer_pt_utils import AcceleratorConfig
-from transformers.training_args import OptimizerNames
-from transformers.utils import strtobool
 
-from staticlm.cli.distributed import (
-    autotp_size,
-    check_deepspeed_config,
-    load_deepspeed_config,
-    per_device_batch_size,
-    world_size,
-)
 from staticlm.data import FILE_BUILDERS, DataArguments
+from staticlm.training_args import StaticLMTrainingArguments
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
@@ -150,117 +140,6 @@ class DataTrainingArguments(DataArguments):
     def data_files(self) -> dict[str, str]:
         files = super().data_files()
         return files if self.train_file is None else {'train': self.train_file} | files
-
-
-MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
-"""Values of `optim` that `use_muon` can pair with Muon."""
-
-
-@dataclass
-class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with staticlm's batch and optimizer options.
-
-    `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
-    `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
-    """
-
-    global_batch_size: int | None = field(
-        default=None,
-        metadata={
-            'help': 'Blocks per optimizer step over all processes. Sets per_device_train_batch_size to '
-            'global_batch_size / (data-parallel processes x gradient_accumulation_steps); leave '
-            'per_device_train_batch_size at its default when you set this.'
-        },
-    )
-    logging_nan_inf_filter: bool = field(
-        default=False,
-        metadata={
-            'help': "The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step "
-            'checks its loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average '
-            'of the others, and leaves NaN or inf blocks out of eval_loss. When false, a NaN or inf training loss '
-            'stops training at the next log.'
-        },
-    )
-
-    use_muon: bool = field(
-        default=False,
-        metadata={
-            'help': 'Update the nn.Linear and GPT-2 Conv1D weight matrices (all but the vocabulary projection) with '
-            'torch.optim.Muon and every other parameter with `optim`.'
-        },
-    )
-    muon_learning_rate: float = field(
-        default=0.02, metadata={'help': 'Peak learning rate of Muon; the schedule scales it like learning_rate.'}
-    )
-    muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
-
-    def __post_init__(self) -> None:
-        if self.use_muon and self.deepspeed is not None:
-            raise ValueError('use_muon cannot be combined with deepspeed, which wraps a single optimizer')
-        if self.use_muon and self.muon_learning_rate <= 0:
-            raise ValueError(f'muon_learning_rate must be positive, got {self.muon_learning_rate}')
-        if self.use_muon and not 0 <= self.muon_momentum < 1:
-            raise ValueError(f'muon_momentum must be in [0, 1), got {self.muon_momentum}')
-        if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
-            raise ValueError(
-                'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
-                "staticlm's checks; pass the DeepSpeed config with the deepspeed argument instead"
-            )
-        if self.deepspeed is not None:
-            deepspeed_config = load_deepspeed_config(self.deepspeed)
-            assert deepspeed_config is not None
-            self.tensor_parallel_size()
-            check_deepspeed_config(deepspeed_config)
-        if self.global_batch_size is not None:
-            self._set_per_device_batch_size(self.global_batch_size)
-        super().__post_init__()
-        assert isinstance(self.accelerator_config, AcceleratorConfig)  # resolved by TrainingArguments.__post_init__
-        if self.accelerator_config.split_batches:
-            raise ValueError(
-                'accelerator_config.split_batches splits each batch across the processes, but global_batch_size and '
-                'the logged batch_size, consumed_samples and samples_per_second take per_device_train_batch_size as '
-                'the blocks that each process reads; leave split_batches off'
-            )
-        if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
-            # The others take the model or build their own parameter groups, which the split would bypass.
-            raise ValueError(
-                f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
-                f'{OptimizerNames(self.optim).value!r}'
-            )
-
-    def tensor_parallel_size(self) -> int:
-        """Processes that read one batch together, by which the world size is divided to get the data-parallel
-        processes for `global_batch_size`: 1, since staticlm refuses DeepSpeed AutoTP.
-
-        Raises:
-            ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1.
-        """
-        tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
-        if tensor_parallel != 1:
-            raise ValueError(
-                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) has not been checked with staticlm '
-                'models; use DDP or ZeRO'
-            )
-        return 1
-
-    def _set_per_device_batch_size(self, global_batch_size: int) -> None:
-        if global_batch_size < 1:
-            raise ValueError(f'global_batch_size must be a positive integer, got {global_batch_size!r}')
-        if self.per_device_train_batch_size != TrainingArguments.per_device_train_batch_size:
-            raise ValueError(
-                'set global_batch_size or per_device_train_batch_size, not both (leave per_device_train_batch_size '
-                f'at its default {TrainingArguments.per_device_train_batch_size})'
-            )
-        if self.auto_find_batch_size:
-            raise ValueError(
-                'auto_find_batch_size halves per_device_train_batch_size after running out of memory, '
-                'which would shrink global_batch_size; use gradient_accumulation_steps instead'
-            )
-        self.per_device_train_batch_size = per_device_batch_size(
-            global_batch_size,
-            world_size() // self.tensor_parallel_size(),
-            self.gradient_accumulation_steps,
-        )
 
 
 class ParsedArguments(NamedTuple):

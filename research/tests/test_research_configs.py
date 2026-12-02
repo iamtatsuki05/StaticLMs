@@ -7,8 +7,8 @@ import torch
 import yaml
 from transformers import SchedulerType
 
-from staticlm.cli.distributed import REPLACING_SECTIONS, load_deepspeed_config
 from staticlm.cli.train import build_model
+from staticlm.training_args import REPLACING_SECTIONS, load_deepspeed_config
 from staticlm_research import ReScanDecoder, SpanLM
 from staticlm_research.evaluate import parse_arguments as parse_eval_arguments
 from staticlm_research.train import parse_arguments
