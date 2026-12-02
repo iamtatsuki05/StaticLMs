@@ -1,4 +1,4 @@
-"""`tests/staticlm/train/distributed_worker.py` for `staticlm_research.train`, started by `torchrun` from
+"""`tests/cli/distributed_worker.py` for `staticlm_research.train`, started by `torchrun` from
 `test_research_distributed.py` / `test_research_deepspeed.py`."""
 
 import sys
@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from staticlm_research.train import build_trainer, parse_arguments
-from tests.staticlm.train.distributed_worker import main, run_workers
+from tests.cli.distributed_worker import main, run_workers
 
 ROOT = Path(__file__).parents[2]
 

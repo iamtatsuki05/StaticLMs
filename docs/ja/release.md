@@ -46,7 +46,7 @@ uvx twine check dist/*            # PyPI が行うのと同じメタデータの
 ## リリースの手順
 
 1. `CHANGELOG.md` で、リリースする版の見出しにある `Unreleased` をリリースの日付に置き換えます。その後の変更は、新しく作る `## [Unreleased]` の見出しの下に書きます。
-2. `pyproject.toml` の `[project].version` に同じ版を書きます。版を書くのはここだけです。`staticlm.__version__` はインストール済みのメタデータからこの値を読み、`tests/staticlm/test_version.py` が両者の一致を確かめます。
+2. `pyproject.toml` の `[project].version` に同じ版を書きます。版を書くのはここだけです。`staticlm.__version__` はインストール済みのメタデータからこの値を読み、`tests/test_version.py` が両者の一致を確かめます。
 3. `main` に merge します。
 4. タグ `v<版>` で GitHub の release を公開します。
 

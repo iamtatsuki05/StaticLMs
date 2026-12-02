@@ -208,7 +208,7 @@ At every `logging_steps`, `StaticLMTrainer.log` adds these to the Trainer's `los
 
 ### Token counts
 
-Every training block has the same length, `block_size`, so staticlm counts tokens from the step: `num_input_tokens_seen = global_step x batch_size x block_size`. It reads `block_size` from the training dataset's `input_ids` feature, which declares one length for every block (`List(Value('int32'), length=block_size)`, as `staticlm.data.language_modeling` builds it, `streaming` included); a dataset without one length is an error that points to `include_num_input_tokens_seen`. `batch_size` is the Trainer's total train batch size (`per_device_train_batch_size x gradient_accumulation_steps x data-parallel processes`). No step reads the batch or waits for the GPU. staticlm writes this count to `state.num_input_tokens_seen`, so the logs and `trainer_state.json` show the same number. Gradient accumulation and DDP change `batch_size`, not the formula. On a resume the count starts again from the checkpoint's step. Like `consumed_samples`, the count assumes that every launch of a run used the same `batch_size`. `global_batch_size` keeps it fixed when the number of GPUs changes. `accelerator_config.split_batches: true` is an error with this count, because the Trainer's total train batch size then counts each process's share as a whole batch.
+Every training block has the same length, `block_size`, so staticlm counts tokens from the step: `num_input_tokens_seen = global_step x batch_size x block_size`. It reads `block_size` from the training dataset's `input_ids` feature, which declares one length for every block (`List(Value('int32'), length=block_size)`, as `staticlm.data` builds it, `streaming` included); a dataset without one length is an error that points to `include_num_input_tokens_seen`. `batch_size` is the Trainer's total train batch size (`per_device_train_batch_size x gradient_accumulation_steps x data-parallel processes`). No step reads the batch or waits for the GPU. staticlm writes this count to `state.num_input_tokens_seen`, so the logs and `trainer_state.json` show the same number. Gradient accumulation and DDP change `batch_size`, not the formula. On a resume the count starts again from the checkpoint's step. Like `consumed_samples`, the count assumes that every launch of a run used the same `batch_size`. `global_batch_size` keeps it fixed when the number of GPUs changes. `accelerator_config.split_batches: true` is an error with this count, because the Trainer's total train batch size then counts each process's share as a whole batch.
 
 The count assumes that every batch is full. The last batch of an epoch holds the blocks left over, fewer than `batch_size`, but is counted as a full one, so the count runs ahead by less than one batch per epoch: under 0.03% with the shipped configs (estimated: they start at most 3 epochs in 10,000 steps or more), but 20% for 40 blocks in batches of 16 trained for 6 steps. For an exact count, set `dataloader_drop_last: true`, which skips that last batch (a test checks the count against the Trainer's), or use the Trainer's own count.
 
@@ -231,8 +231,8 @@ With `save_strategy: steps`, the Trainer saves every `save_steps` steps. To save
 ```python
 from transformers import TrainerCallback
 
-from staticlm.train.arguments import parse_arguments
-from staticlm.train.run import build_trainer
+from staticlm.cli.arguments import parse_arguments
+from staticlm.cli.train import build_trainer
 
 
 class SaveAtSteps(TrainerCallback):

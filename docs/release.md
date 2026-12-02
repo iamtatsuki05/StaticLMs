@@ -46,7 +46,7 @@ The first successful run creates the project on PyPI under your account.
 ## Releasing a version
 
 1. In `CHANGELOG.md`, replace `Unreleased` in the heading of the version with the release date. Later changes go under a new `## [Unreleased]` heading.
-2. Set the same version in `[project].version` of `pyproject.toml`. It is the only place the version is written: `staticlm.__version__` reads it from the installed metadata, and `tests/staticlm/test_version.py` checks that the two agree.
+2. Set the same version in `[project].version` of `pyproject.toml`. It is the only place the version is written: `staticlm.__version__` reads it from the installed metadata, and `tests/test_version.py` checks that the two agree.
 3. Merge to `main`.
 4. Publish a GitHub release with the tag `v<version>`.
 

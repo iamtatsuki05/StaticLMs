@@ -11,7 +11,7 @@ from staticlm.models.static_lm import (
     StaticLMModel,
     StaticLMPreTrainedModel,
 )
-from staticlm.models.static_table import load_static_table
+from staticlm.static_table import load_static_table
 
 __version__ = version('staticlm')
 

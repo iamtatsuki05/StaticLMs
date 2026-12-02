@@ -79,7 +79,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm-train config/train
 
 ## 制約
 
-- DeepSpeed のテスト(`tests/staticlm/train/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
+- DeepSpeed のテスト(`tests/cli/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
 
 ## ライブラリに任せたものと staticlm が持つもの
 

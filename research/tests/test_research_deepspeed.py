@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from staticlm_research import ReScanDecoder
-from tests.staticlm.text_data import FIRST_WORD_ID, write_text
+from tests.text_data import FIRST_WORD_ID, write_text
 
 from research_distributed_worker import run_research_workers  # isort: skip
 

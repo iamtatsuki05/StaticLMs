@@ -195,7 +195,7 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 ## 開発
 
 ```bash
-uv run tox                  # ruff check、ruff format --check、mypy、pytest -n auto、ドキュメントのビルド
+uv run tox                  # ruff check、ruff format --check、mypy、research/ の mypy(lint-research)、pytest -n auto、ドキュメントのビルド
 sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html にビルド
 ```
 
@@ -207,11 +207,15 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 config/    model/ の JSON、train/ と eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
 scripts/   build_docs.sh
 src/staticlm/
-  models/        言語モデル(static_lm/)、入力と出力の埋め込み、static 埋め込みの表
-  data/          テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ。packing した行も作る
-  train/         引数、Trainer の派生、optimizer、分散学習の検査、train()
-  eval/          指標、evaluate()
-tests/     src/ と同じ木構造
+  models/            言語モデル(static_lm/)、入力と出力の埋め込み
+  static_table.py    static 埋め込みの表
+  data.py            テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ。packing した行も作る
+  data_collator.py   packing した行の collator
+  trainer.py         Trainer の派生
+  optimization.py    Muon の optimizer
+  evaluation.py      指標
+  cli/               引数、分散学習の検査、train()(staticlm-train)、evaluate()(staticlm-eval)
+tests/     src/staticlm/ と同じ木構造。学習の run のテストは tests/cli/ の fixture を共有する
 docs/      英語の文書。docs/ja/ に日本語版
 research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コード
            (prelim/)、一致の確認(tools/)

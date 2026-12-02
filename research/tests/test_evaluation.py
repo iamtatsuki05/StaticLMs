@@ -8,11 +8,11 @@ import pytest
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.data.language_modeling import DataArguments
+from staticlm.data import DataArguments
 from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 from staticlm_research.evaluate import evaluate
 from staticlm_research.evaluation import ResearchEvalArguments
-from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
+from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 TEXT_CONFIG: dict[str, Any] = {
     'model_type': 'gpt2',

@@ -215,7 +215,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
             use_cache: Return the cache.
             token_type_ids: Not read: the input embedding is the only token input. sentence-transformers passes the
                 tokenizer's `token_type_ids`, and a GPT-2 Transformer would look them up in its removed token table.
-            document_ids: `(B, T)` document of each token of packed rows (`staticlm.data.packing`). In place of
+            document_ids: `(B, T)` document of each token of packed rows (`staticlm.data_collator`). In place of
                 `attention_mask` and `position_ids`: each token attends only to its own document, as the Transformer
                 would attend to that document alone, at positions that start at 0 with each document. Not with a cache.
             **kwargs: Passed to the Transformer.

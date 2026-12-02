@@ -208,7 +208,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ### トークン数
 
-学習のブロックはどれも同じ長さ `block_size` なので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x block_size` です。`block_size` は学習の dataset の `input_ids` の feature から読みます。この feature は、`staticlm.data.language_modeling` が作るとおり全ブロックに共通の長さを宣言しています(`List(Value('int32'), length=block_size)`。`streaming` でも同じ)。長さが 1 つに決まらない dataset はエラーになり、そのメッセージは `include_num_input_tokens_seen` を案内します。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log と `trainer_state.json` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
+学習のブロックはどれも同じ長さ `block_size` なので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x block_size` です。`block_size` は学習の dataset の `input_ids` の feature から読みます。この feature は、`staticlm.data` が作るとおり全ブロックに共通の長さを宣言しています(`List(Value('int32'), length=block_size)`。`streaming` でも同じ)。長さが 1 つに決まらない dataset はエラーになり、そのメッセージは `include_num_input_tokens_seen` を案内します。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log と `trainer_state.json` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
 
 この数え方は、どの batch も満杯だと仮定しています。epoch の最後の batch は残りのブロックだけを持ち、`batch_size` より少ないのに、満杯の batch として数えます。そのため、数えた値は epoch ごとに 1 batch 未満だけ実際より多くなります。同梱の設定では 0.03% 未満です(推定。どの設定も 10,000 step 以上を学習し、その間に始まる epoch は 3 つ以下です)。一方で、40 個のブロックを 16 個ずつの batch で 6 step 学習すると 20% 多くなります。正確な値が必要なときは、最後の batch を読み飛ばす `dataloader_drop_last: true` にするか(数えた値が Trainer の値と一致することをテストで確かめています)、Trainer 自身の数え方を使ってください。
 
@@ -231,8 +231,8 @@ staticlm は `logging_nan_inf_filter: false` にしています(Trainer の既�
 ```python
 from transformers import TrainerCallback
 
-from staticlm.train.arguments import parse_arguments
-from staticlm.train.run import build_trainer
+from staticlm.cli.arguments import parse_arguments
+from staticlm.cli.train import build_trainer
 
 
 class SaveAtSteps(TrainerCallback):

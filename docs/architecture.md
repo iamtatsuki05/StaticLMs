@@ -161,10 +161,11 @@ Each choice is a name looked up in a dict, so no other code branches on it.
 
 ```
 src/staticlm/
-  models/       input_embeddings.py, output_embeddings.py, static_table.py, modeling_utils.py (shared parts)
+  models/       input_embeddings.py, output_embeddings.py, modeling_utils.py (shared parts)
     static_lm/  configuration_static_lm.py, modeling_static_lm.py (StaticLMPreTrainedModel, StaticLMModel,
                 StaticLMForCausalLM, StaticLMForMaskedLM)
-  data/         language_modeling.py (datasets.load_dataset, tokenize, group_texts into blocks), packing.py
-  train/        arguments.py, distributed.py, optimizers.py, trainer.py, run.py
-  eval/         arguments.py, metrics.py, run.py
+  static_table.py
+  data.py       datasets.load_dataset, tokenize, group_texts into blocks
+  data_collator.py, parquet.py, trainer.py, optimization.py, evaluation.py
+  cli/          arguments.py, distributed.py, train.py (staticlm-train), eval_arguments.py, evaluate.py (staticlm-eval)
 ```

@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm.data.language_modeling import DataArguments
+from staticlm.data import DataArguments
 from staticlm_research.evaluate import parse_arguments
 from staticlm_research.evaluation import ResearchEvalArguments
 

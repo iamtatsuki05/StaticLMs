@@ -10,13 +10,13 @@ from typing import Any
 
 import torch
 
-from staticlm.data.language_modeling import DataArguments
+from staticlm.data import DataArguments
 from staticlm_research import ReScanConfig, ReScanDecoder
 from staticlm_research.evaluate import evaluate
 from staticlm_research.evaluation import ResearchEvalArguments
-from tests.staticlm.config_files import write_config
-from tests.staticlm.slow_parquet import REPO_ROOT, write_parquet
-from tests.staticlm.text_data import save_tokenizer
+from tests.config_files import write_config
+from tests.slow_parquet import REPO_ROOT, write_parquet
+from tests.text_data import save_tokenizer
 
 ENV = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / 'research')])}
 
@@ -55,7 +55,7 @@ def test_evaluate_command_exits_cleanly_after_scoring_the_start_of_a_parquet_str
         *('--streaming', 'true', '--max_eval_samples', '1800', '--per_device_eval_batch_size', '4'),
         *('--bootstrap_samples', '50', '--greedy', 'true', '--output_file', str(tmp_path / 'streamed.json')),
     ]
-    code = f'import tests.staticlm.slow_parquet; from staticlm_research.evaluate import main; main({flags!r})'
+    code = f'import tests.slow_parquet; from staticlm_research.evaluate import main; main({flags!r})'
     run = subprocess.run(
         [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT, env=ENV
     )
