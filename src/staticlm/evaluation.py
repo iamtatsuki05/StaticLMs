@@ -36,6 +36,31 @@ class EvaluationResult(BaseModel):
 
     The data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`) say how the blocks
     were made, which only the caller knows: `evaluate_language_model` leaves them unset and `staticlm eval` fills them.
+
+    Args:
+        model_name_or_path (`str`):
+            Where the model was loaded from; unset for a model built in memory.
+        dataset_name (`str`, *optional*):
+            The dataset the blocks were cut from, if any.
+        dataset_config_name (`str`, *optional*):
+            The configuration of `dataset_name`, if any.
+        validation_file (`str`, *optional*):
+            The file the blocks were cut from, if any.
+        num_blocks (`int`):
+            Blocks scored. A packed row without a scored token is not counted.
+        block_size (`int`):
+            Tokens per block: the longest row scored, or the configured `block_size` in `staticlm eval`.
+        device (`str`):
+            The GPU name, or the device type.
+        staticlm_version (`str`):
+            The staticlm version that scored the model.
+        metrics (`dict[str, dict[str, float]]`):
+            Each metric by name, such as `ce`: its `mean` over the blocks and 95% bootstrap interval (`ci_low`,
+            `ci_high`).
+        packing_strategy (`str`, *optional*):
+            How the texts were packed into rows; left out of the JSON for blocks.
+        packing_mask_document_starts (`bool`, *optional*):
+            Set for packed rows, whose `ce` is scored within each text and not comparable with that of blocks.
     """
 
     model_config = ConfigDict(frozen=True, extra='forbid')
@@ -234,26 +259,34 @@ def evaluate_language_model(
     mode, and its modes and the random state of `torch` are put back afterwards.
 
     Args:
-        model: A causal language model.
-        dataset: Rows with `input_ids`, such as a list of dicts or a `datasets.Dataset`: blocks of one length (as
+        model (`PreTrainedModel`):
+            A causal language model.
+        dataset (`Sequence[Mapping]` or `datasets.Dataset`):
+            Rows with `input_ids`, such as a list of dicts or a `datasets.Dataset`: blocks of one length (as
             `staticlm.data.tokenize_into_blocks` cuts them), or, with a `PackedCausalLMCollator`, packed rows. A
             `labels` column is not read.
-        batch_size: Blocks per forward pass.
-        bootstrap_samples: Resamples for the intervals.
-        seed: Seed of `torch` during the run (sampling in `metrics`) and of the resampling.
-        data_collator: Batches the rows; `transformers.default_data_collator` when unset. A
-            `PackedCausalLMCollator` scores the packed rows of a `static_lm` model, each token within its own text.
-        metrics: The metrics of each batch of blocks `(B, T)`; `causal_lm_metrics` of `model` when unset. To add to
-            the cross-entropy, yield from `causal_lm_metrics(model, input_ids)` first.
+        batch_size (`int`, *optional*, defaults to `16`):
+            Blocks per forward pass.
+        bootstrap_samples (`int`, *optional*, defaults to `1000`):
+            Resamples for the intervals.
+        seed (`int`, *optional*, defaults to `0`):
+            Seed of `torch` during the run (sampling in `metrics`) and of the resampling.
+        data_collator (`Callable`, *optional*):
+            Batches the rows; `transformers.default_data_collator` when unset. A `PackedCausalLMCollator` scores the
+            packed rows of a `static_lm` model, each token within its own text.
+        metrics (`Callable`, *optional*):
+            The metrics of each batch of blocks `(B, T)`; `causal_lm_metrics` of `model` when unset. To add to the
+            cross-entropy, yield from `causal_lm_metrics(model, input_ids)` first.
 
     Returns:
-        The metrics, with `model_name_or_path` from `model.name_or_path` and the data fields unset.
+        `EvaluationResult`: The metrics, with `model_name_or_path` from `model.name_or_path` and the data fields
+        unset.
 
     Raises:
         TypeError: A row is not a mapping with `input_ids`.
         ValueError: Blocks of different lengths or of fewer than 2 tokens; packed rows without a
-            `PackedCausalLMCollator`, or with `metrics` or for a model that is not `StaticLMForCausalLM`.
-        NoBlocksError: `dataset` holds no block to score.
+            `PackedCausalLMCollator`, or with `metrics` or for a model that is not `StaticLMForCausalLM`. Its subclass
+            `staticlm.evaluation.NoBlocksError`: `dataset` holds no block to score.
     """
     packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
     score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics]

@@ -202,7 +202,8 @@ class StaticLMTrainer(Trainer):
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
     Args:
-        card_datasets: Hub ids of the training datasets, which the model card (`create_model_card`) lists.
+        card_datasets (`list[str]`, *optional*):
+            Hub ids of the training datasets, which the model card (`create_model_card`) lists.
 
     Raises:
         ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
@@ -280,7 +281,8 @@ class StaticLMTrainer(Trainer):
         is not used. A model of another type, such as a research model, gets the Trainer's card.
 
         Args:
-            dataset: Hub ids of the training datasets, for the card's metadata, in place of `card_datasets`.
+            dataset (`str` or `list[str]`, *optional*):
+                Hub ids of the training datasets, for the card's metadata, in place of `card_datasets`.
 
         Raises:
             ValueError: `finetuned_from`, `tasks`, `dataset_tags` or `dataset_args` is given for a staticlm model,
@@ -421,15 +423,16 @@ class StaticLMTrainer(Trainer):
         """Metrics for one logging interval of training, besides the Trainer's `loss`, `grad_norm` and `learning_rate`.
 
         Args:
-            loss: Mean training loss over the interval.
+            loss (`float`):
+                Mean training loss over the interval.
 
         Returns:
-            `perplexity`, `param_norm` and, if any step ran since the last log, `seconds_per_step`,
-            `samples_per_second` and `tokens_per_second`. On CUDA also
+            `dict[str, float]`: `perplexity`, `param_norm` and, if any step ran since the last log,
+            `seconds_per_step`, `samples_per_second` and `tokens_per_second`. On CUDA also
             `max_memory_allocated_gib`, the peak since the previous log on this process's device. With an Adam
             or Muon optimizer also the values of `optimizer_state_metrics`, which `log` completes under `use_muon` with
-            `muon_learning_rate` (the Trainer's `learning_rate` is then the other optimizer's). `batch_size` and `consumed_samples` count
-            blocks over all data-parallel processes.
+            `muon_learning_rate` (the Trainer's `learning_rate` is then the other optimizer's). `batch_size` and
+            `consumed_samples` count blocks over all data-parallel processes.
         """
         assert self.model is not None
         with torch.no_grad():

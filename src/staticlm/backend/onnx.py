@@ -128,10 +128,13 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
     `StaticLMGenerator.from_pretrained(..., backend='onnx')`.
 
     Args:
-        model_name_or_path: A directory written by `save_pretrained`, where the files are written; or, with
-            `push_to_hub`, a Hugging Face Hub repository id, to which they are uploaded.
-        push_to_hub: Upload `onnx/` to the Hub repository `model_name_or_path`.
-        create_pr: Upload as a pull request on the Hub repository.
+        model_name_or_path (`str`):
+            A directory written by `save_pretrained`, where the files are written; or, with `push_to_hub`, a Hugging
+            Face Hub repository id, to which they are uploaded.
+        push_to_hub (`bool`, *optional*, defaults to `False`):
+            Upload `onnx/` to the Hub repository `model_name_or_path`.
+        create_pr (`bool`, *optional*, defaults to `False`):
+            Upload as a pull request on the Hub repository.
 
     Raises:
         ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set; or
