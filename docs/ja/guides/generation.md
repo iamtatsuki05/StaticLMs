@@ -113,9 +113,17 @@ generator = StaticLMGenerator.from_pretrained(
 | | `layers='output'` | 53.8 | +0.0005 | 172 | 0.56 | 0.42 |
 | | `layers='linear'` | 44.1 | +0.0156 | 80 | 0.40 | 0.39 |
 
-`'output'` は loss を 0.0005〜0.0095 上げ、1 スレッドの step を 1.2〜2.4 倍速くしました。`'linear'` は loss を 0.016〜0.036 上げ(その大半は出力層以外の線形層によるもの)、step は 0.40〜0.46 ms でした。これは x86 の CPU 1 台、1 つの量子化の方式、この 4 つのモデルでの値です。Apple M1 Max(Arm)でも、同じ学習済みの重みと指標で測りました。ただしスレッドは固定しておらず、machine にほかの負荷もあったので、step の時間は同じ回の中での比として読んでください。`'output'` は loss を 0.0043(`learned`)と 0.0055(`small_only`、学習する列 64)上げ、1 スレッドの step は 1.44 → 0.89 ms と 0.83 → 0.74 ms でした。`'linear'` は loss を 0.021 と 0.023 上げ、step は 0.65 ms と 0.47 ms でした。per-channel の量子化(列ごとに scale を持つもの)は、これらのモデルの 1 つで loss を 0.76 上げたので、選べるようにしていません。
+この表はすべて seed 0 の run です。表の中では、`'output'` は loss を 0.0005〜0.0095 上げ、1 スレッドの step を 1.2〜2.4 倍速くしました。ただし、この範囲は上限ではありません。seed か層の数だけを変えて同じ手順で学習した run をさらに 6 本、同じ方法(process を 1 つの L3 group のコアに固定)で測ると、次のようになりました。
 
-量子化したファイルに頼る前に、自分のモデルの loss を確かめてください。手元の held-out のテキストを float のファイルと量子化したファイルで採点し、比べます。
+- 出力層 `learned`: `'output'` は、測った 5 本すべて(4 層の seed 0・1・2、6 層、8 層)で loss を 0.004〜0.006 上げました。1 スレッドの step は、4 層で 1.68〜1.72 → 0.73〜0.75 ms、6 層で 2.13 → 1.26 ms、8 層で 2.58 → 1.78 ms でした。
+- 学習する列が 64 の `small_only`: `'output'` は seed 0 では loss を 0.0055 上げただけでしたが、seed 1 と 2 では 0.058 と 0.045 上げました。step は 0.69〜0.74 → 0.59 ms でした。
+- `'linear'` は、これらのモデルで loss を 0.016〜0.16 上げ、step は 0.40〜0.85 ms でした。6 層のモデルでは、+0.16 のほぼすべてが 1 つの attention block の 2 つの行列から来ていました。行列を 1 つずつ量子化すると(40 block で採点)、その 2 つは +0.041 と +0.071、ほかはどれも +0.005 以下で、その 2 つ以外のすべての線形層を量子化すると +0.017 でした。4 層と 8 層のモデルには、そのような行列はありませんでした。
+
+そのため、量子化したファイルを使う前に、下の snippet で自分のモデルの loss を測ってください。`'linear'` はモデルによって損失が大きく変わるので必ず測ります。`'output'` は既定のままですが、上のモデルのうち 2 本では +0.045 と +0.058 だったので、これも測ってください。
+
+これらは x86 の CPU と 1 つの量子化の方式での値です。古い x86(Intel Xeon E5-2620 v4、node 全体、process を 4 コアに固定)でも、試した seed 0 の 2 本は上と同じ loss と greedy の一致数で、1 スレッドの step は 4.40 → 2.07 ms(`learned`)と 2.08 → 1.43 ms(学習する列 64)でした。Apple M1 Max(Arm)でも、同じ学習済みの重みと指標で測りました。ただしスレッドは固定しておらず、machine にほかの負荷もあったので、step の時間は同じ回の中での比として読んでください。`'output'` は loss を 0.0043(`learned`)と 0.0055(`small_only`、学習する列 64)上げ、1 スレッドの step は 1.44 → 0.89 ms と 0.83 → 0.74 ms でした。`'linear'` は loss を 0.021 と 0.023 上げ、step は 0.65 ms と 0.47 ms でした。per-channel の量子化(列ごとに scale を持つもの)は、これらのモデルの 1 つで loss を 0.76 上げたので、選べるようにしていません。
+
+手元の held-out のテキストを float のファイルと量子化したファイルで採点し、比べます。
 
 ```python
 import numpy as np
@@ -136,8 +144,18 @@ def cross_entropy(path: str, file_name: str, blocks: list[np.ndarray]) -> float:
     return total / count
 
 
-# blocks: 手元の held-out のテキストを tokenize したもの。たとえば 512 トークンの block 100 個。
-for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx'):
+from pathlib import Path
+
+from transformers import AutoTokenizer
+
+from staticlm import export_dynamic_quantized_onnx_model
+
+# 学習に使っていない held-out のテキスト。512 トークンの block が 100 個以上あれば比較が安定します。
+tokenizer = AutoTokenizer.from_pretrained('path/to/model')
+ids = tokenizer(Path('held_out.txt').read_text(), add_special_tokens=False, return_tensors='np')['input_ids']
+blocks = [ids[:, i : i + 512] for i in range(0, ids.shape[1] - 511, 512)]
+export_dynamic_quantized_onnx_model('path/to/model', layers='linear')
+for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx', 'onnx/model_qint8_linear.onnx'):
     print(file_name, cross_entropy('path/to/model', file_name, blocks))
 ```
 

@@ -170,7 +170,7 @@ STAND_INS: dict[str, dict[str, Callable[[Path, Path], None]]] = {
         'outputs/mlm_static': masked_model,
         'valid.txt': validation_text,
     },
-    'guides/generation.md': {'path/to/model': exported_causal_model},
+    'guides/generation.md': {'path/to/model': exported_causal_model, 'held_out.txt': validation_text},
 }
 """Per page, the paths it reads as the output of a training run or as data, and what writes them."""
 

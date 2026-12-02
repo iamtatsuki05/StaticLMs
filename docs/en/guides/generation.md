@@ -113,9 +113,17 @@ A quantized model does not give the greedy tokens of PyTorch, even when its loss
 | | `layers='output'` | 53.8 | +0.0005 | 172 | 0.56 | 0.42 |
 | | `layers='linear'` | 44.1 | +0.0156 | 80 | 0.40 | 0.39 |
 
-`'output'` raised the loss by 0.0005 to 0.0095 and made the step 1.2 to 2.4 times as fast on 1 thread. `'linear'` raised it by 0.016 to 0.036, most of it from the linear layers other than the output layer, for a step of 0.40 to 0.46 ms. These numbers come from one x86 CPU, one quantization recipe and these four models. On an Apple M1 Max (Arm), with the same trained weights and metric but threads not pinned and other load on the machine (so read the step times as ratios within the run), `'output'` raised the loss by 0.0043 (`learned`) and 0.0055 (`small_only`, 64 learned columns) and took the step at 1 thread from 1.44 to 0.89 ms and from 0.83 to 0.74 ms; `'linear'` raised it by 0.021 and 0.023, for steps of 0.65 and 0.47 ms. Per-channel quantization (one scale per column) raised the loss of one of these models by 0.76, so it is not offered.
+In this table, all seed-0 runs, `'output'` raised the loss by 0.0005 to 0.0095 and made the step 1.2 to 2.4 times as fast on 1 thread. That range is not a bound. Six more runs, trained the same way with another seed or another depth and measured the same way (the process pinned to the cores of one L3 group), gave:
 
-Check your own model's loss before you rely on a quantized file: score held-out text with the float file and with the quantized one, and compare.
+- `learned` output: `'output'` raised the loss by 0.004 to 0.006 on all five models measured (4 layers with seeds 0, 1 and 2; 6 and 8 layers), with the step at 1 thread going from 1.68–1.72 to 0.73–0.75 ms with 4 layers, 2.13 to 1.26 ms with 6 and 2.58 to 1.78 ms with 8.
+- `small_only` with 64 learned columns: `'output'` raised the loss by 0.0055 with seed 0 but by 0.058 and 0.045 with seeds 1 and 2, with the step going from 0.69–0.74 to 0.59 ms.
+- `'linear'` raised the loss by 0.016 to 0.16 over these models, for a step of 0.40 to 0.85 ms. In the 6-layer model, nearly all of its +0.16 came from two matrices of one attention block: quantizing one matrix at a time (scored on 40 blocks) cost +0.041 and +0.071 for those two and +0.005 or less for every other, and every linear layer but those two cost +0.017. The 4- and 8-layer models had no such matrix.
+
+So measure your own model's loss before you use a quantized file, with the snippet below: always for `'linear'`, whose cost depends on the model, and for `'output'` too, which stays the default but cost +0.045 and +0.058 on two of the models above.
+
+These numbers come from x86 CPUs and one quantization recipe. On an older x86 (Intel Xeon E5-2620 v4, the whole node, the process pinned to 4 cores), the two seed-0 models tried gave the same losses and greedy counts as above, with the step at 1 thread going from 4.40 to 2.07 ms (`learned`) and from 2.08 to 1.43 ms (64 learned columns). On an Apple M1 Max (Arm), with the same trained weights and metric but threads not pinned and other load on the machine (so read the step times as ratios within the run), `'output'` raised the loss by 0.0043 (`learned`) and 0.0055 (`small_only`, 64 learned columns) and took the step at 1 thread from 1.44 to 0.89 ms and from 0.83 to 0.74 ms; `'linear'` raised it by 0.021 and 0.023, for steps of 0.65 and 0.47 ms. Per-channel quantization (one scale per column) raised the loss of one of these models by 0.76, so it is not offered.
+
+Score held-out text with the float file and with the quantized ones, and compare.
 
 ```python
 import numpy as np
@@ -136,8 +144,18 @@ def cross_entropy(path: str, file_name: str, blocks: list[np.ndarray]) -> float:
     return total / count
 
 
-# blocks: your own held-out text, tokenized, e.g. 100 blocks of 512 tokens.
-for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx'):
+from pathlib import Path
+
+from transformers import AutoTokenizer
+
+from staticlm import export_dynamic_quantized_onnx_model
+
+# Held-out text the model was not trained on: 100 blocks of 512 tokens or more give a stable comparison.
+tokenizer = AutoTokenizer.from_pretrained('path/to/model')
+ids = tokenizer(Path('held_out.txt').read_text(), add_special_tokens=False, return_tensors='np')['input_ids']
+blocks = [ids[:, i : i + 512] for i in range(0, ids.shape[1] - 511, 512)]
+export_dynamic_quantized_onnx_model('path/to/model', layers='linear')
+for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx', 'onnx/model_qint8_linear.onnx'):
     print(file_name, cross_entropy('path/to/model', file_name, blocks))
 ```
 
