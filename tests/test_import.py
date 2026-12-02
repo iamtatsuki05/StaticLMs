@@ -29,6 +29,7 @@ PUBLIC = {
     'TableUse',
     '__version__',
     'evaluate_language_model',
+    'export_dynamic_quantized_onnx_model',
     'export_onnx_model',
     'load_static_table',
 }

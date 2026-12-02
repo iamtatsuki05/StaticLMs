@@ -76,6 +76,73 @@ On a machine without internet, set `HF_HUB_OFFLINE=1`. Without it, huggingface_h
 
 The `onnx` extra installs onnxruntime, onnx and onnxscript. On 2026-12-02, onnxruntime had no wheel for Python 3.15; use Python 3.12 to 3.14 for this backend.
 
+## Quantize to int8
+
+`export_dynamic_quantized_onnx_model` writes a copy of `onnx/model.onnx` whose matrices hold int8 weights, with ONNX Runtime's dynamic quantization (`onnxruntime.quantization.quantize_dynamic`: signed int8 weights, one scale per matrix, activations quantized at run time). It exports `onnx/model.onnx` first if the directory has none. Load the copy with `file_name`:
+
+```python
+from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model
+
+export_dynamic_quantized_onnx_model('path/to/model')  # writes onnx/model_qint8_output.onnx
+generator = StaticLMGenerator.from_pretrained(
+    'path/to/model', backend='onnx', model_kwargs={'file_name': 'onnx/model_qint8_output.onnx'}
+)
+```
+
+`layers` picks the matrices:
+
+- `'output'` (the default): only the output layer's matrices, those with a column per token. Writes `onnx/model_qint8_output.onnx`.
+- `'linear'`: every linear layer: the input projection, the Transformer's layers and the output layer. Writes `onnx/model_qint8_linear.onnx`.
+
+The embedding tables stay float32 in both: in the same measurement, quantizing only the tables left the step as it was (1.70 ms against 1.73 for `learned` on 1 thread). `file_suffix='name'` writes `onnx/model_name.onnx` instead. `push_to_hub=True` and `create_pr=True` upload the file as `export_onnx_model` does, with `onnx/model.onnx` and `onnx/export_config.json` when the repository has none.
+
+A quantized model does not give the greedy tokens of PyTorch, even when its loss barely moves. Measured on one x86 CPU (AMD EPYC 7313P, the process pinned to 4 cores, load average 8 to 12), onnxruntime 1.32.0 and the recipe above, with trained weights (one pass over FineWeb; a `static_small` input and 4 GPT-2 layers of width 256). Dev cross-entropy on 100 blocks of 512 tokens (51,100 scored tokens), as the change from the PyTorch forward on the same tokens. Same tokens: how many of 200 prompts (16 tokens, 64 new tokens) gave exactly the greedy tokens of `generate`. Step: the decode step in ms, a prompt of 16 tokens and 256 steps, median of 5 interleaved runs.
+
+| Output layer | File | MB | Dev cross-entropy change | Same tokens of 200 | Step, 1 thread | Step, 4 threads |
+|---|---|---|---|---|---|---|
+| `learned` | `model.onnx` | 82.2 | 0.0000 | 200 | 1.73 | 0.88 |
+| | `layers='output'` | 59.4 | +0.0043 | 64 | 0.71 | 0.45 |
+| | `layers='linear'` | 49.8 | +0.0238 | 26 | 0.46 | 0.40 |
+| `small_only`, 128 learned columns | `model.onnx` | 67.2 | 0.0000 | 200 | 1.00 | 0.57 |
+| | `layers='output'` | 55.8 | +0.0095 | 49 | 0.61 | 0.43 |
+| | `layers='linear'` | 46.0 | +0.0361 | 19 | 0.42 | 0.39 |
+| `small_only`, 64 learned columns | `model.onnx` | 59.6 | 0.0000 | 200 | 0.72 | 0.46 |
+| | `layers='output'` | 53.8 | +0.0055 | 62 | 0.58 | 0.43 |
+| | `layers='linear'` | 44.1 | +0.0261 | 21 | 0.41 | 0.39 |
+| `static`, rows of potion-base-2M scaled to length 1 | `model.onnx` | 59.6 | 0.0000 | 200 | 0.71 | 0.46 |
+| | `layers='output'` | 53.8 | +0.0005 | 172 | 0.56 | 0.42 |
+| | `layers='linear'` | 44.1 | +0.0156 | 80 | 0.40 | 0.39 |
+
+`'output'` raised the loss by 0.0005 to 0.0095 and made the step 1.25 to 2.4 times as fast on 1 thread. `'linear'` raised it by 0.016 to 0.036, most of it from the linear layers other than the output layer, for a step of 0.40 to 0.46 ms. These numbers come from one CPU, one quantization recipe and these four models. Other CPUs, Arm in particular, were not measured: ONNX Runtime runs other int8 kernels there. Per-channel quantization (one scale per column) raised the loss of one of these models by 0.76, so it is not offered.
+
+Check your own model's loss before you rely on a quantized file: score held-out text with the float file and with the quantized one, and compare.
+
+```python
+import numpy as np
+
+from staticlm import StaticLMGenerator
+
+
+def cross_entropy(path: str, file_name: str, blocks: list[np.ndarray]) -> float:
+    """Mean next-token cross-entropy over `blocks`, each a (1, T) int64 array of token ids."""
+    backend = StaticLMGenerator.from_pretrained(path, backend='onnx', model_kwargs={'file_name': file_name}).backend
+    total, count = 0.0, 0
+    for block in blocks:
+        backend.reset()
+        for t in range(block.shape[1] - 1):
+            logits = backend.logits(block[:, t : t + 1], np.array([[t]]))[0].astype(np.float64)
+            total += np.logaddexp.reduce(logits) - logits[block[0, t + 1]]
+            count += 1
+    return total / count
+
+
+# blocks: your own held-out text, tokenized, e.g. 100 blocks of 512 tokens.
+for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx'):
+    print(file_name, cross_entropy('path/to/model', file_name, blocks))
+```
+
+A quantized file is checked like `onnx/model.onnx`: it shares the `export_config.json` beside it, and it also records in its metadata the SHA-256 of the weights it was quantized from. It is refused with `ValueError` when that differs from what `export_config.json` records, as after training on and exporting `onnx/model.onnx` again: quantize again then.
+
 ## Options of the onnx backend
 
 Pass them as `model_kwargs`, under the names sentence-transformers uses where it has one:
