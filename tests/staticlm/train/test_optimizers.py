@@ -73,7 +73,7 @@ def test_muon_takes_the_output_projection_but_not_the_vocabulary_tables(
 
 
 def test_muon_run_trains_and_logs_both_optimizers(train_config: dict[str, Any], parse: Parse) -> None:
-    config = _lm_config(train_config, parse, muon_learning_rate=0.01, custom_lr_scheduler=None, warmup_steps=4)
+    config = _lm_config(train_config, parse, muon_learning_rate=0.01, warmup_steps=4)
     trainer = build_trainer(config)
     trainer.train()
 
@@ -137,7 +137,7 @@ def test_muon_settings_are_checked(train_config: dict[str, Any], parse: Parse, t
 def test_muon_runs_with_schedules_that_read_optimizer_defaults(
     train_config: dict[str, Any], parse: Parse, scheduler: str
 ) -> None:
-    training = {'max_steps': 6, 'custom_lr_scheduler': None, 'lr_scheduler_type': scheduler, 'logging_steps': 2}
+    training = {'max_steps': 6, 'lr_scheduler_type': scheduler, 'logging_steps': 2}
     if scheduler == 'reduce_lr_on_plateau':
         training.update(eval_strategy='steps', eval_steps=2)
     trainer = build_trainer(_lm_config(train_config, parse, **training))

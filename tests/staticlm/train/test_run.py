@@ -11,10 +11,9 @@ import torch
 from datasets import Dataset
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
-from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
 
 from staticlm import StaticLMForCausalLM
-from staticlm.experimental import ReScanDecoder, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.models.static_table import load_static_table
 from staticlm.train.run import build_trainer, main, train
@@ -24,9 +23,9 @@ from tests.staticlm.train.conftest import Parse
 def test_train_saves_a_loadable_model(train_config: dict[str, Any], parse: Parse) -> None:
     final_dir = train(parse(train_config))
 
-    model = ReScanDecoder.from_pretrained(final_dir)
+    model = StaticLMForCausalLM.from_pretrained(final_dir)
     assert final_dir == Path(train_config['output_dir']) / 'final'
-    assert model.config.vocab_size == 40 and model.config.conditioning == 'residual'
+    assert model.config.vocab_size == 40 and model.config.input_embedding == 'learned'
 
 
 def test_main_trains_from_a_config_file_and_flags(
@@ -69,8 +68,9 @@ def test_model_config_json_rejects_an_unknown_text_config_key(
 
 
 def test_text_config_overrides_need_a_static_lm_model(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['text_config_overrides'] = 'n_layer=2'
-    with pytest.raises(ValueError, match="text_config_overrides needs a static_lm model, got model_type='rescan'"):
+    del train_config['config_overrides']
+    train_config.update(model_type='gpt2', text_config_overrides='n_layer=2')
+    with pytest.raises(ValueError, match="text_config_overrides needs a static_lm model, got model_type='gpt2'"):
         build_trainer(parse(train_config))
 
 
@@ -100,7 +100,6 @@ def _wsd_factors(train_config: dict[str, Any], parse: Parse, decay_type: str) ->
     return _lr_factors(
         train_config,
         parse,
-        custom_lr_scheduler=None,
         lr_scheduler_type='warmup_stable_decay',
         warmup_steps=0.1,
         lr_scheduler_kwargs={'num_decay_steps': 40, 'decay_type': decay_type, 'min_lr_ratio': 0.0},
@@ -125,20 +124,13 @@ def test_wsd_schedule_can_still_decay_with_a_cosine(train_config: dict[str, Any]
 
 
 def test_cosine_schedule_is_selected_by_name(train_config: dict[str, Any], parse: Parse) -> None:
-    f = _lr_factors(train_config, parse, custom_lr_scheduler=None, lr_scheduler_type='cosine', warmup_steps=10)
+    f = _lr_factors(train_config, parse, lr_scheduler_type='cosine', warmup_steps=10)
     assert f[5] == pytest.approx(0.5)
     assert f[10] == pytest.approx(1.0)
     assert f[55] == pytest.approx(0.5)
 
 
-def test_prelim_cosine_matches_the_prelim_formula(train_config: dict[str, Any], parse: Parse) -> None:
-    f = _lr_factors(train_config, parse, custom_lr_scheduler='prelim_cosine', warmup_steps=10)
-    for step in (0, 4, 9, 10, 50, 99):
-        expected = min(1.0, (step + 1) / 10) * 0.5 * (1 + math.cos(math.pi * step / 100))
-        assert f[step] == pytest.approx(expected)
-
-
-def test_prelim_cosine_run_writes_a_model_card(train_config: dict[str, Any], parse: Parse) -> None:
+def test_run_writes_a_model_card(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['max_steps'] = 2
     trainer = build_trainer(parse(train_config))
     trainer.train()
@@ -148,26 +140,8 @@ def test_prelim_cosine_run_writes_a_model_card(train_config: dict[str, Any], par
     assert 'lr_scheduler_warmup_steps: 4' in card
 
 
-@pytest.mark.parametrize(
-    'conflict',
-    [
-        {'custom_lr_scheduler': 'no_such_schedule'},
-        {'lr_scheduler_type': 'cosine'},
-        {'lr_scheduler_kwargs': {'num_decay_steps': 30}},
-    ],
-    ids=['unknown name', 'with lr_scheduler_type', 'with lr_scheduler_kwargs'],
-)
-def test_custom_scheduler_rejects_conflicting_settings(
-    train_config: dict[str, Any], parse: Parse, conflict: dict[str, Any]
-) -> None:
-    train_config.update(conflict)
-    with pytest.raises(ValueError):
-        parse(train_config)
-
-
-@pytest.mark.parametrize('decay_all', [True, False])
-def test_weight_decay_groups(train_config: dict[str, Any], parse: Parse, decay_all: bool) -> None:
-    train_config.update(decay_all_parameters=decay_all, weight_decay=0.01)
+def test_weight_decay_skips_biases_and_layer_norm_weights(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config['weight_decay'] = 0.01
     trainer = build_trainer(parse(train_config))
     optimizer = trainer.create_optimizer()
     decay, no_decay = optimizer.param_groups[0], optimizer.param_groups[1]
@@ -175,8 +149,7 @@ def test_weight_decay_groups(train_config: dict[str, Any], parse: Parse, decay_a
 
     assert trainer.model is not None
     vectors = {id(p) for p in trainer.model.parameters() if p.dim() == 1}  # biases and LayerNorm parameters
-    skipped = {id(p) for p in no_decay['params']}
-    assert skipped == (set() if decay_all else vectors)
+    assert {id(p) for p in no_decay['params']} == vectors
 
 
 def test_unknown_config_keys_are_rejected(train_config: dict[str, Any], parse: Parse) -> None:
@@ -196,16 +169,10 @@ def test_flags_override_the_config_file(train_config: dict[str, Any], parse: Par
     assert arguments.training_args.learning_rate == train_config['learning_rate']
 
 
-def test_invalid_model_config_values_are_rejected(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['config_overrides'] += ',conditioning=mean'
-    with pytest.raises(StrictDataclassClassValidationError, match="'mean' is not a valid Conditioning"):
-        build_trainer(parse(train_config))
-
-
 def test_misspelled_model_config_keys_are_rejected(train_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
-    (tmp_path / 'model.json').write_text('{"model_type": "rescan", "num_hidden_layer": 3}')
+    (tmp_path / 'model.json').write_text('{"model_type": "static_lm", "input_embeding": "static"}')
     train_config['config_name'] = str(tmp_path / 'model.json')
-    with pytest.raises(ValueError, match=r"lacks: \['num_hidden_layer'\]"):
+    with pytest.raises(ValueError, match=r"lacks: \['input_embeding'\]"):
         build_trainer(parse(train_config))
 
 
@@ -370,7 +337,7 @@ def test_separate_output_table_must_share_the_vocabulary(
         ({'output_embedding': 'static', 'output_embedding_size': 6}, True, 'has width 4, but the model config states'),
         ({'output_embedding': 'static', 'output_embedding_size': 4}, False, 'output_static_model_name_or_path is not'),
         ({'output_embedding': 'small_only', 'output_small_size': 4}, True, 'reads no static rows'),
-        (None, True, "needs a static_lm model, got model_type='rescan'"),
+        (None, True, "needs a static_lm model, got model_type='gpt2'"),
     ],
 )
 def test_separate_output_table_settings_are_checked(
@@ -381,7 +348,10 @@ def test_separate_output_table_settings_are_checked(
     given: bool,
     message: str,
 ) -> None:
-    if model_config is not None:
+    if model_config is None:
+        del train_config['config_overrides'], train_config['text_config_overrides']
+        train_config['model_type'] = 'gpt2'
+    else:
         del train_config['model_type'], train_config['config_overrides']
         train_config['config_name'] = _write_lm_config(tmp_path / 'model.json')
         config = json.loads((tmp_path / 'model.json').read_text()) | model_config
@@ -405,52 +375,6 @@ def test_output_table_revision_needs_an_output_table(train_config: dict[str, Any
     train_config['output_static_model_revision'] = 'v1'
     with pytest.raises(ValueError, match='output_static_model_revision needs output_static_model_name_or_path'):
         build_trainer(parse(train_config))
-
-
-SPAN_MODEL = 'hidden_size=32,planner_layers=1,max_position_embeddings=8,span_length=4'
-
-
-@pytest.mark.parametrize(
-    'extra', ['', ',planner_only=true', ',plan=oracle,plan_noise=0.3', ',plan=flow,plan_noise=0.3']
-)
-def test_span_model_trains_evaluates_and_reloads(train_config: dict[str, Any], parse: Parse, extra: str) -> None:
-    train_config.update(
-        model_type='span_lm', config_overrides=SPAN_MODEL + extra, max_steps=100, eval_strategy='steps', eval_steps=50
-    )
-    trainer = build_trainer(parse(train_config))
-    trainer.train()
-    final_dir = Path(train_config['output_dir']) / 'final'
-    trainer.save_model(str(final_dir))
-
-    losses = _losses(trainer)
-    assert losses[-1] < losses[0] - 0.5
-    assert [entry['step'] for entry in trainer.state.log_history if 'eval_loss' in entry] == [50, 100]
-    loaded = AutoModel.from_pretrained(final_dir)
-    assert isinstance(loaded, SpanLM) and loaded.config.planner_only == ('planner_only' in extra)
-
-
-def test_span_option_combinations_are_checked_with_the_config(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config.update(
-        model_type='span_lm', config_overrides='max_position_embeddings=8,span_length=4,plan_noise=0.3'
-    )
-    with pytest.raises(StrictDataclassClassValidationError, match='plan_noise applies to plan=oracle or flow only'):
-        build_trainer(parse(train_config))
-
-
-def test_span_model_blocks_must_hold_whole_spans(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config.update(model_type='span_lm', config_overrides=SPAN_MODEL, block_size=6)
-    with pytest.raises(ValueError, match=r'block_size 6 must be a multiple of the span_length of the model \(4\)'):
-        build_trainer(parse(train_config))
-
-
-def test_flow_standardization_is_fitted_on_training_blocks(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config.update(model_type='span_lm', config_overrides='max_position_embeddings=8,span_length=4,plan=flow')
-    trainer = build_trainer(parse(train_config))
-    model = trainer.model
-    assert isinstance(model, SpanLM)
-    # The training text repeats one line, so every block's spans have the same few vectors: not the zero/one default.
-    assert not torch.equal(model.flow.code_mean, torch.zeros_like(model.flow.code_mean))
-    assert not torch.equal(model.flow.code_std, torch.ones_like(model.flow.code_std))
 
 
 def _recorded_blocks(trainer: Any) -> list[tuple[int, ...]]:

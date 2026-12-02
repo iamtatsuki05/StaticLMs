@@ -1,6 +1,4 @@
-from collections import Counter
 from collections.abc import Iterator
-from itertools import pairwise
 
 import numpy as np
 import torch
@@ -54,32 +52,6 @@ def token_cross_entropy(logits: torch.Tensor, labels: torch.Tensor) -> torch.Ten
     return F.cross_entropy(logits.float().reshape(-1, V), labels.reshape(-1), reduction='none').view(B, T)
 
 
-def quarter_means(per_token: torch.Tensor) -> list[torch.Tensor]:
-    """Split positions into four nearly equal parts and average each per block.
-
-    Args:
-        per_token: `(B, T)` values.
-
-    Returns:
-        Four `(B,)` tensors, first quarter of the sentence first.
-    """
-    return [part.mean(dim=1) for part in torch.tensor_split(per_token, 4, dim=1)]
-
-
-def bag_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
-    """Fraction of reference tokens produced, counting repeats (multiset intersection over length).
-
-    Args:
-        generated: `(B, T)` token ids.
-        reference: `(B, T)` token ids.
-
-    Returns:
-        `(B,)` overlaps in [0, 1].
-    """
-    scores = [sum((Counter(g) & Counter(r)).values()) / len(r) for g, r in zip(generated.tolist(), reference.tolist())]
-    return torch.tensor(scores)
-
-
 def distinct_ratio(tokens: torch.Tensor) -> torch.Tensor:
     """Fraction of distinct tokens in each row.
 
@@ -90,23 +62,6 @@ def distinct_ratio(tokens: torch.Tensor) -> torch.Tensor:
         `(B,)` ratios in (0, 1].
     """
     return torch.tensor([len(set(row)) / len(row) for row in tokens.tolist()])
-
-
-def bigram_overlap(generated: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
-    """Fraction of reference bigrams produced, counting repeats.
-
-    Args:
-        generated: `(B, T)` token ids, `T >= 2`.
-        reference: `(B, T)` token ids.
-
-    Returns:
-        `(B,)` overlaps in [0, 1].
-    """
-    scores = []
-    for g, r in zip(generated.tolist(), reference.tolist()):
-        common = Counter(pairwise(g)) & Counter(pairwise(r))
-        scores.append(sum(common.values()) / (len(r) - 1))
-    return torch.tensor(scores)
 
 
 def continuation_metrics(

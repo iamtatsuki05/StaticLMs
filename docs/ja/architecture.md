@@ -1,56 +1,17 @@
 # 構成
 
-staticlm には、主となるモデルが 1 つと、研究用のモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は Hugging Face の Transformer(config で別のものを指定しなければ GPT-2)に、学習する入力埋め込みか固定した static な入力埋め込みを渡し、テキストの長いブロックの各トークンをそれより前のトークンから予測します。masked language model(`StaticLMForMaskedLM`)は、同じ入力の埋め込みを双方向の Transformer(BERT、ModernBERT)に渡し、マスクしたトークンを予測します。学習した本体は文埋め込みモデルになります。研究用のモデルは `staticlm.experimental` にあります。ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は Hugging Face の Transformer(config で別のものを指定しなければ GPT-2)に、学習する入力埋め込みか固定した static な入力埋め込みを渡し、テキストの長いブロックの各トークンをそれより前のトークンから予測します。masked language model(`StaticLMForMaskedLM`)は、同じ入力の埋め込みを双方向の Transformer(BERT、ModernBERT)に渡し、マスクしたトークンを予測します。学習した本体は文埋め込みモデルになります。研究用のモデル(ReScan デコーダと二段の言語モデル)はパッケージに含めず、リポジトリの `research/` ディレクトリに置いています。説明は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#モデル) にあります。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
 
 ## データの形
 
 | 名前 | 形 | 意味 |
 |---|---|---|
 | static 埋め込みの表 `E` | `(V, D)` | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。モデルの固定したパラメータ `static_table`(`requires_grad=False`。学習しない)として持ち、重みと一緒に保存する。dtype はモデルのほかの部分と同じで、作ったときは float32、`from_pretrained` に `dtype` を渡せばその dtype |
-| `input_ids` | `(B, T)` long | 復元したい文(正解) |
+| `input_ids` | `(B, T)` long | トークンのブロック |
 | `labels` | `(B, T)` long | ふつうは `input_ids` と同じ。`-100` は loss で無視する |
-| 文ベクトル `z` | `(B, D)` float32 | 既定では `E[input_ids].sum(1)`。`sentence_embedding` で外から渡すこともできる |
-| `logits` | `(B, T, V)` | `logits[:, t]` がトークン `t` を予測する(研究用のモデル。言語モデルではトークン `t + 1`) |
+| `logits` | `(B, T, V)` | `logits[:, t]` がトークン `t + 1` を予測する(masked language model ではトークン `t`) |
 
-学習のバッチは `{"input_ids": (B, T), "labels": (B, T)}` です。`z` はモデルの中で作るので、データの側は表のことを知らなくてよくなっています。
-
-## forward
-
-```
-shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS は id V。埋め込みの行を 1 つ足してある
-hidden_t  = token_embedding(shifted_t)
-          + conditioning(z, E[x])_t                      # (B, T, H)。x_{<t} だけを使う
-          + offset_embedding_t                           # 位置ごとに学習するベクトル
-logits    = lm_head(backbone(hidden))
-loss      = cross_entropy(logits.float(), labels)
-```
-
-位置 `t` が見るのは `z` と `t` より前のトークンだけです。`tests/staticlm/experimental/rescan/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
-
-`generate(sentence_embedding, num_tokens)` は greedy に生成します。1 トークンごとに forward を 1 回まるごと回しますが、ここで使う文の長さ(32 トークン)なら軽い処理です。transformers の `GenerationMixin.generate` は使いません。`forward` は位置 `t` でトークン `t` を採点し、BOS を暗黙に置きます。一方 `GenerationMixin` は最後の位置から次のトークンを読み、prompt を必要とし、速さは KV cache から得ます。このモデルには KV cache がありません。
-
-## 条件づけ
-
-条件づけのモジュールは、`z` をデコーダにどう渡すかを決めます。`z` と正解の static 埋め込み `E[x]` を受け取り、位置ごとに 1 本のベクトルを返します。
-
-| 名前 | 位置 `t` のベクトル | 役割 |
-|---|---|---|
-| `raw` | `W_c z` | どの位置にも同じベクトル。基準 |
-| `show_rows` | `W_c z + W_r E[x_{t-1}]` | どの行を出したかは見えるが、引き算はデコーダが自分でする。対照 |
-| `residual` | `W_c (z - sum_{i<t} E[x_i])` | `z` のうち、出したトークンでまだ説明されていない部分。提案手法 |
-
-`W_c` は `conditioning.sentence_proj`、`W_r` は `conditioning.row_proj` で、どちらも bias なしです。`show_rows` の位置 0 の行はゼロです。
-
-## 研究用のモデルの backbone
-
-| 名前 | モジュール | 補足 |
-|---|---|---|
-| `transformer` | `TransformerBackbone` | Pre-LayerNorm のブロック(4 head、4 倍の GELU MLP)、学習する位置埋め込み、最後の LayerNorm。`num_hidden_layers: 0` のときは最後の LayerNorm だけで、位置埋め込みも持たない |
-| `gru`、`lstm` | `RecurrentBackbone` | 一方向、`num_hidden_layers >= 1`、最後に LayerNorm。cuDNN に bf16 の RNN kernel がないため、bf16 の autocast の中でも float32 で計算する |
-
-### ブロックを staticlm の中に書く理由
-
-Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn.TransformerEncoderLayer` や transformers のモデルを使わず、staticlm の中に約 40 行で書いています。パラメータが試作のものと 1 対 1 に対応する(`att.qkv` が `attn.qkv`、`n1` が `norm1` など。[reproduce.md](reproduce.md) を参照)ので、`check_prelim_parity.py` が試作の重みを読み込み、logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分け方と名前が違い、eval mode では fused kernel に切り替わるため、state dict のキーと数値の両方が変わります。attention の計算そのものは PyTorch の `F.scaled_dot_product_attention` を、RNN の backbone は `nn.GRU` / `nn.LSTM` を使っています。言語モデルには保存した試作の基準値がないので、代わりに transformers のモデルを使います(次の節)。
+学習のバッチは `{"input_ids": (B, T), "labels": (B, T)}` です。表はモデルの中で読むので、データの側は表のことを知らなくてよくなっています。
 
 ## 言語モデル
 
@@ -157,52 +118,22 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 
 入力の埋め込みは `[MASK]` をほかのトークンと同じに扱います。`learned`、`static_small`、`small_only`、`static_init` では、`[MASK]` は学習する行を持ちます(自分の行、固定の行の隣にある学習する幅 64 の行、または static な行の学習するコピー)。`static` と `static_unit` は固定の static な行を読むので、マスクした位置は `P E[mask]` として Transformer に入り、それをどう読むかは `P` だけが学びます。`minishlab/potion-base-8M` では、この行は短く(ノルム 0.14。中央値は 1)、どの普通のトークンとも離れています(コサインは最大 0.38)が、`[SEP]` の行とはほぼ同じです(コサイン 0.999、距離 0.019)。`static` の初期状態では、BERT の層が同じ位置で受け取る `[MASK]` と `[SEP]` のベクトルのコサインは 0.9999 です(`static_small` では 0.987)。これが問題になるのはブロックに `[SEP]` があるときだけで、ブロックに `[SEP]` が入るのは `add_special_tokens: true`(既定。同梱の WikiText-103 の設定では `false`)のときです。そのときマスクした位置は文書の境目とほとんど区別できません。短い学習では両者の差は出ませんでした。`[SEP]` を含む wikitext-2 の窓(トークンの 1%)で、幅 128 の BERT の層 1 つを 600 step 学習すると、マスクしたトークンの loss は potion の行で 7.27、代わりに長さ 1 のランダムな行を入れると 7.24、`[MASK]` を見せた位置ではどちらも 7.32 でした(seed 1 つ、学習の初期)。この段落の値はすべて実測です。`[SEP]` で区切った文書でエンコーダを学習するなら、マスクの行を学習する `static_small` か `static_init` を使えば、この問題を避けられます。
 
-## 二段の言語モデル
-
-`SpanLM` は予備実験の実験 A(`sd.py --mode span` と `--mode planner`)です。ブロックを `K = span_length` トークン(同梱の設定では 8)ずつの区間に切ります。計画器が区間ごとのベクトルをそれより前の区間から予測し、実現器がそのベクトルを受け取って区間のトークンを出します。
-
-| 名前 | 形 | 意味 |
-|---|---|---|
-| 内容ベクトル `c_s` | `(B, S, D)` | `sum_k E[x_{s,k}]`。区間の static な行の和 |
-| 順序ベクトル `o_s` | `(B, S, D)` | `sum_k gamma^k E[x_{s,k}] / norm(E[x_{s,k}])`。順序も運ぶ |
-| 区間ベクトル `z_s` | `(B, S, D)` または `(B, S, 2D)` | `c_s`(`target: content`)または `[c_s; o_s]`(`target: content_order`) |
-
-計画器(`SpanPlanner`)は区間ごとに要約(内容ベクトル、順序ベクトル、重みを逆にした順序ベクトル、トークンの小さな学習する埋め込みの和と末尾 4 トークンの分)を作り、学習する BOS ベクトルの後ろに 1 区間ずらして並べ、区間の上で `TransformerBackbone` を回し、`plan_head` で区間ベクトルの予測にします。区間 `s` が見るのは区間 `0 .. s-1` だけです。
-
-実現器はブロック全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
-
-`plan` は、実現器がどの区間ベクトルを受け取り、計画器がどう学習するかを決めます。
-
-| `plan` | 実現器が読むもの | loss |
-|---|---|---|
-| `joint` | 予測 | CE + `plan_loss_weight` x 回帰。どちらも計画器に届く |
-| `detach` | 予測(勾配を止める) | 同じ。ただし計画器に届くのは回帰だけ |
-| `free` | 予測(自由な潜在) | CE |
-| `oracle` | 正解の区間ベクトル(計画器なし)。学習中は `plan_noise` を足す | CE |
-| `flow` | 正解の区間ベクトル。学習中は `plan_noise` を足す | CE + `plan_loss_weight` x flow のヘッドの flow matching の loss |
-
-回帰の loss は、ベクトルの半分ずつで二乗誤差を足し、区間で平均したものです。`planner_only: true` は実現器を持たず、計画器を回帰だけで学習します(`sd.py --mode planner`)。`plan: flow`(実験 B。試作の `flow.py`)では、`FlowHead` が区間ベクトルを予測する代わりにサンプルできるよう学習します。ベクトルは `flow.code_mean` と `flow.code_std` で標準化します。この 2 つは学習の前に `fit_to_data` が学習データのブロック 256 個(`seed` で引く)から決め、重みと一緒に保存します。ガウスノイズから標準化したベクトルへの道 `z_t = (1 - t) noise + t z` を考え、残差つきの MLP(幅 1,024 のブロック 4 つ)が `z_t`、計画器の文脈、`t` の正弦波の特徴から速度 `z - noise` を予測します。`generate(prompt, num_spans, flow_steps)` は次の区間ベクトルを Euler 法でサンプルし、区間を greedy に復号します。`decode_spans` は与えたベクトルを復号します。`flow_unconditional: true` はヘッドに文脈を与えません(計画器なし)。その loss の基準です。
-
-`plan: oracle` と `flow` では、各位置が自分の区間の区間ベクトル(区間の後ろのトークンを含む)を見ます。これは正解を与える実験の意図どおりで、因果性を保つのは予測した計画の場合だけです。`flow` での生成が読むのは、サンプルしたベクトルとそれより前のトークンだけです。
-
 ## registry
 
 どの選択も dict から名前で引くので、ほかのコードはこの名前で分岐しません。
 
 - `staticlm.models.input_embeddings.INPUT_EMBEDDINGS: dict[InputEmbedding, factory]`
 - `staticlm.models.output_embeddings.OUTPUT_EMBEDDINGS: dict[OutputEmbedding, factory]`
-- `staticlm.experimental.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
-- `staticlm.experimental.backbones.BACKBONES: dict[Backbone, factory]`
 
-`InputEmbedding`、`OutputEmbedding`、`Conditioning`、`Backbone` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`rescan`、`static_lm`、`span_lm`)を選び、モデルごとに config の項目が決まっています。追加の手順は [extending.md](extending.md) にあります。
+`InputEmbedding` と `OutputEmbedding` は `StrEnum` です。config はその文字列を持ち、知らない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`static_lm`。研究用の入口では `rescan` と `span_lm` も)を選びます。追加の手順は [extending.md](extending.md) にあります。
 
 ## Hugging Face との関係
 
-- `StaticLMConfig`(`model_type = "static_lm"`)、`ReScanConfig`(`"rescan"`)、`SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`StaticLMConfig` が持つのは、`text_config`(transformers のマルチモーダルのモデルと同じ形の下位の設定。`get_text_config()` がこれを返し、`generate` はこれを通して Transformer の設定を読みます)、`vocab_size` と `embedding_size`(static 埋め込みの表)、`input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`(出力用の別の表の幅。なければ `null`)、`output_static_unit`(固定の出力の行を長さ 1 に揃える)、表の出所の記録である `static_model_name_or_path`、`static_model_revision`、`output_static_model_name_or_path`、`output_static_model_revision`(`staticlm-train` が書き込む)です。`num_hidden_layers` のような Transformer の項目は `text_config` に書きます。上の階層に書くと config を拒否します。
-- `import staticlm` で設定が `AutoConfig` に登録されます。`StaticLMModel` は `AutoModel` に、`StaticLMForCausalLM` は `AutoModelForCausalLM` に、`StaticLMForMaskedLM` は `AutoModelForMaskedLM` に登録されるので、どちらの checkpoint を `AutoModel.from_pretrained` で読んでも、sentence-transformers が想定するとおり出力層のないモデルになります。`ReScanDecoder` と `SpanLM` は `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。`staticlm-eval` はどのモデルも `AutoModelForCausalLM` で読みます。
-- どのモデルも static 埋め込みの表を固定したパラメータ `static_table` として持ちます(`models/modeling_utils.py` の `StaticTablePreTrainedModel`)。出力用の別の表を持つ言語モデルの head は `output_static_table` も持ちます。名前が `static_table` で終わるパラメータが、こうした表です。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`from_pretrained` がそれぞれの表の `requires_grad=False` を設定し直します。表を buffer ではなくパラメータにしているのは、DeepSpeed AutoTP の統合した保存(0.20.x)がパラメータしか集めないからです。
+- `StaticLMConfig`(`model_type = "static_lm"`)は `PreTrainedConfig` です。`StaticLMConfig` が持つのは、`text_config`(transformers のマルチモーダルのモデルと同じ形の下位の設定。`get_text_config()` がこれを返し、`generate` はこれを通して Transformer の設定を読みます)、`vocab_size` と `embedding_size`(static 埋め込みの表)、`input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`(出力用の別の表の幅。なければ `null`)、`output_static_unit`(固定の出力の行を長さ 1 に揃える)、表の出所の記録である `static_model_name_or_path`、`static_model_revision`、`output_static_model_name_or_path`、`output_static_model_revision`(`staticlm-train` が書き込む)です。`num_hidden_layers` のような Transformer の項目は `text_config` に書きます。上の階層に書くと config を拒否します。
+- `import staticlm` で設定が `AutoConfig` に登録されます。`StaticLMModel` は `AutoModel` に、`StaticLMForCausalLM` は `AutoModelForCausalLM` に、`StaticLMForMaskedLM` は `AutoModelForMaskedLM` に登録されるので、どちらの checkpoint を `AutoModel.from_pretrained` で読んでも、sentence-transformers が想定するとおり出力層のないモデルになります。`staticlm-eval` はどのモデルも `AutoModelForCausalLM` で読みます。研究用のモデルは `import staticlm_research` で登録されます。
+- どのモデルも static 埋め込みの表を固定したパラメータ `static_table` として持ちます(`models/modeling_utils.py` の `StaticTablePreTrainedModel`)。出力用の別の表を持つ言語モデルの head は `output_static_table` も持ちます。名前が `static_table` で終わるパラメータが、こうした表です。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻り、表は固定されたままです。transformers の読み込みは読んだパラメータをすべて学習するものとして作り直すので、`from_pretrained` がそれぞれの表の `requires_grad=False` を設定し直します。
 - `staticlm-train` は static なモデルの tokenizer をモデルと同じディレクトリに保存します。自分でモデルを作ったときは `tokenizer.save_pretrained(path)` で保存してください。`AutoTokenizer.from_pretrained(path)` で特殊トークンの id ごと読み直せます。`minishlab/potion-base-8M` では `[PAD]` が 0、`[CLS]` が 2、`[SEP]` が 3、`[MASK]` が 4 です。
-- 言語モデルの Transformer は自分の初期化を使います(GPT-2 では正規分布、標準偏差 0.02。各層の出力の射影は深さに応じて小さくする)。staticlm が足す層は transformers の既定で、行列と表は正規分布(標準偏差 0.02)、bias はゼロです。例外は出力層 `static_small` と `small_only` の学習する表 `S` で、標準偏差 `1 / sqrt(s)` の正規分布から取ります([言語モデル](#言語モデル) を参照)。研究用のモデルは、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
+- 言語モデルの Transformer は自分の初期化を使います(GPT-2 では正規分布、標準偏差 0.02。各層の出力の射影は深さに応じて小さくする)。staticlm が足す層は transformers の既定で、行列と表は正規分布(標準偏差 0.02)、bias はゼロです。例外は出力層 `static_small` と `small_only` の学習する表 `S` で、標準偏差 `1 / sqrt(s)` の正規分布から取ります([言語モデル](#言語モデル) を参照)。
 - `attn_implementation`(既定の `sdpa` か `eager`)は Transformer まで届きます。flash attention と flex attention は、対応する Transformer で確かめるまで拒否します。activation checkpointing は transformers のものを使います。
 
 ## パッケージの構成
@@ -212,13 +143,7 @@ src/staticlm/
   models/       input_embeddings.py、output_embeddings.py、static_table.py、modeling_utils.py(共通の部品)
     static_lm/  configuration_static_lm.py、modeling_static_lm.py(StaticLMPreTrainedModel、StaticLMModel、
                 StaticLMForCausalLM、StaticLMForMaskedLM)
-  experimental/ 研究用のモデル。`import staticlm` で登録されるが、`staticlm` からは export しない
-    base.py     その基底クラス(初期化、activation checkpointing の確認)
-    backbones.py 自前の Transformer と RNN のブロック
-    rescan/     configuration_rescan.py、modeling_rescan.py、conditioning.py
-    span_lm/    configuration_span_lm.py、modeling_span_lm.py
-    evaluation.py それらの staticlm-eval の指標
   data/         language_modeling.py(datasets.load_dataset、トークン化、group_texts でブロックにまとめる)、packing.py
-  train/        arguments.py、distributed.py、optimizers.py、schedulers.py、trainer.py、run.py
+  train/        arguments.py、distributed.py、optimizers.py、trainer.py、run.py
   eval/         arguments.py、metrics.py、run.py
 ```

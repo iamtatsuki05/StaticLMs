@@ -1,7 +1,7 @@
 # Experiment C: the baseline language model with the input embedding fixed to the static table.
 # Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table static` (ds_L1);
-# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; add
-# --decay_all_parameters true for the prototype's decay on every parameter.
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; the research
+# entry point (research/README.md) adds --decay_all_parameters true for the prototype's decay on every parameter.
 # input_embedding picks the variant (for example --config_overrides input_embedding=static_unit): static (fixed rows), static_unit (fixed rows scaled to length 1), static_small (fixed rows + a learned 64-wide table), small_only (the 64-wide table alone), static_init (a trained copy of the rows, starting from the static table).
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
 config_name: config/model/lm_static.json

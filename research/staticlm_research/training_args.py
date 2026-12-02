@@ -1,0 +1,89 @@
+"""Training arguments of the research runs: the preliminary experiment's schedule and weight decay, and DeepSpeed
+AutoTP tensor parallelism."""
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from transformers import TrainingArguments
+from transformers.trainer_utils import SchedulerType
+
+from staticlm.train.arguments import StaticLMTrainingArguments
+from staticlm.train.distributed import autotp_size, load_deepspeed_config, world_size
+from staticlm_research.schedulers import CUSTOM_SCHEDULERS
+
+
+def check_autotp_config(deepspeed_config: dict[str, Any]) -> None:
+    """Reject an AutoTP setting the Trainer cannot run as written.
+
+    Raises:
+        ValueError: `autotp_size` is below 1, differs from the number of processes, or comes without
+            `stage3_gather_16bit_weights_on_model_save`.
+    """
+    tensor_parallel = autotp_size(deepspeed_config)
+    if tensor_parallel < 1:
+        # DeepSpeed reads 0 as off, but the Trainer divides the world size by it.
+        raise ValueError(f'tensor_parallel.autotp_size must be at least 1, got {tensor_parallel}')
+    if tensor_parallel == 1:
+        return
+    # accelerate builds one tensor-parallel group of all processes and gives every process the same batch.
+    if world_size() != tensor_parallel:
+        raise ValueError(
+            f'tensor_parallel.autotp_size ({tensor_parallel}) must equal the number of processes '
+            f'({world_size()}): the Trainer puts every process in one tensor-parallel group, so the processes '
+            'beyond autotp_size would repeat the same batch'
+        )
+    zero = deepspeed_config.get('zero_optimization', {})
+    if zero.get('stage3_gather_16bit_weights_on_model_save') is not True:
+        raise ValueError(
+            'AutoTP needs zero_optimization.stage3_gather_16bit_weights_on_model_save: true; without it the '
+            'Trainer cannot gather the tensor-parallel shards and saves no model weights'
+        )
+
+
+@dataclass
+class ResearchTrainingArguments(StaticLMTrainingArguments):
+    """`StaticLMTrainingArguments` with the options of the preliminary experiment and DeepSpeed AutoTP.
+
+    `custom_lr_scheduler` selects a schedule from `staticlm_research.schedulers.CUSTOM_SCHEDULERS` (for example
+    `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
+    parameter instead of skipping biases and LayerNorm weights. A DeepSpeed config with `tensor_parallel.autotp_size`
+    above 1 splits the Transformer blocks over that many processes, which then read one batch.
+    """
+
+    custom_lr_scheduler: str | None = field(
+        default=None,
+        metadata={
+            'help': f'Schedule from {sorted(CUSTOM_SCHEDULERS)} used in place of lr_scheduler_type. '
+            'Leave lr_scheduler_type and lr_scheduler_kwargs unset when you set this.'
+        },
+    )
+    decay_all_parameters: bool = field(
+        default=False, metadata={'help': 'Apply weight decay to biases and LayerNorm weights too.'}
+    )
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.custom_lr_scheduler is None:
+            return
+        if self.custom_lr_scheduler not in CUSTOM_SCHEDULERS:
+            raise ValueError(
+                f'unknown custom_lr_scheduler {self.custom_lr_scheduler!r}, choose from {sorted(CUSTOM_SCHEDULERS)}'
+            )
+        if self.lr_scheduler_type != SchedulerType(TrainingArguments.lr_scheduler_type):
+            raise ValueError(
+                f'custom_lr_scheduler={self.custom_lr_scheduler!r} replaces lr_scheduler_type, '
+                f'but lr_scheduler_type is also set to {SchedulerType(self.lr_scheduler_type).value!r}'
+            )
+        if self.lr_scheduler_kwargs:
+            raise ValueError(
+                f'custom_lr_scheduler={self.custom_lr_scheduler!r} takes no lr_scheduler_kwargs, '
+                f'got {self.lr_scheduler_kwargs!r}'
+            )
+
+    def tensor_parallel_size(self) -> int:
+        """`tensor_parallel.autotp_size`, after `check_autotp_config`: the AutoTP ranks span all processes and read
+        one batch."""
+        deepspeed_config = load_deepspeed_config(self.deepspeed)
+        if deepspeed_config is not None:
+            check_autotp_config(deepspeed_config)
+        return autotp_size(deepspeed_config)

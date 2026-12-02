@@ -1,0 +1,529 @@
+# 研究用のコード
+
+このディレクトリには、staticlm を作るときに使った研究用のモデルとツールを置いています。staticlm のパッケージには含めません。wheel と sdist は `research/` を除いて作り、`import staticlm` もここから何も読み込みません。
+
+- `staticlm_research/`: パッケージ `staticlm_research`。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段の言語モデル(`SpanLM`、`model_type: span_lm`)、その backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用のモデルの指標(`evaluation.py`)、入口の `staticlm_research.train` と `staticlm_research.evaluate` が入っています。`import staticlm_research` で `rescan` と `span_lm` が Auto クラスに登録されます。
+- `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
+- `prelim/`: 予備実験の試作(`sd.py`、`flow.py`)。照合の基準です。
+- `tools/check_prelim_parity.py`: 試作との照合(下の 1 節)。
+- `tests/`: 以上のテスト。
+
+## 動かし方
+
+`staticlm_research` はインストールしません。`uv sync` の後、リポジトリのルートで `research` を `PYTHONPATH` に入れて動かします。
+
+```bash
+PYTHONPATH=research uv run python -m staticlm_research.train research/config/train/default.yaml
+PYTHONPATH=research uv run python -m staticlm_research.evaluate research/config/eval/default.yaml
+PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py
+uv run pytest research/tests
+```
+
+2 つの入口は、`staticlm-train` と `staticlm-eval` と同じく設定ファイルとフラグを読み([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、[設定](#設定) の引数も受け取ります。`static_lm` のモデルも学習・採点できます。GPU 1 枚に 1 プロセスで動かすには次のようにします。
+
+```bash
+PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
+    research/config/train/distributed.yaml
+```
+
+pytest は `research` を path に入れる(`pyproject.toml` の `pythonpath`)ので、`uv run pytest` と `uv run tox` は staticlm のテストと一緒にこれらのテストも実行します。
+
+## 予備実験の再現
+
+staticlm は、1 ファイルの試作コード(`research/prelim/sd.py`。照合の基準としてこのリポジトリに残してある)から切り出したものです。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
+
+### 1. 同じ重みで同じ logits
+
+`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを作り、重みをすべて乱数にしてから staticlm の対応するモデルに写し、1 バッチの logits と loss を float32 で比べます。
+
+- デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
+- 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
+
+```bash
+PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py \
+    --output research/tests/data/prelim_rescan_parity.npz \
+    --span_output research/tests/data/prelim_span_parity.npz
+```
+
+デコーダの 15 通りはすべて差が 4.8e-7 以内、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`research/tests/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
+
+言語モデル(`StaticLMForCausalLM`)は、もう `Direct` と照合しません。Transformer が transformers のモデル(既定は GPT-2)になり、初期化、ラベルのずらし方、BOS の位置がないことも transformers に合わせたので、同じ重みでも `Direct` の logits にはならないからです。数値は測り直します(3 節)。
+
+#### オプションの対応
+
+| `sd.py` | staticlm |
+|---|---|
+| `--cond z` | `conditioning: raw` |
+| `--cond z --tok_static` | `conditioning: show_rows` |
+| `--cond res` | `conditioning: residual` |
+| `--arch tf/gru/lstm --layers N` | `backbone: transformer/gru/lstm`、`num_hidden_layers: N` |
+| `--T 32 --K 32` | `max_position_embeddings: 32` |
+| `--width 256` | `hidden_size: 256` |
+| `--bs 1024` | `per_device_train_batch_size: 1024` |
+
+#### state dict のキーの対応
+
+| `sd.py` の `Span` | `ReScanDecoder` |
+|---|---|
+| `Ec` | `static_table` |
+| `tok.weight` | `token_embedding.weight` |
+| `offs.weight` | `offset_embedding.weight` |
+| `Wc.weight` | `conditioning.sentence_proj.weight` |
+| `tok_s.weight` | `conditioning.row_proj.weight` |
+| `real.pos.weight` | `backbone.position_embedding.weight`(`num_hidden_layers > 0` のときだけ) |
+| `real.blocks.{i}.n1.*` / `n2.*` | `backbone.layers.{i}.norm1.*` / `norm2.*` |
+| `real.blocks.{i}.att.qkv.*` / `att.o.*` | `backbone.layers.{i}.attn.qkv.*` / `attn.out.*` |
+| `real.blocks.{i}.ff.0.*` / `ff.2.*` | `backbone.layers.{i}.mlp.0.*` / `mlp.2.*` |
+| `real.norm.*` | `backbone.norm.*` |
+| `real.rnn.*` | `backbone.rnn.*` |
+| `out.*` | `lm_head.*` |
+| `Eu`、`gk`、`Ecz`、`Wo.weight`、`log_s` | この経路では使わないので捨てる |
+
+#### 言語モデルの設定
+
+`sd.py --mode direct` の学習の設定は次のように対応します。モデルは同じではありません(上を参照)。
+
+| `sd.py --mode direct` | staticlm(`model_type: static_lm`) |
+|---|---|
+| `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
+| `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
+| `--T 512` | `text_config.n_positions: 512` |
+| `--bs 64` | `per_device_train_batch_size: 64` |
+| `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_eval_samples: 480`、`per_device_eval_batch_size: 16` |
+
+#### 二段の言語モデル
+
+`Span` を `--K 4 --T 16 --plan_layers 1`(区間 4 つ)で作り、`--plan`(`joint`、`detach`、`free`、`true`)、`--cond`、`--target` のすべての組み合わせ(実現器 1 層)に加えて、`--plan true --noise 0.3`(目標 2 通り)、`--mode planner`(目標 2 通り)、実現器 0 層、`--lam 0.5 --gamma 0.85` を比べます。22 通りすべてで差は 3.6e-7 以内(多くは 0.0)でした。ノイズのある場合は、同じ `torch.manual_seed` の直後に両方を学習 mode で動かすので、同じノイズを引きます。
+
+| `sd.py --mode span` / `--mode planner` | staticlm(`model_type: span_lm`) |
+|---|---|
+| `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
+| `--mode planner` | `planner_only: true`(`plan: joint` と組み合わせる) |
+| `--cond res/z` | `conditioning: residual/raw` |
+| `--target co/c` | `target: content_order/content` |
+| `--K`、`--gamma`、`--lam`、`--noise` | `span_length`、`gamma`、`plan_loss_weight`、`plan_noise` |
+| `--plan_layers`、`--layers` | `planner_layers`、`num_hidden_layers` |
+| `--table random` | `static_table_random_seed` |
+
+| `sd.py` の `Span` | `SpanLM` |
+|---|---|
+| `Ec` | `static_table` |
+| `small.weight`、`sum_in.*`、`bos_span` | `planner.small.weight`、`planner.sum_in.*`、`planner.bos` |
+| `planner.*`(`Stack`) | `planner.backbone.*` |
+| `plan_out.*` | `plan_head.*`(`--target c` では先頭の `D` 行だけ) |
+| `tok.weight`、`offs.weight` | `token_embedding.weight`、`offset_embedding.weight` |
+| `Wc.weight` | `content_conditioning.sentence_proj.weight` |
+| `Wo.weight`、`log_s` | `order_conditioning.proj.weight`、`order_conditioning.log_scale` |
+| `real.*`、`out.*` | `backbone.*`、`lm_head.*` |
+| `Eu`、`gk` | 持たない。`static_table` と `gamma` から計算する |
+
+出力を変えない違いがあります。`sd.py` は区間ベクトルの両方の半分を常に予測しますが、`SpanLM` は `target: content` では内容の半分だけを予測します(`sd.py` でも順序の半分は読まれず、回帰もされません)。また `SpanLM` は `order_conditioning` を `content_order` のときだけ、`log_scale` を `residual` のときだけ作ります。`sd.py` は使わない `Wo` と `log_s` も持っています。`--plan true_unit`、`--tok_static`、`--arch gru/lstm` は文ベクトルからの復号の実験のもので、`SpanLM` には入れていません。
+
+#### flow matching
+
+`flow.py` は `--plan true`(ノイズ 0.3)の `Span` を実現器として、別の `PlanFlow`(自分の計画器と速度の MLP)と一緒に学習します。`plan: flow` の `SpanLM` はその両方を 1 つのモデルに持ちます。`--K 4 --T 16 --plan_layers 1 --layers 1` で、`--code co` と `c` のそれぞれについて `--uncond` あり・なしを作り、`PlanFlow` の標準化をバッチから決めて、次を比べます。学習の loss(ノイズを足した正解の計画での実現器の CE と flow の loss の和。同じ seed の直後に学習 mode で動かすので、計画のノイズ、時刻、道のノイズは同じものを引く)、`fit_to_data` が求める標準化、全区間の計画器の文脈、同じ文脈と seed からの 4 ステップのサンプル 1 回です。4 通りすべてで、どの量も完全に一致しました(差 0.0)。flow のヘッドの MLP は、出力が 1 程度に収まるよう標準偏差 0.3 / sqrt(fan-in) の乱数にし、そのうえで入力層の文脈の列を 30 倍にします。そのままの大きさでは文脈が flow の loss を 1e-3 程度しか動かさず、loss の比較だけでは文脈の配線の誤りを見逃すからです。30 倍にすると、文脈あり・なしの loss の差は 0.17〜0.53 になり、計画器のどの重みも loss を 1e-4 より大きく動かします。
+
+この 4 通りは `prelim_span_parity.npz` に保存しません。幅 1,024 の MLP のために 1 通りあたり約 30 MB 増えるからです。CI での flow のモデルの確認は振る舞いのテストだけなので、`FlowHead` を変えたら `flow.py` に対してこの script を実行してください。
+
+| `flow.py` | staticlm(`plan: flow`) |
+|---|---|
+| `--code co/c` | `target: content_order/content` |
+| `--uncond` | `flow_unconditional: true` |
+| `--noise 0.3` | `plan_noise: 0.3` |
+| `--plan_layers`、`--layers`、`--K`、`--gamma` | `planner_layers`、`num_hidden_layers`、`span_length`、`gamma` |
+| loss の `ce + fl` | `plan_loss_weight: 1.0` |
+| `--flow_steps 32` と固定の 8 | `research/config/eval/lm_generation.yaml` の `flow_steps: [32, 8]` |
+| `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`、`max_new_tokens: 64`、`max_eval_samples: 256` |
+| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `evaluator_name_or_path`(8 層の `static_lm`)。`sample_t<T>` の行は、直接型のモデルをそれぞれ `model_name_or_path` にして `staticlm-eval` を実行する |
+
+| `flow.py` の `PlanFlow` | `SpanLM` |
+|---|---|
+| `small.weight`、`sum_in.*`、`bos`、`planner.*` | `planner.small.weight`、`planner.sum_in.*`、`planner.bos`、`planner.backbone.*` |
+| `mu`、`sd` | `flow.code_mean`、`flow.code_std` |
+| `inp.*`、`blocks.*`、`out.*` | `flow.inp.*`、`flow.blocks.*`、`flow.out.*` |
+
+実現器のキーは上の表と同じ対応です。`flow_unconditional` の `SpanLM` は計画器を持ちませんが、`PlanFlow` は使わない計画器を持っています。`fit_to_data` は、`seed` で引いた学習のブロック 256 個を使います(`streaming` では、先頭から 1,000 ブロックの shuffle buffer を通して引きます)。`flow.py` は自分の生成器で 256 個の窓をランダムに引いていました。
+
+言語モデルの設定での dev の CE と生成の数値(3 節)は、まだ再現していません。
+
+### 2. 同じコーパスから同じトークンのファイル
+
+以前の版の `staticlm-prepare` コマンドが書いた `valid.bin`、`test.bin`、`table.npy` は、試作の `prep_data.py` が書いたファイルと 1 バイト単位で一致していました(MD5 が同じ)。`train.bin` は照合していません。また、3 節のクラスタでの学習も `staticlm-prepare` が書いた `train.bin` は使っていません。job は `train_file` で試作のデータディレクトリ(`sd-prelim/data/`)の `train.bin` を指しており、試作の `train.bin` をそのまま読んで学習しました。
+
+`staticlm-prepare` はなくなり、同梱の WikiText-103 の設定は `add_special_tokens: false` で、`datasets` からコーパスを読みます([training.md](../docs/ja/training.md#データ) を参照)。トークンは同じで、wikitext-2 の train の split では、連結したトークンが `staticlm-prepare` の `.bin` と一致しました(2,303,695 トークン)。ただしブロックは、先頭の 1,000 行より後ろで窓とずれます。1,000 行ずつの batch が、それぞれ最後の半端なブロックを捨てるためです。validation の split の 32 トークンのブロック 4,000 個のうち、`valid.bin` の窓と同じなのは先頭の 2,813 個で、残りは捨てたトークンの分だけずれています。512 トークンのブロック 465 個(以前は窓 466 個)では、同じなのは先頭の 175 個です(WikiText-103 と同じ validation の split を持つ wikitext-2 で測定)。
+
+### 3. 同じ設定で同じ dev の CE
+
+`research/config/train/prelim_repro.yaml` には試作と同じ設定を書いてあります。`prelim_cosine`(warmup 300)、学習率 1e-3、AdamW の betas (0.9, 0.95)、全パラメータに weight decay 0.01、勾配の clip 1.0、32,768 トークン(GPU 1 枚で 32 トークンのブロック 1,024 個)の step を 10,000 回、Transformer 1 層、bf16 の autocast、seed 0 という組み合わせで、dev の値は validation の split の先頭 4,000 ブロックの CE の平均です(`research/config/eval/default.yaml`)。下の結果は、`datasets` のパイプラインより前に `valid.bin` の先頭 4,000 窓で採点したものです。同じモデルを今のコードで採点し直すと、共通するのは先頭の 2,813 ブロックだけなので(2 節)、値は少し変わります。
+
+Trainer はバッチを試作とは別の乱数列から作るので、bit 単位では一致しません。試作の値から 0.03 nats 以内に入ることを目標にします。
+
+リポジトリのルートで、`datasets` のキャッシュをノードのローカルディスクか scratch に置き([training.md](../docs/ja/training.md#キャッシュとオフラインのノード) を参照)、どの run も GPU 1 枚で動かすコマンド:
+
+```bash
+export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
+export PYTHONPATH=research
+for c in residual raw; do
+  uv run python -m staticlm_research.train research/config/train/prelim_repro.yaml --config_overrides conditioning=$c \
+      --output_dir outputs/prelim_$c
+  uv run python -m staticlm_research.train research/config/train/default.yaml --config_overrides conditioning=$c \
+      --output_dir outputs/wsd_$c
+done
+for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
+  uv run python -m staticlm_research.evaluate research/config/eval/default.yaml \
+      --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
+done
+```
+
+#### 結果
+
+1 run に RTX 3090 を 1 枚使いました(4 run、1 本あたり約 16 分)。この run は、リポジトリを pull request の積み重ねで作り直す前の、最初の版の staticlm で回しました。dataloader の worker の seed の決め方を変える前の commit です。モデル、データ、学習のコードはここと同じですが、`dataloader_num_workers: 4` では今のコードはバッチの列が変わるため、回し直しても同じ値にはなりません。dev の CE は 32 トークンの窓 4,000 個の平均で、括弧内は窓を単位にした bootstrap の 95% 区間です。
+
+| 設定 | 条件づけ | dev の CE | 試作 | 差 |
+|---|---|---|---|---|
+| `prelim_repro.yaml` | `residual` | 2.3338 [2.3172, 2.3510] | 2.3332 | +0.0006 |
+| `prelim_repro.yaml` | `raw` | 3.0203 [3.0002, 3.0416] | 3.0339 | -0.0136 |
+| `default.yaml`(WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
+| `default.yaml`(WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
+
+`prelim_repro` の 2 本は、どちらも試作の値から 0.03 nats 以内に入りました。`residual` の 2.3338 は、試作を A100 で回し直した値(2.3338)とも小数 4 桁まで一致しますが、別々の run です。丸める前の平均は 2.33381(staticlm)と 2.33379(試作の回し直し)、区間は [2.3172, 2.3510] と [2.3176, 2.3508] です。greedy 生成の重なりも試作に近く、`residual` でトークン 0.578 / 2 トークン 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(0.438 / 0.164)でした。どの値も seed 1 つで測ったものなので、差には seed による揺れも含まれますが、その大きさはこの実験では測っていません。WSD の行は当時の既定の設定(cosine で下げる decay)の値を記録したもので、調整はしていません。今の `default.yaml` は線形で下げるので([training.md](../docs/ja/training.md#学習率の-scheduler) を参照)、回し直すと別の scheduler で学習します。
+
+## モデル
+
+ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。どちらも staticlm の言語モデルと同じように static 埋め込みの表を読みます([docs/ja/architecture.md](../docs/ja/architecture.md) を参照)。
+
+### データの形
+
+| 名前 | 形 | 意味 |
+|---|---|---|
+| `input_ids` | `(B, T)` long | 復元したい文(正解) |
+| `labels` | `(B, T)` long | ふつうは `input_ids` と同じ。`-100` は loss で無視する |
+| 文ベクトル `z` | `(B, D)` float32 | 既定では `E[input_ids].sum(1)`。`sentence_embedding` で外から渡すこともできる |
+| `logits` | `(B, T, V)` | `logits[:, t]` がトークン `t` を予測する(言語モデルではトークン `t + 1`) |
+
+学習のバッチは `{"input_ids": (B, T), "labels": (B, T)}` です。`z` はモデルの中で作るので、データの側は表のことを知らなくてよくなっています。
+
+### forward
+
+```
+shifted   = [BOS, x_0, ..., x_{T-2}]                     # BOS は id V。埋め込みの行を 1 つ足してある
+hidden_t  = token_embedding(shifted_t)
+          + conditioning(z, E[x])_t                      # (B, T, H)。x_{<t} だけを使う
+          + offset_embedding_t                           # 位置ごとに学習するベクトル
+logits    = lm_head(backbone(hidden))
+loss      = cross_entropy(logits.float(), labels)
+```
+
+位置 `t` が見るのは `z` と `t` より前のトークンだけです。`research/tests/test_modeling_rescan.py` で、すべての backbone と条件づけについてこれを確かめています。
+
+`generate(sentence_embedding, num_tokens)` は greedy に生成します。1 トークンごとに forward を 1 回まるごと回しますが、ここで使う文の長さ(32 トークン)なら軽い処理です。transformers の `GenerationMixin.generate` は使いません。`forward` は位置 `t` でトークン `t` を採点し、BOS を暗黙に置きます。一方 `GenerationMixin` は最後の位置から次のトークンを読み、prompt を必要とし、速さは KV cache から得ます。このモデルには KV cache がありません。
+
+```python
+from transformers import AutoModel, AutoTokenizer
+
+import staticlm_research  # rescan と span_lm を Auto クラスに登録する
+
+tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
+model = AutoModel.from_pretrained('outputs/default/final').eval()  # ReScanDecoder
+ids = tokenizer('the cat sat on the mat', add_special_tokens=False, return_tensors='pt').input_ids
+
+z = model.sentence_embedding(ids)  # (1, 256): static な行の和
+decoded = model.generate(z, num_tokens=ids.shape[1])  # ベクトルだけから greedy に生成する
+print(tokenizer.decode(decoded[0]))
+```
+
+### 条件づけ
+
+条件づけのモジュールは、`z` をデコーダにどう渡すかを決めます。`z` と正解の static 埋め込み `E[x]` を受け取り、位置ごとに 1 本のベクトルを返します。
+
+| 名前 | 位置 `t` のベクトル | 役割 |
+|---|---|---|
+| `raw` | `W_c z` | どの位置にも同じベクトル。基準 |
+| `show_rows` | `W_c z + W_r E[x_{t-1}]` | どの行を出したかは見えるが、引き算はデコーダが自分でする。対照 |
+| `residual` | `W_c (z - sum_{i<t} E[x_i])` | `z` のうち、出したトークンでまだ説明されていない部分。提案手法 |
+
+`W_c` は `conditioning.sentence_proj`、`W_r` は `conditioning.row_proj` で、どちらも bias なしです。`show_rows` の位置 0 の行はゼロです。
+
+### backbone
+
+| 名前 | モジュール | 補足 |
+|---|---|---|
+| `transformer` | `TransformerBackbone` | Pre-LayerNorm のブロック(4 head、4 倍の GELU MLP)、学習する位置埋め込み、最後の LayerNorm。`num_hidden_layers: 0` のときは最後の LayerNorm だけで、位置埋め込みも持たない |
+| `gru`、`lstm` | `RecurrentBackbone` | 一方向、`num_hidden_layers >= 1`、最後に LayerNorm。cuDNN に bf16 の RNN kernel がないため、bf16 の autocast の中でも float32 で計算する |
+
+activation checkpointing には Transformer の層が 1 つ以上必要で、`gru` と `lstm` の backbone や `num_hidden_layers: 0` ではエラーになります。
+
+#### ブロックを自前で書く理由
+
+Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn.TransformerEncoderLayer` や transformers のモデルを使わず、約 40 行で自前に書いています。パラメータが試作のものと 1 対 1 に対応する(`att.qkv` が `attn.qkv`、`n1` が `norm1` など。[state dict のキーの対応](#state-dict-のキーの対応) を参照)ので、`check_prelim_parity.py` が試作の重みを読み込み、logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分け方と名前が違い、eval mode では fused kernel に切り替わるため、state dict のキーと数値の両方が変わります。attention の計算そのものは PyTorch の `F.scaled_dot_product_attention` を、RNN の backbone は `nn.GRU` / `nn.LSTM` を使っています。staticlm の言語モデルには保存した試作の基準値がないので、代わりに transformers のモデルを使います。
+
+### 二段の言語モデル
+
+`SpanLM` は予備実験の実験 A(`sd.py --mode span` と `--mode planner`)です。ブロックを `K = span_length` トークン(同梱の設定では 8)ずつの区間に切ります。計画器が区間ごとのベクトルをそれより前の区間から予測し、実現器がそのベクトルを受け取って区間のトークンを出します。
+
+| 名前 | 形 | 意味 |
+|---|---|---|
+| 内容ベクトル `c_s` | `(B, S, D)` | `sum_k E[x_{s,k}]`。区間の static な行の和 |
+| 順序ベクトル `o_s` | `(B, S, D)` | `sum_k gamma^k E[x_{s,k}] / norm(E[x_{s,k}])`。順序も運ぶ |
+| 区間ベクトル `z_s` | `(B, S, D)` または `(B, S, 2D)` | `c_s`(`target: content`)または `[c_s; o_s]`(`target: content_order`) |
+
+計画器(`SpanPlanner`)は区間ごとに要約(内容ベクトル、順序ベクトル、重みを逆にした順序ベクトル、トークンの小さな学習する埋め込みの和と末尾 4 トークンの分)を作り、学習する BOS ベクトルの後ろに 1 区間ずらして並べ、区間の上で `TransformerBackbone` を回し、`plan_head` で区間ベクトルの予測にします。区間 `s` が見るのは区間 `0 .. s-1` だけです。
+
+実現器はブロック全体の上の因果 Transformer で、各位置の入力に、その位置の区間の区間ベクトルをデコーダと同じ方法で射影して足します。`content_conditioning` はデコーダの `raw` か `residual` のモジュールを区間の中で使うもので、順序の部分には別の射影があり(`residual` では位置ごとに学習する `exp(log_scale[k])` を掛ける。初期値は `gamma^-k`)、`offset_embedding` が区間の中の位置を表します。
+
+`plan` は、実現器がどの区間ベクトルを受け取り、計画器がどう学習するかを決めます。
+
+| `plan` | 実現器が読むもの | loss |
+|---|---|---|
+| `joint` | 予測 | CE + `plan_loss_weight` x 回帰。どちらも計画器に届く |
+| `detach` | 予測(勾配を止める) | 同じ。ただし計画器に届くのは回帰だけ |
+| `free` | 予測(自由な潜在) | CE |
+| `oracle` | 正解の区間ベクトル(計画器なし)。学習中は `plan_noise` を足す | CE |
+| `flow` | 正解の区間ベクトル。学習中は `plan_noise` を足す | CE + `plan_loss_weight` x flow のヘッドの flow matching の loss |
+
+回帰の loss は、ベクトルの半分ずつで二乗誤差を足し、区間で平均したものです。`planner_only: true` は実現器を持たず、計画器を回帰だけで学習します(`sd.py --mode planner`)。`plan: flow`(実験 B。試作の `flow.py`)では、`FlowHead` が区間ベクトルを予測する代わりにサンプルできるよう学習します。ベクトルは `flow.code_mean` と `flow.code_std` で標準化します。この 2 つは学習の前に `fit_to_data` が学習データのブロック 256 個(`seed` で引く)から決め、重みと一緒に保存します。ガウスノイズから標準化したベクトルへの道 `z_t = (1 - t) noise + t z` を考え、残差つきの MLP(幅 1,024 のブロック 4 つ)が `z_t`、計画器の文脈、`t` の正弦波の特徴から速度 `z - noise` を予測します。`generate(prompt, num_spans, flow_steps)` は次の区間ベクトルを Euler 法でサンプルし、区間を greedy に復号します。`decode_spans` は与えたベクトルを復号します。`flow_unconditional: true` はヘッドに文脈を与えません(計画器なし)。その loss の基準です。
+
+`plan: oracle` と `flow` では、各位置が自分の区間の区間ベクトル(区間の後ろのトークンを含む)を見ます。これは正解を与える実験の意図どおりで、因果性を保つのは予測した計画の場合だけです。`flow` での生成が読むのは、サンプルしたベクトルとそれより前のトークンだけです。
+
+`span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm_research.evaluate` で測ってください。`plan: flow` では CE と重みつきの flow matching の loss の和で、評価の `ce` は正解の区間ベクトルを与えたときの CE です。
+
+### registry と Hugging Face との関係
+
+- `staticlm_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `staticlm_research.backbones.BACKBONES: dict[Backbone, factory]`
+
+`Conditioning` と `Backbone` は、staticlm の registry と同じく `StrEnum` です。`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlm_research` でこれらが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。どちらも staticlm のモデルと同じく、static 埋め込みの表を固定したパラメータ `static_table` として持ちます。初期化は、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
+
+### パッケージの構成
+
+```
+research/staticlm_research/
+  base.py           モデルの基底クラス(初期化、activation checkpointing の確認)
+  backbones.py      自前の Transformer と RNN のブロック
+  rescan/           configuration_rescan.py、modeling_rescan.py、conditioning.py
+  span_lm/          configuration_span_lm.py、modeling_span_lm.py
+  schedulers.py     prelim_cosine
+  training_args.py  ResearchTrainingArguments、AutoTP の検査
+  trainer.py        ResearchTrainer
+  evaluation.py     ResearchEvalArguments と研究用のモデルの指標
+  train.py、evaluate.py   入口
+```
+
+## 設定
+
+入口は `staticlm-train` と `staticlm-eval` の引数をすべて受け取り([docs/ja/configuration.md](../docs/ja/configuration.md) を参照)、加えて下の引数を受け取ります。`model_type`(`config_name` がないとき)には `rescan` と `span_lm` も指定できます。モデルが受け付けない config の値(知らない `conditioning`、選んだ `plan` では効かない `span_lm` の option など)は、学習を始める前にエラーになります。`rescan` と `span_lm` では、`mlm: true`、`packing: true`、`text_config_overrides` はエラーです。
+
+`model_type: rescan`(ReScan デコーダ)
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `backbone` | `transformer` | `transformer`、`gru`、`lstm` |
+| `conditioning` | `residual` | `raw`、`show_rows`、`residual`([条件づけ](#条件づけ) を参照) |
+| `hidden_size` | 256 | デコーダの幅 |
+| `num_hidden_layers` | 1 | backbone の層数。`transformer` では `0` も使える |
+| `num_attention_heads` | 4 | attention の head 数 |
+| `max_position_embeddings` | 32 | 文の最大トークン数 |
+
+`model_type: span_lm`(二段の言語モデル。[二段の言語モデル](#二段の言語モデル) を参照)
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `hidden_size` | 256 | planner と realizer の幅 |
+| `num_hidden_layers` | 1 | realizer の層数。`0` も使える |
+| `planner_layers` | 4 | planner の層数。`0` も使える |
+| `num_attention_heads` | 4 | attention の head 数 |
+| `max_position_embeddings` | 512 | 入力の最大長で、`block_size` の既定値。どちらも `span_length` の倍数にする |
+| `span_length` | 8 | span あたりのトークン数。4 以上 |
+| `conditioning` | `residual` | `raw` か `residual`。span の中で適用する |
+| `plan` | `joint` | `joint`、`detach`、`free`、`oracle`、`flow` |
+| `target` | `content_order` | `content` か `content_order` |
+| `gamma` | 0.7 | 順序の重みの減衰 |
+| `plan_loss_weight` | 1.0 | 回帰損失(`joint`、`detach`)または flow matching の損失(`flow`)の重み |
+| `plan_noise` | 0.0 | 学習中に realizer が読む真の span ベクトルに足すノイズの相対的な長さ(`plan=oracle` か `flow`) |
+| `planner_only` | `false` | planner だけを回帰損失で学習する(`plan=joint` のみ) |
+| `flow_unconditional` | `false` | flow の head に planner の文脈を渡さない。その損失の基準線(`plan=flow` のみ) |
+
+同梱の学習の設定は `research/config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、二段の言語モデルは `lm_span.yaml` と `lm_flow.yaml`、複数 GPU は `distributed.yaml`(既定の設定を `global_batch_size: 1024` にしたもの)です。評価の設定は、デコーダが `research/config/eval/default.yaml`、`lm_flow.yaml` の生成が `research/config/eval/lm_generation.yaml` です。
+
+### 学習の引数(`ResearchTrainingArguments`)
+
+| 引数 | 既定値 | 意味 |
+|---|---|---|
+| `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
+| `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
+
+`custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
+
+既定の optimizer は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `research/config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。staticlm の言語モデルの設定(`config/train/lm_baseline.yaml`、`lm_static.yaml`)にも、`--decay_all_parameters true` で試作と同じ decay をかけられます。
+
+DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると AutoTP になります([DeepSpeed AutoTP](#deepspeed-autotp) を参照)。
+
+### 評価の引数(`ResearchEvalArguments`)
+
+| 項目 | 既定値 | 意味 |
+|---|---|---|
+| `noise_ratios` | `[]` | 文ベクトルに、この比の長さのノイズを足したときの CE も測る。デコーダ専用で、言語モデルではエラーになる |
+| `greedy` | `false` | greedy に生成し、語の重なりも測る。デコーダ専用で、言語モデルではエラーになる |
+| `flow_steps` | `[32, 8]` | `plan: flow` の `span_lm` での flow のサンプラーの Euler のステップ数。重複のない正の値 |
+
+空のリストはファイルにしか書けません(`noise_ratios: []`)。`span_lm` では、`prefix_length`、`max_new_tokens`、`block_size` を `span_length` の倍数にします。
+
+デコーダの指標は次のとおりです。
+
+| 指標 | 意味 |
+|---|---|
+| `ce` | トークンの cross-entropy の平均(nats) |
+| `ce_q0` 〜 `ce_q3` | 位置を 4 等分したときの、先頭から末尾までの各部分の CE |
+| `ce_noise0.2`、`ce_noise0.5` | 文ベクトルの長さの 20% / 50% の長さのランダムな方向を足したときの CE |
+| `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
+| `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
+
+二段のモデル(`span_lm`)の指標は `ce` で、計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。
+
+`evaluator_name_or_path` を指定すると、`plan: flow` の `span_lm` も続きを生成します(共通の指標は [docs/ja/training.md](../docs/ja/training.md#生成の質) を参照)。ラベルは、`flow<N>` が `flow_steps` の各ステップ数 `N` の Euler 法で区間ベクトルをサンプルし、区間を greedy に復号したもの、`oracle` が正解の区間ベクトルを同じ方法で復号したものです。区間を復号する間、それより前の区間は自分のトークンのベクトルを使います(試作と同じ)。指標が 2 つ増えます。
+
+| 指標 | 意味 |
+|---|---|
+| `flow<N>/cos_to_gold_code` | サンプルした区間ベクトルと、正解の区間の本当のベクトルの cos |
+| `flow<N>/recode_cos_c`、`recode_cos_o` | サンプルしたベクトルと、そこから復号した区間のベクトルの cos(内容と順序の部分) |
+
+試作との違いは次のとおりです。試作のラベル `flow` と `flow8` は、ここでは `flow32` と `flow8` です。`cos_to_gold_code` はブロックごとに区間で平均してから bootstrap します(試作は (窓, 区間) の組を resample していました。平均は同じで、区間の幅が変わります)。`target: content` では `recode_cos_o` を出しません(試作は正解の順序ベクトルから計算した値を出していました)。
+
+## DeepSpeed AutoTP
+
+学習の入口は DeepSpeed AutoTP(Tensor Parallel)も動かせます。各層の重みを、同じ batch を読む GPU のグループに分けます。確かめたのは `model_type: rescan` だけで、ほかのモデルではエラーです。DDP と ZeRO([docs/ja/distributed.md](../docs/ja/distributed.md) を参照)はモデルを問いません。AutoTP では、同じ Tensor Parallel のグループの rank が同じ batch を読み、Trainer は全プロセスで 1 つのグループを作るので、`global_batch_size` を割るデータ並列のプロセス数は 1 です(`autotp_size` は `WORLD_SIZE` と同じにしてください)。
+
+| | 分けるもの | 使う場面 |
+|---|---|---|
+| DDP | batch。各 GPU がモデル全体と optimizer の状態を持つ | モデルが GPU 1 枚に載るとき。まずはこれ |
+| DeepSpeed ZeRO-1 / 2 | batch に加えて、optimizer の状態(1)と勾配(2) | optimizer の状態が載らないとき |
+| DeepSpeed AutoTP | 各層の重み。グループ内の GPU は同じ batch を読む | GPU あたりの batch を小さくしても 1 step が遅く、モデルが分割できる幅を持つとき |
+
+デコーダでは、測ったどの比較でも、層を分けるより batch を分けるほうが速くなりました([実測](#実測) を参照)。ただし、実行エンジンと精度の設定がそろっている比較は、DeepSpeed 上の GPU 2 枚の 1 組だけです。ZeRO-1 が 0.0297 s/step、語彙方向の分割ありの AutoTP が 0.0400 s/step でした。それ以外の AutoTP の比較の相手は Trainer の DDP なので、DeepSpeed と Trainer の違いも混ざっています。測った中で最も速かったのは、DDP に `torch_compile` を組み合わせた構成です(GPU 4 枚で GPU 1 枚の 3.0 倍)。AutoTP が効くのは語彙方向の分割をしたときだけです。1 step の大部分を出力層が占めるためです。AutoTP を選ぶのは、モデルが GPU 1 枚に載らなくなったときです。
+
+```bash
+PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_research.train \
+    research/config/train/distributed.yaml --deepspeed research/config/train/ds_config/ds_zero0_tp.json
+```
+
+`research/config/train/ds_config/ds_zero0_tp.json` は、`partition_config` で各 Transformer ブロックを `tensor_parallel.autotp_size` 枚の GPU に分けます。
+
+| パラメータ | 分け方 | 効果 |
+|---|---|---|
+| `backbone.layers.*.attn.qkv.weight` | column、`shape: [3, -1]` | 各 rank が、まとまった head の q、k、v の行を受け持つ |
+| `backbone.layers.*.attn.out.weight` | row | 各 rank の部分出力をグループで足し合わせる |
+| `backbone.layers.*.mlp.0.weight` | column | 各 rank が 4H の中間ユニットの一部を受け持つ |
+| `backbone.layers.*.mlp.2.weight` | row | 各 rank の部分出力をグループで足し合わせる |
+
+`vocab_parallel_lm_head: true` は出力層を語彙の方向に分け、loss は語彙の断片から計算します(DeepSpeed の分散 cross-entropy)。logits の全体は集めません。`vocab_parallel_embedding: true` は入力のトークン埋め込みを同じように分けます。この 2 つを指定しなければ、出力層と埋め込みは各 rank が全体を持ちます。それ以外(conditioning、位置埋め込み、LayerNorm)も全体を持ちます。
+
+このために、デコーダを AutoTP の規則に合わせています。出力層は `lm_head` という名前の `nn.Linear` で、loss はモデルの `loss_function` hook を通して計算し、AutoTP がそれを語彙並列の loss に置き換えます。attention の head 数は qkv の出力から決めます(AutoTP では各 rank の qkv が自分の head の分しか出力しないため)。静的テーブルは、buffer から固定したパラメータに変えました。AutoTP の保存(DeepSpeed 0.20.2 の `_replace_module_consolidated_state_dict`)はパラメータしか集めないので、buffer のままだと保存したモデルからテーブルが抜けるためです。どれも state dict のキーと計算結果を変えません。以前の版で保存したモデルはこれまでどおり読み込めて、`research/tools/check_prelim_parity.py` も予備実験のコードと 1e-5 以内で一致します。
+
+### 制約
+
+- AutoTP は各 rank にまとまった attention の head を渡すので、`num_attention_heads` が `autotp_size` で割り切れる必要があります(割り切れないとエラー)。4 head なら 4 分割までです。
+- AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
+- AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
+- Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`research/config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
+- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](../docs/ja/training.md#トークン数) を参照)。`optimizer/*` の統計も、各プロセスが持つ分のパラメータだけの値になります。
+
+### 実測
+
+すべて NVIDIA A100-SXM4-40GB、1 ノードでの実測です。設定は既定のもの(`research/config/train/distributed.yaml`: Transformer 1 層、hidden 256、residual、32 トークンの窓、`global_batch_size: 1024`、当時の設定どおり cosine で下げる WSD(今の設定は線形で下げる。[training.md](../docs/ja/training.md#学習率の-scheduler) を参照)、10,000 step。ただし `dispatch_batches` は accelerate の既定の `true`。精度は [この実測の精度](#この実測の精度) を参照)で、DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1 を使いました。dev CE は `valid.bin` の先頭 4,000 窓に対する `staticlm-eval` の値です。`valid.bin` は `datasets` より前のパイプラインのトークンのファイルで、この 4,000 窓は、[training.md](../docs/ja/training.md#データ) で述べた余りを除けば、`add_special_tokens: false` での WikiText-103 の validation の split の先頭 4,000 ブロックと同じです。step の時間は、最初の区間を除いた log の区間ごとの `seconds_per_step` の平均で、tokens/s は同じ区間の `tokens_per_second` の平均です。最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成は 1 回ずつしか動かしておらず、ノードは他の job と共用だったので、数 % の差は誤差の範囲です。
+
+| 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
+|---|---|---|---|---|---|---|---|---|
+| GPU 1 枚 | 1 | Trainer の `bf16` | 2.1891 | 621,000 | 0.0527 | 1.00 | 11.39 | 528 |
+| DDP | 2 | Trainer の `bf16` | 2.1884 | 997,000 | 0.0329 | 1.60 | 5.86 | 330 |
+| DDP | 4 | Trainer の `bf16` | 2.1878 | 1,486,000 | 0.0222 | 2.38 | 3.07 | 223 |
+| AutoTP、語彙方向の分割あり | 2 | DeepSpeed の `torch_autocast` | 2.1888 | 820,000 | 0.0400 | 1.32 | 5.88 | 401 |
+| AutoTP、語彙方向の分割あり | 4 | DeepSpeed の `torch_autocast` | 2.1880 | 1,283,000 | 0.0255 | 2.06 | 3.07 | 258 |
+| AutoTP、語彙方向の分割なし | 2 | DeepSpeed の `torch_autocast` | 2.1900 | 651,000 | 0.0503 | 1.05 | 11.32 | 510 |
+| AutoTP、語彙方向の分割なし | 4 | DeepSpeed の `torch_autocast` | 2.1898 | 652,000 | 0.0503 | 1.05 | 11.26 | 506 |
+| ZeRO-1 | 2 | DeepSpeed の `torch_autocast` | 2.1889 | 1,104,000 | 0.0297 | 1.78 | 5.78 | 298 |
+| GPU 1 枚、`torch_compile` | 1 | Trainer の `bf16` | 2.1898 | 1,076,000 | 0.0305 | 1.73 | 5.98 | 313 |
+| DDP、`torch_compile` | 2 | Trainer の `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
+| DDP、`torch_compile` | 4 | Trainer の `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
+
+dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、staticlm の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
+
+#### この実測の精度
+
+どの run も、重み、static 埋め込みの表、optimizer の状態を float32 で持ち、行列積を `torch.autocast` のもとで bfloat16 で計算しました。DeepSpeed 自身の `bf16` は使っていません。autocast を有効にする方法は 2 通りです。
+
+- **Trainer の `bf16`**(GPU 1 枚と DDP の行): `research/config/train/distributed.yaml` の `bf16: true` です。DDP は float32 の勾配を all-reduce します。
+- **DeepSpeed の `torch_autocast`**(AutoTP と ZeRO-1 の行): `--bf16 False` を指定し、DeepSpeed の設定は `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` です。測定時の例の設定はこの形でした([docs/ja/distributed.md](../docs/ja/distributed.md#deepspeed) を参照)。ZeRO では、DeepSpeed 0.20.2 は `nn.Linear` の重みの勾配を bfloat16 で集約します。今回の AutoTP では、どの rank も同じ batch を読むので、勾配のやりとりはありません。
+
+forward と backward の autocast の設定は両方の組で同じです。ただし、組をまたいだ 2 行は、分け方のほかに 2 点が違います。step を動かす実行エンジン(DeepSpeed か Trainer の DDP か)と、ZeRO-1 と DDP の比較では勾配をやりとりするときの精度です。分け方だけの効果を見るなら同じ組の中で比べてください。組をまたいだ差には、この 3 つのどれもが効いている可能性があります。
+
+#### 1 step の内訳
+
+GPU 1 枚で同じモデルと batch を使い、bfloat16 の autocast のもとで、warm-up の 50 step の後の 200 step を CUDA event で計りました。処理を重ねずに計った、1 step あたりのミリ秒です。
+
+| 部分 | 1 層、hidden 256 | 8 層、hidden 256 | 8 層、hidden 1024 |
+|---|---|---|---|
+| データ(次の batch を待つ時間) | 0.5 | 0.5 | 0.5 |
+| forward: 埋め込みと Transformer | 1.9 | 9.3 | 46.2 |
+| forward: 出力層と loss | 17.3 | 17.2 | 22.4 |
+| backward: 出力層と loss | 23.4 | 23.4 | 34.0 |
+| backward: それ以外 | 3.5 | 23.6 | 112.5 |
+| optimizer(clip と AdamW) | 0.6 | 0.7 | 4.9 |
+| 合計(データを除く) | 46.8 | 74.3 | 220.0 |
+
+1 層のモデルでは、出力層(32,768 位置 x 29,528 クラス)とその loss が step の 87% を占めます。データの読み込みは律速になっていません。
+
+#### 層を深く・幅を広くした場合
+
+1,000 step で速度だけを測りました(s/step と、同じモデルの GPU 1 枚に対する速度比)。上の表と同じく、GPU 1 枚と DDP の列は Trainer の `bf16`、AutoTP の列は DeepSpeed の `torch_autocast` です。
+
+| モデル | GPU 1 枚 | DDP 2 | DDP 4 | AutoTP 2、語彙あり | AutoTP 4、語彙あり | AutoTP 2、語彙なし | AutoTP 4、語彙なし |
+|---|---|---|---|---|---|---|---|
+| 8 層、hidden 256、4 head | 0.0821 | 0.0607 (1.35) | 0.0522 (1.57) | 0.0750 (1.09) | 0.0602 (1.36) | 0.0857 (0.96) | 0.0806 (1.02) |
+| 8 層、hidden 1024、16 head | 0.2264 | 0.1300 (1.74) | 0.0797 (2.84) | 0.2006 (1.13) | 0.1435 (1.58) | 0.2130 (1.06) | 0.1769 (1.28) |
+
+DDP が最も速いままです。AutoTP は層の幅が広いほど伸びますが、hidden 1024 でも DDP には大きく届きません。この大きさでは DeepSpeed のデータ並列を動かしていないので、この差には実行エンジンの違いも含まれます。
+
+#### 速くならなかった構成と、その見立て
+
+- **語彙方向の分割なしの AutoTP**(実測: GPU 2 枚でも 4 枚でも 1.05 倍、最大メモリは GPU 1 枚と同じ)。どの rank も、step の大部分を占める出力層と loss を batch 全体について計算するので、Transformer の層を分けても短くなる部分がわずかです。
+- **語彙方向の分割ありの AutoTP が DDP より遅い**(1 step の内訳からの推論。AutoTP 下での profile は取っていません)。AutoTP の各 rank は、埋め込み、conditioning、LayerNorm を batch 全体について計算します。さらに、分けた層と語彙並列の loss のたびに、forward と backward で activation の all-reduce が入ります。DDP はすべての処理を分け、通信は 1 step に 1 回です。同じエンジンと同じ精度の設定で動く ZeRO-1 と比べても AutoTP は遅い(GPU 2 枚で 0.0400 と 0.0297 s/step)ので、GPU 2 枚での差はエンジンの違いだけでは説明できません。GPU 4 枚と深いモデルでは、AutoTP は Trainer の DDP としか比べていません。
+- **DDP が線形に伸びない**(GPU 4 枚で 2.38 倍。原因は測っていません)。推測では、GPU あたりの batch が小さくなっても減らない費用があります。たとえば Trainer の step ごとの処理(上の内訳を計った単純なループは 46.8 ms、Trainer では 52.7 ms)と、勾配の all-reduce です。
+- **ZeRO-1 が DDP より速い**(1 回の実測で 0.0297 と 0.0329 s/step。原因は測っていません)。この比較は交絡しています。2 つの run は、optimizer の状態を分けるかどうかに加えて、実行エンジンと勾配の精度も違います。推測では、勾配を bfloat16 で集約するので DDP の float32 の all-reduce の半分の量で済むことと、各 rank が optimizer の状態の半分だけを更新することが効いていると見ています。
+- **torch.compile**(実測: 1.73 倍、最大メモリは 11.39 GiB から 5.98 GiB)。推論では、コンパイルが logits の float32 への変換と cross-entropy をまとめるので、32,768 x 29,528 の logits の float32 の複製をメモリに書かずに済みます。この部分が step の大半を占めるためです。
+
+まだ測っていないもの: GPU 4 枚と深いモデルでの、同じエンジン上での AutoTP とデータ並列の比較(たとえば同じ `torch_autocast` の設定の ZeRO-1)と、勾配の精度をそろえた DDP と ZeRO-1 の比較。
+
+## 拡張
+
+### 条件づけを足す
+
+1. `research/staticlm_research/rescan/conditioning.py` の `Conditioning` に名前を足す(例: `GATED = 'gated'`)。
+2. `__init__(self, embedding_size, hidden_size)` と `forward(self, sentence_embedding, target_rows) -> (B, T, H)` を持つ `nn.Module` を書く。位置 `t` で使ってよいのは `target_rows[:, :t]` だけ。
+3. `CONDITIONINGS` に登録する。
+4. テストを足す。`test_logits_do_not_depend_on_later_tokens` は `Conditioning` で parametrize しているので、新しい名前も自動で対象になる。これに加えて、そのモジュールが出すべきベクトルを確かめるテストを書く。
+
+enum に名前があれば、`ReScanConfig` はその名前を受け付けます。
+
+### backbone を足す
+
+1. `research/staticlm_research/backbones.py` の `Backbone` に名前を足す。
+2. `(hidden_size, num_hidden_layers, num_attention_heads, max_position_embeddings)` を受け取り、`forward` で `(B, T, H)` を因果的に `(B, T, H)` へ写す `nn.Module` を書く。
+3. `BACKBONES` に足す。1 つのクラスで複数の名前を受け持つときは、`RecurrentBackbone` が `gru` と `lstm` でしているように `functools.partial` を使う。
+4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が足りない重みを初期化できるよう `ExperimentalPreTrainedModel._init_weights`(`research/staticlm_research/base.py`)を広げる。
+5. `activation_checkpointing` に対応させるには、繰り返す層を `transformers.modeling_layers.GradientCheckpointingLayer` にし、`TransformerLayer` と同じく hidden states を位置引数で渡す。そのような層のない backbone は `activation_checkpointing` を拒否する。
+
+### 学習率の scheduler を足す
+
+transformers にある scheduler は `lr_scheduler_type` でそのまま選べます。新しいものを足すとき:
+
+1. `research/staticlm_research/schedulers.py` に `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR` を書く。
+2. `CUSTOM_SCHEDULERS` に登録する。
+3. `custom_lr_scheduler: <name>` で選ぶ。独自の scheduler は `lr_scheduler_kwargs` を受け取らないので、設定を変えたものは別の名前で登録する。
+
+### 入れていないもの
+
+予備実験では、これらのモデルより多くの構成を試しました。次のものは意図して入れていません。必要になったら上の registry から足してください。
+
+- デコーダで順序つきの和を 2 本目の目標にする構成(`sd.py` の `target co`): もう 1 本のベクトルを受け取る条件づけとして足せる。`SpanLM` には入っている(`target: content_order`)。`plan: oracle` で `max_position_embeddings` を `span_length` と同じにすると、試作の `--target co` の文ベクトルの実験になる。
+- seq2seq のデコーダや、平均・L2 正規化など別の形式の文ベクトル: 条件づけ、または `z` の作り方を変える前処理として足せる。
+- 学習中にデコーダの文ベクトルへノイズを加えること: `forward` はすでに `noise_std` を受け取るので、学習の設定からそれを渡せばよい。`SpanLM` では正解の区間ベクトルに対して使える(`plan_noise`)。

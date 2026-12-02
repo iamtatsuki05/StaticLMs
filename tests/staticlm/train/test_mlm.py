@@ -31,7 +31,7 @@ def mlm_config(train_config: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
     }
     path = tmp_path / 'mlm.json'
     path.write_text(json.dumps({'model_type': 'static_lm', 'input_embedding': 'static', 'text_config': text_config}))
-    del train_config['model_type'], train_config['config_overrides']
+    del train_config['model_type'], train_config['config_overrides'], train_config['text_config_overrides']
     return train_config | {'config_name': str(path), 'mlm': True}
 
 
@@ -75,8 +75,9 @@ def test_mlm_probability_needs_mlm(train_config: dict[str, Any], parse: Parse) -
 
 
 def test_mlm_needs_a_model_with_a_masked_lm(train_config: dict[str, Any], parse: Parse) -> None:
-    with pytest.raises(ValueError, match='Unrecognized configuration class .*ReScanConfig.* AutoModelForMaskedLM'):
-        build_trainer(parse(train_config | {'mlm': True}))
+    del train_config['config_overrides'], train_config['text_config_overrides']
+    with pytest.raises(ValueError, match='Unrecognized configuration class .*GPT2Config.* AutoModelForMaskedLM'):
+        build_trainer(parse(train_config | {'model_type': 'gpt2', 'mlm': True}))
 
 
 def test_masked_lm_run_counts_input_tokens_as_steps_times_blocks(mlm_config: dict[str, Any], parse: Parse) -> None:

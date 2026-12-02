@@ -33,16 +33,10 @@ def test_accumulating_quarter_batches_matches_one_full_batch(train_config: dict[
 
 
 def test_activation_checkpointing_keeps_the_training_run(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['config_overrides'] += ',num_hidden_layers=2'
+    train_config['text_config_overrides'] = 'n_embd=32,n_layer=2,n_positions=8'
     losses, weights = _train(train_config, parse)
     ckpt_losses, ckpt_weights = _train(train_config, parse, activation_checkpointing=True)
 
     assert ckpt_losses == pytest.approx(losses, abs=1e-6)
     for name, value in weights.items():
         torch.testing.assert_close(ckpt_weights[name], value, rtol=0, atol=1e-6)
-
-
-def test_activation_checkpointing_rejects_a_recurrent_backbone(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['config_overrides'] += ',backbone=gru'
-    with pytest.raises(ValueError, match="backbone='gru'"):
-        _train(train_config, parse, activation_checkpointing=True)

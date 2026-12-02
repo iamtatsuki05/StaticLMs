@@ -4,8 +4,6 @@
 
 学習には `transformers.Trainer` を使い、staticlm 独自のループは持ちません。checkpoint、再開、logging(`report_to`)、seed、評価の間隔、bf16 の混合精度は Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使う場合は、extra の `tracking` を入れてください(`pip install 'staticlm[tracking]'`)。[tracking.md](tracking.md) を参照。`StaticLMTrainer` が変えるのは次の点です。
 
-- `create_scheduler`: `custom_lr_scheduler` で指定した scheduler を `staticlm.train.schedulers.CUSTOM_SCHEDULERS` から作る(今は `prelim_cosine` だけ)。
-- `get_decay_parameter_names`: `decay_all_parameters: true` のとき、すべてのパラメータを返す。
 - `log`: 各 log に throughput、入力トークン数、パラメータのノルム、perplexity、GPU メモリを足し、log する学習の loss が NaN か無限大なら例外を投げる。[log する指標](#log-する指標) を参照。
 
 optimizer の 1 step で見るトークン数は `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、同梱の設定を GPU 1 枚で動かすと 32,768 です([batch size とメモリ](#batch-size-とメモリ) を参照)。GPU が複数のときは、各プロセスがどの batch でも自分の取り分を読みます。[distributed.md](distributed.md) を参照。
@@ -26,7 +24,7 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 - 空のテキストと空白だけのテキストは飛ばします。`run_clm.py` ならそれぞれを `[CLS] [SEP]` にトークン化します。wikitext-2 の validation の split では、3,760 行のうち 1,299 行が空白です。
 - `add_special_tokens: false` にすると本文のトークンだけを残します。同梱の WikiText-103 の設定はこれを使い、ブロックを予備実験で学習した窓と同じにしています。
 - ブロックに残すのは `input_ids`(と `labels`)だけで、tokenizer の `attention_mask` と `token_type_ids` は残しません。どのブロックも埋まっているので mask はすべて 1 になり、GPT-2 の Transformer は `token_type_ids` を渡すと token type の埋め込みを足してしまうためです。
-- `block_size` の既定値はモデルの Transformer の `max_position_embeddings`(ReScan デコーダでは 32、同梱の言語モデルでは 512)で、これを超える値は指定できません。`run_clm.py` は tokenizer の `model_max_length` を使い、1,024 で頭打ちにします。
+- `block_size` の既定値はモデルの Transformer の `max_position_embeddings`(同梱の言語モデルでは 512)で、これを超える値は指定できません。`run_clm.py` は tokenizer の `model_max_length` を使い、1,024 で頭打ちにします。
 - ファイルは `.parquet`(FineWeb)でも構いません。`dataset_name` とファイルを一緒に指定すると、ファイルを無視するのではなくエラーにします。`train_file` と `validation_file` は別々に読むので、評価しない run は validation のファイルを読みません。
 - `streaming` には validation の split がある data(`validation_file`、またはその split を持つ dataset)が必要で、ないときはエラーにします。`run_clm.py` は stream の行を番号で振り分けますが、dataloader の worker はそれぞれ自分の shard の行を 0 から数えるので、学習と `staticlm-eval` で別の行を取り分けることになるためです。
 - トークン化するのは run が使う split だけです。train の split と、Trainer が評価するとき(`eval_strategy`)の validation の split です。`run_clm.py` はすべての split をトークン化します。
@@ -50,7 +48,7 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 ### packing
 
-`packing: true` にすると、テキストの連結をブロックに切る代わりに、テキストを丸ごと行に詰め、各トークンが自分のテキストのトークンだけに attention を向けるようにします。trl 1.19 以降(`pip install 'staticlm[packing]'`)と、Transformer の全層が系列全体に attention を向ける `static_lm` のモデル(GPT-2 や BERT)が必要です。`rescan` と `span_lm` ではエラーです。窓の中だけに attention を向ける層を持つ Transformer(ModernBERT の `local_attention`、`sliding_window`)も、テキストをトークン化する前にエラーにします。直すには `packing: false` にするか、ModernBERT なら `text_config` で `global_attn_every_n_layers: 1` にします。`sliding_window` は `block_size` 以上で影響がないときもエラーにします。因果言語モデルと masked language model のどちらにも使えます。
+`packing: true` にすると、テキストの連結をブロックに切る代わりに、テキストを丸ごと行に詰め、各トークンが自分のテキストのトークンだけに attention を向けるようにします。trl 1.19 以降(`pip install 'staticlm[packing]'`)と、Transformer の全層が系列全体に attention を向ける `static_lm` のモデル(GPT-2 や BERT)が必要です。窓の中だけに attention を向ける層を持つ Transformer(ModernBERT の `local_attention`、`sliding_window`)は、テキストをトークン化する前にエラーにします。直すには `packing: false` にするか、ModernBERT なら `text_config` で `global_attn_every_n_layers: 1` にします。`sliding_window` は `block_size` 以上で影響がないときもエラーにします。因果言語モデルと masked language model のどちらにも使えます。
 
 ```bash
 staticlm-train config/train/lm_baseline_fineweb_packed.yaml   # FineWeb の因果言語モデル
@@ -80,7 +78,7 @@ staticlm-train config/train/mlm_static.yaml
 staticlm-train config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
 ```
 
-ブロックは、言語モデルのブロックから `labels` を除いたものです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。ブロックには `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。`run_mlm.py` は代わりに tokenizer の `special_tokens_mask` を残しますが、これが印を付けるのは tokenizer が足した `[CLS]` と `[SEP]` だけなので、`[UNK]`(wikitext-2 の validation の split の 243,578 トークンのうち 107 個)や本文に書かれた `[MASK]` をマスクすることがあります。マスクはブロックを読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。因果言語モデルを採点する `staticlm-eval` は、masked language model の checkpoint を指標の計算前に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。masked language model のない `rescan` と `span_lm` で `mlm: true` を指定してもエラーです。
+ブロックは、言語モデルのブロックから `labels` を除いたものです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。ブロックには `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。`run_mlm.py` は代わりに tokenizer の `special_tokens_mask` を残しますが、これが印を付けるのは tokenizer が足した `[CLS]` と `[SEP]` だけなので、`[UNK]`(wikitext-2 の validation の split の 243,578 トークンのうち 107 個)や本文に書かれた `[MASK]` をマスクすることがあります。マスクはブロックを読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。因果言語モデルを採点する `staticlm-eval` は、masked language model の checkpoint を指標の計算前に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。
 
 `config/train/mlm_static.yaml` は、幅 256 の BERT の層 1 つ(`config/model/mlm_static.json`)を static な入力で学習します。幅、ブロック、トークン数、schedule は `lm_static.yaml` と同じです。BERT の config には、言語モデルと同じく `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 と書き(BERT の既定値は 0.1)、`type_vocab_size: 1` にしています。staticlm は `token_type_ids` を読まないので、BERT はどの位置にも 1 行目の token type を足し、2 行目は学習されないからです。
 
@@ -138,7 +136,7 @@ lr_scheduler_kwargs:
 
 decay は線形で、学習率は最大値から最後の step の `min_lr_ratio` × 最大値まで直線で下がります。WSD を使う同梱の設定は、どれも `decay_type: linear` を指定しています。cosine で下げたいときは `decay_type: cosine` にします(コマンドラインなら `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`)。transformers にはもう 1 つ `1-sqrt` もあります。`decay_type` を省略すると、transformers は cosine で下げるので、省略しないでください。
 
-以前の版の同梱設定は cosine で下げていました([changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md) を参照)。その設定で学習したモデルと、[distributed.md](distributed.md#実測) と [reproduce.md](reproduce.md#結果) にある WSD の実測値は、cosine の decay を使っています。
+以前の版の同梱設定は cosine で下げていました([changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md) を参照)。その設定で学習したモデルと、[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md) にある WSD の実測値は、cosine の decay を使っています。
 
 stable の区間がない transformers の `cosine` scheduler に替えるには、1 行を変えて WSD 用の引数を外します。
 
@@ -149,11 +147,9 @@ lr_scheduler_kwargs: {}
 
 コマンドラインなら `--lr_scheduler_type cosine --lr_scheduler_kwargs '{}'` です。`linear`、`constant_with_warmup`、`cosine_with_min_lr` など、transformers のほかの scheduler も同じように選べます。
 
-`custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
-
 ## optimizer
 
-既定は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。
+既定は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。予備実験と同じく全パラメータに weight decay をかける `decay_all_parameters` は、研究用の入口にあります([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 
 `use_muon: true` にすると、2 つの optimizer で学習します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)は、語彙への射影を除くすべての `nn.Linear` と、GPT-2 の Transformer のすべての `Conv1D` の重みを更新します。attention と MLP の行列、入力の射影、`learned` 以外の `output_embedding` の写像 `lm_head.proj` です。残りは `optim` で指定した optimizer が更新します。埋め込みの表、語彙への射影、出力層の語彙と同じ行数の表(`lm_head.small`、`lm_head.rows_table`)、再帰層の重み、bias、LayerNorm の重みです。`muon_learning_rate`(既定 0.02)と `muon_momentum`(既定 0.95)は Muon の設定で、`weight_decay` は Muon の行列と、もう一方の optimizer で decay をかけるパラメータに使います。Muon は行列を 1 step ごとに `1 - muon_learning_rate x weight_decay` 倍するので、同じ `weight_decay` でも、Muon の行列にはもう一方の optimizer の `muon_learning_rate / learning_rate` 倍(0.02 と 1e-3 なら 20 倍)の強さでかかります。torch は Muon の学習率を、保存されている重みの行列ごとに `sqrt(max(1, 行数 / 列数))` 倍します。`muon_learning_rate` と log される値は、この補正をかける前のものです。GPT-2 の `Conv1D` は行列を転置して(入力 x 出力で)持つので、同じ形の研究用のモデルの `nn.Linear` とは倍率が違います。attention の `c_attn` は 1(`qkv` では `sqrt(3)`)、MLP の 1 つ目の行列は 1、2 つ目は 2 です(`nn.Linear` ではそれぞれ 2 と 1)。`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のどれかにしてください。1 つの schedule が両方の学習率を同じ係数で動かし(`reduce_lr_on_plateau` も使えますが、その場合 `muon_learning_rate` は log されません)、checkpoint は両方の状態を保存・復元します。`deepspeed` と一緒に指定するとエラーになり、`use_muon` の設定を変えて checkpoint から再開することもできません。
 
@@ -171,15 +167,15 @@ RTX 3090 で Trainer を使い、交互に 3 回ずつ測った値は、両方�
 最初の 2 つは Trainer の機能で、staticlm はモデルが checkpointing に対応するようにしただけです。3 つ目は staticlm の設定です。
 
 - `gradient_accumulation_steps: k` は、`per_device_train_batch_size` 個のブロックの micro-batch を `k` 回流してから optimizer の step を 1 回進めます。モデルの loss は同じ長さのブロックの平均で、Trainer は micro-batch ごとの loss を `k` で割るので、`B/4` の micro-batch 4 回の蓄積は、`B` の batch 1 回と同じ勾配になります。同じブロックを SGD で学習してこれを確かめるテストがあります(重みの差は 1e-7 以内)。`max_steps`、`logging_steps`、`save_steps`、scheduler が数えるのは optimizer の step で、micro-batch ではありません。
-- `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。研究用のモデルでは Transformer の層が 1 つ以上必要で、`gru` と `lstm` の backbone や `num_hidden_layers: 0` ではエラーになります。
+- `activation_checkpointing: true`(transformers 5 での名前。`gradient_checkpointing` は非推奨の別名)は、Transformer の各層の activation を保持せず、backward で計算し直します。loss と勾配は、使わない場合と同じです(両方をテストで確かめています)。
 
 - `global_batch_size: N`(staticlm の引数。`per_device_train_batch_size` の代わりに使う)は、全プロセス合計の optimizer 1 step あたりのブロックの数を固定し、`per_device_train_batch_size = N / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。割り切れない場合と、`per_device_train_batch_size` を既定(8)以外の値にした場合はエラーです。[distributed.md](distributed.md) を参照。
 
-optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、`global_batch_size` を指定したときは `global_batch_size x block_size` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)を、DeepSpeed AutoTP では `tensor_parallel.autotp_size` で割った数になります(AutoTP の rank どうしは同じ batch を読むため。AutoTP は全プロセスにまたがるので 1 です)。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 256` と `gradient_accumulation_steps: 4`、または `global_batch_size: 1024` と `gradient_accumulation_steps: 4` を組み合わせます。
+optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps x block_size` で、`global_batch_size` を指定したときは `global_batch_size x block_size` です。データ並列のプロセス数は、別々の batch を読むプロセスの数です。world size(普通に `staticlm-train` を動かせば 1、`torchrun` や `accelerate launch` ではプロセス数)です。GPU 1 枚で同梱の 32,768 トークンを保ったままメモリを減らすには、`per_device_train_batch_size: 16` と `gradient_accumulation_steps: 4`、または `global_batch_size: 64` と `gradient_accumulation_steps: 4` を組み合わせます。
 
 ## 精度
 
-`bf16: true` のとき、forward は bf16 の autocast の中で計算します。重みと optimizer の状態は float32 のままで、loss は float32 の logits から計算します。`gru` と `lstm` の backbone は autocast を切り、float32 で計算します。同梱の `ds_config` の設定を `deepspeed` で使う場合は、代わりに DeepSpeed 自身の bf16 が働き、モデル全体を bfloat16 にします([distributed.md](distributed.md#deepspeed) を参照)。
+`bf16: true` のとき、forward は bf16 の autocast の中で計算します。重みと optimizer の状態は float32 のままで、loss は float32 の logits から計算します。同梱の `ds_config` の設定を `deepspeed` で使う場合は、代わりに DeepSpeed 自身の bf16 が働き、モデル全体を bfloat16 にします([distributed.md](distributed.md#deepspeed) を参照)。
 
 ## log する指標
 
@@ -191,12 +187,12 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `param_norm` | 学習するすべてのパラメータの L2 ノルム(固定した静的テーブルは含めない) |
 | `batch_size` | optimizer の 1 step あたりのブロックの数。データ並列の全プロセスの合計(Trainer の全体の batch) |
 | `consumed_samples` | そこまでに学習したブロックの数。`global_step x batch_size`。batch の大きさ、accumulation の step 数、プロセス数を変えて再開した後は正しくない |
-| `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | optimizer が Adam の状態を持つすべてのパラメータにわたる 12 個の値。二次モーメントの推定(`exp_avg_sq`)、その平方根、一次モーメントの推定(`exp_avg`)、重みのそれぞれについて、L2 ノルム、L1 ノルム、絶対値の最大。llm-jp 版 Megatron-LM が `optimizer/...` として log する値で、W&B では `train/optimizer/...` と表示される。これらの状態を持たないパラメータは含めない。DeepSpeed の ZeRO と AutoTP では、このプロセスが持つ分のパラメータだけの値になる |
+| `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | optimizer が Adam の状態を持つすべてのパラメータにわたる 12 個の値。二次モーメントの推定(`exp_avg_sq`)、その平方根、一次モーメントの推定(`exp_avg`)、重みのそれぞれについて、L2 ノルム、L1 ノルム、絶対値の最大。llm-jp 版 Megatron-LM が `optimizer/...` として log する値で、W&B では `train/optimizer/...` と表示される。これらの状態を持たないパラメータは含めない。DeepSpeed の ZeRO では、このプロセスが持つ分のパラメータだけの値になる |
 | `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}` | `use_muon` のとき。Muon の momentum buffer と、Muon が更新する行列についての同じ 3 つのノルム。このとき上の `variance`、`momentum`、`weight` は、もう一方の optimizer のパラメータだけの値になる |
 | `muon_learning_rate` | `use_muon` のとき。Trainer の `learning_rate`(もう一方の optimizer のもの)と同じ step での Muon の学習率。torch が行列ごとにかける `sqrt(max(1, 行数 / 列数))` 倍の補正の前の値 |
 | `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint より前に読んだ batch を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
-| `samples_per_second` | 間隔内の 1 秒あたりのブロックの数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step`。AutoTP の rank どうしは同じ batch を読むので 1 つとして数える |
-| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計で、AutoTP の rank は 1 つとして数える。`samples_per_second x block_size` |
+| `samples_per_second` | 間隔内の 1 秒あたりのブロックの数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step` |
+| `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`samples_per_second x block_size` |
 | `num_input_tokens_seen` | ここまでに学習した入力トークン数。評価と最後の log を含むすべての log に付く。[トークン数](#トークン数) を参照 |
 | `max_memory_allocated_gib` | 前回の log 以降の、このプロセスの GPU での `torch.cuda.max_memory_allocated` の最大値。CPU では出さない |
 | `eval_perplexity` | `exp(eval_loss)`。評価のたびに log する |
@@ -205,13 +201,13 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 ### トークン数
 
-学習のブロックはどれも同じ長さ `block_size` なので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x block_size` です。`block_size` は学習の dataset の `input_ids` の feature から読みます。この feature は、`staticlm.data.language_modeling` が作るとおり全ブロックに共通の長さを宣言しています(`List(Value('int32'), length=block_size)`。`streaming` でも同じ)。長さが 1 つに決まらない dataset はエラーになり、そのメッセージは `include_num_input_tokens_seen` を案内します。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log と `trainer_state.json` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。DeepSpeed AutoTP では rank が 1 つの batch を共有し、その batch を 1 回だけ数えます。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
+学習のブロックはどれも同じ長さ `block_size` なので、staticlm はトークン数を step から数えます。`num_input_tokens_seen = global_step x batch_size x block_size` です。`block_size` は学習の dataset の `input_ids` の feature から読みます。この feature は、`staticlm.data.language_modeling` が作るとおり全ブロックに共通の長さを宣言しています(`List(Value('int32'), length=block_size)`。`streaming` でも同じ)。長さが 1 つに決まらない dataset はエラーになり、そのメッセージは `include_num_input_tokens_seen` を案内します。`batch_size` は Trainer の全体の train batch size(`per_device_train_batch_size x gradient_accumulation_steps x データ並列のプロセス数`)です。どの step も batch を読まず、GPU を待ちません。staticlm はこの値を `state.num_input_tokens_seen` に書くので、log と `trainer_state.json` には同じ値が載ります。gradient accumulation と DDP で変わるのは `batch_size` で、式は変わりません。再開したときは checkpoint の step から数え直します。`consumed_samples` と同じく、run のどの起動でも `batch_size` が同じだと仮定しています。`global_batch_size` を使えば、GPU の数を変えても `batch_size` は変わりません。`accelerator_config.split_batches: true` はこの数え方と併用するとエラーです。Trainer の全体の train batch size が、各プロセスの取り分を 1 つの batch として数えてしまうためです。
 
 この数え方は、どの batch も満杯だと仮定しています。epoch の最後の batch は残りのブロックだけを持ち、`batch_size` より少ないのに、満杯の batch として数えます。そのため、数えた値は epoch ごとに 1 batch 未満だけ実際より多くなります。同梱の設定では 0.03% 未満です(推定。どの設定も 10,000 step 以上を学習し、その間に始まる epoch は 3 つ以下です)。一方で、40 個のブロックを 16 個ずつの batch で 6 step 学習すると 20% 多くなります。正確な値が必要なときは、最後の batch を読み飛ばす `dataloader_drop_last: true` にするか(数えた値が Trainer の値と一致することをテストで確かめています)、Trainer 自身の数え方を使ってください。
 
 packing した行(`packing: true`、[packing](#packing) を参照)は長さがそろわないので、staticlm は平均の長さで数えます。`num_input_tokens_seen = round(global_step x batch_size x 行の平均の長さ)` で、行の平均の長さは、学習の行のトークン数(padding を除く)を行の数で割った値です。学習の開始時に一度だけ求めます。どの step も batch を読みません。batch には平均と違う長さの行が入るので、step ごとの値は推定です。epoch を通せば誤差は打ち消し合います(上で述べた最後の batch の分は残ります)。再開したときは checkpoint の step から数え直します。`include_num_input_tokens_seen: true` は各 batch の padding も数えます。`non_padding` は `[PAD]` でない id を数えます。packing の batch は `attention_mask` を持たないからです。そのため数は行のトークンから、本文中の `[PAD]`(potion の tokenizer はこれも id 0 にします)を引いたものになります(本文に `[PAD]` がないテキストで、1 epoch で一致することをテストで確かめています)。
 
-Trainer 自身の数え方を使わないのは、micro-batch ごとに `.item()` を呼び、そのたびに CPU が GPU を待つからです([GPU を待つ step](#gpu-を待つ-step) を参照)。Trainer の数え方を使うには `include_num_input_tokens_seen: true`(または `non_padding`)にします。このとき staticlm は数えず、log と `trainer_state.json` の `num_input_tokens_seen` には Trainer の値が入ります。`tokens_per_second` は間隔内の Trainer の値を秒で割ったものになり、学習の各 log に Trainer の `train_runtime` と `train_tokens_per_second` も付きます。AutoTP では、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は全 rank の batch を足すので、学習したトークン数の `autotp_size` 倍になります。staticlm の `tokens_per_second` はその分を割っています。
+Trainer 自身の数え方を使わないのは、micro-batch ごとに `.item()` を呼び、そのたびに CPU が GPU を待つからです([GPU を待つ step](#gpu-を待つ-step) を参照)。Trainer の数え方を使うには `include_num_input_tokens_seen: true`(または `non_padding`)にします。このとき staticlm は数えず、log と `trainer_state.json` の `num_input_tokens_seen` には Trainer の値が入ります。`tokens_per_second` は間隔内の Trainer の値を秒で割ったものになり、学習の各 log に Trainer の `train_runtime` と `train_tokens_per_second` も付きます。
 
 ### NaN や無限大の loss で学習が止まる
 
@@ -240,26 +236,20 @@ class SaveAtSteps(TrainerCallback):
         control.should_save = state.global_step in self.steps or state.global_step == state.max_steps
 
 
-trainer = build_trainer(parse_arguments(['config/train/default.yaml', '--save_total_limit', '100']))
+trainer = build_trainer(parse_arguments(['config/train/lm_static.yaml', '--save_total_limit', '100']))
 trainer.add_callback(SaveAtSteps([1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]))
 trainer.train()
 ```
 
 ## 評価
 
-`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(同梱の設定では WikiText-103 の validation の split の 32 トークンのブロック 4,000 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。たとえば `config/train/default.yaml` で学習したモデルは `config/eval/default.yaml` で、`config/train/lm_baseline.yaml` は `config/eval/lm.yaml` で、`config/train/lm_baseline_fineweb.yaml` は `config/eval/lm_fineweb.yaml` で採点します。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
+`staticlm-eval` は validation の split の先頭から `max_eval_samples` 個のブロックを採点します(`config/eval/lm.yaml` では WikiText-103 の validation の split の 512 トークンのブロックを最大 480 個。指定しなければすべてのブロック)。ブロックは `staticlm-train` と同じ方法で切り([データ](#データ) を参照)、tokenizer はモデルと一緒に保存したものを使います。staticlm は学習の `block_size` と `add_special_tokens` をモデルと一緒に保存しないので、評価の設定には学習と同じ値を明示してください。`add_special_tokens` は常に(同梱の評価の設定は明示しています)、`block_size` は学習で指定したときに書きます(どちらも既定はモデルの `max_position_embeddings`)。たとえば `config/train/lm_baseline.yaml` で学習したモデルは `config/eval/lm.yaml` で、`config/train/lm_baseline_fineweb.yaml` は `config/eval/lm_fineweb.yaml` で採点します。どの指標もブロックごとに計算し、ブロックの平均と、ブロックを単位に resample した bootstrap の 95% 区間を報告します。区間は `scipy.stats.bootstrap`(percentile 法、resample の回数は `bootstrap_samples`、`seed` で初期化した NumPy の生成器)で求めます。試作の `boot` と同じ resample を引き、同じ percentile を取ることをテストで確かめています。
 
 | 指標 | 意味 |
 |---|---|
 | `ce` | トークンの cross-entropy の平均(nats) |
-| `ce_q0` 〜 `ce_q3` | 位置を 4 等分したときの、先頭から末尾までの各部分の CE |
-| `ce_noise0.2`、`ce_noise0.5` | 文ベクトルの長さの 20% / 50% の長さのランダムな方向を足したときの CE |
-| `gen_bag_overlap` | 正しい文ベクトルから greedy に生成したとき、正解のトークンを出せた割合(重複も数える) |
-| `gen_bigram_overlap` | 同じことを隣り合う 2 トークンの組で測ったもの |
 
-言語モデルの指標は `ce` で、ブロックの長さは `block_size`(既定はモデルの `max_position_embeddings`)です。`static_lm` では `logits[:, t]` がトークン `t + 1` を予測するので、各ブロックの最初のトークンは採点しません。二段のモデル(`span_lm`)で計画器を回帰で学習するもの(`plan: joint` か `detach`、および `planner_only`)には、予備実験の計画の指標も付きます。`cos_c` と `cos_o` は予測と正解の内容ベクトル・順序ベクトルの cos(区間の平均)、`first_tok_acc` は予測した順序ベクトルに長さ 1 の行が最も近いトークンが区間の先頭のトークンと一致する割合です。`planner_only` では `ce` はありません。`config/eval/lm.yaml` は予備実験と同じく `max_eval_samples: 480` で、WikiText-103 の validation の split の 512 トークンのブロックを 16 個ずつ採点します。この split にあるブロックは 465 個(以前の `valid.bin` の窓は 466 個)なので、すべてを採点します。`noise_ratios` と `greedy` は指定しません(どちらもデコーダの項目で、言語モデルではエラーになります)。
-
-`span_lm` で `plan: joint` か `detach` のとき、学習の `loss`(と、`exp(loss)` で求める log の `perplexity`)には重みつきの回帰の loss が入るので、CE ではありません。`ce` は `staticlm-eval` で測ってください。`plan: flow` では CE と重みつきの flow matching の loss の和で、`staticlm-eval` の `ce` は正解の区間ベクトルを与えたときの CE です。
+言語モデルの指標は `ce` で、ブロックの長さは `block_size`(既定はモデルの `max_position_embeddings`)です。`static_lm` では `logits[:, t]` がトークン `t + 1` を予測するので、各ブロックの最初のトークンは採点しません。`config/eval/lm.yaml` は予備実験と同じく `max_eval_samples: 480` で、WikiText-103 の validation の split の 512 トークンのブロックを 16 個ずつ採点します。この split にあるブロックは 465 個(以前の `valid.bin` の窓は 466 個)なので、すべてを採点します。研究用のモデルの指標は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) にあります。
 
 ### 生成の質
 
@@ -270,25 +260,22 @@ trainer.train()
 | `<label>/nll` | 評価用モデルでの新しいトークンの平均 CE。低いほどよいとは限らない(繰り返しの多い文は低くなる) |
 | `<label>/distinct` | 新しいトークンのうち異なるトークンの割合。`nll` と並べて読む |
 | `<label>/match_gold` | 新しいトークンのうち、同じ位置の正解と一致する割合 |
-| `flow<N>/cos_to_gold_code` | サンプルした区間ベクトルと、正解の区間の本当のベクトルの cos |
-| `flow<N>/recode_cos_c`、`recode_cos_o` | サンプルしたベクトルと、そこから復号した区間のベクトルの cos(内容と順序の部分) |
 
-ラベルは次のとおりです。`gold` は正解の続き(`nll` と `distinct` だけ)、`sample_t<T>` は `static_lm` を `temperatures` の各温度でサンプルしたもの。`plan: flow` の `span_lm` では、`flow<N>` が `flow_steps` の各ステップ数 `N` の Euler 法で区間ベクトルをサンプルし、区間を greedy に復号したもの、`oracle` が正解の区間ベクトルを同じ方法で復号したものです。区間を復号する間、それより前の区間は自分のトークンのベクトルを使います(試作と同じ)。評価用モデルは、`bf16: true` でも試作と同じく float32 で採点します。試作との違いは次のとおりです。試作のラベル `flow` と `flow8` は、ここでは `flow32` と `flow8` です。`distinct` にもブロックごとの区間を付けます(試作は 64 窓のバッチごとに平均していました)。`cos_to_gold_code` はブロックごとに区間で平均してから bootstrap します(試作は (窓, 区間) の組を resample していました。平均は同じで、区間の幅が変わります)。`target: content` では `recode_cos_o` を出しません(試作は正解の順序ベクトルから計算した値を出していました)。`temperatures` と `flow_steps` は、重複のない正の値にしてください。
+ラベルは次のとおりです。`gold` は正解の続き(`nll` と `distinct` だけ)、`sample_t<T>` は `static_lm` を `temperatures` の各温度でサンプルしたものです。評価用モデルは、`bf16: true` でも試作と同じく float32 で採点します。試作との違いは、`distinct` にもブロックごとの区間を付けることです(試作は 64 窓のバッチごとに平均していました)。`temperatures` は、重複のない正の値にしてください。
 
 ### 結果の JSON
 
 ```json
 {
-  "model_name_or_path": "outputs/default/final",
+  "model_name_or_path": "outputs/lm_baseline/final",
   "dataset_name": "Salesforce/wikitext",
   "dataset_config_name": "wikitext-103-raw-v1",
   "validation_file": null,
-  "num_blocks": 4000,
-  "block_size": 32,
+  "num_blocks": 465,
+  "block_size": 512,
   "device": "NVIDIA A100-SXM4-40GB",
   "metrics": {
-    "ce": {"mean": 2.33, "ci_low": 2.31, "ci_high": 2.35},
-    "ce_q0": {"mean": 0.0, "ci_low": 0.0, "ci_high": 0.0}
+    "ce": {"mean": 2.33, "ci_low": 2.31, "ci_high": 2.35}
   }
 }
 ```

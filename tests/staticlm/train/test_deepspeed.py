@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
+from staticlm import StaticLMForCausalLM
 from tests.staticlm.text_data import FIRST_WORD_ID, write_text
 from tests.staticlm.train.distributed_worker import run_workers
 
@@ -44,7 +44,7 @@ def _gpu_config(train_config: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     ('deepspeed_file', 'dispatch_batches'),
-    [('ds_zero1.json', True), ('ds_zero2.json', True), ('ds_zero0_tp.json', True), ('ds_zero0_tp.json', False)],
+    [('ds_zero1.json', True), ('ds_zero2.json', True)],
 )
 def test_deepspeed_on_two_gpus_matches_one_gpu(
     train_config: dict[str, Any], tmp_path: Path, deepspeed_file: str, dispatch_batches: bool
@@ -61,14 +61,14 @@ def test_deepspeed_on_two_gpus_matches_one_gpu(
         return [entry['loss'] for entry in result['log_history'] if 'loss' in entry]
 
     assert losses(ranks[0]) == pytest.approx(losses(single), abs=1e-4)
-    # Throughput counts the 16 blocks of a step once, also when the AutoTP ranks all read them.
+    # Throughput counts the 16 blocks of a step once.
     for entry in (e for e in ranks[0]['log_history'] if 'samples_per_second' in e):
         assert entry['samples_per_second'] * entry['seconds_per_step'] == pytest.approx(16)
         assert entry['tokens_per_second'] * entry['seconds_per_step'] == pytest.approx(16 * 8)
         assert entry['num_input_tokens_seen'] == entry['step'] * 16 * 8
-    # The saved model is whole (AutoTP shards gathered) and holds the same weights.
-    expected = ReScanDecoder.from_pretrained(tmp_path / 'single/final').state_dict()
-    saved = ReScanDecoder.from_pretrained(tmp_path / 'multi/final').state_dict()
+    # The saved model holds the same weights.
+    expected = StaticLMForCausalLM.from_pretrained(tmp_path / 'single/final').state_dict()
+    saved = StaticLMForCausalLM.from_pretrained(tmp_path / 'multi/final').state_dict()
     assert saved.keys() == expected.keys()
     for name, value in expected.items():
         torch.testing.assert_close(saved[name].float(), value.float(), rtol=0, atol=1e-4, msg=name)

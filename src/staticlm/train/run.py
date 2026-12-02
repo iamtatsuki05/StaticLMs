@@ -2,11 +2,8 @@ import logging
 import sys
 from functools import partial
 from pathlib import Path
-from typing import Any
 
-import torch
 import transformers
-from datasets import Dataset
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
@@ -21,26 +18,21 @@ from transformers import (
 )
 
 from staticlm.data.language_modeling import (
-    TextDataset,
     first_blocks,
     load_raw_dataset,
     resolve_block_size,
     tokenize_into_blocks,
 )
 from staticlm.data.packing import PackedCausalLMCollator, PackedMaskedLMCollator
-from staticlm.experimental import Backbone, ReScanConfig, SpanLM
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.models.static_table import load_static_table
 from staticlm.train.arguments import DataTrainingArguments, ModelArguments, ParsedArguments, parse_arguments
-from staticlm.train.distributed import autotp_size, load_deepspeed_config
 from staticlm.train.trainer import StaticLMTrainer
 
 logger = logging.getLogger(__name__)
 
 FINAL_DIR = 'final'
-FIT_BLOCKS = 256
-"""Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
 
 
 def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> None:
@@ -140,39 +132,6 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
     return model
 
 
-def check_autotp(model: PreTrainedModel, deepspeed_config: dict[str, Any] | None) -> None:
-    """Reject DeepSpeed AutoTP for a model it has not been checked with or cannot split."""
-    tensor_parallel = autotp_size(deepspeed_config)
-    if tensor_parallel == 1:
-        return
-    config = model.config
-    if config.model_type != ReScanConfig.model_type:
-        raise ValueError(
-            f'DeepSpeed AutoTP has only been checked with the rescan decoder, not model_type={config.model_type!r}; '
-            'use DDP or ZeRO'
-        )
-    if config.backbone != Backbone.TRANSFORMER or config.num_hidden_layers == 0:
-        raise ValueError(
-            'DeepSpeed AutoTP splits the attention and MLP layers of Transformer blocks, but backbone='
-            f'{config.backbone!r} with num_hidden_layers={config.num_hidden_layers} has none; use DDP or ZeRO'
-        )
-    if config.num_attention_heads % tensor_parallel:
-        raise ValueError(
-            f'AutoTP gives each rank whole attention heads: num_attention_heads ({config.num_attention_heads}) must '
-            f'be divisible by tensor_parallel.autotp_size ({tensor_parallel})'
-        )
-
-
-def fit_sample(train_dataset: TextDataset, seed: int) -> torch.Tensor:
-    """`(FIT_BLOCKS, block_size)` training blocks drawn with `seed`; with `streaming`, through a shuffle buffer of
-    1,000 blocks from the start of the stream."""
-    if isinstance(train_dataset, Dataset):
-        shuffled = train_dataset.shuffle(seed=seed, keep_in_memory=True)
-    else:
-        shuffled = train_dataset.shuffle(seed=seed)
-    return torch.tensor([block['input_ids'] for block in shuffled.take(FIT_BLOCKS)])
-
-
 def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingArguments) -> DataCollator:
     """The collator of the blocks, or of the packed rows with `packing`."""
     if data_args.packing:
@@ -200,7 +159,6 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         if not isinstance(model, StaticLMHeadModel):
             raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
         model.model.check_packing()  # before tokenizing, not at the first step
-    check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
     if isinstance(model, StaticLMHeadModel):
@@ -215,11 +173,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         )
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
-    block_size = resolve_block_size(
-        data_args.block_size,
-        model.config.get_text_config().max_position_embeddings,
-        model.config.span_length if isinstance(model, SpanLM) else 1,
-    )
+    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
     # labels as in run_clm.py; for run_mlm.py's masked language model and for packed rows the collator makes them.
     blocks = partial(
         tokenize_into_blocks,
@@ -233,8 +187,6 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         eval_dataset = None
         if args.do_eval:
             eval_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'validation')), data_args.max_eval_samples)
-    if isinstance(model, SpanLM):
-        model.fit_to_data(fit_sample(train_dataset, args.seed))
     if data_args.packing:
         # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
         args.remove_unused_columns = False
