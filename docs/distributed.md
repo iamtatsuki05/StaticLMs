@@ -11,7 +11,7 @@ global_batch_size: 1024          # in place of per_device_train_batch_size
 gradient_accumulation_steps: 1
 ```
 
-staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `config/train/lm_static_distributed.yaml` is `lm_static.yaml` with `global_batch_size: 64`.
+staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `examples/config/train/lm_static_distributed.yaml` is `lm_static.yaml` with `global_batch_size: 64`.
 
 The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm train` run is one process. After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
@@ -22,8 +22,8 @@ Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the s
 One process per GPU:
 
 ```bash
-torchrun --standalone --nproc_per_node=4 --no-python staticlm train config/train/lm_static_distributed.yaml
-accelerate launch --num_processes=4 --no_python staticlm train config/train/lm_static_distributed.yaml
+torchrun --standalone --nproc_per_node=4 --no-python staticlm train examples/config/train/lm_static_distributed.yaml
+accelerate launch --num_processes=4 --no_python staticlm train examples/config/train/lm_static_distributed.yaml
 ```
 
 `--no-python` (`--no_python` for accelerate) runs the `staticlm train` command itself instead of a Python script.
@@ -35,7 +35,7 @@ Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`)
 - `true` (accelerate's default for an iterable dataset): rank 0 reads the blocks of every rank and sends each rank its slice.
 - `false`: every rank reads the whole stream through `IterableDatasetShard` and keeps only its slice.
 
-Either way every rank gets different blocks and no block goes to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. `config/train/lm_static_distributed.yaml` sets `dispatch_batches: false` because it was faster in every paired run of the ReScan decoder's recipe with the endless window stream that staticlm read before the `datasets` pipeline, an iterable dataset like `streaming` (DDP, 1,000 steps, 4 repeats each, alternating). For a map-style dataset `false` is accelerate's default:
+Either way every rank gets different blocks and no block goes to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. `examples/config/train/lm_static_distributed.yaml` sets `dispatch_batches: false` because it was faster in every paired run of the ReScan decoder's recipe with the endless window stream that staticlm read before the `datasets` pipeline, an iterable dataset like `streaming` (DDP, 1,000 steps, 4 repeats each, alternating). For a map-style dataset `false` is accelerate's default:
 
 | GPUs | `true` (rank 0 reads), s/step | `false` (every rank reads), s/step |
 |---|---|---|
@@ -61,11 +61,11 @@ Install the extra (Linux with CUDA; DeepSpeed does not install on macOS):
 pip install 'staticlm[distributed]'
 ```
 
-Pass a config with `deepspeed`. The examples in `config/train/ds_config/` are `ds_zero1.json` and `ds_zero2.json`:
+Pass a config with `deepspeed`. The examples in `examples/config/train/ds_config/` are `ds_zero1.json` and `ds_zero2.json`:
 
 ```bash
-torchrun --standalone --nproc_per_node=2 --no-python staticlm train config/train/lm_static_distributed.yaml \
-    --deepspeed config/train/ds_config/ds_zero1.json
+torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/config/train/lm_static_distributed.yaml \
+    --deepspeed examples/config/train/ds_config/ds_zero1.json
 ```
 
 - **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `fp16` and `bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The measurements in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements) were taken with that autocast setting; the `"auto"` configs have not been measured.

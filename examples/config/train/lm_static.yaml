@@ -1,19 +1,17 @@
-# The output layer scored against a separate, narrower static table: the 64-wide rows of potion-base-2M, while the
-# input keeps the 256-wide rows of potion-base-8M (the two share one tokenizer). The output costs 256 x 64 + 64 x
-# 29,528 multiply-accumulates per token, a quarter of the learned output's 256 x 29,528.
-# config/model/lm_output_*.json hold the other output layers, for example --config_name
-# config/model/lm_output_small_only.json (a learned rank-64 output) or lm_output_static_small.json (the fixed rows and a
-# 64-wide learned table); output_static_model_name_or_path applies to static, static_small and static_init.
+# Experiment C: the baseline language model with the input embedding fixed to the static table.
+# Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table static` (ds_L1);
+# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; the research
+# entry point (research/README.md) adds --decay_all_parameters true for the prototype's decay on every parameter.
+# input_embedding picks the variant (for example --config_overrides input_embedding=static_unit): static (fixed rows), static_unit (fixed rows scaled to length 1), static_small (fixed rows + a learned 64-wide table), small_only (the 64-wide table alone), static_init (a trained copy of the rows, starting from the static table).
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/lm_output_static.json
+config_name: examples/config/model/lm_static.json
 static_model_name_or_path: minishlab/potion-base-8M
-output_static_model_name_or_path: minishlab/potion-base-2M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
 
-output_dir: outputs/lm_output_static_2m
+output_dir: outputs/lm_static
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps

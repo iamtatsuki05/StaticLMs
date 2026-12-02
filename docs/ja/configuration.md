@@ -19,7 +19,7 @@ staticlm train [CONFIG] [--flag value ...]
 
 ```yaml
 static_model_name_or_path: minishlab/potion-base-8M
-config_name: config/model/lm_static.json
+config_name: examples/config/model/lm_static.json
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 output_dir: outputs/small
@@ -33,7 +33,7 @@ lr_scheduler_kwargs:
 ```json
 {
   "static_model_name_or_path": "minishlab/potion-base-8M",
-  "config_name": "config/model/lm_static.json",
+  "config_name": "examples/config/model/lm_static.json",
   "dataset_name": "Salesforce/wikitext",
   "dataset_config_name": "wikitext-103-raw-v1",
   "output_dir": "outputs/small",
@@ -45,7 +45,7 @@ lr_scheduler_kwargs:
 
 ```toml
 static_model_name_or_path = "minishlab/potion-base-8M"
-config_name = "config/model/lm_static.json"
+config_name = "examples/config/model/lm_static.json"
 dataset_name = "Salesforce/wikitext"
 dataset_config_name = "wikitext-103-raw-v1"
 output_dir = "outputs/small"
@@ -58,12 +58,12 @@ decay_type = "linear"
 ```
 
 ```bash
-staticlm train config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
+staticlm train examples/config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
 ```
 
 logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
-同梱の設定は `config/train/` にあります。言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `lm_static_distributed.yaml` です。研究用のモデルの設定は `research/config/` にあります([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md) を参照)。
+同梱の設定は `examples/config/train/` にあります。言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `lm_static_distributed.yaml` です。研究用のモデルの設定は `research/config/` にあります([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md) を参照)。
 
 ### モデルの引数(`ModelArguments`)
 
@@ -73,7 +73,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 | `static_model_revision` | `null` | Hub 上の `static_model_name_or_path` の branch、tag、commit。表と tokenizer の版を固定する。ローカルのディレクトリと一緒に指定するとエラー。`static_lm` のモデルは、Hub の id を `static_model_id`、revision が指す commit を `static_model_revision` として、表のファイルの SHA-256 と一緒に config に記録する。ローカルのディレクトリでは path を記録せず、SHA-256 だけを記録する |
 | `output_static_model_name_or_path` | `null` | 埋め込み行列を出力用の別の表にする model2vec のモデル。`output_embedding` が `static`、`static_small`、`static_init` のとき、入力の表の代わりにこれと照合する。例: `minishlab/potion-base-8M` に対する `minishlab/potion-base-2M`。行数が入力の表と等しく、tokenizer がどのトークンにも入力のモデルの tokenizer と同じ id を与える必要があり(両方を読んで比べる)、違えばエラー。幅が config の `output_embedding_size` になり、モデルの config が別の幅を書いているとエラー。`static_lm` のモデルだけで使える。`static_table_random_seed` はこの表を置き換えない |
 | `output_static_model_revision` | `null` | Hub 上の `output_static_model_name_or_path` の branch、tag、commit。ローカルのディレクトリや、`output_static_model_name_or_path` なしではエラー |
-| `config_name` | `null` | モデルの config の JSON。その `model_type` でモデルが決まり、config のクラスにないキーはエラーになる。`config/model/` の同梱の JSON は、同梱の学習設定が使うモデル |
+| `config_name` | `null` | モデルの config の JSON。その `model_type` でモデルが決まり、config のクラスにないキーはエラーになる。`examples/config/model/` の同梱の JSON は、同梱の学習設定が使うモデル |
 | `model_type` | `static_lm` | `config_name` がないときに既定の config を使うモデル。`static_lm` |
 | `config_overrides` | `null` | 読み込んだ config に上書きする `key=value` のカンマ区切り。例: `input_embedding=static,output_embedding=static`。`static_lm` のモデルの `text_config` には届かない。`run_clm.py` と違い、`config_name` の上にも効く。flag はファイルの文字列を丸ごと置き換えるので、残したい組は flag にも書く |
 | `text_config_overrides` | `null` | `static_lm` のモデルの `text_config` に上書きする `key=value` のカンマ区切り。項目名は Transformer 自身のもの(GPT-2 なら `n_layer=4`) |
@@ -141,7 +141,7 @@ W&B と TensorBoard は、それぞれの環境変数(`WANDB_PROJECT`、`TENSORB
 
 `staticlm eval` は `staticlm train` と同じく `[CONFIG] [--flag value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。`--help` で引数の一覧が出ます。ログは `staticlm train` と同じく、INFO か `--log_level` で指定した level で出し、staticlm のものは標準出力に、transformers のものは標準エラーに出します。
 
-言語モデルは `config/eval/lm.yaml`、生成の質は `config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
+言語モデルは `examples/config/eval/lm.yaml`、生成の質は `examples/config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `examples/config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
 データの引数は、`staticlm train` のものから `train_file`、`max_train_samples`、`mlm`、`mlm_probability` を除いたものです。`dataset_name` か `validation_file` のどちらかが必要です。
 

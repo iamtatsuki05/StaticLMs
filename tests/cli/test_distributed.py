@@ -13,7 +13,7 @@ from tests.cli.conftest import Parse
 from tests.cli.distributed_worker import run_workers
 from tests.text_data import FIRST_WORD_ID, write_text
 
-CONFIG_DIR = Path(__file__).parents[2] / 'config'
+CONFIG_DIR = Path(__file__).parents[2] / 'examples' / 'config'
 
 
 @pytest.mark.parametrize('shift', [False, True], ids=['same tables', 'rank 1 shifted'])

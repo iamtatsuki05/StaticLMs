@@ -60,37 +60,37 @@ Python 3.12 or later is required.
 
 ## Quick start
 
-Run these from the root of a cloned repository. The `config/` files are not part of the wheel.
+Run these from the root of a cloned repository. The `examples/config/` files are not part of the wheel.
 
 ```bash
-staticlm train config/train/lm_static.yaml                    # tokenize WikiText-103, train; saves outputs/lm_static
-staticlm eval config/eval/lm.yaml --model_name_or_path outputs/lm_static \
-    --output_file outputs/lm_static/eval.json                 # dev cross-entropy
+staticlm train examples/config/train/lm_static.yaml                    # tokenize WikiText-103, train; saves outputs/lm_static
+staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_static \
+    --output_file outputs/lm_static/eval.json                          # dev cross-entropy
 ```
 
 As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/training.md#data). The other configs read the same data:
 
 ```bash
-staticlm train config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline
-staticlm train config/train/lm_static_tied.yaml               # static table fixed at the input and the output
-staticlm train config/train/lm_output_static_2m.yaml          # output scored against the 64-wide potion-base-2M rows
-staticlm eval config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
-staticlm eval config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline
-staticlm train config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
-staticlm train config/train/lm_baseline_fineweb_packed.yaml   # the same, each document packed whole (needs trl)
-staticlm eval config/eval/lm_fineweb.yaml                     # dev cross-entropy on a held-out FineWeb file
+staticlm train examples/config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline
+staticlm train examples/config/train/lm_static_tied.yaml               # static table fixed at the input and the output
+staticlm train examples/config/train/lm_output_static_2m.yaml          # output scored against the 64-wide potion-base-2M rows
+staticlm eval examples/config/eval/lm_generation.yaml                  # generated text scored by an 8-layer language model
+staticlm eval examples/config/eval/lm.yaml                             # dev cross-entropy of outputs/lm_baseline
+staticlm train examples/config/train/lm_baseline_fineweb.yaml          # one epoch of one FineWeb file (about 706M tokens)
+staticlm train examples/config/train/lm_baseline_fineweb_packed.yaml   # the same, each document packed whole (needs trl)
+staticlm eval examples/config/eval/lm_fineweb.yaml                     # dev cross-entropy on a held-out FineWeb file
 ```
 
 Command-line flags override the values in the file, for both commands. Fields of the model config go through `--config_overrides`, and those of a language model's Transformer through `--text_config_overrides` (for example `n_layer=4`):
 
 ```bash
-staticlm train config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
+staticlm train examples/config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
-staticlm eval config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
+staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
     --output_file outputs/l4_cosine/eval.json
 ```
 
-If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm train` and `staticlm eval` each take one; start from copies of the files in [config/](https://github.com/iamtatsuki05/staticlm/tree/main/config). For training, copy [config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/config/train/lm_static.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: config/model/lm_static.json` with a copy of that file. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
+If you installed with `pip` only, write your own config files (YAML, JSON or TOML; see [docs/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/configuration.md)) and pass their paths. `staticlm train` and `staticlm eval` each take one; start from copies of the files in [examples/config/](https://github.com/iamtatsuki05/staticlm/tree/main/examples/config). For training, copy [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/examples/config/train/lm_static.yaml) and replace `dataset_name` and `dataset_config_name` with your own dataset, or with `train_file` (and `validation_file`) for text files (`.txt`, `.csv`, `.json`, `.parquet`). Replace `config_name: examples/config/model/lm_static.json` with a copy of that file. Set `static_model_name_or_path` if your table comes from a model2vec model other than `minishlab/potion-base-8M`:
 
 ```bash
 staticlm train path/to/train.yaml
@@ -162,7 +162,7 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 
 ## Choices
 
-`model_type` and the model fields below it are set in the model config JSON (`config/model/*.json`) or with `config_overrides`; the last row is a training argument.
+`model_type` and the model fields below it are set in the model config JSON (`examples/config/model/*.json`) or with `config_overrides`; the last row is a training argument.
 
 | Setting | Values |
 |---|---|
@@ -195,7 +195,7 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 ## Layout
 
 ```
-config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
+examples/config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
 scripts/   build_docs.sh
 src/staticlm/
   models/            the language model (static_lm/), input and output embeddings

@@ -3,7 +3,7 @@
 model_name_or_path: outputs/lm_baseline
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
-add_special_tokens: false  # as the model was trained (config/train/)
+add_special_tokens: false  # as the model was trained (examples/config/train/)
 output_file: outputs/lm_baseline/eval.json
 max_eval_samples: 480
 per_device_eval_batch_size: 16

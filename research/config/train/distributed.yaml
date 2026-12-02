@@ -40,5 +40,7 @@ dataloader_num_workers: 4
 accelerator_config:
   dispatch_batches: false
 torch_compile: false  # true compiles the model with torch.compile (Trainer option)
-# deepspeed: config/train/ds_config/ds_zero1.json  # ZeRO, or research/config/train/ds_config/ds_zero0_tp.json for AutoTP; the JSON's "auto" fp16 / bf16 take fp16 / bf16 from this YAML
+# ZeRO, or research/config/train/ds_config/ds_zero0_tp.json for AutoTP; the JSON's "auto" fp16 / bf16 take fp16 / bf16
+# from this YAML:
+# deepspeed: examples/config/train/ds_config/ds_zero1.json
 report_to: none

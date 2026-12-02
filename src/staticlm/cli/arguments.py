@@ -99,7 +99,9 @@ class ModelArguments:
     ] = None
     config_name: Annotated[
         str | None,
-        Field(description='Model config JSON file (see config/model/). Its model_type picks the model class.'),
+        Field(
+            description='Model config JSON file (see examples/config/model/). Its model_type picks the model class.'
+        ),
     ] = None
     model_type: Annotated[
         str, Field(description='Model type whose default config is used when config_name is not set.')

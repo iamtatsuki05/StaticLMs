@@ -77,12 +77,12 @@ def test_the_schema_of_a_config_file_describes_every_argument_and_checks_the_bun
     }
     assert {name: field.get('description') for name, field in schema['properties'].items()} == expected
     validator = jsonschema.Draft202012Validator(schema)
-    configs = sorted((REPO_ROOT / 'config' / command).glob('*.yaml'))
+    configs = sorted((REPO_ROOT / 'examples' / 'config' / command).glob('*.yaml'))
     assert configs
     for config in configs:
         assert not list(validator.iter_errors(yaml.safe_load(config.read_text()))), config
     assert not validator.is_valid({'learnig_rate': 0.001})
-    # Flags can give what a file leaves out, as --model_name_or_path to config/eval/lm.yaml.
+    # Flags can give what a file leaves out, as --model_name_or_path to examples/config/eval/lm.yaml.
     assert validator.is_valid({})
     defaults: dict[str, dict[str, Any]] = {'train': {'include_for_metrics': []}, 'eval': {'temperatures': [1.0, 0.7]}}
     expected_defaults = defaults[command]

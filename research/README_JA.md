@@ -89,7 +89,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 | `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
 | `--T 512` | `text_config.n_positions: 512` |
 | `--bs 64` | `per_device_train_batch_size: 64` |
-| `--max_eval_windows 480 --eval_bs 16` | `config/eval/lm.yaml` の `max_eval_samples: 480`、`per_device_eval_batch_size: 16` |
+| `--max_eval_windows 480 --eval_bs 16` | `examples/config/eval/lm.yaml` の `max_eval_samples: 480`、`per_device_eval_batch_size: 16` |
 
 #### 二段の言語モデル
 
@@ -354,7 +354,7 @@ research/staticlm_research/
 
 `custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
 
-既定の optimizer は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `research/config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。staticlm の言語モデルの設定(`config/train/lm_baseline.yaml`、`lm_static.yaml`)にも、`--decay_all_parameters true` で試作と同じ decay をかけられます。
+既定の optimizer は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `research/config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。staticlm の言語モデルの設定(`examples/config/train/lm_baseline.yaml`、`lm_static.yaml`)にも、`--decay_all_parameters true` で試作と同じ decay をかけられます。
 
 DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると AutoTP になります([DeepSpeed AutoTP](#deepspeed-autotp) を参照)。
 

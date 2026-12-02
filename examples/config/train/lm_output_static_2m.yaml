@@ -1,18 +1,20 @@
-# The lightest language model: the static table fixed at the input and at the output.
-# The output layer scores against the fixed static rows through a learned map, so only that map, the per-token
-# bias, the input projection and the Transformer are trained (1,082,456 values for this config, against
-# 16,069,208 for lm_baseline.yaml).
-# --config_overrides input_embedding=static_init trains a copy of the rows instead (8,641,624 trained values).
-# --config_overrides output_embedding=learned gives back the ordinary output layer.
+# The output layer scored against a separate, narrower static table: the 64-wide rows of potion-base-2M, while the
+# input keeps the 256-wide rows of potion-base-8M (the two share one tokenizer). The output costs 256 x 64 + 64 x
+# 29,528 multiply-accumulates per token, a quarter of the learned output's 256 x 29,528.
+# examples/config/model/lm_output_*.json hold the other output layers, for example --config_name
+# examples/config/model/lm_output_small_only.json (a learned rank-64 output) or lm_output_static_small.json (the
+# fixed rows and a 64-wide learned table); output_static_model_name_or_path applies to static, static_small and
+# static_init.
 # For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
-config_name: config/model/lm_static_tied.json
+config_name: examples/config/model/lm_output_static.json
 static_model_name_or_path: minishlab/potion-base-8M
+output_static_model_name_or_path: minishlab/potion-base-2M
 # WikiText-103 without special tokens, as in the preliminary experiment.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
 
-output_dir: outputs/lm_static_tied
+output_dir: outputs/lm_output_static_2m
 seed: 0
 max_steps: 10000
 # Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps

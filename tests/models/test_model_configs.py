@@ -1,4 +1,5 @@
-"""The shipped language model configs (`config/model/*.json` of `static_lm`) must build a model without dropout.
+"""The shipped language model configs (`examples/config/model/*.json` of `static_lm`) must build a model without
+dropout.
 
 The `mlm_*` configs describe a bidirectional Transformer and build the masked language model.
 """
@@ -12,7 +13,7 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForMaskedLM
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 
-CONFIG_DIR = Path(__file__).parents[2] / 'config' / 'model'
+CONFIG_DIR = Path(__file__).parents[2] / 'examples' / 'config' / 'model'
 LM_CONFIGS = [p for p in sorted(CONFIG_DIR.glob('*.json')) if json.loads(p.read_text())['model_type'] == 'static_lm']
 
 

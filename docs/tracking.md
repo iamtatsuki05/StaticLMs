@@ -21,7 +21,7 @@ On the command line, `--report_to` takes one integration (`--report_to wandb`) o
 
 ```bash
 export WANDB_PROJECT=staticlm
-staticlm train config/train/lm_static.yaml --report_to wandb
+staticlm train examples/config/train/lm_static.yaml --report_to wandb
 ```
 
 ## Run name

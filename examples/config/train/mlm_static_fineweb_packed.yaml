@@ -4,7 +4,7 @@
 # only to the tokens of its own document or piece, in both directions (docs/training.md, "Packing"). [CLS] starts
 # and [SEP] ends every document, so only its first piece starts with [CLS] and only its last ends with [SEP].
 # Needs trl 1.19 or later: pip install 'staticlm[packing]'.
-config_name: config/model/mlm_static.json
+config_name: examples/config/model/mlm_static.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
 validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet

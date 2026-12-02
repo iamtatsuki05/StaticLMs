@@ -14,7 +14,7 @@ from staticlm.static_table import StaticModelFile
 from staticlm.training_args import REPLACING_SECTIONS, load_deepspeed_config
 from tests.config_files import write_config
 
-CONFIG_DIR = Path(__file__).parents[1] / 'config'
+CONFIG_DIR = Path(__file__).parents[1] / 'examples' / 'config'
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train').glob('*.yaml')), ids=lambda p: p.name)
@@ -24,7 +24,7 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     # Both would make every step wait for the GPU (docs/training.md).
     assert arguments.training_args.include_num_input_tokens_seen == 'no'
     assert arguments.training_args.logging_nan_inf_filter is False
-    monkeypatch.chdir(CONFIG_DIR.parent)  # config_name is relative to the repository root
+    monkeypatch.chdir(CONFIG_DIR.parents[1])  # config_name is relative to the repository root
     modeling = 'staticlm.models.static_lm.modeling_static_lm'
     (tmp_path / 'model.safetensors').touch()
     file = StaticModelFile(tmp_path / 'model.safetensors', 'org/model', 'a' * 40)
