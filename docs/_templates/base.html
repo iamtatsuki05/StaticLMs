@@ -1,0 +1,9 @@
+{% extends "!base.html" %}
+{#- The ICO serves browsers without SVG favicons. The SVG is listed again after it, with its type, so that browsers
+    that read SVG prefer it over the ICO: furo's html_favicon link comes first and has no type. -#}
+{%- block extrahead %}
+{{ super() }}
+<link rel="icon" href="{{ pathto('_static/brand/favicon/favicon.ico', 1) }}" sizes="32x32">
+<link rel="icon" href="{{ pathto('_static/brand/favicon/favicon.svg', 1) }}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{ pathto('_static/brand/favicon/apple-touch-icon.png', 1) }}">
+{%- endblock %}

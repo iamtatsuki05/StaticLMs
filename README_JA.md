@@ -1,8 +1,22 @@
-# staticlm
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/logo/lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/logo/lockup-light.svg">
+    <img alt="staticlm" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/readme/pypi-logo.png" width="360">
+  </picture>
+</p>
 
-[English](README.md) / 日本語
+<p align="center">static 埋め込みを土台にした軽量な言語モデル</p>
 
-- ドキュメント: <https://iamtatsuki05.github.io/staticlm/>(ガイドと API リファレンス。日本語のページもあります)
+<p align="center">
+  <a href="https://github.com/iamtatsuki05/staticlm/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iamtatsuki05/staticlm/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/iamtatsuki05/staticlm/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/iamtatsuki05/staticlm"></a>
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue">
+</p>
+
+<p align="center"><a href="README.md">English</a> / 日本語</p>
+
+- ドキュメント: [docs/ja/](docs/ja/)(ガイド。API リファレンスを含むサイトはまだ公開していません)
 - リポジトリ: <https://github.com/iamtatsuki05/staticlm>
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
@@ -15,6 +29,13 @@ staticlm は、static 埋め込み(model2vec)を土台にした小さな文生�
 予備実験の研究用のモデル(文中のトークンの static 埋め込みの和から文を生成する ReScan デコーダと、二段の言語モデル)は、パッケージには含めていません。専用の入口と設定とともに [research/](research/) に置いています。
 
 どのモデルも Hugging Face の `PreTrainedModel` なので、`save_pretrained` / `from_pretrained` での保存と読み込み、`AutoModelForCausalLM`(masked language model は `AutoModelForMaskedLM`)からの読み込み(どちらの本体も `AutoModel` から読めます)、`transformers.Trainer` での学習がそのまま使えます。1 回の実験の条件は、設定ファイル(YAML、JSON、TOML)1 つにまとまっています。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/overview-dark.svg">
+    <img alt="トークン「cat」を、凍結した静的な表(static_table)の 1 行として引きます。その行が入力の埋め込みになり、学習する Transformer(text_model)を通ったあと、出力層(lm_head)が表の各行との内積で語彙全体を採点し、次のトークン「sat」を選びます。input_embedding と output_embedding を static にした場合の図です。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/overview-light.svg" width="830">
+  </picture>
+</p>
 
 ## インストール
 
@@ -140,6 +161,13 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 ```
 
 `model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([docs/ja/training.md](docs/ja/training.md#トークンの行を-model2vec-に書き出す))。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/ecosystem-dark.svg">
+    <img alt="中央が staticlm です。静的な表を model2vec から読み込み(load_static_table)、トークンごとの行を model2vec のモデルとして書き出せます(to_static_model)。sentence-transformers は、masked LM の本体(StaticLMModel)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/ecosystem-light.svg" width="830">
+  </picture>
+</p>
 
 ## 選べるもの
 

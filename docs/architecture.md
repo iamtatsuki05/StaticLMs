@@ -15,6 +15,13 @@ A training batch is `{"input_ids": (B, T), "labels": (B, T)}`. The model reads t
 
 ## Language model
 
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="_static/brand/diagrams/overview-dark.svg">
+    <img alt="A token, &quot;cat&quot;, is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, &quot;sat&quot;. Shown with input_embedding and output_embedding set to static." src="_static/brand/diagrams/overview-light.svg" width="830">
+  </picture>
+</p>
+
 `StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long blocks (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
 
 ```
@@ -33,6 +40,13 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 `StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt and reuses the Transformer's key and value cache between steps. The tokens with and without the cache are the same. A prompt plus the new tokens must fit in the Transformer's positions (`n_positions` for GPT-2). With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm-eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature, as in the prototype's `flow.py`. The generation config has no end-of-sequence token, so `generate` always adds `max_new_tokens` tokens. Build a prompt with `add_special_tokens=False`: with the default, the tokenizer ends it with `[SEP]`, which in the training data starts a new document.
 
 `input_embedding` decides what a token read at a position becomes. This is the axis of experiment C.
+
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="_static/brand/diagrams/embeddings-dark.svg">
+    <img alt="The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E." src="_static/brand/diagrams/embeddings-light.svg" width="830">
+  </picture>
+</p>
 
 | Name | Input at a position reading token `x` | Trained |
 |---|---|---|
@@ -101,6 +115,13 @@ The GPT-2 layer has the same parameters as the prototype's block. Each count is 
 A `static_init` model stores the table twice, the frozen one and the trained copy.
 
 ## Masked language model
+
+<p align="center" class="slm-figure">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="_static/brand/diagrams/objectives-dark.svg">
+    <img alt="Two models on the same static input embedding. StaticLMForCausalLM reads &quot;the cat sat on&quot; and predicts each next token, &quot;cat sat on mat&quot;; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads &quot;the [MASK] sat on&quot; in both directions and predicts the masked token, &quot;cat&quot;; its trained body is a sentence encoder." src="_static/brand/diagrams/objectives-light.svg" width="830">
+  </picture>
+</p>
 
 `StaticLMForMaskedLM` is the encoder made of the same parts as the language model, for a bidirectional Transformer in `text_config` (`bert`, `modernbert`, ...). Training masks a share of each block's tokens and scores each chosen position on its original token (see [training.md](training.md#masked-language-model)):
 

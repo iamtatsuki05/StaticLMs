@@ -117,7 +117,7 @@ split-on-trailing-comma = true
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "tests", "research/staticlm_research", "research/tools", "research/tests"]
+files = ["src", "tests", "research/staticlm_research", "research/tools", "research/tests", "tools"]
 ignore_missing_imports = true
 disallow_untyped_defs = true
 no_implicit_optional = true
