@@ -5,30 +5,164 @@ import math
 import shutil
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
 from datasets import Dataset
+from huggingface_hub import ModelCard
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GenerationConfig
 
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_model, build_trainer, main, train
+from staticlm.cli.train import build_model, build_trainer, card_datasets, main, save_final_model, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
-from tests.cli.conftest import Parse
+from tests.cli.conftest import Parse, run_card_usage
 
 
-def test_train_saves_a_loadable_model(train_config: dict[str, Any], parse: Parse) -> None:
-    final_dir = train(parse(train_config))
+def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    train_config['learning_rate'] = 2e-3
 
-    model = StaticLMForCausalLM.from_pretrained(final_dir)
-    assert final_dir == Path(train_config['output_dir']) / 'final'
+    saved = train(parse(train_config))
+
+    assert saved == Path(train_config['output_dir'])
+    model = StaticLMForCausalLM.from_pretrained(saved)
     assert model.config.vocab_size == 40 and model.config.input_embedding == 'learned'
+    assert AutoTokenizer.from_pretrained(saved).convert_tokens_to_ids(['[PAD]', '[SEP]']) == [0, 3]
+    assert not (saved / 'final').exists()
+    card = ModelCard.load(saved / 'README.md')
+    assert (card.data.library_name, card.data.pipeline_tag) == ('staticlm', 'text-generation')
+    # The table is a local directory, so no base model, and the card shows no path of this machine.
+    assert card.data.base_model is None and card.data.datasets is None
+    assert '- learning_rate: 0.002' in card.text and '- training_steps: 40' in card.text
+    assert '- train_loss: ' in card.text
+    assert str(Path(train_config['output_dir']).parent) not in card.content
+
+
+def test_the_card_names_a_hub_dataset_but_not_a_local_one(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    files = {'train_file': None, 'validation_file': None}
+    for dataset_name, datasets in (('org/corpus', ['org/corpus']), (str(tmp_path), None)):
+        assert card_datasets(parse(train_config | files | {'dataset_name': dataset_name}).data_args) == datasets
+
+
+# Without hub_model_id the Trainer creates a repository named after output_dir in the user's namespace.
+@pytest.mark.parametrize(
+    ('hub_model_id', 'repo_id'), [('someone/tiny-staticlm', 'someone/tiny-staticlm'), (None, 'someone/out')]
+)
+def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, hub_model_id: str | None, repo_id: str
+) -> None:
+    uploads: list[str] = []
+
+    class Api:
+        def create_repo(self, repo_id: str, **kwargs: Any) -> Any:
+            return SimpleNamespace(repo_id=repo_id if '/' in repo_id else f'someone/{repo_id}')
+
+        def upload_folder(self, *, folder_path: str, **kwargs: Any) -> str:
+            uploads.append((Path(folder_path) / 'README.md').read_text())
+            return 'commit'
+
+    monkeypatch.setattr('transformers.trainer.hf_api', Api)
+    train_config.update(push_to_hub=True, hub_model_id=hub_model_id, hub_strategy='end', max_steps=2)
+    trainer = build_trainer(parse(train_config))
+    trainer.card_datasets = ['org/corpus']
+    trainer.train()
+
+    output_dir = save_final_model(trainer)
+
+    local = (output_dir / 'README.md').read_text()
+    assert uploads and uploads[-1] == local
+    card = ModelCard.load(output_dir / 'README.md')
+    assert card.data.datasets == ['org/corpus']
+    # The usage examples name the Hub id with its namespace, which pipeline() can read.
+    assert f"model='{repo_id}'" in card.text
+
+
+def test_the_card_reports_the_evaluation_of_the_best_step_whose_weights_are_saved(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    # Treating a higher loss as better makes the first evaluation, at step 3, the best one.
+    train_config.update(
+        max_steps=9,
+        eval_strategy='steps',
+        eval_steps=3,
+        save_strategy='steps',
+        save_steps=3,
+        load_best_model_at_end=True,
+        metric_for_best_model='eval_loss',
+        greater_is_better=True,
+    )
+    trainer = build_trainer(parse(train_config))
+    trainer.train()
+
+    output_dir = save_final_model(trainer)
+
+    evaluations = {log['step']: log['eval_loss'] for log in trainer.state.log_history if 'eval_loss' in log}
+    assert trainer.state.best_global_step == 3 and evaluations[3] != evaluations[9]
+    text = ModelCard.load(output_dir / 'README.md').text
+    assert 'The saved weights are those of step 3' in text
+    assert f'- eval_loss: {evaluations[3]} (step 3)' in text
+    assert not [p for p in output_dir.glob('checkpoint-*/README.md')]
+
+
+def test_the_card_usage_runs_against_the_saved_directory(train_config: dict[str, Any], parse: Parse) -> None:
+    # Room for the example's prompt and its 32 new tokens.
+    train_config.update(text_config_overrides='n_embd=32,n_layer=1,n_positions=64', max_steps=1)
+    output_dir = train(parse(train_config))
+
+    assert run_card_usage(output_dir) == 1
+
+
+def test_a_readme_of_your_own_stays_through_a_resumed_run(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(save_strategy='steps', save_steps=2, max_steps=2)
+    output_dir = train(parse(train_config))
+    (output_dir / 'README.md').write_text('my own card\n')
+
+    train(parse(train_config | {'max_steps': 4, 'resume_from_checkpoint': str(output_dir / 'checkpoint-2')}))
+
+    assert (output_dir / 'README.md').read_text() == 'my own card\n'
+
+
+def test_the_card_lists_the_schedule_arguments(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(
+        lr_scheduler_type='warmup_stable_decay',
+        lr_scheduler_kwargs={'num_decay_steps': 4, 'decay_type': 'linear', 'min_lr_ratio': 0.0},
+    )
+    output_dir = train(parse(train_config))
+
+    text = ModelCard.load(output_dir / 'README.md').text
+    assert "- lr_scheduler_kwargs: {'decay_type': 'linear', 'min_lr_ratio': 0.0, 'num_decay_steps': 4}" in text
+
+
+@pytest.mark.parametrize(('add_special_tokens', 'eos_token_id'), [(True, 3), (False, None)])
+def test_generation_stops_at_sep_when_the_texts_end_in_it(
+    train_config: dict[str, Any], parse: Parse, add_special_tokens: bool, eos_token_id: int | None
+) -> None:
+    saved = train(parse(train_config | {'add_special_tokens': add_special_tokens, 'max_steps': 1}))
+
+    assert GenerationConfig.from_pretrained(saved).eos_token_id == eos_token_id
+
+
+def test_training_records_the_pad_token_without_the_trainers_warning(
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr('transformers.trainer_utils.logger.warning', lambda message, *args: warnings.append(message))
+
+    saved = train(parse(train_config | {'max_steps': 1}))
+
+    assert not [w for w in warnings if 'PAD/BOS/EOS' in w]
+    loaded = StaticLMForCausalLM.from_pretrained(saved)
+    assert loaded.config.get_text_config().pad_token_id == loaded.generation_config.pad_token_id == 0
 
 
 def test_main_trains_from_a_config_file_and_flags(
@@ -38,7 +172,7 @@ def test_main_trains_from_a_config_file_and_flags(
     output_dir = tmp_path / 'from_flags'
     monkeypatch.setattr('sys.argv', ['staticlm-train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)])
     main()
-    assert (output_dir / 'final' / 'model.safetensors').exists()
+    assert (output_dir / 'model.safetensors').exists()
 
 
 def _write_lm_config(path: Path, **text_config: Any) -> str:

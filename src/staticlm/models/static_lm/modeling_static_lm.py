@@ -1,6 +1,7 @@
 import copy
 import inspect
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,7 +18,9 @@ from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
+from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 
+from staticlm.model_card import write_model_card
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.static_table import read_static_table, static_model_file
 
@@ -378,6 +381,28 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     # Lets `attn_implementation='sdpa'` or `'eager'` reach the Transformer. Flash and flex attention are refused
     # until they have been checked with a Transformer that supports them.
     _supports_sdpa = True
+    card_pipeline_tag: ClassVar[str]
+    """The Hub task of the model, which its card (`staticlm.model_card`) states."""
+
+    def __init__(self, config: StaticLMConfig, *args: Any, **kwargs: Any) -> None:
+        super().__init__(config, *args, **kwargs)
+        # The tags transformers adds to a card when it pushes; a list per model, since push_to_hub appends to it.
+        self.model_tags = ['staticlm']
+
+    def save_pretrained(
+        self, save_directory: str | os.PathLike[str], is_main_process: bool = True, *args: Any, **kwargs: Any
+    ) -> None:
+        """`PreTrainedModel.save_pretrained`, then the model card, `README.md`.
+
+        The card names staticlm as the library (`staticlm.model_card.write_model_card`). It replaces only a card
+        staticlm wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
+        the training arguments; saving the model again in its directory goes back to the card without them. A Trainer
+        checkpoint (a directory named `checkpoint-*`) gets no card. With
+        `push_to_hub=True`, transformers uploads before this card is written.
+        """
+        super().save_pretrained(save_directory, is_main_process, *args, **kwargs)
+        if is_main_process and not Path(save_directory).name.startswith(f'{PREFIX_CHECKPOINT_DIR}-'):
+            write_model_card(self, save_directory)
 
     @classmethod
     def from_model2vec(
@@ -633,6 +658,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
     input_table_use: TableUse
     # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('static_table',)
+    card_pipeline_tag = 'feature-extraction'
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
@@ -902,6 +928,7 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
     # The Trainer takes a `forward` with `**kwargs` as one that normalizes its loss by `num_items_in_batch`, and then
     # stops dividing the loss by the gradient accumulation steps. This loss is a plain mean over the batch.
     accepts_loss_kwargs = False
+    card_pipeline_tag = 'text-generation'
 
     def __init__(
         self,
@@ -994,6 +1021,7 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
 
     # See StaticLMForCausalLM: the loss is a plain mean over the masked tokens of the batch.
     accepts_loss_kwargs = False
+    card_pipeline_tag = 'fill-mask'
     masked_head_modules: ClassVar[tuple[str, ...]] = ('transform',)
     """The modules this head holds beside `model` and `lm_head`, which `StaticLMForCausalLM` lacks. `from_pretrained`
     tells the two heads' checkpoints apart by their weights."""

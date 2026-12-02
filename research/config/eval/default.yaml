@@ -1,5 +1,5 @@
 # Dev-set scoring used for every reported number: the first 4,000 blocks of the WikiText-103 validation split.
-model_name_or_path: outputs/default/final
+model_name_or_path: outputs/default
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false  # as the model was trained (research/config/train/)

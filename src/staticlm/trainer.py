@@ -7,10 +7,24 @@ from typing import Any
 import torch
 from accelerate import Accelerator
 from torch import nn
-from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
+from transformers import (
+    PreTrainedModel,
+    PreTrainedTokenizerBase,
+    Trainer,
+    TrainerCallback,
+    TrainerControl,
+    TrainerState,
+    TrainingArguments,
+)
+from transformers.modelcard import extract_hyperparameters_from_trainer
 
+from staticlm.model_card import write_model_card
+from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
 from staticlm.training_args import StaticLMTrainingArguments
+
+RESULT_KEYS = ('train_loss', 'eval_loss', 'eval_perplexity', 'num_input_tokens_seen')
+"""The logged values a model card lists, each the last one logged."""
 
 
 def input_tokens(inputs: Mapping[str, Any]) -> torch.Tensor | int:
@@ -187,6 +201,9 @@ class StaticLMTrainer(Trainer):
     `num_input_tokens_seen`, counted by `InputTokenCounter` unless `include_num_input_tokens_seen` turns on the
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
+    Args:
+        card_datasets: Hub ids of the training datasets, which the model card (`create_model_card`) lists.
+
     Raises:
         ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
             defaults.
@@ -199,6 +216,7 @@ class StaticLMTrainer(Trainer):
         model: PreTrainedModel | nn.Module | None = None,
         args: TrainingArguments | None = None,
         *rest: Any,
+        card_datasets: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
         if args is None:
@@ -209,19 +227,111 @@ class StaticLMTrainer(Trainer):
                 'with StaticLMTrainingArguments, which takes every TrainingArguments argument'
             )
         super().__init__(model, args, *rest, **kwargs)
+        self.card_datasets = card_datasets
         self.token_counter = InputTokenCounter()
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
 
     def train(self, *args: Any, **kwargs: Any) -> Any:
-        """`Trainer.train`, after checking that every process holds the same static tables.
+        """`Trainer.train`, after checking that every process holds the same static tables and recording the
+        tokenizer's pad token in the model's configs.
+
+        The tokenizer (`processing_class`) is saved with the model, so its `pad_token_id` goes where `generate` and
+        the Trainer read it, `config.get_text_config()` and `generation_config`, when they state none: a model from
+        `from_model2vec` starts without one, and the Trainer would otherwise fill it in with a warning.
 
         Raises:
             ValueError: A static table differs between the processes of a distributed run.
         """
         self._check_static_tables_match()
+        self._record_pad_token()
         return super().train(*args, **kwargs)
+
+    def _record_pad_token(self) -> None:
+        tokenizer, model = self.processing_class, self.model
+        if not isinstance(tokenizer, PreTrainedTokenizerBase) or not isinstance(model, PreTrainedModel):
+            return
+        if tokenizer.pad_token_id is None:
+            return
+        # A model that cannot generate has no generation_config.
+        for config in (model.config.get_text_config(), getattr(model, 'generation_config', None)):
+            if config is not None and getattr(config, 'pad_token_id', None) is None:
+                config.pad_token_id = tokenizer.pad_token_id
+
+    def create_model_card(
+        self,
+        language: str | None = None,
+        license: str | None = None,
+        tags: str | list[str] | None = None,
+        model_name: str | None = None,
+        finetuned_from: str | None = None,
+        tasks: str | list[str] | None = None,
+        dataset_tags: str | list[str] | None = None,
+        dataset: str | list[str] | None = None,
+        dataset_args: str | list[str] | None = None,
+    ) -> None:
+        """Write the card of a staticlm model, `README.md` in `output_dir`, with the training arguments and results.
+
+        It replaces the card of `Trainer.create_model_card`, which names transformers as the library
+        (`staticlm.model_card.write_model_card`), and keeps a `README.md` that staticlm did not write.
+        `Trainer.push_to_hub` calls it before uploading `output_dir`, so every call writes the same card: the usage
+        examples name `hub_model_id`, and the datasets are `card_datasets` unless `dataset` is given. `model_name`
+        is not used. A model of another type, such as a research model, gets the Trainer's card.
+
+        Args:
+            dataset: Hub ids of the training datasets, for the card's metadata, in place of `card_datasets`.
+
+        Raises:
+            ValueError: `finetuned_from`, `tasks`, `dataset_tags` or `dataset_args` is given for a staticlm model,
+                whose card takes the base model and the task from the model.
+        """
+        model = self.accelerator.unwrap_model(self.model)
+        if not isinstance(model, StaticLMPreTrainedModel):
+            super().create_model_card(
+                language, license, tags, model_name, finetuned_from, tasks, dataset_tags, dataset, dataset_args
+            )
+            return
+        derived = {
+            'finetuned_from': finetuned_from,
+            'tasks': tasks,
+            'dataset_tags': dataset_tags,
+            'dataset_args': dataset_args,
+        }
+        if given := sorted(name for name, value in derived.items() if value is not None):
+            raise ValueError(
+                f'the card of a staticlm model takes the base model and the task from the model, not {given}'
+            )
+        if not self.is_world_process_zero():
+            return
+        assert self.args.output_dir is not None  # TrainingArguments fills in a default
+        hyperparameters = extract_hyperparameters_from_trainer(self) | {'weight_decay': self.args.weight_decay}
+        if self.args.bf16:
+            hyperparameters['bf16'] = True
+        if self.args.lr_scheduler_kwargs:
+            hyperparameters['lr_scheduler_kwargs'] = self.args.lr_scheduler_kwargs
+        if self.args.use_muon:
+            hyperparameters |= {'use_muon': True, 'muon_learning_rate': self.args.muon_learning_rate}
+        # With load_best_model_at_end the saved weights are the best step's, so the evaluation is that step's.
+        best = self.state.best_global_step if self.args.load_best_model_at_end else None
+        results: dict[str, tuple[float, int]] = {}
+        for log in self.state.log_history:
+            for key in RESULT_KEYS:
+                if key in log and (best is None or not key.startswith('eval_') or log['step'] == best):
+                    results[key] = (log[key], int(log['step']))
+        write_model_card(
+            model,
+            self.args.output_dir,
+            # The repository the Trainer pushes to: init_hf_repo resolves its namespace, also without hub_model_id.
+            model_id=self.hub_model_id or self.args.hub_model_id,
+            language=language,
+            license=license,
+            tags=[tags] if isinstance(tags, str) else tags,
+            datasets=self.card_datasets if dataset is None else [dataset] if isinstance(dataset, str) else dataset,
+            hyperparameters=hyperparameters,
+            results=results,
+            best_step=best,
+        )
 
     def _check_static_tables_match(self) -> None:
         # DDP and DeepSpeed broadcast no buffer, the static tables included, so each process trains with the tables

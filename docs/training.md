@@ -98,7 +98,7 @@ import staticlm  # registers static_lm with the Auto classes
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
-body = Transformer('outputs/mlm_static/final')  # loads the trained StaticLMModel through AutoModel
+body = Transformer('outputs/mlm_static')  # loads the trained StaticLMModel through AutoModel
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 256)
 encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that directory) loads it again
@@ -115,8 +115,8 @@ import staticlm  # registers static_lm with the Auto classes
 from model2vec import StaticModel
 from transformers import AutoModel, AutoTokenizer
 
-model = AutoModel.from_pretrained('outputs/lm_baseline/final')
-tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+model = AutoModel.from_pretrained('outputs/lm_baseline')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline')
 model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_baseline/model2vec')
 static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
@@ -218,11 +218,23 @@ staticlm does not use the Trainer's own count because it calls `.item()` after e
 
 ### A NaN or infinite loss stops training
 
-staticlm sets `logging_nan_inf_filter: false` (the Trainer's default is `true`). A NaN or infinite loss at any step then makes the logged `loss` of that interval NaN or infinite. `StaticLMTrainer.log` passes that log to `log_history` and the trackers, and then raises `RuntimeError`. When checkpoints are saved at logging steps, as in the shipped configs, the run stops before the checkpoint of that step is saved, so `save_total_limit` does not delete the last good checkpoint. A checkpoint saved between two logs can hold NaN weights: with a `save_steps` that is not a multiple of `logging_steps`, or at the last step when `max_steps` is not a multiple of `logging_steps`. A NaN after the last log makes the final `train_loss` NaN, and training stops at that log, before `staticlm-train` saves `final/`. Without fp16's loss scaler, one such step makes the weights NaN, and training could not recover. Resume from the last checkpoint, for example with a lower `learning_rate`.
+staticlm sets `logging_nan_inf_filter: false` (the Trainer's default is `true`). A NaN or infinite loss at any step then makes the logged `loss` of that interval NaN or infinite. `StaticLMTrainer.log` passes that log to `log_history` and the trackers, and then raises `RuntimeError`. When checkpoints are saved at logging steps, as in the shipped configs, the run stops before the checkpoint of that step is saved, so `save_total_limit` does not delete the last good checkpoint. A checkpoint saved between two logs can hold NaN weights: with a `save_steps` that is not a multiple of `logging_steps`, or at the last step when `max_steps` is not a multiple of `logging_steps`. A NaN after the last log makes the final `train_loss` NaN, and training stops at that log, before `staticlm-train` saves the model. Without fp16's loss scaler, one such step makes the weights NaN, and training could not recover. Resume from the last checkpoint, for example with a lower `learning_rate`.
 
 The check reads the loss that the Trainer already averages at each `logging_steps`, so it adds no wait. It does not catch a loss that grows but stays finite. Watch `loss`, `grad_norm` and the `optimizer/*` norms for that.
 
 With `logging_nan_inf_filter: true`, the Trainer replaces a NaN or infinite step loss with the mean of the earlier steps of the interval, training goes on until `max_steps`, and evaluation leaves NaN or infinite blocks out of `eval_loss`. Once the weights are NaN, every step is NaN, and the logged `loss` is `0.0` (`perplexity` 1.0) while `grad_norm` is NaN. Set it to `true` with fp16 if you want the loss scaler to skip such steps and keep training.
+
+## Saving and sharing
+
+`staticlm-train` saves the trained model at the root of `output_dir`, as transformers' `run_clm.py` does, next to the Trainer's `checkpoint-*` directories: `config.json`, `generation_config.json`, `model.safetensors`, the static model's tokenizer and `README.md`, the model card. With `push_to_hub: true` the Trainer uploads that directory to `hub_model_id` at the end of training.
+
+- Training records the tokenizer's pad token (`[PAD]`, id 0 for potion) in the Transformer's config and in `generation_config.json`, so `generate` and `pipeline` read it, and the Trainer no longer warns that it aligned them. With `add_special_tokens: true` (the default) a causal language model learns to end each text with `[SEP]`, so `staticlm-train` writes the `[SEP]` id as `generation_config.eos_token_id` and `generate` stops there; with `false` it writes none.
+- `save_pretrained` of any staticlm model writes a model card, `README.md`, except into a Trainer checkpoint (`checkpoint-*`). `StaticLMTrainer.create_model_card`, which `staticlm-train` and `Trainer.push_to_hub` call, writes it with the training arguments (learning rate, batch size, steps, optimizer, schedule and its arguments, `bf16`) and the last training and evaluation losses, each with its step; with `load_best_model_at_end`, the evaluation of the best step, whose weights are saved. A card staticlm wrote starts with an HTML comment that says so, and staticlm replaces only such a card: remove the comment, or write a `README.md` of your own, and neither `save_pretrained` nor the Trainer (a resumed run included) replaces it. The training arguments and results are written by `StaticLMTrainer.create_model_card` only: loading a trained model and saving it again in the same directory with `save_pretrained` leaves the card without them.
+- The usage examples name `hub_model_id` when it is set; otherwise they hold `<hub id or directory>` and say to replace it. The title is the last name of the directory as given. No card holds a path: a local static model or dataset is left out of the metadata, and a local table is named by its SHA-256 only.
+- The card's metadata says `library_name: staticlm`, the task (`pipeline_tag`: `text-generation`, `fill-mask` or `feature-extraction`) and, for a table read from the Hub, `base_model`. It states two sizes: the trained parameters (`num_parameters()`), and the values in the weight files, which the Hub shows as the model's size and which also count the fixed static tables.
+- What `library_name: staticlm` means on the Hub: the model page shows no "Use this model" snippet until staticlm is registered with the Hub's library list; `pipeline(model=id)` without a task stops with "This model is meant to be used with staticlm", while `pipeline('text-generation', model=id)` works; and transformers does not recognize the architecture without `import staticlm`. The card therefore starts with the `pip install` line and `import staticlm`. Downloads are counted as for any transformers model, from `config.json`.
+- The push uploads everything in `output_dir` except `checkpoint-*` and names starting with `_`, as transformers does. In a run of a shipped config (transformers 5.24), the files at the root held no host name, user name or home directory, with one exception below. `training_args.bin` holds the Trainer's arguments as given: `output_dir` as you wrote it, and `hub_token` if you set it there, so give `output_dir` as a relative path, as the shipped configs do, and the token through `HF_TOKEN`. With `report_to: tensorboard`, the Trainer writes its logs to `runs/<date>_<host name>/` in `output_dir`, whose directory and file names hold the machine's host name, and the push uploads them.
+- `model.push_to_hub(repo_id)` is transformers' own: it uploads the repository's card, or for a new repository transformers' default card, not the staticlm card. Save the model with `save_pretrained` and upload the directory, or push through the Trainer.
 
 ## Saving at chosen steps
 
@@ -274,7 +286,7 @@ The labels are `gold` (the reference continuation; `nll` and `distinct` only), a
 
 ```json
 {
-  "model_name_or_path": "outputs/lm_baseline/final",
+  "model_name_or_path": "outputs/lm_baseline",
   "dataset_name": "Salesforce/wikitext",
   "dataset_config_name": "wikitext-103-raw-v1",
   "validation_file": null,
@@ -304,8 +316,8 @@ from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokeniz
 from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.evaluation import causal_lm_metrics, distinct_ratio, evaluate_language_model
 
-model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline/final')
-tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline')
 data_args = DataArguments(
     dataset_name='Salesforce/wikitext', dataset_config_name='wikitext-103-raw-v1', add_special_tokens=False
 )

@@ -121,7 +121,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 ### 学習の引数(`StaticLMTrainingArguments`)
 
-`transformers.TrainingArguments` に下の引数を足したものです。それ以外(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)は transformers での意味のままです。モデルは `<output_dir>/final` に保存します。
+`transformers.TrainingArguments` に下の引数を足したものです。それ以外(`output_dir`、`max_steps`、`per_device_train_batch_size`、`learning_rate`、`adam_beta1`、`bf16`、`report_to`、`deepspeed`、`torch_compile` など)は transformers での意味のままです。モデルは `output_dir` の直下に、tokenizer と model card と一緒に保存します([training.md](training.md#保存と共有) を参照)。
 
 | 引数 | 既定値 | 意味 |
 |---|---|---|

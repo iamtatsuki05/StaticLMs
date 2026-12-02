@@ -121,7 +121,7 @@ The names and defaults of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0).
 
 ### Training arguments (`StaticLMTrainingArguments`)
 
-`transformers.TrainingArguments` plus the arguments below. All the others (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. The model is saved to `<output_dir>/final`.
+`transformers.TrainingArguments` plus the arguments below. All the others (`output_dir`, `max_steps`, `per_device_train_batch_size`, `learning_rate`, `adam_beta1`, `bf16`, `report_to`, `deepspeed`, `torch_compile`, ...) keep their transformers meaning. The model is saved at the root of `output_dir`, with its tokenizer and model card (see [training.md](training.md#saving-and-sharing)).
 
 | Argument | Default | Meaning |
 |---|---|---|

@@ -34,7 +34,7 @@ def test_train_command_logs_the_model_and_where_it_saved_it(train_config: dict[s
 
     assert ' - INFO - staticlm_research.train - rescan: ' in run.stdout
     assert 'trainable parameters' in run.stdout
-    assert f'Saved model to {tmp_path / "out" / "final"}' in run.stdout
+    assert f'Saved model to {tmp_path / "out"}\n' in run.stdout
 
 
 def test_evaluate_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_path: Path) -> None:

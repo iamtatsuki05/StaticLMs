@@ -171,7 +171,7 @@ for c in residual raw; do
 done
 for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
   uv run python -m staticlm_research.evaluate research/config/eval/default.yaml \
-      --model_name_or_path outputs/$name/final --output_file outputs/$name/eval.json
+      --model_name_or_path outputs/$name --output_file outputs/$name/eval.json
 done
 ```
 
@@ -224,7 +224,7 @@ from transformers import AutoModel, AutoTokenizer
 import staticlm_research  # rescan と span_lm を Auto クラスに登録する
 
 tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
-model = AutoModel.from_pretrained('outputs/default/final').eval()  # ReScanDecoder
+model = AutoModel.from_pretrained('outputs/default').eval()  # ReScanDecoder
 ids = tokenizer('the cat sat on the mat', add_special_tokens=False, return_tensors='pt').input_ids
 
 z = model.sentence_embedding(ids)  # (1, 256): static な行の和
@@ -423,7 +423,7 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 
 - AutoTP は各 rank にまとまった attention の head を渡すので、`num_attention_heads` が `autotp_size` で割り切れる必要があります(割り切れないとエラー)。4 head なら 4 分割までです。
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
-- AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。保存された `final/` のモデルは分割されておらず、GPU 1 枚で読み込めます。
+- AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。`output_dir` の直下に保存されたモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`research/config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
 - staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](../docs/ja/training.md#トークン数) を参照)。`optimizer/*` の統計も、各プロセスが持つ分のパラメータだけの値になります。
 

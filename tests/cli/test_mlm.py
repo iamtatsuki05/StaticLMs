@@ -11,8 +11,8 @@ from transformers import AutoModelForMaskedLM
 
 from staticlm import StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_trainer
-from tests.cli.conftest import Parse
+from staticlm.cli.train import build_trainer, train
+from tests.cli.conftest import Parse, run_card_usage
 
 SPECIAL_IDS = torch.tensor([0, 1, 2, 3, 4])  # [PAD], [UNK], [CLS], [SEP], [MASK] in the fixture's vocabulary
 
@@ -102,3 +102,14 @@ def test_mlm_arguments_are_converted_from_the_file_and_the_flags(mlm_config: dic
         ArgumentsError, match="mlm: Input should be a valid boolean, unable to interpret input \\(got 'maybe'\\)"
     ):
         parse(mlm_config | {'mlm': 'maybe'})
+
+
+def test_the_card_usage_runs_against_the_saved_directory(mlm_config: dict[str, Any], parse: Parse) -> None:
+    # Room for the example's sentence with [CLS] and [SEP].
+    model_config = json.loads(Path(mlm_config['config_name']).read_text())
+    model_config['text_config']['max_position_embeddings'] = 16
+    Path(mlm_config['config_name']).write_text(json.dumps(model_config))
+    output_dir = train(parse(mlm_config | {'max_steps': 1}))
+
+    # The fill-mask example; the sentence-transformers one runs only where that library is installed.
+    assert run_card_usage(output_dir) >= 1

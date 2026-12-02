@@ -1,3 +1,8 @@
+import importlib.util
+import os
+import re
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -59,3 +64,24 @@ def parse(tmp_path: Path) -> Parse:
         return parse_arguments([str(path), *flags])
 
     return parse
+
+
+def run_card_usage(directory: Path) -> int:
+    """Run each Python example of the model card in `directory` in a new process, against that directory: the card's
+    placeholder for the model id is replaced by its path. An example that needs a library that is not installed is
+    skipped.
+
+    Returns:
+        The number of examples run.
+    """
+    from staticlm.model_card import PLACEHOLDER
+
+    examples = re.findall(r'```python\n(.*?)```', (directory / 'README.md').read_text(), re.DOTALL)
+    run = 0
+    for example in examples:
+        if 'sentence_transformers' in example and importlib.util.find_spec('sentence_transformers') is None:
+            continue
+        code = example.replace(PLACEHOLDER, str(directory))
+        subprocess.run([sys.executable, '-c', code], check=True, env=os.environ | {'HF_HUB_OFFLINE': '1'})
+        run += 1
+    return run
