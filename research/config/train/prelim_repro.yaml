@@ -1,0 +1,32 @@
+# Same settings as the preliminary experiment (research/prelim/sd.py, runs4 g32_res_r1 / g32_z_r1):
+# warmup x cosine from step 0, AdamW(0.9, 0.95) with weight decay 0.01 on every parameter.
+config_name: research/config/model/rescan.json
+static_model_name_or_path: minishlab/potion-base-8M
+# WikiText-103 without special tokens, as in the preliminary experiment.
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false
+
+output_dir: outputs/prelim_repro
+seed: 0
+max_steps: 10000
+# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
+# x block_size (the max_position_embeddings of the model): 1024 x 1 x 1 x 32 = 32,768 on one GPU.
+per_device_train_batch_size: 1024
+learning_rate: 1.0e-3
+optim: adamw_torch
+adam_beta1: 0.9
+adam_beta2: 0.95
+adam_epsilon: 1.0e-8
+weight_decay: 0.01
+decay_all_parameters: true
+max_grad_norm: 1.0
+custom_lr_scheduler: prelim_cosine
+warmup_steps: 300
+bf16: true
+logging_steps: 250
+save_strategy: steps
+save_steps: 2000
+save_total_limit: 1
+dataloader_num_workers: 4
+report_to: none

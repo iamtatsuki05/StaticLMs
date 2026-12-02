@@ -5,14 +5,12 @@ from typing import Any
 
 import torch
 from datasets import Dataset, List
-from torch import nn
 from transformers import PreTrainedModel, Trainer, TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 from transformers.trainer_pt_utils import AcceleratorConfig
 
 from staticlm.data.packing import SEQ_LENGTHS, mean_row_length
 from staticlm.train.arguments import StaticLMTrainingArguments
 from staticlm.train.optimizers import ChainedOptimizer, build_muon_optimizer
-from staticlm.train.schedulers import build_custom_scheduler
 
 
 class BlockTokenCounter(TrainerCallback):
@@ -155,7 +153,7 @@ def perplexity(loss: float) -> float:
 
 
 class StaticLMTrainer(Trainer):
-    """`Trainer` with staticlm's optimizer and schedule options and extra logged metrics.
+    """`Trainer` with staticlm's optimizer options and extra logged metrics.
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names. Every log also gets
@@ -191,11 +189,6 @@ class StaticLMTrainer(Trainer):
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
 
-    def get_decay_parameter_names(self, model: nn.Module) -> list[str]:
-        if self.args.decay_all_parameters:
-            return [name for name, _ in model.named_parameters()]
-        return super().get_decay_parameter_names(model)
-
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         if not self.args.use_muon or self.optimizer is not None:
             return super().create_optimizer(model)
@@ -212,22 +205,6 @@ class StaticLMTrainer(Trainer):
             self.args.muon_momentum,
         )
         return self.optimizer
-
-    def create_scheduler(
-        self, num_training_steps: int, optimizer: torch.optim.Optimizer | None = None
-    ) -> torch.optim.lr_scheduler.LRScheduler:
-        name = self.args.custom_lr_scheduler
-        if self.lr_scheduler is not None or name is None:
-            return super().create_scheduler(num_training_steps, optimizer)
-        optimizer = optimizer if optimizer is not None else self.optimizer
-        if optimizer is None:
-            raise RuntimeError('create the optimizer before the scheduler')
-        scheduler = build_custom_scheduler(
-            name, optimizer, self.args.get_warmup_steps(num_training_steps), num_training_steps
-        )
-        self.lr_scheduler = scheduler
-        self._created_lr_scheduler = True
-        return scheduler
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
         logs['num_input_tokens_seen'] = self.state.num_input_tokens_seen

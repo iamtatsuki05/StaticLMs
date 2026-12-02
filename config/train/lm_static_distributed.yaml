@@ -1,0 +1,42 @@
+# lm_static.yaml with the batch fixed over all GPUs: 64 blocks per optimizer step whether it runs on one GPU or on
+# many, so adding GPUs shortens each step instead of growing the batch (see docs/distributed.md).
+# One process per GPU: torchrun --standalone --nproc_per_node=<GPUs> --no-python staticlm-train config/train/lm_static_distributed.yaml
+config_name: config/model/lm_static.json
+static_model_name_or_path: minishlab/potion-base-8M
+# WikiText-103 without special tokens, as in the preliminary experiment.
+dataset_name: Salesforce/wikitext
+dataset_config_name: wikitext-103-raw-v1
+add_special_tokens: false
+
+output_dir: outputs/lm_static_distributed
+seed: 0
+max_steps: 10000
+# Blocks per optimizer step over all processes. per_device_train_batch_size becomes
+# global_batch_size / (data-parallel processes x gradient_accumulation_steps): 32 on 2 GPUs, 16 on 4.
+# Tokens per optimizer step = global_batch_size x block_size = 64 x 512 = 32,768 on any number of GPUs.
+global_batch_size: 64
+learning_rate: 1.0e-3
+adam_beta1: 0.9
+adam_beta2: 0.95
+weight_decay: 0.01
+max_grad_norm: 1.0
+# warmup 3%, stable 67%, decay 30% (linear to 0). The stable length is what is left over.
+lr_scheduler_type: warmup_stable_decay
+warmup_steps: 0.03
+lr_scheduler_kwargs:
+  num_decay_steps: 3000
+  decay_type: linear
+  min_lr_ratio: 0.0
+bf16: true
+logging_steps: 250
+save_strategy: steps
+save_steps: 2000
+save_total_limit: 1
+dataloader_num_workers: 4
+# With streaming, every rank reads the block stream and keeps its share, instead of rank 0 reading and sending all
+# shares (docs/distributed.md). Without streaming every rank reads its own blocks anyway. No effect on one GPU.
+accelerator_config:
+  dispatch_batches: false
+torch_compile: false  # true compiles the model with torch.compile (Trainer option)
+# deepspeed: config/train/ds_config/ds_zero1.json  # ZeRO; the JSON's "auto" fp16 / bf16 take fp16 / bf16 from this YAML
+report_to: none

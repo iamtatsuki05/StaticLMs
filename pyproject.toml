@@ -25,8 +25,6 @@ keywords = [
     "static-embeddings",
     "model2vec",
     "sentence-embeddings",
-    "embedding-inversion",
-    "decoder",
     "transformers",
     "nlp",
     "pytorch",
@@ -73,7 +71,8 @@ packages = ["src/staticlm"]
 
 [tool.hatch.build.targets.sdist]
 # CI and the lock file are for working in the repository, not for building the package.
-exclude = ["/.github", "/uv.lock"]
+# research/ holds the research models and tools, which staticlm does not ship.
+exclude = ["/.github", "/research", "/uv.lock"]
 
 [tool.uv]
 default-groups = ["dev"]
@@ -112,13 +111,13 @@ extend-select = [
 ignore = ["E501", "E741"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["staticlm"]
+known-first-party = ["staticlm", "staticlm_research"]
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 split-on-trailing-comma = true
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "scripts", "tests", "tools"]
+files = ["src", "tests", "research/staticlm_research", "research/tools", "research/tests", "tools"]
 ignore_missing_imports = true
 disallow_untyped_defs = true
 no_implicit_optional = true
@@ -128,7 +127,9 @@ pretty = true
 allow_untyped_globals = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "research/tests"]
+# research/ for staticlm_research, and the root for the research tests' imports of tests.staticlm helpers.
+pythonpath = [".", "research"]
 filterwarnings = ["ignore::DeprecationWarning"]
 timeout = 120  # a hung test fails instead of stalling the run
 

@@ -111,11 +111,6 @@ def test_a_packed_run_resumes_where_it_left_off(packed_config: dict[str, Any], p
         torch.testing.assert_close(resumed.model.state_dict()[name], weight, rtol=1e-4, atol=1e-6)
 
 
-def test_packing_refuses_the_research_models(train_config: dict[str, Any], parse: Parse) -> None:
-    with pytest.raises(ValueError, match="packing supports static_lm models, not model_type='rescan'"):
-        build_trainer(parse(train_config | {'packing': True}))
-
-
 def test_the_trainers_non_padding_count_counts_the_tokens_of_the_rows(
     packed_config: dict[str, Any], parse: Parse
 ) -> None:

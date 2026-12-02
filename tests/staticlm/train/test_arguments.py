@@ -42,7 +42,6 @@ def test_only_a_yaml_file_gets_the_yaml_number_hint(
 
 def test_ints_are_floats_and_undecided_types_pass_as_before(train_config: dict[str, Any], parse: Parse) -> None:
     config = train_config | {'learning_rate': 1, 'lr_scheduler_kwargs': '{}', 'save_strategy': 'steps'}
-    del config['custom_lr_scheduler']
     args = parse(config).training_args
     assert (args.learning_rate, args.lr_scheduler_kwargs, args.save_strategy) == (1, {}, 'steps')
 
@@ -93,14 +92,12 @@ def test_an_unknown_key_is_an_error(train_config: dict[str, Any], parse: Parse, 
 
 @pytest.mark.parametrize('suffix', SUFFIXES)
 def test_dict_arguments_read_the_same_in_every_format(train_config: dict[str, Any], parse: Parse, suffix: str) -> None:
-    del train_config['custom_lr_scheduler']
     kwargs = {'num_decay_steps': 3, 'decay_type': 'linear', 'min_lr_ratio': 0.0}
     config = train_config | {'lr_scheduler_type': 'warmup_stable_decay', 'lr_scheduler_kwargs': kwargs}
     assert parse(config, suffix=suffix).training_args.lr_scheduler_kwargs == kwargs
 
 
 def test_a_toml_inline_table_is_a_dict(train_config: dict[str, Any], tmp_path: Path) -> None:
-    del train_config['custom_lr_scheduler']
     path = tmp_path / 'train.toml'
     path.write_text(
         to_toml(train_config)

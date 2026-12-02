@@ -209,12 +209,6 @@ def test_block_size_defaults_to_and_is_limited_by_the_model() -> None:
         resolve_block_size(1024, 512)
 
 
-def test_block_size_must_hold_whole_spans() -> None:
-    assert resolve_block_size(8, 16, span_length=4) == 8
-    with pytest.raises(ValueError, match=r'block_size 6 must be a multiple of the span_length of the model \(4\)'):
-        resolve_block_size(6, 16, span_length=4)
-
-
 def test_first_blocks_takes_at_most_what_there_is() -> None:
     blocks = Dataset.from_dict({'input_ids': [[1], [2], [3]]})
     assert first_blocks(blocks, None) is blocks

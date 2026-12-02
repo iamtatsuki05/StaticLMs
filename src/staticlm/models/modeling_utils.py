@@ -28,8 +28,6 @@ class StaticTablePreTrainedModel(PreTrainedModel):
             static_table = torch.zeros(expected)
         elif tuple(static_table.shape) != expected:
             raise ValueError(f'{prefix}static_table has shape {tuple(static_table.shape)}, config expects {expected}')
-        # A frozen parameter rather than a buffer: DeepSpeed AutoTP's save (`_replace_module_consolidated_state_dict`,
-        # 0.20.x) gathers parameters only and would drop a buffer. The state dict key is the same either way.
         # In the default dtype like every other parameter: from_pretrained builds the model with its `dtype` as the
         # default and keeps a parameter built in another dtype as it was built.
         table = static_table.to(torch.get_default_dtype())

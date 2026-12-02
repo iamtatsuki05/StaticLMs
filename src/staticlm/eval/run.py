@@ -2,7 +2,7 @@ import contextlib
 import json
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from itertools import chain
 from pathlib import Path
@@ -22,9 +22,6 @@ from staticlm.data.language_modeling import (
 from staticlm.data.packing import PackedCausalLMCollator
 from staticlm.eval.arguments import EvalArguments, parse_arguments
 from staticlm.eval.metrics import PerBlockMetrics, bootstrap_interval, continuation_metrics, token_cross_entropy
-from staticlm.experimental.evaluation import flow_generation, rescan_metrics, span_metrics
-from staticlm.experimental.rescan.modeling_rescan import ReScanDecoder
-from staticlm.experimental.span_lm.modeling_span_lm import SpanLM
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 logger = logging.getLogger(__name__)
@@ -34,14 +31,6 @@ def _autocast(device: torch.device, bf16: bool) -> contextlib.AbstractContextMan
     if device.type == 'cuda' and bf16:
         return torch.autocast('cuda', dtype=torch.bfloat16)
     return contextlib.nullcontext()
-
-
-def _check_decoder_options(args: EvalArguments) -> None:
-    if args.noise_ratios or args.greedy:
-        raise ValueError(
-            'noise_ratios and greedy score the ReScan decoder from its sentence vector; a language model has none. '
-            'Set noise_ratios: [] and greedy: false'
-        )
 
 
 def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
@@ -87,23 +76,20 @@ def _lm_generation(
         )
 
 
-GENERATORS: dict[type[PreTrainedModel], Callable[..., PerBlockMetrics]] = {
-    StaticLMForCausalLM: _lm_generation,
-    SpanLM: flow_generation,
-}
+type Generators = Mapping[type[PreTrainedModel], Callable[..., PerBlockMetrics]]
+type Metrics = Mapping[type[PreTrainedModel], tuple[Callable[..., None], Callable[..., PerBlockMetrics]]]
+
+GENERATORS: Generators = {StaticLMForCausalLM: _lm_generation}
 """Model class -> generation metrics `(model, evaluator, batch, args)`."""
 
-
-# Model class -> (check of the arguments, per-block metrics `(model, batch, args)`).
-METRICS: dict[type[PreTrainedModel], tuple[Callable[[EvalArguments], None], Callable[..., PerBlockMetrics]]] = {
-    ReScanDecoder: (lambda args: None, rescan_metrics),
-    StaticLMForCausalLM: (_check_decoder_options, _causal_lm_metrics),
-    SpanLM: (_check_decoder_options, span_metrics),
-}
+METRICS: Metrics = {StaticLMForCausalLM: (lambda args: None, _causal_lm_metrics)}
+"""Model class -> (check of the arguments, per-block metrics `(model, batch, args)`)."""
 
 
 @torch.no_grad()
-def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
+def evaluate(
+    args: EvalArguments, data_args: DataArguments, metrics: Metrics = METRICS, generators: Generators = GENERATORS
+) -> dict[str, Any]:
     """Score a trained model on the first blocks of the validation data and write the result as JSON.
 
     The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm-train` cuts
@@ -113,6 +99,8 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
     Args:
         args: Model and metric settings.
         data_args: The validation data and its blocks.
+        metrics: The model classes scored, with a check of `args` and the per-block metrics of each.
+        generators: The model classes that generate with `evaluator_name_or_path`, with the metrics of the text.
 
     Returns:
         The result that was written to `args.output_file`.
@@ -120,7 +108,7 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     torch.manual_seed(args.seed)
     config = AutoConfig.from_pretrained(args.model_name_or_path)
-    scored = sorted(model_class.__name__ for model_class in METRICS)
+    scored = sorted(model_class.__name__ for model_class in metrics)
     # AutoModelForCausalLM would load a masked language model's checkpoint into StaticLMForCausalLM with a warning,
     # dropping its head, and the metrics would mean nothing.
     if not set(config.architectures or []) & set(scored):
@@ -129,16 +117,12 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
             f'language models: {scored}'
         )
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, config=config, device_map=device).eval()
-    check_arguments, per_block_metrics = METRICS[type(model)]
+    check_arguments, per_block_metrics = metrics[type(model)]
     check_arguments(args)
-    block_size = resolve_block_size(
-        data_args.block_size,
-        model.config.get_text_config().max_position_embeddings,
-        model.config.span_length if isinstance(model, SpanLM) else 1,
-    )
+    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
     generation_metrics = None
     if args.evaluator_name_or_path is not None:
-        if type(model) not in GENERATORS:
+        if type(model) not in generators:
             raise ValueError(f'evaluator_name_or_path scores the text of language models, not {type(model).__name__}')
         evaluator = AutoModelForCausalLM.from_pretrained(args.evaluator_name_or_path, device_map=device).eval()
         if not isinstance(evaluator, StaticLMForCausalLM):
@@ -151,7 +135,7 @@ def evaluate(args: EvalArguments, data_args: DataArguments) -> dict[str, Any]:
                 f'prefix_length + max_new_tokens is {end}, but the blocks hold {block_size} tokens and the evaluator '
                 f'has max_position_embeddings={evaluator_length}'
             )
-        generation_metrics = partial(GENERATORS[type(model)], model, evaluator, args=args)
+        generation_metrics = partial(generators[type(model)], model, evaluator, args=args)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
     collate_fn: Callable[..., dict[str, torch.Tensor]] = default_data_collator
     if data_args.packing:

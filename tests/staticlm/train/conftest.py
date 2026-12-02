@@ -30,8 +30,9 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
     write_text(tmp_path / 'train.txt', [LINE] * 216)
     write_text(tmp_path / 'valid.txt', [LINE] * 5)
     return {
-        'model_type': 'rescan',
-        'config_overrides': 'hidden_size=32,num_hidden_layers=1,max_position_embeddings=8,conditioning=residual',
+        'model_type': 'static_lm',
+        'config_overrides': 'input_embedding=learned',
+        'text_config_overrides': 'n_embd=32,n_layer=1,n_positions=8',
         'static_model_name_or_path': str(static_model),
         'train_file': str(tmp_path / 'train.txt'),
         'validation_file': str(tmp_path / 'valid.txt'),
@@ -40,8 +41,6 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
         'per_device_train_batch_size': 16,
         'learning_rate': 3e-3,
         'warmup_steps': 4,
-        'custom_lr_scheduler': 'prelim_cosine',
-        'decay_all_parameters': True,
         'logging_steps': 5,
         'save_strategy': 'no',
         'report_to': 'none',

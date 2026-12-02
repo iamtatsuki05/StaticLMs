@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.data.language_modeling import DataArguments, load_raw_dataset, tokenize_into_blocks
@@ -15,7 +15,6 @@ from staticlm.data.packing import PackedCausalLMCollator
 from staticlm.eval.arguments import EvalArguments
 from staticlm.eval.metrics import continuation_metrics
 from staticlm.eval.run import _lm_generation, evaluate
-from staticlm.experimental import ReScanConfig, ReScanDecoder
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.staticlm.slow_parquet import REPO_ROOT, write_parquet
 from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
@@ -135,12 +134,6 @@ def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> No
     assert not (tmp_path / 'eval.json').exists()
 
 
-@pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])
-def test_decoder_options_are_refused_for_a_language_model(tmp_path: Path, overrides: dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match='Set noise_ratios: \\[\\] and greedy: false'):
-        evaluate(*_lm_arguments(tmp_path, **overrides))
-
-
 def _generation_arguments(tmp_path: Path, **overrides: Any) -> Arguments:
     _save_lm(tmp_path / 'evaluator')
     generation = {'evaluator_name_or_path': str(tmp_path / 'evaluator'), 'prefix_length': 8, 'max_new_tokens': 8}
@@ -207,9 +200,9 @@ def test_generation_longer_than_the_block_or_the_evaluator_is_refused(
 
 def test_generation_needs_a_language_model_evaluator(tmp_path: Path) -> None:
     arguments = _generation_arguments(tmp_path)
-    ReScanDecoder(
-        ReScanConfig(vocab_size=20, embedding_size=4, max_position_embeddings=16), torch.randn(20, 4)
-    ).save_pretrained(tmp_path / 'evaluator')
+    GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16)).save_pretrained(
+        tmp_path / 'evaluator'
+    )
     with pytest.raises(ValueError, match='must hold a static_lm model'):
         evaluate(*arguments)
 
