@@ -1,5 +1,6 @@
 """`StaticLMGenerator` on the `torch` backend and on a registered one, and what it needs without the onnx extra."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -8,8 +9,10 @@ from typing import Any, ClassVar, Self
 import numpy as np
 import pytest
 import torch
+from transformers.generation.logits_process import TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper
 
 from staticlm import GENERATION_BACKENDS, StaticLMGenerator
+from staticlm.generator import UNSUPPORTED_GENERATION_SETTINGS, _sample
 from tests.backend.models import BODIES, MAX_POSITIONS, V, prompt, save_model
 
 
@@ -178,3 +181,109 @@ def test_a_checkpoint_without_a_generation_config_reads_eos_from_its_config(tmp_
     (tmp_path / 'generation_config.json').unlink()
     generator = StaticLMGenerator.from_pretrained(str(tmp_path))
     assert generator.generation_config.eos_token_id == model.generation_config.eos_token_id == 3
+
+
+UNSUPPORTED_VALUES: dict[str, Any] = {
+    'repetition_penalty': 1.2,
+    'encoder_repetition_penalty': 1.2,
+    'no_repeat_ngram_size': 2,
+    'encoder_no_repeat_ngram_size': 2,
+    'bad_words_ids': [[3]],
+    'sequence_bias': [[[3], -1.0]],
+    'min_length': 5,
+    'min_new_tokens': 3,
+    'forced_bos_token_id': 1,
+    'forced_eos_token_id': 2,
+    'suppress_tokens': [3],
+    'begin_suppress_tokens': [3],
+    'exponential_decay_length_penalty': [5, 1.5],
+    'remove_invalid_values': True,
+    'guidance_scale': 1.5,
+    'watermarking_config': {'greenlist_ratio': 0.25},
+    'min_p': 0.1,
+    'top_h': 0.5,
+    'typical_p': 0.9,
+    'epsilon_cutoff': 0.001,
+    'eta_cutoff': 0.001,
+    'num_beams': 2,
+    'num_beam_groups': 2,
+    'num_return_sequences': 2,
+    'penalty_alpha': 0.6,
+    'dola_layers': 'low',
+    'constraints': [[3]],
+    'force_words_ids': [[3]],
+    'max_time': 1.0,
+    'stop_strings': ['x'],
+}
+
+
+def write_generation_config(directory: Path, **settings: Any) -> None:
+    path = directory / 'generation_config.json'
+    path.write_text(json.dumps(json.loads(path.read_text()) | settings))
+
+
+def test_every_unsupported_setting_has_a_refusal_case() -> None:
+    assert UNSUPPORTED_VALUES.keys() == UNSUPPORTED_GENERATION_SETTINGS.keys()
+
+
+@pytest.mark.parametrize('name', sorted(UNSUPPORTED_VALUES))
+def test_a_generation_config_setting_the_generator_does_not_apply_is_refused(tmp_path: Path, name: str) -> None:
+    save_model(tmp_path)
+    # transformers itself refuses several sequences without sampling.
+    sampling = {'do_sample': True} if name == 'num_return_sequences' else {}
+    write_generation_config(tmp_path, **{name: UNSUPPORTED_VALUES[name]}, **sampling)
+    with pytest.raises(ValueError, match=f"sets {{'{name}': .*remove them from generation_config.json, or use"):
+        StaticLMGenerator.from_pretrained(str(tmp_path))
+
+
+def test_sampling_settings_come_from_the_generation_config(tmp_path: Path) -> None:
+    model = save_model(tmp_path)
+    write_generation_config(tmp_path, do_sample=True, temperature=0.7, top_k=5, top_p=0.9)
+    generator = StaticLMGenerator.from_pretrained(str(tmp_path))
+    explicit: dict[str, Any] = {'do_sample': True, 'temperature': 0.7, 'top_k': 5, 'top_p': 0.9}
+
+    np.testing.assert_array_equal(
+        generator.generate(prompt(), max_new_tokens=20, seed=0),
+        generator.generate(prompt(), max_new_tokens=20, seed=0, **explicit),
+    )
+    # An argument overrides the config: greedy, as generate is with do_sample=False.
+    expected = model.generate(prompt(), attention_mask=torch.ones_like(prompt()), max_new_tokens=20, do_sample=False)
+    np.testing.assert_array_equal(generator.generate(prompt(), max_new_tokens=20, do_sample=False), expected.numpy())
+
+
+def test_sampling_without_top_k_keeps_transformers_default_of_50(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    generator = StaticLMGenerator.from_pretrained(str(tmp_path))
+    kwargs: dict[str, Any] = {'max_new_tokens': 20, 'do_sample': True, 'temperature': 5.0}
+    np.testing.assert_array_equal(
+        generator.generate(prompt(), seed=0, **kwargs), generator.generate(prompt(), seed=0, top_k=50, **kwargs)
+    )
+    assert not np.array_equal(
+        generator.generate(prompt(), seed=0, **kwargs), generator.generate(prompt(), seed=0, top_k=0, **kwargs)
+    )
+
+
+SCORES = np.array([2.0, 1.0, 1.0, 0.5, 0.0, -1.0, 3.0, 3.0])
+"""Fixed scores, with ties at no top-p cut of the cases: there transformers keeps the tie its sort puts first, and
+`_sample` keeps every tied token."""
+
+
+@pytest.mark.parametrize(
+    'temperature, top_k, top_p', [(0.5, 0, 1.0), (0.7, 3, 1.0), (1.3, 0, 0.7), (2.0, 5, 0.7), (1.0, 50, 1.0)]
+)
+def test_sampling_draws_from_the_distribution_of_transformers_warpers(
+    temperature: float, top_k: int, top_p: float
+) -> None:
+    logits = torch.tensor(SCORES[None], dtype=torch.float32)
+    logits = TemperatureLogitsWarper(temperature)(None, logits)
+    if top_k:
+        logits = TopKLogitsWarper(top_k)(None, logits)
+    if top_p < 1.0:
+        logits = TopPLogitsWarper(top_p)(None, logits)
+    expected = torch.softmax(logits, dim=-1)[0].numpy()
+    draws = 40_000
+
+    tokens = _sample(np.tile(SCORES, (draws, 1)), temperature, top_k, top_p, np.random.default_rng(0))
+
+    observed = np.bincount(tokens, minlength=len(SCORES)) / draws
+    assert 0.5 * np.abs(observed - expected).sum() < 0.01

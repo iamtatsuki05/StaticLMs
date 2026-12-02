@@ -297,7 +297,8 @@ def test_an_onnx_file_in_the_hub_cache_loads_offline(tmp_path: Path) -> None:
     (repo / '.no_exist' / commit / 'model.onnx').touch()
     code = (
         'from staticlm import StaticLMGenerator\n'
-        "print(StaticLMGenerator.from_pretrained('user/model', backend='onnx').generate([[1, 2, 3]], max_new_tokens=5))"
+        "generator = StaticLMGenerator.from_pretrained('user/model', backend='onnx')\n"
+        'print(generator.generate([[1, 2, 3]], max_new_tokens=5))'
     )
     env = os.environ | {'HF_HUB_CACHE': str(tmp_path / 'cache'), 'HF_HUB_OFFLINE': '1'}
     # A separate process: huggingface_hub reads these variables when it is imported.

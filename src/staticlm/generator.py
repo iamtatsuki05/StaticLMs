@@ -18,7 +18,8 @@ class GenerationBackend(Protocol):
     def from_pretrained(cls, *args: Any, **kwargs: Any) -> Self:
         """`from_pretrained(model_name_or_path, *, revision=None, token=None, **model_kwargs)`: load the backend from
         a local directory or a Hugging Face Hub repository. `model_kwargs` are those given to
-        `StaticLMGenerator.from_pretrained`; a backend names the ones it takes, so a misspelled one is a `TypeError`."""
+        `StaticLMGenerator.from_pretrained`; a backend names the ones it takes, so a misspelled one is a
+        `TypeError`."""
         ...
 
     def logits(self, input_ids: np.ndarray, position_ids: np.ndarray) -> np.ndarray:
@@ -74,6 +75,49 @@ class TorchBackend:
 GENERATION_BACKENDS: dict[str, type[GenerationBackend]] = {'torch': TorchBackend, 'onnx': OnnxBackend}
 """The backends `StaticLMGenerator.from_pretrained` accepts, by the name `backend` gives. Adding one is one entry."""
 
+SAMPLING_DEFAULTS = {'do_sample': False, 'temperature': 1.0, 'top_k': 50, 'top_p': 1.0}
+"""What `StaticLMForCausalLM.generate` uses for a sampling setting that neither the call nor the checkpoint's
+generation config sets (transformers' `GenerationConfig._get_default_generation_params`)."""
+
+UNSUPPORTED_GENERATION_SETTINGS: dict[str, Any] = {
+    # Logits processors that transformers' `generate` builds from the generation config.
+    'repetition_penalty': 1.0,
+    'encoder_repetition_penalty': 1.0,
+    'no_repeat_ngram_size': 0,
+    'encoder_no_repeat_ngram_size': 0,
+    'bad_words_ids': None,
+    'sequence_bias': None,
+    'min_length': 0,
+    'min_new_tokens': None,
+    'forced_bos_token_id': None,
+    'forced_eos_token_id': None,
+    'suppress_tokens': None,
+    'begin_suppress_tokens': None,
+    'exponential_decay_length_penalty': None,
+    'remove_invalid_values': False,
+    'guidance_scale': None,
+    'watermarking_config': None,
+    'min_p': None,
+    'top_h': None,
+    'typical_p': 1.0,
+    'epsilon_cutoff': 0.0,
+    'eta_cutoff': 0.0,
+    # Other decoding modes.
+    'num_beams': 1,
+    'num_beam_groups': 1,
+    'num_return_sequences': 1,
+    'penalty_alpha': None,
+    'dola_layers': None,
+    'constraints': None,
+    'force_words_ids': None,
+    # Stopping criteria besides the length and the end tokens.
+    'max_time': None,
+    'stop_strings': None,
+}
+"""The generation config settings that change what `StaticLMForCausalLM.generate` returns and that the generator does
+not apply, each with the value at which `generate` leaves the output alone. A checkpoint that sets one otherwise is
+refused rather than generated from differently."""
+
 
 class StaticLMGenerator:
     """Generates text with a `StaticLMForCausalLM` checkpoint on a backend picked by name.
@@ -83,7 +127,8 @@ class StaticLMGenerator:
 
     Args:
         backend: The backend that scores the next token.
-        generation_config: The checkpoint's generation config, for its `eos_token_id` and `pad_token_id`.
+        generation_config: The checkpoint's generation config, for its `eos_token_id`, `pad_token_id` and sampling
+            settings.
         max_positions: The Transformer's `max_position_embeddings`.
     """
 
@@ -115,7 +160,9 @@ class StaticLMGenerator:
             token: The Hub token.
 
         Raises:
-            ValueError: `backend` is not a key of `GENERATION_BACKENDS`.
+            ValueError: `backend` is not a key of `GENERATION_BACKENDS`, or the checkpoint's generation config sets
+                something the generator does not apply (`UNSUPPORTED_GENERATION_SETTINGS`), such as
+                `repetition_penalty`.
         """
         if backend not in GENERATION_BACKENDS:
             raise ValueError(f'backend must be one of {sorted(GENERATION_BACKENDS)}, got {backend!r}')
@@ -127,30 +174,48 @@ class StaticLMGenerator:
         except OSError:
             # What PreTrainedModel.from_pretrained, and so `generate`, uses for a checkpoint without one.
             generation_config = GenerationConfig.from_model_config(config)
+        unsupported = {
+            name: getattr(generation_config, name, neutral)
+            for name, neutral in UNSUPPORTED_GENERATION_SETTINGS.items()
+            if getattr(generation_config, name, neutral) not in (None, neutral)
+        }
+        if unsupported:
+            raise ValueError(
+                f'the generation config of {model_name_or_path!r} sets {unsupported}, which StaticLMGenerator does '
+                'not apply: remove them from generation_config.json, or use StaticLMForCausalLM.generate'
+            )
         loaded = GENERATION_BACKENDS[backend].from_pretrained(
             model_name_or_path, revision=revision, token=token, **(model_kwargs or {})
         )
         return cls(loaded, generation_config, config.get_text_config().max_position_embeddings)
+
+    def _setting(self, name: str, value: Any) -> Any:
+        """`value`, else the checkpoint's generation config's, else transformers' default."""
+        for candidate in (value, getattr(self.generation_config, name), SAMPLING_DEFAULTS[name]):
+            if candidate is not None:
+                return candidate
 
     def generate(
         self,
         input_ids: Any,
         *,
         max_new_tokens: int,
-        do_sample: bool = False,
-        temperature: float = 1.0,
-        top_k: int = 0,
-        top_p: float = 1.0,
+        do_sample: bool | None = None,
+        temperature: float | None = None,
+        top_k: int | None = None,
+        top_p: float | None = None,
         eos_token_id: int | list[int] | None = None,
         seed: int | None = None,
         attention_mask: Any = None,
     ) -> np.ndarray:
         """Continue each row of `input_ids` by up to `max_new_tokens` tokens.
 
-        Greedy by default, as `StaticLMForCausalLM.generate`. With `do_sample`, the scores are divided by
-        `temperature`, cut to the `top_k` highest (0 keeps all) and to the fewest whose probabilities sum to at
-        least `top_p`, then sampled with numpy's generator seeded by `seed`. The samples differ from those of
-        `generate`, which draws with torch.
+        A sampling setting left `None` comes from the checkpoint's generation config, else from transformers'
+        default (`SAMPLING_DEFAULTS`), as in `StaticLMForCausalLM.generate`: greedy unless `do_sample`, and
+        `top_k=50` when sampling. With `do_sample`, the scores are divided by `temperature`, cut to the `top_k` highest
+        (0 keeps all; ties with the `top_k`-th are kept) and to the fewest whose probabilities sum to at least `top_p`
+        (ties with the last one kept are kept too), then sampled with numpy's generator seeded by `seed`. The
+        samples differ from those of `generate`, which draws with torch.
 
         Args:
             input_ids: `(B, T)` token ids, a numpy array or anything `np.asarray` takes (a CPU tensor, a list).
@@ -159,7 +224,7 @@ class StaticLMGenerator:
             do_sample: Sample instead of taking the highest score.
             temperature: Divides the scores before sampling.
             top_k: Sample among this many highest scores; 0 for all.
-            top_p: Sample among the fewest tokens whose probabilities sum to at least this.
+            top_p: Sample among the fewest tokens whose probabilities sum to at least this; 1 for all.
             eos_token_id: Token(s) that end a row. Defaults to the checkpoint's generation config.
             seed: Seed of the sampling generator.
             attention_mask: `(B, T)` mask from the tokenizer, checked to be all ones.
@@ -183,7 +248,11 @@ class StaticLMGenerator:
             )
         if max_new_tokens < 1:
             raise ValueError(f'max_new_tokens must be at least 1, got {max_new_tokens}')
-        if do_sample and not (temperature > 0 and top_k >= 0 and 0 < top_p <= 1):
+        sample: bool = self._setting('do_sample', do_sample)
+        temperature = self._setting('temperature', temperature)
+        top_k = self._setting('top_k', top_k)
+        top_p = self._setting('top_p', top_p)
+        if sample and not (temperature > 0 and top_k >= 0 and 0 < top_p <= 1):
             raise ValueError(
                 f'sampling needs temperature > 0, top_k >= 0 and 0 < top_p <= 1, got {temperature}, '
                 f'{top_k} and {top_p}'
@@ -192,8 +261,8 @@ class StaticLMGenerator:
         # The last new token is returned, not fed back, so it takes no position.
         if length + max_new_tokens - 1 > self.max_positions:
             raise ValueError(
-                f'{length} prompt tokens and {max_new_tokens} new tokens need {length + max_new_tokens - 1} positions, '
-                f'but the Transformer has max_position_embeddings={self.max_positions}'
+                f'{length} prompt tokens and {max_new_tokens} new tokens need {length + max_new_tokens - 1} '
+                f'positions, but the Transformer has max_position_embeddings={self.max_positions}'
             )
         eos = self.generation_config.eos_token_id if eos_token_id is None else eos_token_id
         eos_ids = np.array([] if eos is None else np.atleast_1d(eos), dtype=np.int64)
@@ -206,7 +275,7 @@ class StaticLMGenerator:
         ended = np.zeros(batch, dtype=bool)
         new: list[np.ndarray] = []
         for step in range(max_new_tokens):
-            if do_sample:
+            if sample:
                 tokens = _sample(scores, temperature, top_k, top_p, rng)
             else:
                 tokens = scores.argmax(axis=-1)
@@ -221,21 +290,23 @@ class StaticLMGenerator:
 
 
 def _sample(scores: np.ndarray, temperature: float, top_k: int, top_p: float, rng: np.random.Generator) -> np.ndarray:
-    """One token per row of `(B, V)` scores, in the order transformers applies the warpers: temperature, top-k,
-    top-p."""
-    scores = scores.astype(np.float64) / temperature
-    if 0 < top_k < scores.shape[-1]:
-        kth = np.partition(scores, -top_k, axis=-1)[:, -top_k, None]
-        scores = np.where(scores < kth, -np.inf, scores)
-    probs = np.exp(scores - scores.max(axis=-1, keepdims=True))
-    probs /= probs.sum(axis=-1, keepdims=True)
-    if top_p < 1.0:
-        order = np.argsort(-probs, axis=-1, kind='stable')
-        sorted_probs = np.take_along_axis(probs, order, axis=-1)
-        # Keep a token while the tokens ranked above it sum to less than top_p, so the top token always stays.
-        keep_sorted = np.cumsum(sorted_probs, axis=-1) - sorted_probs < top_p
-        keep = np.zeros_like(keep_sorted)
-        np.put_along_axis(keep, order, keep_sorted, axis=-1)
-        probs = np.where(keep, probs, 0.0)
-        probs /= probs.sum(axis=-1, keepdims=True)
-    return np.array([rng.choice(probs.shape[-1], p=row) for row in probs], dtype=np.int64)
+    """One token per row of `(B, V)` scores, after the warpers in the order transformers applies them: temperature,
+    top-k, top-p."""
+    tokens = np.empty(len(scores), dtype=np.int64)
+    for row, logits in enumerate(scores.astype(np.float64) / temperature):
+        candidates = np.arange(len(logits))
+        if 0 < top_k < len(logits):
+            kth = np.partition(logits, -top_k)[-top_k]
+            candidates = np.flatnonzero(logits >= kth)
+        probs = np.exp(logits[candidates] - logits[candidates].max())
+        probs /= probs.sum()
+        if top_p < 1.0:
+            ranked = np.sort(probs)[::-1]
+            # A token stays while the tokens ranked above it sum to less than top_p, so the top token always stays.
+            kept = int(np.searchsorted(np.cumsum(ranked) - ranked, top_p, side='left'))
+            keep = probs >= ranked[kept - 1]
+            candidates, probs = candidates[keep], probs[keep]
+        cumulative = np.cumsum(probs)
+        drawn = np.searchsorted(cumulative, rng.random() * cumulative[-1], side='right')
+        tokens[row] = candidates[min(drawn, len(candidates) - 1)]
+    return tokens
