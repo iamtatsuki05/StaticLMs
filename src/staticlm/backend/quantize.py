@@ -125,17 +125,21 @@ def export_dynamic_quantized_onnx_model(
     model_kwargs={'file_name': 'onnx/model_qint8_output.onnx'})`.
 
     The quantized graph does not give the greedy tokens of PyTorch; check its loss on your own data first (see
-    docs/generation.md).
+    docs/en/guides/generation.md).
 
     Args:
-        model_name_or_path: A directory written by `save_pretrained`, where the file is written; or, with
-            `push_to_hub`, a Hugging Face Hub repository id, to which it is uploaded.
-        layers: `'output'`: only the output layer's matrices, those whose products reach the scores through
-            no other layer. `'linear'`: every linear layer: the input projection, the Transformer's and the output
-            layer's. The embedding tables stay float32 in both.
-        push_to_hub: Upload the file to the Hub repository `model_name_or_path`, with `onnx/model.onnx` and
+        model_name_or_path (`str`):
+            A directory written by `save_pretrained`, where the file is written; or, with `push_to_hub`, a Hugging
+            Face Hub repository id, to which it is uploaded.
+        layers (`Literal['output', 'linear']`, *optional*, defaults to `'output'`):
+            `'output'`: only the output layer's matrices, those whose products reach the scores through no other
+            layer. `'linear'`: every linear layer: the input projection, the Transformer's and the output layer's.
+            The embedding tables stay float32 in both.
+        push_to_hub (`bool`, *optional*, defaults to `False`):
+            Upload the file to the Hub repository `model_name_or_path`, with `onnx/model.onnx` and
             `onnx/export_config.json` when the repository has no ONNX export.
-        create_pr: Upload as a pull request on the Hub repository.
+        create_pr (`bool`, *optional*, defaults to `False`):
+            Upload as a pull request on the Hub repository.
 
     Raises:
         ValueError: `layers` is not `'output'` or `'linear'`; without `push_to_hub`, `model_name_or_path` is not a

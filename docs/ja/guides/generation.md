@@ -96,7 +96,7 @@ generator = StaticLMGenerator.from_pretrained(
 
 どちらでも埋め込みの表は float32 のままです。下と同じ計測で表だけを量子化しても、step は変わりませんでした(`learned`、1 スレッドで 1.73 ms に対して 1.70 ms)。`push_to_hub=True` と `create_pr=True` は `export_onnx_model` と同じく upload します。リポジトリに `onnx/model.onnx` と `onnx/export_config.json` が無ければ、それらも一緒に upload します。
 
-量子化したモデルは、loss がほとんど変わらなくても、PyTorch と同じ greedy のトークン列を出しません。計測は x86 の CPU 1 台(AMD EPYC 7313P、process を 4 コアに固定、load average 8〜12)、onnxruntime 1.32.0、上の方式で、学習済みの重み(FineWeb を 1 周、入力 `static_small`、幅 256 の GPT-2 の層 4 つ)を使いました。dev の交差エントロピーは 512 トークンの block 100 個(採点したトークン 51,100 個)で測り、同じトークンでの PyTorch の forward からの変化で示します。「同じ列」は、200 個の prompt(16 トークン、新しいトークン 64 個)のうち `generate` の greedy の列とちょうど一致した数です。step は decode 1 step の ms で、prompt 16 トークン、256 step、交互に回した 5 回の中央値です。
+量子化したモデルは、loss がほとんど変わらなくても、PyTorch と同じ greedy のトークン列を出しません。計測は x86 の CPU 1 台(AMD EPYC 7313P、process を 4 コアに固定、load average 8〜12)、onnxruntime 1.32.0、上の方式で、学習済みの重み(FineWeb を 1 周、入力 `static_small`、幅 256 の GPT-2 の層 4 つ)を使いました。dev の交差エントロピーは 512 トークンの block 100 個(採点したトークン 51,100 個)で測り、同じトークンでの PyTorch の forward からの変化で示します。「同じ列」は、200 個の prompt(16 トークン、新しいトークン 64 個)のうち `generate` の greedy の列とちょうど一致した数です。step は decode 1 step の ms で、prompt 16 トークン、256 step、交互に回した 5 回の中央値です。`num_threads` は 1 と 4 に設定しました(process が使える CPU は 4 つだったので、4 はそこでの既定値でもあります)。
 
 | 出力層 | ファイル | MB | dev の交差エントロピーの変化 | 200 個中の同じ列 | step、1 スレッド | step、4 スレッド |
 |---|---|---|---|---|---|---|
