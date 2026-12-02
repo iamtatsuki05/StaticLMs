@@ -68,7 +68,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 
 ## torch.compile
 
-`torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. How much it gains afterwards depends on the model; the one measurement in the repository, with the research ReScan decoder, is in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements).
+`torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. How much it gains afterwards depends on the model; the repository's measurements of it were made with the research ReScan decoder on 1, 2 and 4 GPUs, in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements).
 
 ## Constraints
 

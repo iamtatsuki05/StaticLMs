@@ -495,16 +495,18 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 
 まだ測っていないもの: GPU 4 枚と深いモデルでの、同じエンジン上での AutoTP とデータ並列の比較(たとえば同じ `torch_autocast` の設定の ZeRO-1)と、勾配の精度をそろえた DDP と ZeRO-1 の比較。
 
-#### ストリームでの `dispatch_batches`
+## ストリームでの `dispatch_batches`
 
-`dispatch_batches` は、`streaming: true` のような iterable な dataset を accelerate が複数のプロセスにどう配るかを決めます。`true`(iterable な dataset での accelerate の既定)では rank 0 が全 rank のブロックを読んで各 rank に分けて送り、`false` では各 rank が列の全体を読んで自分の分だけを残します([docs/ja/guides/distributed.md](../docs/ja/guides/distributed.md#データの読み込み) を参照)。`examples/config/train/lm_static_distributed.yaml` は `false` にしてあります。staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列(`streaming` と同じ iterable な dataset)で、ReScan デコーダの設定を対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。
+`dispatch_batches` は、`streaming: true` のような iterable な dataset を accelerate が複数のプロセスにどう配るかを決めます。`true`(iterable な dataset での accelerate の既定)では rank 0 が全 rank のブロックを読んで各 rank に分けて送り、`false` では各 rank が列の全体を読んで自分の分だけを残します([docs/ja/guides/distributed.md](../docs/ja/guides/distributed.md#データの読み込み) を参照)。`examples/config/train/lm_static_distributed.yaml` は `false` にしてあります。下の対にした run のどれでも `false` のほうが速かったためです。
+
+これらの run は [実測](#実測) のものとは別です。ReScan デコーダの既定の設定(`research/config/train/distributed.yaml`)を、1 ノードの GPU 2 枚と 4 枚の DDP で 1,000 step 学習しました。データは、staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列で、`streaming` と同じ iterable な dataset です。それぞれの設定を 4 回ずつ、交互に動かしました。GPU の型とソフトウェアの版は、この run の記録に残っていません。step の時間(s/step)は次のとおりです。
 
 | GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
 |---|---|---|
 | 2 | 0.0333、0.0342、0.0355、0.0352(平均 0.0346) | 0.0320、0.0322、0.0324、0.0339(平均 0.0326) |
 | 4 | 0.0215、0.0240、0.0231、0.0228(平均 0.0228) | 0.0208、0.0216、0.0224、0.0224(平均 0.0218) |
 
-窓の読み込みはどちらの方法でも軽い処理でした(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。上の表の 10,000 step の DDP の run は、accelerate の既定の `true` で動かしたものです。
+窓の読み込みはどちらの方法でも軽い処理でした(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。[実測](#実測) の 10,000 step の DDP の run は、accelerate の既定の `true` で動かしたものです。
 
 ## 拡張
 

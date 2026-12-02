@@ -90,21 +90,21 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 ### Rules that the help does not state
 
+- `dataset_name` or `train_file` is required.
 - `config_overrides` applies its `key=value` pairs to the model config after it is read, also on top of `config_name` (unlike `run_clm.py`). It cannot reach into `text_config`; use `text_config_overrides` with the Transformer's own names (`n_layer=4` for GPT-2). A flag replaces the whole string from the file, so repeat the pairs you want to keep.
-- A model config file with a key its config class lacks, and a value the model rejects (an unknown `input_embedding`, for example), are errors before training starts.
-- A list argument takes several values after one flag: `--report_to wandb tensorboard`.
-- These combinations are errors that name the arguments:
+- A model config file with a key its config class lacks, and a value the model rejects (an unknown `input_embedding`, for example), are errors before training starts. A model config that states `output_embedding_size` needs `output_static_model_name_or_path`, and that model's table must have this width.
+- A list argument such as `label_names` takes several values after one flag: `--label_names start_positions end_positions`. `report_to` is the exception: on the command line it takes one integration or `all` (`--report_to wandb tensorboard` is an error, and `--report_to wandb,tensorboard` is read as one name). Give several in the config file as a list, `report_to: [wandb, tensorboard]` (see [tracking.md](tracking.md#turn-it-on)).
+- These combinations are refused while the arguments are read, under `invalid arguments`, with a message that names the arguments:
   - `dataset_name` with `train_file` or `validation_file`
-  - `train_file` and `validation_file` with different extensions
   - `mlm_probability` other than 0.15 without `mlm: true`
-  - `packing_strategy` or `packing_mask_document_starts` without `packing: true`
+  - `packing_strategy` other than its default `bfd_split`, or `packing_mask_document_starts: false`, without `packing: true`
   - `packing` with `streaming`
   - `packing_mask_document_starts: false` with `mlm`
   - `streaming` with `preprocessing_num_workers` or `overwrite_cache`
   - `global_batch_size` with `per_device_train_batch_size` or `auto_find_batch_size`
   - `use_muon` with `deepspeed`
-  - `static_model_revision` or `output_static_model_revision` with a local directory
-  - `output_static_model_revision` without `output_static_model_name_or_path`
+- `train_file` and `validation_file` with different extensions are refused too, but the message names the files, not the arguments: `the data files are read by one datasets builder, so need one extension: {'train': 'a.txt', 'validation': 'b.json'}`.
+- `static_model_revision` or `output_static_model_revision` with a local directory passes the argument check. The command stops when it builds the model, with a message that names the directory and not the argument, the same for the input and the output model: `<directory> is a local directory, so revision='main' cannot apply to it`. `output_static_model_revision` without `output_static_model_name_or_path` stops there as well: `output_static_model_revision needs output_static_model_name_or_path`.
 - `streaming` needs data with a validation split and `max_steps`. The validation split is read only when the Trainer evaluates (`eval_strategy`).
 
 ## Evaluation (`staticlm eval`)
@@ -118,7 +118,8 @@ See `examples/config/eval/lm.yaml` for the language models, `examples/config/eva
 - `dataset_name` or `validation_file` is required.
 - A language model also generates when `evaluator_name_or_path` names a saved `static_lm` model that scores the continuations (see [training.md](training.md#generation-quality)). `prefix_length`, `max_new_tokens` and `temperatures` without it are an error.
 - With `packing`, `ce` is the mean of the packed rows' means and is not comparable with the `ce` of blocks; `packing` does not combine with `streaming` or generation (see [training.md](training.md#packing)).
-- A list takes several values after one flag: `--temperatures 1.0 0.7`.
+- `temperatures` takes several values after one flag (`--temperatures 1.0 0.7`), and they must be distinct.
+- `prefix_length + max_new_tokens` must fit in the blocks and in the evaluator's positions. Otherwise the command stops after loading the evaluator: `prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`.
 
 The research models' arguments and metrics (`noise_ratios`, `greedy`, `flow_steps`) belong to the research entry point; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
 

@@ -35,7 +35,7 @@ accelerate launch --num_processes=4 --no_python staticlm train examples/config/t
 - `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分のブロックを読み、各 rank にその分を送る。
 - `false`: 各 rank が `IterableDatasetShard` を通して列の全体を読み、自分の分だけを残す。
 
-どちらの場合も、各 rank は別々のブロックを受け取り、同じブロックを 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。map-style の dataset では `false` が accelerate の既定です。`examples/config/train/lm_static_distributed.yaml` は streaming でも `dispatch_batches: false` にしてあります。研究用の ReScan デコーダを対にして動かした run では、ストリームのとき `false` のほうが step の時間で 4〜6% 速く、それ以前の短い run では逆の順でした(run とその条件は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#ストリームでの-dispatch_batches) にあります)。
+どちらの場合も、各 rank には別々のブロックが渡り、1 つのブロックが 2 つの rank に渡ることはありません。これは、2 プロセスで動かした run を 1 プロセスの run と比べるテストで確かめており、このテストは loss の履歴が一致することも確かめます。map-style の dataset では、accelerate の既定が `false` です。`examples/config/train/lm_static_distributed.yaml` は、`streaming` を使うときも `false` にしてあります。研究用の ReScan デコーダで 2 つの設定を交互に動かした run では、ストリームを読むとき `false` のほうが 1 step あたり 4〜6% 速く、それより前の短い run では順序が逆でした。run と条件は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#ストリームでの-dispatch_batches) にあります。
 
 ## DDP と ZeRO の使い分け
 
@@ -68,7 +68,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 
 ## torch.compile
 
-`torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。その後どれだけ速くなるかはモデルによります。リポジトリにある実測は研究用の ReScan デコーダでの 1 件だけで、[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。
+`torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。その後どれだけ速くなるかはモデルによります。リポジトリにある実測は、研究用の ReScan デコーダを GPU 1 枚、2 枚、4 枚で動かしたもので、[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。
 
 ## 制約
 

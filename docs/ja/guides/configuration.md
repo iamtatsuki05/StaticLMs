@@ -67,7 +67,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 ### 各引数の説明の参照先
 
-`staticlm train --help` は、すべての引数を既定値と働きとともに、次の 3 つのグループに分けて一覧にします。
+`staticlm train --help` を実行すると、すべての引数が既定値と説明つきで、次の 3 つのグループに分かれて表示されます。
 
 - Model(`ModelArguments`): static なモデル、モデルの設定、その上書き
 - Data(`DataTrainingArguments`): 名前と既定値を transformers の `run_clm.py` と `run_mlm.py`(v4.55.0)に揃えた引数
@@ -77,7 +77,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 | 内容 | 参照先 |
 |---|---|
-| モデルの設定ファイル(`config_name`)の項目: `input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`、`output_static_unit`、`text_config` | 英語版の API リファレンスの `StaticLMConfig`(docstring は [configuration_static_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/src/staticlm/models/static_lm/configuration_static_lm.py))。各方式が何を計算するかは [architecture.md](../conceptual/architecture.md#言語モデル) |
+| モデルの設定ファイル(`config_name`)の項目: `input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`、`output_static_unit`、`text_config` | 英語版の API リファレンスの <a href="../../en/api/models.html#staticlmconfig" hreflang="en"><code>StaticLMConfig</code></a>。各方式が何を計算するかは [architecture.md](../conceptual/architecture.md#言語モデル) |
 | テキストからブロックを作る手順と、`run_clm.py` との違い | [training.md](training.md#データ) |
 | `datasets` のキャッシュと、インターネットにつながらないノード(static なモデルを含む) | [training.md](training.md#キャッシュとオフラインのノード) |
 | `mlm`、`mlm_probability` | [training.md](training.md#masked-language-model) |
@@ -90,21 +90,21 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 ### help に書いていない規則
 
+- `dataset_name` か `train_file` のどちらかが必要です。
 - `config_overrides` の `key=value` の組は、モデルの設定を読んだあとに適用します。`run_clm.py` と違い、`config_name` で読んだ設定にも適用します。`config_overrides` では `text_config` の中の項目を変えられないので、Transformer の項目は `text_config_overrides` に Transformer 自身の名前で書きます(GPT-2 なら `n_layer=4`)。フラグで渡すとファイルの文字列全体を置き換えるので、残したい組も書き直してください。
-- モデルの設定ファイルに設定のクラスにないキーがあるときと、モデルが受け付けない値(知らない `input_embedding` など)があるときは、学習を始める前にエラーになります。
-- リストの引数は、1 つのフラグのあとに値を並べます(`--report_to wandb tensorboard`)。
-- 次の組み合わせは、引数名を示すエラーになります。
+- モデルの設定ファイルに設定のクラスにないキーがあるときと、モデルが受け付けない値(知らない `input_embedding` など)があるときは、学習を始める前にエラーになります。`output_embedding_size` を書いた設定には `output_static_model_name_or_path` が必要で、そのモデルの表の幅は `output_embedding_size` と同じでなければなりません。
+- `label_names` のようなリストの引数は、1 つのフラグのあとに値を並べます(`--label_names start_positions end_positions`)。`report_to` だけは例外で、コマンドラインでは integration を 1 つか `all` しか渡せません。`--report_to wandb tensorboard` はエラーになり、`--report_to wandb,tensorboard` は 1 つの名前として読まれます。複数を指定するときは、設定ファイルにリストで `report_to: [wandb, tensorboard]` と書きます([tracking.md](tracking.md#有効にする) を参照)。
+- 次の組み合わせは、引数を読む段階で `invalid arguments` として拒否され、メッセージに引数名が出ます。
   - `dataset_name` と、`train_file` または `validation_file`
-  - 拡張子の違う `train_file` と `validation_file`
   - `mlm: true` なしで 0.15 以外の `mlm_probability`
-  - `packing: true` なしの `packing_strategy` または `packing_mask_document_starts`
+  - `packing: true` なしで、既定の `bfd_split` 以外の `packing_strategy`、または `packing_mask_document_starts: false`
   - `packing` と `streaming`
   - `mlm` と `packing_mask_document_starts: false`
   - `streaming` と、`preprocessing_num_workers` または `overwrite_cache`
   - `global_batch_size` と、`per_device_train_batch_size` または `auto_find_batch_size`
   - `use_muon` と `deepspeed`
-  - ローカルのディレクトリと、`static_model_revision` または `output_static_model_revision`
-  - `output_static_model_name_or_path` なしの `output_static_model_revision`
+- 拡張子の違う `train_file` と `validation_file` も拒否されますが、メッセージに出るのは引数名ではなくファイル名です(`the data files are read by one datasets builder, so need one extension: {'train': 'a.txt', 'validation': 'b.json'}`)。
+- ローカルのディレクトリに `static_model_revision` や `output_static_model_revision` を付けても、引数の検査は通ります。止まるのはモデルを作る段階で、メッセージには引数名ではなくディレクトリ名が出ます。入力側と出力側で同じ文面です(`<directory> is a local directory, so revision='main' cannot apply to it`)。`output_static_model_name_or_path` なしの `output_static_model_revision` も同じ段階で止まります(`output_static_model_revision needs output_static_model_name_or_path`)。
 - `streaming` には、validation の split がある data と `max_steps` が必要です。validation の split は、Trainer が評価するとき(`eval_strategy`)だけ読みます。
 
 ## 評価(`staticlm eval`)
@@ -118,7 +118,8 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 - `dataset_name` か `validation_file` のどちらかが必要です。
 - `evaluator_name_or_path` に、続きを採点する保存した `static_lm` のモデルを指定すると、言語モデルは続きも生成します([training.md](training.md#生成の質) を参照)。これを指定せずに `prefix_length`、`max_new_tokens`、`temperatures` を指定するとエラーです。
 - `packing` では `ce` が詰めた行ごとの平均の平均になり、ブロックの `ce` とは比べられません。`packing` は `streaming` とも生成とも併用できません([training.md](training.md#packing) を参照)。
-- リストは 1 つのフラグのあとに値を並べます(`--temperatures 1.0 0.7`)。
+- `temperatures` は 1 つのフラグのあとに値を並べ(`--temperatures 1.0 0.7`)、同じ値を 2 回書くことはできません。
+- `prefix_length + max_new_tokens` は、ブロックの長さにも、評価に使うモデルの位置の数にも収まる必要があります。収まらないときは、評価に使うモデルを読んだあとで止まります(`prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`)。
 
 研究用のモデルの引数と指標(`noise_ratios`、`greedy`、`flow_steps`)は研究用の入口のものです([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 
