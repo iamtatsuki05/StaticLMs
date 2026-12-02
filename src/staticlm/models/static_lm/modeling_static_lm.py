@@ -418,10 +418,11 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         Raises:
             TypeError: Both `config` and `config_kwargs` are given, `config` is not a `StaticLMConfig`, or the class
                 is a base class (`StaticLMPreTrainedModel`, `StaticLMHeadModel`).
-            ValueError: A keyword is not a `StaticLMConfig` field, the output table's vocabulary differs from the input's (rows or token ids), its width differs
-                from the `output_embedding_size` the config states, the config states one without an output table,
-                `output_revision` is given without `output_model_name_or_path`, `output_model_name_or_path` is given to
-                a model without an output layer (`StaticLMModel`), or the config is invalid.
+            ValueError: A keyword is not a `StaticLMConfig` field, the output table's vocabulary differs from the
+                input's (rows or token ids), its width differs from the `output_embedding_size` the config states, the
+                config states one without an output table, `output_revision` is given without
+                `output_model_name_or_path`, `output_model_name_or_path` is given to a model without an output layer
+                (`StaticLMModel`), or the config is invalid.
         """
         if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
             raise TypeError(

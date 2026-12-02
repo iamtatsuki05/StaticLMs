@@ -1,6 +1,7 @@
 """What `import staticlm` gives: the public names, without loading the training and evaluation dependencies."""
 
 import ast
+import importlib
 import subprocess
 import sys
 from pathlib import Path
@@ -64,7 +65,7 @@ def test_lazy_names_are_public_and_typed() -> None:
     lazy = staticlm._LAZY_IMPORTS
     assert lazy.keys() == typed
     assert lazy.keys() <= set(staticlm.__all__)
-    assert all(name in vars(sys.modules[module]) for name, module in lazy.items())
+    assert all(hasattr(importlib.import_module(module), name) for name, module in lazy.items())
 
 
 def test_dir_lists_the_lazy_names() -> None:
