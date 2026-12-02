@@ -14,6 +14,7 @@ from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
 
 from staticlm import StaticLMForCausalLM
+from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_trainer, main, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
@@ -154,7 +155,7 @@ def test_weight_decay_skips_biases_and_layer_norm_weights(train_config: dict[str
 
 def test_unknown_config_keys_are_rejected(train_config: dict[str, Any], parse: Parse) -> None:
     train_config['training'] = {'max_steps': 10}  # the nested layout of earlier versions
-    with pytest.raises(ValueError, match=r"not used by the HfArgumentParser: \['training'\]"):
+    with pytest.raises(ArgumentsError, match='training: unknown argument'):
         parse(train_config)
 
 
@@ -455,7 +456,7 @@ def test_training_from_a_dataset_directory_with_streaming(
 @pytest.mark.parametrize(
     ('key', 'value', 'error'),
     [
-        ('train_windows', 'epoch', r"not used by the HfArgumentParser: \['train_windows'\]"),
+        ('train_windows', 'epoch', 'train_windows: unknown argument'),
         ('train_file', 'data/train.bin', r"train\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"),
         ('validation_file', 'data/valid.bin', r'valid\.bin must end in one of'),
         ('dataset_name', 'Salesforce/wikitext', 'set dataset_name or data files, not both'),

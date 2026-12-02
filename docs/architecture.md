@@ -180,6 +180,6 @@ src/staticlm/
                 StaticLMPreTrainedModel, StaticLMModel, StaticLMForCausalLM, StaticLMForMaskedLM)
   static_table.py
   data.py       datasets.load_dataset, tokenize, group_texts into blocks
-  data_collator.py, parquet.py, trainer.py, optimization.py, evaluation.py
-  cli/          arguments.py, distributed.py, train.py (staticlm-train), eval_arguments.py, evaluate.py (staticlm-eval)
+  data_collator.py, parquet.py, trainer.py, training_args.py, optimization.py, evaluation.py
+  cli/          arguments.py, train.py (staticlm-train), evaluate.py (staticlm-eval)
 ```

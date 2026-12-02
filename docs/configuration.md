@@ -8,11 +8,11 @@
 staticlm-train [CONFIG_FILE] [--argument value ...]
 ```
 
-`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type. Values in the file are not converted: a value of the wrong type is an error that names the argument, so write `false` without quotes and a list in brackets. An int is accepted where a float is expected; a bool is never a number. Arguments whose type is not bool, int, float, str, their `| None` forms or a list or dict of them are passed as given, as the `TrainingArguments` fields that take an enum name or `dict | str` (`lr_scheduler_type`, `optim`, `save_strategy`, `report_to`, `lr_scheduler_kwargs`, `deepspeed`, ...). `staticlm-train --help` lists every argument with its default.
+`CONFIG_FILE` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type by argparse. Values in the file are converted by pydantic (in its lax mode): the string `"false"` is the bool `false`, the string `"1e-3"` the float 0.001, and an int is accepted where a float is expected. A value that cannot be converted, or that is outside the argument's range, is an error that names the argument; the command prints these errors together and exits with status 1. `staticlm-train --help` lists every argument with its default.
 
 The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
 
-- YAML reads a number with an exponent as a float only with a decimal point and a signed exponent: write `1.0e-3`, since YAML reads `1e-3` and `1.0e3` as strings. JSON and TOML read `1e-3` as a number.
+- YAML reads a number with an exponent as a float only with a decimal point and a signed exponent; it reads `1e-3` and `1.0e3` as strings, which a float argument then converts. JSON and TOML read `1e-3` as a number.
 - TOML has no null. Leave a key out to keep its default.
 - YAML and TOML read an unquoted date such as `2026-12-02` as a date, which is an error for a string argument. Quote it.
 - A dict argument such as `lr_scheduler_kwargs` is a mapping in YAML, an object in JSON, and a table or an inline table in TOML.

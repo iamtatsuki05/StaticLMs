@@ -10,6 +10,7 @@ from datasets import Dataset
 from transformers import AutoModelForMaskedLM
 
 from staticlm import StaticLMForMaskedLM
+from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_trainer
 from tests.cli.conftest import Parse
 
@@ -92,11 +93,12 @@ def test_masked_lm_run_counts_input_tokens_as_steps_times_blocks(mlm_config: dic
     assert trainer.state.num_input_tokens_seen == 6 * blocks_per_step * block_size
 
 
-def test_mlm_arguments_are_type_checked_in_the_file_and_converted_from_flags(
-    mlm_config: dict[str, Any], parse: Parse
-) -> None:
+def test_mlm_arguments_are_converted_from_the_file_and_the_flags(mlm_config: dict[str, Any], parse: Parse) -> None:
     assert parse(mlm_config | {'mlm_probability': 0.15}).data_args.mlm_probability == 0.15
     data_args = parse(mlm_config | {'mlm': False}, '--mlm', 'true', '--mlm_probability', '0.3').data_args
     assert (data_args.mlm, data_args.mlm_probability) == (True, 0.3)
-    with pytest.raises(ValueError, match="mlm must be bool, got 'true'"):
-        parse(mlm_config | {'mlm': 'true'})
+    assert parse(mlm_config | {'mlm': 'true'}).data_args.mlm is True
+    with pytest.raises(
+        ArgumentsError, match="mlm: Input should be a valid boolean, unable to interpret input \\(got 'maybe'\\)"
+    ):
+        parse(mlm_config | {'mlm': 'maybe'})

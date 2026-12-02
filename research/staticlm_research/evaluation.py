@@ -4,14 +4,17 @@ The ReScan decoder is scored from its sentence vector (`noise_ratios`, `greedy`)
 close its regressed plan is to the true span vector, and with `plan: flow` on the text its flow head generates.
 """
 
+import dataclasses
 from collections import Counter
-from dataclasses import dataclass, field
 from itertools import pairwise
+from typing import Annotated
 
 import torch
 import torch.nn.functional as F
+from pydantic import Field
+from pydantic.dataclasses import dataclass
 
-from staticlm.cli.eval_arguments import EvalArguments
+from staticlm.cli.arguments import EvalArguments
 from staticlm.evaluation import PerBlockMetrics, continuation_metrics, token_cross_entropy
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.rescan.modeling_rescan import ReScanDecoder
@@ -27,27 +30,24 @@ class ResearchEvalArguments(EvalArguments):
     span vectors (`oracle`).
     """
 
-    noise_ratios: list[float] = field(
-        default_factory=list,
-        metadata={
-            'help': 'For each ratio, also score with noise of that relative length on the sentence vector. '
+    # The values name metrics (ce_noise0.2), so an integer from a YAML file becomes a float.
+    noise_ratios: Annotated[
+        list[float],
+        Field(
+            description='For each ratio, also score with noise of that relative length on the sentence vector. '
             'ReScan decoder only.'
-        },
-    )
-    greedy: bool = field(
-        default=False,
-        metadata={'help': 'Also decode greedily from the true sentence vector and score word overlap. ReScan only.'},
-    )
-    flow_steps: list[int] = field(
-        default_factory=lambda: [32, 8], metadata={'help': 'Euler steps of the flow sampler for span_lm.'}
-    )
+        ),
+    ] = dataclasses.field(default_factory=list)
+    greedy: Annotated[
+        bool,
+        Field(description='Also decode greedily from the true sentence vector and score word overlap. ReScan only.'),
+    ] = False
+    flow_steps: Annotated[
+        list[Annotated[int, Field(ge=1)]], Field(description='Euler steps of the flow sampler for span_lm.')
+    ] = dataclasses.field(default_factory=lambda: [32, 8])
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        # The values name metrics (ce_noise0.2), so an integer from a YAML file is written as a float.
-        self.noise_ratios = [float(ratio) for ratio in self.noise_ratios]
-        if any(steps < 1 for steps in self.flow_steps):
-            raise ValueError(f'flow_steps must be positive, got {self.flow_steps}')
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
         if len(set(self.flow_steps)) != len(self.flow_steps):
             raise ValueError(f'flow_steps must be distinct, got {self.flow_steps}')

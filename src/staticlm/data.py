@@ -8,13 +8,14 @@ batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF
 """
 
 import logging
-from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import pyarrow.compute as pc
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
+from pydantic import ConfigDict, Field
+from pydantic.dataclasses import dataclass
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
@@ -34,96 +35,101 @@ def _extension(path: str) -> str:
     return path.rsplit('.', 1)[-1]
 
 
-@dataclass
+@dataclass(config=ConfigDict(extra='forbid'))
 class DataArguments:
     """The text a model is scored on, and how it is cut into blocks. `staticlm-train` adds the training data."""
 
-    dataset_name: str | None = field(
-        default=None,
-        metadata={
-            'help': 'Dataset passed to datasets.load_dataset: a Hub id such as Salesforce/wikitext, or a local '
+    dataset_name: Annotated[
+        str | None,
+        Field(
+            description='Dataset passed to datasets.load_dataset: a Hub id such as Salesforce/wikitext, or a local '
             'directory. Not combined with train_file or validation_file.'
-        },
+        ),
+    ] = None
+    dataset_config_name: Annotated[
+        str | None, Field(description='Configuration of dataset_name, such as wikitext-103-raw-v1.')
+    ] = None
+    validation_file: Annotated[
+        str | None,
+        Field(
+            description=f'Text file to score on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// '
+            'path. The column text is read, or the first column if there is none.'
+        ),
+    ] = None
+    validation_split_percentage: Annotated[
+        int,
+        Field(
+            gt=0,
+            lt=100,
+            description='When the data has no validation split, the first this many percent of the train split are '
+            'scored on and the rest is trained on.',
+        ),
+    ] = 5
+    keep_linebreaks: Annotated[bool, Field(description='Keep the line breaks of .txt files (one text per line).')] = (
+        True
     )
-    dataset_config_name: str | None = field(
-        default=None, metadata={'help': 'Configuration of dataset_name, such as wikitext-103-raw-v1.'}
-    )
-    validation_file: str | None = field(
-        default=None,
-        metadata={
-            'help': f'Text file to score on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// path. '
-            'The column text is read, or the first column if there is none.'
-        },
-    )
-    validation_split_percentage: int = field(
-        default=5,
-        metadata={
-            'help': 'When the data has no validation split, the first this many percent of the train split are '
-            'scored on and the rest is trained on.'
-        },
-    )
-    keep_linebreaks: bool = field(
-        default=True, metadata={'help': 'Keep the line breaks of .txt files (one text per line).'}
-    )
-    add_special_tokens: bool = field(
-        default=True,
-        metadata={
-            'help': 'Put the special tokens of the tokenizer around every text ([CLS] and [SEP] for the potion '
+    add_special_tokens: Annotated[
+        bool,
+        Field(
+            description='Put the special tokens of the tokenizer around every text ([CLS] and [SEP] for the potion '
             'tokenizers), so that a model sees where a text starts and ends, as run_clm.py does. false keeps the '
             'text tokens only. Score a model with the setting it was trained with.'
-        },
-    )
-    block_size: int | None = field(
-        default=None,
-        metadata={
-            'help': 'Tokens per block. Defaults to, and must not exceed, the max_position_embeddings of the '
-            "model's Transformer."
-        },
-    )
-    max_eval_samples: int | None = field(
-        default=None,
-        metadata={
-            'help': 'Score only this many blocks, the first ones of the validation data. With packing, the first '
-            'rows, which hold the longest texts of the first batches of 1,000 texts.'
-        },
-    )
-    streaming: bool = field(
-        default=False,
-        metadata={
-            'help': 'Read and tokenize the texts while iterating, without writing the datasets cache. Training then '
-            'reads the blocks in file order and needs max_steps.'
-        },
-    )
-    preprocessing_num_workers: int | None = field(
-        default=None, metadata={'help': 'Processes that tokenize and group the texts (datasets.map num_proc).'}
-    )
-    overwrite_cache: bool = field(
-        default=False, metadata={'help': 'Tokenize and group again instead of reading the datasets cache.'}
-    )
-    packing: bool = field(
-        default=False,
-        metadata={
-            'help': 'Pack whole texts into rows of at most block_size tokens instead of cutting their concatenation '
-            'into blocks, and let a token attend only to the tokens of its own text. Needs trl '
+        ),
+    ] = True
+    block_size: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            description='Tokens per block. Defaults to, and must not exceed, the max_position_embeddings of the '
+            "model's Transformer.",
+        ),
+    ] = None
+    max_eval_samples: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            description='Score only this many blocks, the first ones of the validation data. With packing, the first '
+            'rows, which hold the longest texts of the first batches of 1,000 texts.',
+        ),
+    ] = None
+    streaming: Annotated[
+        bool,
+        Field(
+            description='Read and tokenize the texts while iterating, without writing the datasets cache. Training '
+            'then reads the blocks in file order and needs max_steps.'
+        ),
+    ] = False
+    preprocessing_num_workers: Annotated[
+        int | None,
+        Field(ge=1, description='Processes that tokenize and group the texts (datasets.map num_proc).'),
+    ] = None
+    overwrite_cache: Annotated[
+        bool, Field(description='Tokenize and group again instead of reading the datasets cache.')
+    ] = False
+    packing: Annotated[
+        bool,
+        Field(
+            description='Pack whole texts into rows of at most block_size tokens instead of cutting their '
+            'concatenation into blocks, and let a token attend only to the tokens of its own text. Needs trl '
             "1.19 or later (pip install 'staticlm[packing]') and a static_lm model whose Transformer attends to the "
             'whole sequence in every layer (GPT-2, BERT; not ModernBERT).'
-        },
-    )
-    packing_strategy: str = field(
-        default='bfd_split',
-        metadata={
-            'help': f'Packing strategy of trl.data_utils.pack_dataset, from {list(PACKING_STRATEGIES)}: bfd_split '
-            'packs the rest of a text longer than block_size as further texts, bfd cuts it off (48 percent of the '
-            'tokens of FineWeb at block_size 512).'
-        },
-    )
-    packing_mask_document_starts: bool = field(
-        default=True,
-        metadata={
-            'help': 'With packing, leave the first token of every text out of the causal language model loss, '
+        ),
+    ] = False
+    packing_strategy: Annotated[
+        str,
+        Field(
+            description=f'Packing strategy of trl.data_utils.pack_dataset, from {list(PACKING_STRATEGIES)}: '
+            'bfd_split packs the rest of a text longer than block_size as further texts, bfd cuts it off (48 percent '
+            'of the tokens of FineWeb at block_size 512).'
+        ),
+    ] = 'bfd_split'
+    packing_mask_document_starts: Annotated[
+        bool,
+        Field(
+            description='With packing, leave the first token of every text out of the causal language model loss, '
             'instead of scoring the last token of the text before it on predicting it.'
-        },
-    )
+        ),
+    ] = True
 
     def __post_init__(self) -> None:
         files = self.data_files()
@@ -134,11 +140,6 @@ class DataArguments:
                 raise ValueError(f'{path} must end in one of {sorted(FILE_BUILDERS)}')
         if len({_extension(path) for path in files.values()}) > 1:
             raise ValueError(f'the data files are read by one datasets builder, so need one extension: {files}')
-        if not 0 < self.validation_split_percentage < 100:
-            raise ValueError(f'validation_split_percentage must be in 1..99, got {self.validation_split_percentage}')
-        for name in ('block_size', 'max_eval_samples', 'preprocessing_num_workers'):
-            if getattr(self, name) is not None and getattr(self, name) < 1:
-                raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
         if self.streaming and (self.preprocessing_num_workers is not None or self.overwrite_cache):
             raise ValueError(
                 'streaming tokenizes while iterating, so preprocessing_num_workers and overwrite_cache do not apply'

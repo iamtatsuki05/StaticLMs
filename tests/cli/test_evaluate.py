@@ -11,7 +11,7 @@ from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
 import staticlm
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.cli.eval_arguments import EvalArguments
+from staticlm.cli.arguments import EvalArguments
 from staticlm.cli.evaluate import _lm_generation, evaluate
 from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
 from staticlm.data_collator import PackedCausalLMCollator

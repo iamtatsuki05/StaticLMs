@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 import yaml
 
+from staticlm.cli.arguments import ArgumentsError
 from staticlm.data import DataArguments
 from staticlm_research.evaluate import parse_arguments
 from staticlm_research.evaluation import ResearchEvalArguments
@@ -38,13 +39,13 @@ def test_integer_noise_ratios_name_their_metrics_as_floats(tmp_path: Path) -> No
     [{'flow_steps': [0]}, {'flow_steps': [8, 8]}, {'temperatures': [1.0, 1]}, {'max_new_tokens': 1}],
 )
 def test_bad_settings_are_rejected(tmp_path: Path, overrides: dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ArgumentsError):
         _parse(tmp_path, REQUIRED | overrides)
 
 
-def test_a_file_value_of_the_wrong_type_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r'flow_steps must be list\[int\]'):
-        _parse(tmp_path, REQUIRED | EVALUATOR | {'flow_steps': [4.0]})
+def test_a_file_value_that_is_no_value_of_its_type_is_an_error_naming_the_argument(tmp_path: Path) -> None:
+    with pytest.raises(ArgumentsError, match='flow_steps.0: Input should be a valid integer, got a number with a'):
+        _parse(tmp_path, REQUIRED | EVALUATOR | {'flow_steps': [4.5]})
 
 
 @pytest.mark.parametrize(
@@ -56,7 +57,7 @@ def test_a_file_value_of_the_wrong_type_is_an_error(tmp_path: Path) -> None:
 )
 def test_generation_arguments_need_an_evaluator(tmp_path: Path, config: dict[str, Any], unused: str) -> None:
     with pytest.raises(
-        ValueError, match=rf'\[{unused}\] only apply to generation, which needs evaluator_name_or_path'
+        ArgumentsError, match=rf'\(eval\): \[{unused}\] only apply to generation, which needs evaluator_name_or_path'
     ):
         _parse(tmp_path, REQUIRED | config)
 
@@ -64,5 +65,5 @@ def test_generation_arguments_need_an_evaluator(tmp_path: Path, config: dict[str
 def test_a_dataset_name_replaces_the_validation_file() -> None:
     flags = ['--model_name_or_path=model', '--output_file=eval.json', '--dataset_name=Salesforce/wikitext']
     assert parse_arguments(flags)[1].dataset_name == 'Salesforce/wikitext'
-    with pytest.raises(ValueError, match='set dataset_name or validation_file'):
+    with pytest.raises(ArgumentsError, match=r'\(data\): set dataset_name or validation_file'):
         parse_arguments(flags[:2])

@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm.cli.eval_arguments import EvalArguments, parse_arguments
+from staticlm.cli.arguments import ArgumentsError, EvalArguments, parse_eval_arguments
 from staticlm.data import DataArguments
 
 REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.txt', 'output_file': 'eval.json'}
@@ -14,7 +14,7 @@ EVALUATOR = {'evaluator_name_or_path': 'evaluator'}
 def _parse(tmp_path: Path, config: dict[str, Any], *flags: str) -> tuple[EvalArguments, DataArguments]:
     path = tmp_path / 'eval.yaml'
     path.write_text(yaml.safe_dump(config))
-    return parse_arguments([str(path), *flags])
+    return parse_eval_arguments([str(path), *flags])
 
 
 def test_flags_override_the_config_file(tmp_path: Path) -> None:
@@ -25,34 +25,39 @@ def test_flags_override_the_config_file(tmp_path: Path) -> None:
 
 
 def test_flags_alone_need_no_config_file() -> None:
-    args, data = parse_arguments([f'--{name}={value}' for name, value in REQUIRED.items()])
+    args, data = parse_eval_arguments([f'--{name}={value}' for name, value in REQUIRED.items()])
     assert (args.model_name_or_path, args.evaluator_name_or_path) == ('model', None)
     assert (data.validation_file, data.max_eval_samples, data.block_size) == ('valid.txt', None, None)
 
 
 def test_a_dataset_name_replaces_the_validation_file() -> None:
     flags = ['--model_name_or_path=model', '--output_file=eval.json', '--dataset_name=Salesforce/wikitext']
-    data = parse_arguments([*flags, '--dataset_config_name=wikitext-103-raw-v1'])[1]
+    data = parse_eval_arguments([*flags, '--dataset_config_name=wikitext-103-raw-v1'])[1]
     assert (data.dataset_name, data.dataset_config_name, data.validation_file) == (
         'Salesforce/wikitext',
         'wikitext-103-raw-v1',
         None,
     )
-    with pytest.raises(ValueError, match='set dataset_name or validation_file'):
-        parse_arguments(flags[:2])
+    with pytest.raises(ArgumentsError, match=r'\(data\): set dataset_name or validation_file'):
+        parse_eval_arguments(flags[:2])
 
 
 def test_a_token_file_of_the_old_pipeline_is_rejected(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"valid\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"):
+    with pytest.raises(
+        ArgumentsError, match=r"\(data\): valid\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"
+    ):
         _parse(tmp_path, REQUIRED | {'validation_file': 'valid.bin'})
 
 
 def test_keys_of_the_nested_layout_are_rejected(tmp_path: Path) -> None:
     old = {'model_path': 'model', 'eval_file': 'valid.bin', 'output_file': 'eval.json', 'generation': {}}
-    with pytest.raises(
-        ValueError, match=r"not used by the HfArgumentParser: \['eval_file', 'generation', 'model_path'\]"
-    ):
+    with pytest.raises(ArgumentsError) as error:
         _parse(tmp_path, old)
+    assert error.value.problems == [
+        'eval_file: unknown argument; did you mean validation_file?',
+        'generation: unknown argument',
+        'model_path: unknown argument; did you mean model_name_or_path?',
+    ]
 
 
 @pytest.mark.parametrize(
@@ -82,20 +87,36 @@ def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> No
     ],
 )
 def test_bad_settings_are_rejected(tmp_path: Path, overrides: dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ArgumentsError):
         _parse(tmp_path, REQUIRED | overrides)
 
 
 @pytest.mark.parametrize(
     ('key', 'value', 'expected'),
     [
-        ('bf16', 'false', 'bf16 must be bool'),
-        ('seed', '3', 'seed must be int'),
-        ('temperatures', [True], r'temperatures must be list\[float\]'),
+        ('bf16', 'false', False),
+        ('seed', '3', 3),
+        ('temperatures', ['1e-3'], [0.001]),
     ],
 )
-def test_a_file_value_of_the_wrong_type_is_an_error(tmp_path: Path, key: str, value: Any, expected: str) -> None:
-    with pytest.raises(ValueError, match=expected):
+def test_a_file_value_is_converted_to_the_type_of_its_argument(
+    tmp_path: Path, key: str, value: Any, expected: Any
+) -> None:
+    assert getattr(_parse(tmp_path, REQUIRED | EVALUATOR | {key: value})[0], key) == expected
+
+
+@pytest.mark.parametrize(
+    ('key', 'value', 'expected'),
+    [
+        ('bf16', 'yes please', 'bf16: Input should be a valid boolean'),
+        ('seed', 'many', 'seed: Input should be a valid integer'),
+        ('temperatures', ['hot'], 'temperatures.0: Input should be a valid number'),
+    ],
+)
+def test_a_file_value_that_is_no_value_of_its_type_is_an_error_naming_the_argument(
+    tmp_path: Path, key: str, value: Any, expected: str
+) -> None:
+    with pytest.raises(ArgumentsError, match=expected):
         _parse(tmp_path, REQUIRED | EVALUATOR | {key: value})
 
 
@@ -110,6 +131,6 @@ def test_generation_arguments_need_an_evaluator(
     tmp_path: Path, config: dict[str, Any], flags: tuple[str, ...], unused: str
 ) -> None:
     with pytest.raises(
-        ValueError, match=rf'\[{unused}\] only apply to generation, which needs evaluator_name_or_path'
+        ArgumentsError, match=rf'\(eval\): \[{unused}\] only apply to generation, which needs evaluator_name_or_path'
     ):
         _parse(tmp_path, REQUIRED | config, *flags)

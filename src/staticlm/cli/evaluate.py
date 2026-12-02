@@ -10,7 +10,7 @@ from typing import Any
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
-from staticlm.cli.eval_arguments import EvalArguments, parse_arguments
+from staticlm.cli.arguments import ArgumentsError, EvalArguments, parse_eval_arguments
 from staticlm.data import (
     DataArguments,
     first_blocks,
@@ -169,7 +169,10 @@ def evaluate(
 
 def main(argv: list[str] | None = None) -> None:
     """`staticlm-eval [CONFIG_FILE] [--flag value ...]`: evaluate from a flat YAML, JSON or TOML file plus flags."""
-    args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
+    try:
+        args, data_args = parse_eval_arguments(sys.argv[1:] if argv is None else argv)
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
     logging.basicConfig(
         format='%(asctime)s - %(levelname)s - %(name)s - %(message)s',
         datefmt='%m/%d/%Y %H:%M:%S',

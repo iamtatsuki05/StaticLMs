@@ -8,8 +8,7 @@ import yaml
 from transformers import SchedulerType
 
 from staticlm import StaticLMForMaskedLM
-from staticlm.cli import eval_arguments as arguments
-from staticlm.cli.arguments import parse_arguments
+from staticlm.cli.arguments import parse_arguments, parse_eval_arguments
 from staticlm.cli.train import build_model
 from staticlm.training_args import REPLACING_SECTIONS, load_deepspeed_config
 from tests.config_files import write_config
@@ -44,7 +43,7 @@ def test_train_configs_with_wsd_decay_linearly(path: Path) -> None:
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)
 def test_eval_configs_parse(path: Path) -> None:
-    arguments.parse_arguments([str(path)])
+    parse_eval_arguments([str(path)])
 
 
 @pytest.mark.parametrize('suffix', ['.json', '.toml'])
@@ -59,7 +58,7 @@ def test_train_configs_parse_the_same_as_json_and_toml(path: Path, suffix: str, 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'eval').glob('*.yaml')), ids=lambda p: p.name)
 def test_eval_configs_parse_the_same_as_json_and_toml(path: Path, suffix: str, tmp_path: Path) -> None:
     converted = write_config(tmp_path / path.with_suffix(suffix).name, yaml.safe_load(path.read_text()))
-    assert arguments.parse_arguments([str(converted)]) == arguments.parse_arguments([str(path)])
+    assert parse_eval_arguments([str(converted)]) == parse_eval_arguments([str(path)])
 
 
 @pytest.mark.parametrize('path', sorted((CONFIG_DIR / 'train' / 'ds_config').glob('*.json')), ids=lambda p: p.name)
