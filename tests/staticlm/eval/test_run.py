@@ -17,6 +17,7 @@ from staticlm.eval.metrics import continuation_metrics
 from staticlm.eval.run import _lm_generation, evaluate
 from staticlm.experimental import ReScanConfig, ReScanDecoder
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.staticlm.slow_parquet import write_parquet
 from tests.staticlm.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 Arguments = tuple[EvalArguments, DataArguments]
@@ -91,6 +92,24 @@ def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path:
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_blocks'] == 5
     assert ' - INFO - staticlm.eval.run - {"ce": ' in run.stdout
+
+
+def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path, max_eval_samples=1800)
+    data.validation_file = str(write_parquet(tmp_path / 'valid.parquet', 20))
+    expected = evaluate(args, data)
+    flags = [
+        *('--model_name_or_path', args.model_name_or_path, '--validation_file', f'slow://{data.validation_file}'),
+        *('--streaming', 'true', '--max_eval_samples', '1800', '--per_device_eval_batch_size', '4'),
+        *('--bootstrap_samples', '50', '--output_file', str(tmp_path / 'streamed.json')),
+    ]
+    code = f'import tests.staticlm.slow_parquet; from staticlm.eval.run import main; main({flags!r})'
+    run = subprocess.run([sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60)
+
+    assert run.returncode == 0, run.stderr[-2000:]
+    streamed = json.loads((tmp_path / 'streamed.json').read_text())
+    assert streamed['validation_file'] == f'slow://{data.validation_file}'
+    assert {**streamed, 'validation_file': data.validation_file} == expected
 
 
 def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path) -> None:
