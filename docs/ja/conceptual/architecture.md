@@ -22,7 +22,7 @@ staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCaus
   </picture>
 </p>
 
-`StaticLMForCausalLM` は通常の因果言語モデルで、予備実験の直接型にあたります。長いブロック(同梱の設定では 512 トークン)の `{"input_ids": (B, T), "labels": (B, T)}` を読み、文ベクトルはありません。Transformer は config の `text_config` から作る transformers のモデルで、`inputs_embeds` から入力を渡します。
+`StaticLMForCausalLM` は通常の因果言語モデルです。長いブロック(同梱の設定では 512 トークン)の `{"input_ids": (B, T), "labels": (B, T)}` を読み、文ベクトルはありません。Transformer は config の `text_config` から作る transformers のモデルで、`inputs_embeds` から入力を渡します。
 
 ```
 inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
@@ -37,9 +37,9 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 モデルは 2 つのクラスに分かれていて、名前は transformers にならっています。`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、`input_embedding`、Transformer の `text_model` を持ち、`last_hidden_state` が `(B, T, H)` の `BaseModelOutputWithPast` を返します。`StaticLMForCausalLM` はこれを `model` として持ち、`lm_head` を足します。そのため、前者のパラメータは後者では `model.*` という名前になり、言語モデルの checkpoint の本体を `StaticLMModel.from_pretrained` で読めます。`StaticLMForMaskedLM` も同じ形で `StaticLMModel` の上に作っていて、別の head も同じように作れます([extending.md](../guides/extending.md))。
 
-`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。ステップの間では Transformer の key と value のキャッシュを使い、キャッシュの有無で出るトークンは変わりません。プロンプトと新しいトークンの合計は Transformer の位置の数(GPT-2 では `n_positions`)に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm eval` は `top_k=0` を渡すので、試作の `flow.py` と同じく、各トークンをその温度の softmax 全体からサンプルします。生成の設定には終わりのトークンがないので、`generate` はいつも `max_new_tokens` 個のトークンを足します。プロンプトは `add_special_tokens=False` で作ってください。既定のままだと tokenizer が末尾に `[SEP]` を付け、学習データではそれが新しい文書の始まりを表します。
+`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。ステップの間では Transformer の key と value のキャッシュを使い、キャッシュの有無で出るトークンは変わりません。プロンプトと新しいトークンの合計は Transformer の位置の数(GPT-2 では `n_positions`)に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm eval` は `top_k=0` を渡すので、各トークンをその温度の softmax 全体からサンプルします。生成の設定には終わりのトークンがないので、`generate` はいつも `max_new_tokens` 個のトークンを足します。プロンプトは `add_special_tokens=False` で作ってください。既定のままだと tokenizer が末尾に `[SEP]` を付け、学習データではそれが新しい文書の始まりを表します。
 
-`input_embedding` は、ある位置で読んだトークンを何に変えるかを決めます。実験 C の軸はこれです。
+`input_embedding` は、ある位置で読んだトークンを何に変えるかを決めます。
 
 <p align="center" class="slm-figure">
   <picture>
@@ -110,8 +110,6 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 | `static` | `static` | 1,082,456 | 7,559,168 |
 | `static_init` | `static` | 8,641,624 | 7,559,168 |
 
-GPT-2 の層のパラメータは試作のブロックと同じです。Transformer を transformers のものにする前より、どの値も 256 少なくなっています。BOS の行とベクトルがなくなったためです(`static_small` と `small_only` は、小さな表の幅 64 の BOS の行もなくなります)。
-
 `static_init` のモデルは表の学習する写しを保存し、固定の表はもう一方が読むとき(`static_init` と `static`)だけ保存します。
 
 ## masked language model
@@ -154,12 +152,12 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 | `INIT` | 行の写し `rows_table` を持ち、学習する | 作るときに表を写し、表は持たない | `static_init` |
 | `NONE` | static な行を読まない | 表を持たない | `learned`、`small_only` |
 
-ほかはすべてこの宣言から決まります。本体は、入力が表を読むとき、または出力が表を読み出力用の別の表がないときに `static_table` を持ちます。head は、出力が別の表を読むときに `output_static_table` を持ちます。モジュールの `forward` には、`READ` なら表を、それ以外なら `None` を渡します。config の検査は、`output_small_size` を取る出力層(`small`)、`output_static_unit` で行を長さ 1 にできる出力層(`READ`)、出力用の別の表を使える出力層(`READ` か `INIT`)を registry から引きます。config は名前を文字列で持ち、registry にない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`static_lm`。研究用の入口では `rescan` と `span_lm` も)を選びます。追加の手順は [extending.md](../guides/extending.md) にあります。
+ほかはすべてこの宣言から決まります。本体は、入力が表を読むとき、または出力が表を読み出力用の別の表がないときに `static_table` を持ちます。head は、出力が別の表を読むときに `output_static_table` を持ちます。モジュールの `forward` には、`READ` なら表を、それ以外なら `None` を渡します。config の検査は、`output_small_size` を取る出力層(`small`)、`output_static_unit` で行を長さ 1 にできる出力層(`READ`)、出力用の別の表を使える出力層(`READ` か `INIT`)を registry から引きます。config は名前を文字列で持ち、registry にない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`static_lm`)を選びます。追加の手順は [extending.md](../guides/extending.md) にあります。
 
 ## Hugging Face との関係
 
 - `StaticLMConfig`(`model_type = "static_lm"`)は `PreTrainedConfig` です。`StaticLMConfig` が持つのは、`text_config`(transformers のマルチモーダルのモデルと同じ形の下位の設定。`get_text_config()` がこれを返し、`generate` はこれを通して Transformer の設定を読みます)、`vocab_size` と `embedding_size`(static 埋め込みの表)、`input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`(出力用の別の表の幅。なければ `null`)、`output_static_unit`(固定の出力の行を長さ 1 に揃える)、表の出所の記録(`from_model2vec` が書き込む。`staticlm train` もこれを通る)です。出所の記録は、Hub の repository である `static_model_id`(ローカルのディレクトリなら `null`。保存や push した config に、モデルを作ったマシンの path が載らないように、path は記録しません)、指定した revision が指す commit である `static_model_revision`、読んだ `model.safetensors` の SHA-256 である `static_model_sha256`(Hub が示す digest と同じで、ローカルの表もこれで特定できます)、ランダム表の対照条件の seed である `static_table_random_seed`、出力用の別の表についての同じ 3 つの `output_static_model_*` です。以前の版の key である `static_model_name_or_path` や `output_static_model_name_or_path` を持つ config は拒否します。`num_hidden_layers` のような Transformer の項目は `text_config` に書きます。上の階層に書くと config を拒否します。
-- `import staticlm` で設定が `AutoConfig` に登録されます。`StaticLMModel` は `AutoModel` に、`StaticLMForCausalLM` は `AutoModelForCausalLM` に、`StaticLMForMaskedLM` は `AutoModelForMaskedLM` に登録されるので、どちらの checkpoint を `AutoModel.from_pretrained` で読んでも、sentence-transformers が想定するとおり出力層のないモデルになります。`staticlm eval` はどのモデルも `AutoModelForCausalLM` で読みます。研究用のモデルは `import staticlm_research` で登録されます。
+- `import staticlm` で設定が `AutoConfig` に登録されます。`StaticLMModel` は `AutoModel` に、`StaticLMForCausalLM` は `AutoModelForCausalLM` に、`StaticLMForMaskedLM` は `AutoModelForMaskedLM` に登録されるので、どちらの checkpoint を `AutoModel.from_pretrained` で読んでも、sentence-transformers が想定するとおり出力層のないモデルになります。`staticlm eval` はどのモデルも `AutoModelForCausalLM` で読みます。
 - モデルは、方式が読む static 埋め込みの表を persistent な buffer `static_table` として持ちます。出力用の別の表を読む言語モデルの head は `output_static_table` も持ちます。名前が `static_table` で終わる buffer が、こうした表です。buffer は重みと一緒に保存されますがパラメータではないので、optimizer は学習せず、`num_parameters()` は数えず、DDP も DeepSpeed も、step ごとにもモデルを包むときにも broadcast しません(`_ddp_params_and_buffers_to_ignore`)。代わりに `StaticLMTrainer.train` が、分散学習の開始時に 1 回だけ、すべての process が同じ表を持つことを確かめ、違えば `ValueError` で止めます。node によって cache にある static なモデルの版が違う場合などです。どの方式も表を読まないモデル(`learned` と `learned` など)は表を持たず、`static_table` は `None` です。出力用の別の表を持たない head の `output_static_table` も `None` です。`save_pretrained` は表も含めて `config.json` と `model.safetensors` を書くので、読み込むときに表をダウンロードし直すことはありません。`from_pretrained` で同じ logits に戻ります。モデルが持つ表がない checkpoint は、表がゼロのまま残るので拒否します。`static_init` の学習する行 `rows_table` がない checkpoint(`static` の checkpoint を `input_embedding='static_init'` で読むなど)も拒否します。モデルがこの行を表から写すのは、表を渡して作るときだけだからです。学習した `static` のモデルから `static_init` のモデルを始めるには、表を渡して作り、もう一方の重みを読み込みます。`strict=False` で、`static_init` のモデルが持たない固定の表を飛ばし、行は作ったときのままにします。
 
   ```python
@@ -183,5 +181,9 @@ src/staticlm/
   static_table.py
   data.py       datasets.load_dataset、トークン化、group_texts でブロックにまとめる
   data_collator.py、parquet.py、trainer.py、training_args.py、optimization.py、evaluation.py
-  cli/          arguments.py、train.py(staticlm train)、evaluate.py(staticlm eval)
+  model_card.py、model_card_template.md   save_pretrained が書く Hub のモデルカード
+  generator.py  StaticLMGenerator と backend の registry の GENERATION_BACKENDS
+  backend/      onnx.py(export_onnx_model と onnx の backend)
+  cli/          __init__.py(staticlm コマンド、staticlm schema)、arguments.py、train.py(staticlm train)、
+                evaluate.py(staticlm eval)
 ```

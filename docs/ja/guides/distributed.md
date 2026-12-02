@@ -35,14 +35,7 @@ accelerate launch --num_processes=4 --no_python staticlm train examples/config/t
 - `true`(iterable dataset での accelerate の既定): rank 0 が全 rank 分のブロックを読み、各 rank にその分を送る。
 - `false`: 各 rank が `IterableDatasetShard` を通して列の全体を読み、自分の分だけを残す。
 
-どちらの場合も、各 rank は別々のブロックを受け取り、同じブロックを 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。`examples/config/train/lm_static_distributed.yaml` は `dispatch_batches: false` にしてあります。staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列(`streaming` と同じ iterable な dataset)で、ReScan デコーダの設定を対にして交互に動かしたどの run でも速かったためです(DDP、1,000 step、それぞれ 4 回)。map-style の dataset では `false` が accelerate の既定です。
-
-| GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
-|---|---|---|
-| 2 | 0.0333、0.0342、0.0355、0.0352(平均 0.0346) | 0.0320、0.0322、0.0324、0.0339(平均 0.0326) |
-| 4 | 0.0215、0.0240、0.0231、0.0228(平均 0.0228) | 0.0208、0.0216、0.0224、0.0224(平均 0.0218) |
-
-窓の読み込みはどちらの方法でも軽い処理でした(GPU 1 枚で 1 step あたり 0.5 ms、data loader の worker が担当)。`true` が遅い理由の見立て(推論で、profile は取っていません)は、各 step で rank 0 から batch の形(`broadcast_object_list`)と batch 自体が届くのを待つことです。ただし、それ以前に GPU 2 枚で 200 step だけ動かした smoke では逆の順(0.0332 と 0.0346 s/step、log の区間 3 つ)だったので、差は小さいものです。ReScan デコーダで測った 10,000 step の DDP の run([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測))は、accelerate の既定の `true` で動かしたものです。
+どちらの場合も、各 rank は別々のブロックを受け取り、同じブロックを 2 つの rank が読むことはありません。2 プロセスで動かしてこれを 1 プロセスの run と比べ、loss の履歴が一致することも確かめるテストがあります。map-style の dataset では `false` が accelerate の既定です。`examples/config/train/lm_static_distributed.yaml` は streaming でも `dispatch_batches: false` にしてあります。研究用の ReScan デコーダを対にして動かした run では、ストリームのとき `false` のほうが step の時間で 4〜6% 速く、それ以前の短い run では逆の順でした(run とその条件は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#ストリームでの-dispatch_batches) にあります)。
 
 ## DDP と ZeRO の使い分け
 
@@ -51,7 +44,7 @@ accelerate launch --num_processes=4 --no_python staticlm train examples/config/t
 | DDP | batch。各 GPU がモデル全体と optimizer の状態を持つ | モデルが GPU 1 枚に載るとき。まずはこれ |
 | DeepSpeed ZeRO-1 / 2 | batch に加えて、optimizer の状態(1)と勾配(2) | optimizer の状態が載らないとき |
 
-ReScan デコーダでは、測ったどの比較でも、DeepSpeed AutoTP で層を分けるより batch を分けるほうが速く、最も速かったのは DDP に `torch_compile` を組み合わせた構成でした(GPU 4 枚で GPU 1 枚の 3.0 倍。[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) を参照)。
+このリポジトリには、staticlm 自身のモデルを複数の GPU で動かした速度の実測はありません。あるのは研究用の ReScan デコーダの run で、このデコーダでは 1 step の時間の大半を出力層が占めます。DDP、ZeRO-1、AutoTP、`torch_compile` を比べた結果は、条件とともに [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。選ぶ前に、自分のモデルで測ってください。
 
 ## DeepSpeed
 
@@ -68,14 +61,14 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
     --deepspeed examples/config/train/ds_config/ds_zero1.json
 ```
 
-- **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `fp16` と `bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にします。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) の実測はこの autocast の設定で取ったもので、`"auto"` の設定ではまだ測っていません。
+- **精度**: 例の設定は `"fp16": {"enabled": "auto"}` と `"bf16": {"enabled": "auto"}` なので、DeepSpeed は `fp16` と `bf16` に従います。`bf16: true` のとき、DeepSpeed の `bf16` は静的テーブルを含むモデル全体を bfloat16 にします。DeepSpeed を使わない Trainer の `bf16: true` は、重みとテーブルを float32 のまま、行列積だけを bfloat16 で計算します。DeepSpeed でこの挙動にするには、`bf16: false` にして、上の 2 項目を `"bf16": {"enabled": false}` と `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` に置き換えます。`"auto"` の設定では、まだ速度を測っていません。
 - **optimizer と scheduler は Trainer のもの**: `optimizer` か `scheduler` の節がある設定はエラーです。DeepSpeed が自分のものを作り、`optim` と `lr_scheduler_type` を無視してしまうためです。batch size と勾配の clip は `"auto"` にしてあり、Trainer が値を入れます。
 - **DeepSpeed が入っていない**場合、`deepspeed` の指定は extra の名前を示すエラーになります。
 - **設定は `deepspeed` で渡します**。accelerate 側で DeepSpeed を選ぶ(`accelerate config`、`accelerate launch --use_deepspeed`)とエラーになります。この場合 Trainer に設定が渡らず、ここに書いた検査がどれも働かないためです。
 
 ## torch.compile
 
-`torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。GPU 1 枚では、ReScan デコーダの既定の設定が 1.73 倍速くなり、最大メモリは半分になりました([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測))。
+`torch_compile: true` は Trainer の機能で、学習の前にモデルを `torch.compile` でコンパイルします。最初の数 step はコンパイルのぶん遅くなります。その後どれだけ速くなるかはモデルによります。リポジトリにある実測は研究用の ReScan デコーダでの 1 件だけで、[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。
 
 ## 制約
 

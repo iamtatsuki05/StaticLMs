@@ -22,7 +22,7 @@ A training batch is `{"input_ids": (B, T), "labels": (B, T)}`. The model reads t
   </picture>
 </p>
 
-`StaticLMForCausalLM` is an ordinary causal language model, the preliminary experiment's direct model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long blocks (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
+`StaticLMForCausalLM` is an ordinary causal language model. It reads `{"input_ids": (B, T), "labels": (B, T)}` over long blocks (512 tokens in the shipped configs) with no sentence vector. Its Transformer is a transformers model built from the config's `text_config` and fed through `inputs_embeds`:
 
 ```
 inputs_embeds = input_embedding(input_ids, E)            # (B, T, H)
@@ -37,9 +37,9 @@ loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # transformers' F
 
 The model is two classes, named as in transformers. `StaticLMModel` is the model without the output layer: the static table, `input_embedding` and the Transformer `text_model`. It returns a `BaseModelOutputWithPast` with `last_hidden_state` `(B, T, H)`. `StaticLMForCausalLM` holds it as `model` and adds `lm_head`, so the parameters of the first are named `model.*` in the second, and `StaticLMModel.from_pretrained` loads the body of a language model checkpoint. `StaticLMForMaskedLM` is built on `StaticLMModel` in the same way, and so can another head (see [extending.md](../guides/extending.md)).
 
-`StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt and reuses the Transformer's key and value cache between steps. The tokens with and without the cache are the same. A prompt plus the new tokens must fit in the Transformer's positions (`n_positions` for GPT-2). With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature, as in the prototype's `flow.py`. The generation config has no end-of-sequence token, so `generate` always adds `max_new_tokens` tokens. Build a prompt with `add_special_tokens=False`: with the default, the tokenizer ends it with `[SEP]`, which in the training data starts a new document.
+`StaticLMForCausalLM` inherits transformers' `GenerationMixin`, so `model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` continues a prompt and reuses the Transformer's key and value cache between steps. The tokens with and without the cache are the same. A prompt plus the new tokens must fit in the Transformer's positions (`n_positions` for GPT-2). With `do_sample=True`, transformers keeps only the 50 most likely tokens unless `top_k=0` is passed; `staticlm eval` passes `top_k=0`, so each token is drawn from the full softmax at the temperature. The generation config has no end-of-sequence token, so `generate` always adds `max_new_tokens` tokens. Build a prompt with `add_special_tokens=False`: with the default, the tokenizer ends it with `[SEP]`, which in the training data starts a new document.
 
-`input_embedding` decides what a token read at a position becomes. This is the axis of experiment C.
+`input_embedding` decides what a token read at a position becomes.
 
 <p align="center" class="slm-figure">
   <picture>
@@ -110,8 +110,6 @@ Parameter counts for the default Transformer (width 256, one layer) and the 29,5
 | `static` | `static` | 1,082,456 | 7,559,168 |
 | `static_init` | `static` | 8,641,624 | 7,559,168 |
 
-The GPT-2 layer has the same parameters as the prototype's block. Each count is 256 lower than before the Transformer was taken from transformers: there is no BOS row or vector any more (`static_small` and `small_only` also lose the 64-wide BOS row of the small table).
-
 A `static_init` model stores the trained copy of the table, and the frozen table too only when the other side reads it (`static_init` with `static`).
 
 ## Masked language model
@@ -154,12 +152,12 @@ Each choice is a name looked up in a dict, so no other code branches on it. Both
 | `INIT` | trains its own copy of the rows, `rows_table` | copies the table into it when built, and does not hold the table | `static_init` |
 | `NONE` | reads no static rows | does not hold the table | `learned`, `small_only` |
 
-Everything else follows from the declaration. The body holds `static_table` when its input reads it, or when the output reads it and there is no separate output table; a head holds `output_static_table` when the output reads a separate table. A module gets the table in `forward` under `READ` and `None` otherwise. The config check takes from the registry which output modes take `output_small_size` (`small`), which can scale their rows with `output_static_unit` (`READ`) and which can have a separate output table (`READ` or `INIT`). The configs store the names as strings and reject a name that is not in the registry when the config is created. In training, the `model_type` of the model config JSON (`config_name`), or the `model_type` argument without one, picks the model (`static_lm`; the research entry points add `rescan` and `span_lm`). To add an entry, see [extending.md](../guides/extending.md).
+Everything else follows from the declaration. The body holds `static_table` when its input reads it, or when the output reads it and there is no separate output table; a head holds `output_static_table` when the output reads a separate table. A module gets the table in `forward` under `READ` and `None` otherwise. The config check takes from the registry which output modes take `output_small_size` (`small`), which can scale their rows with `output_static_unit` (`READ`) and which can have a separate output table (`READ` or `INIT`). The configs store the names as strings and reject a name that is not in the registry when the config is created. In training, the `model_type` of the model config JSON (`config_name`), or the `model_type` argument without one, picks the model (`static_lm`). To add an entry, see [extending.md](../guides/extending.md).
 
 ## Hugging Face integration
 
 - `StaticLMConfig` (`model_type = "static_lm"`) is a `PreTrainedConfig`. `StaticLMConfig` holds `text_config` (a sub-config, as in transformers' multimodal models; `get_text_config()` returns it, and `generate` reads the Transformer's settings through it), `vocab_size` and `embedding_size` (the static table), `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size` (the width of a separate output table, `null` for none), `output_static_unit` (the fixed output rows scaled to length 1), and a record of where the tables came from that `from_model2vec` (and so `staticlm train`) fills in: `static_model_id`, the Hub repository, or `null` for a local directory (its path is not recorded, so that a saved or pushed config shows no path of the machine that built the model); `static_model_revision`, the commit the requested revision resolved to; `static_model_sha256`, the SHA-256 of the `model.safetensors` read, which is the digest the Hub shows and identifies a local table; `static_table_random_seed`, the seed of the random-table control; and the same three `output_static_model_*` fields for a separate output table. A config with the keys of earlier versions, `static_model_name_or_path` or `output_static_model_name_or_path`, is refused. Transformer fields such as `num_hidden_layers` belong in `text_config`; given at the top level, the config is rejected.
-- `import staticlm` registers the config with `AutoConfig`. `StaticLMModel` is registered with `AutoModel`, `StaticLMForCausalLM` with `AutoModelForCausalLM` and `StaticLMForMaskedLM` with `AutoModelForMaskedLM`, so `AutoModel.from_pretrained` on a checkpoint of either gives the headless model, as sentence-transformers expects. `staticlm eval` loads every model through `AutoModelForCausalLM`. The research models register themselves on `import staticlm_research`.
+- `import staticlm` registers the config with `AutoConfig`. `StaticLMModel` is registered with `AutoModel`, `StaticLMForCausalLM` with `AutoModelForCausalLM` and `StaticLMForMaskedLM` with `AutoModelForMaskedLM`, so `AutoModel.from_pretrained` on a checkpoint of either gives the headless model, as sentence-transformers expects. `staticlm eval` loads every model through `AutoModelForCausalLM`.
 - A model keeps the static table that its modes read as the persistent buffer `static_table`, and a language model head that reads a separate output table also `output_static_table`; every buffer whose name ends in `static_table` is such a table. A buffer is saved with the weights but is not a parameter, so no optimizer trains it, `num_parameters()` does not count it, and neither DDP nor DeepSpeed broadcasts it, at every step or when wrapping the model (`_ddp_params_and_buffers_to_ignore`). `StaticLMTrainer.train` instead checks once, at the start of a distributed run, that every process holds the same tables, and stops with a `ValueError` if one differs, as when a node has another revision of the static model in its cache. A model whose modes read no table (`learned` with `learned`, say) holds none: its `static_table` is `None`, as is the `output_static_table` of a head without a separate output table. `save_pretrained` writes `config.json` and `model.safetensors`, the tables included, so loading never downloads a table again. `from_pretrained` restores the exact logits. It refuses a checkpoint that lacks a table the model holds, which would otherwise stay all zero, and one that lacks the trained rows `rows_table` of a `static_init` mode, such as a `static` checkpoint loaded with `input_embedding='static_init'`: the model fills those rows from the table only when it is built with one. To start a `static_init` model from a trained `static` one, build it from the table and load the other's weights; `strict=False` skips the frozen table the `static_init` model does not hold, and leaves the rows as they were built:
 
   ```python
@@ -183,5 +181,9 @@ src/staticlm/
   static_table.py
   data.py       datasets.load_dataset, tokenize, group_texts into blocks
   data_collator.py, parquet.py, trainer.py, training_args.py, optimization.py, evaluation.py
-  cli/          arguments.py, train.py (staticlm train), evaluate.py (staticlm eval)
+  model_card.py, model_card_template.md   the Hub model card that save_pretrained writes
+  generator.py  StaticLMGenerator and the backend registry GENERATION_BACKENDS
+  backend/      onnx.py (export_onnx_model and the onnx backend)
+  cli/          __init__.py (the staticlm command, staticlm schema), arguments.py, train.py (staticlm train),
+                evaluate.py (staticlm eval)
 ```

@@ -35,14 +35,7 @@ Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`)
 - `true` (accelerate's default for an iterable dataset): rank 0 reads the blocks of every rank and sends each rank its slice.
 - `false`: every rank reads the whole stream through `IterableDatasetShard` and keeps only its slice.
 
-Either way every rank gets different blocks and no block goes to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. `examples/config/train/lm_static_distributed.yaml` sets `dispatch_batches: false` because it was faster in every paired run of the ReScan decoder's recipe with the endless window stream that staticlm read before the `datasets` pipeline, an iterable dataset like `streaming` (DDP, 1,000 steps, 4 repeats each, alternating). For a map-style dataset `false` is accelerate's default:
-
-| GPUs | `true` (rank 0 reads), s/step | `false` (every rank reads), s/step |
-|---|---|---|
-| 2 | 0.0333, 0.0342, 0.0355, 0.0352 (mean 0.0346) | 0.0320, 0.0322, 0.0324, 0.0339 (mean 0.0326) |
-| 4 | 0.0215, 0.0240, 0.0231, 0.0228 (mean 0.0228) | 0.0208, 0.0216, 0.0224, 0.0224 (mean 0.0218) |
-
-Reading the windows cost little either way (0.5 ms per step on one GPU, done by the data loader workers). The likely cost of `true` (inferred, not profiled) is that every step waits for rank 0 to send the batch layout (`broadcast_object_list`) and then the batch itself. An earlier 200-step smoke run on 2 GPUs showed the opposite order (0.0332 against 0.0346 s/step, three logging intervals), so the gap is small. The 10,000-step DDP runs measured with the ReScan decoder ([research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements)) used `true`, accelerate's default.
+Either way every rank gets different blocks and no block goes to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. For a map-style dataset `false` is accelerate's default. `examples/config/train/lm_static_distributed.yaml` sets `dispatch_batches: false` for streaming too: with a stream, `false` was the faster of the two in paired runs of the research ReScan decoder, by 4 to 6 percent of the step time, and an earlier short run showed the opposite order (the runs and their conditions are in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#dispatch_batches-with-a-stream)).
 
 ## DDP or ZeRO
 
@@ -51,7 +44,7 @@ Reading the windows cost little either way (0.5 ms per step on one GPU, done by 
 | DDP | The batch. Every GPU holds the whole model and optimizer state | The model fits on one GPU. The default choice |
 | DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
 
-With the ReScan decoder, splitting the batch was faster than splitting the layers with DeepSpeed AutoTP in every comparison measured, and the fastest configuration was DDP with `torch_compile` (3.0 times one GPU on 4 GPUs; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements)).
+This repository has no speed measurements of staticlm's own models on several GPUs. The multi-GPU runs it has were made with the research ReScan decoder, whose step is dominated by its output layer; they compare DDP, ZeRO-1, AutoTP and `torch_compile` under stated conditions in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements). Measure your own model before you choose.
 
 ## DeepSpeed
 
@@ -68,14 +61,14 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
     --deepspeed examples/config/train/ds_config/ds_zero1.json
 ```
 
-- **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `fp16` and `bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The measurements in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements) were taken with that autocast setting; the `"auto"` configs have not been measured.
+- **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `fp16` and `bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The `"auto"` configs have not been timed.
 - **Optimizer and schedule stay the Trainer's.** A config with an `optimizer` or `scheduler` section is an error: DeepSpeed would build its own and ignore `optim` and `lr_scheduler_type`. Batch sizes and clipping are `"auto"`, so the Trainer fills them in.
 - **Without DeepSpeed installed**, a `deepspeed` setting is an error that names the extra.
 - **Pass the config with `deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
 
 ## torch.compile
 
-`torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. On one GPU it made the ReScan decoder's default recipe 1.73 times faster and halved the peak memory ([research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements)).
+`torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. How much it gains afterwards depends on the model; the one measurement in the repository, with the research ReScan decoder, is in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements).
 
 ## Constraints
 

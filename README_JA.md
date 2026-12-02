@@ -184,12 +184,11 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 ## 文書
 
 - [構成](docs/ja/conceptual/architecture.md): データの形、言語モデルと masked language model、registry
-- [設定](docs/ja/guides/configuration.md): 設定項目の一覧
+- [設定](docs/ja/guides/configuration.md): 設定ファイルとフラグの組み合わせ方、各引数の説明の参照先、設定ファイルの schema
 - [学習と評価](docs/ja/guides/training.md): Trainer、scheduler、optimizer、log する指標、結果の JSON
 - [実験の追跡](docs/ja/guides/tracking.md): W&B と TensorBoard、run の名前、オフライン
 - [複数 GPU での学習](docs/ja/guides/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO、torch.compile
 - [拡張](docs/ja/guides/extending.md): 別の Transformer、入力と出力の埋め込み、head の足し方
-- [ドキュメントのサイトとリリース](docs/ja/guides/release.md): ドキュメントのビルド、GitHub Pages、PyPI の Trusted Publishing、リリースの手順
 
 英語版は [docs/en/](docs/en/) にあります。研究用のモデル、予備実験の再現、AutoTP は [research/README_JA.md](research/README_JA.md) にまとめています。
 
@@ -200,7 +199,7 @@ uv run tox                  # ruff check、ruff format --check、mypy、research
 sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html にビルド
 ```
 
-開発の流れは [CONTRIBUTING.md](CONTRIBUTING.md)(英語)、リリースの手順は [docs/ja/guides/release.md](docs/ja/guides/release.md) にあります。
+開発の流れ、ドキュメントのサイト、リリースの手順は [CONTRIBUTING.md](CONTRIBUTING.md)(英語)にあります。
 
 ## ディレクトリ
 

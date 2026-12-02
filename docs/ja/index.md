@@ -20,7 +20,6 @@ guides/generation
 guides/tracking
 guides/distributed
 guides/extending
-guides/release
 ```
 
 ```{toctree}
