@@ -1,22 +1,25 @@
+import copy
 import inspect
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Self, cast
 
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import AutoModel, GenerationMixin, PreTrainedModel, PreTrainedTokenizerFast
+from transformers import AutoModel, AutoTokenizer, GenerationMixin, PreTrainedModel, PreTrainedTokenizerFast
 from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
+from staticlm.static_table import load_static_table
 
 if TYPE_CHECKING:
     from model2vec import StaticModel
@@ -307,6 +310,20 @@ def _checked_static_table(config: StaticLMConfig, static_table: torch.Tensor | N
     return static_table.to(torch.get_default_dtype())
 
 
+def _check_same_token_ids(models: tuple[tuple[str | Path, str | None], tuple[str | Path, str | None]]) -> None:
+    """Raise `ValueError` unless the tokenizers of two model2vec models, each `(name or path, revision)`, give every
+    token the same id."""
+    vocabularies = [AutoTokenizer.from_pretrained(name, revision=revision).get_vocab() for name, revision in models]
+    differing = sorted(
+        t for t in vocabularies[0].keys() | vocabularies[1].keys() if len({v.get(t) for v in vocabularies}) > 1
+    )
+    if differing:
+        raise ValueError(
+            f'the tokenizers of {models[0][0]} and {models[1][0]} give {len(differing)} tokens different ids, for '
+            f'example {differing[:5]}'
+        )
+
+
 def _start_rows(module: nn.Module, table: torch.Tensor) -> None:
     """Fill the trained copy of the rows, `module.rows_table`, of a `TableUse.INIT` mode from `table`."""
     with torch.no_grad():
@@ -361,6 +378,104 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     # Lets `attn_implementation='sdpa'` or `'eager'` reach the Transformer. Flash and flex attention are refused
     # until they have been checked with a Transformer that supports them.
     _supports_sdpa = True
+
+    @classmethod
+    def from_model2vec(
+        cls,
+        model_name_or_path: str | Path,
+        *,
+        revision: str | None = None,
+        output_model_name_or_path: str | Path | None = None,
+        output_revision: str | None = None,
+        random_seed: int | None = None,
+        config: StaticLMConfig | None = None,
+        **config_kwargs: Any,
+    ) -> Self:
+        """A new model whose static table is the embedding matrix of a model2vec model.
+
+        The table sets `vocab_size` and `embedding_size`, and the config records where it came from. The Transformer
+        and the rest of the model start from their initialization, as with `cls(config, table)`.
+
+        Args:
+            model_name_or_path: model2vec model (Hub id such as `minishlab/potion-base-8M`, or a local directory with
+                `model.safetensors`) whose table `load_static_table` reads.
+            revision: Branch, tag or commit of `model_name_or_path` on the Hub.
+            output_model_name_or_path: model2vec model whose table is a separate output table, of the same vocabulary;
+                it sets `output_embedding_size`. Only for the head models whose output layer uses static rows.
+            output_revision: Branch, tag or commit of `output_model_name_or_path` on the Hub.
+            random_seed: Replace the input table with standard normal noise drawn from this seed (see
+                `load_static_table`).
+            config: The model config. `None` builds `StaticLMConfig(**config_kwargs)`, which with no keywords is the
+                default one-layer GPT-2 and the `static_small` input. The model gets a copy; this one is not changed.
+            **config_kwargs: `StaticLMConfig` fields, such as `input_embedding='static'` or `text_config`, when
+                `config` is `None`. Other keywords are refused: loading options such as `device_map` or `token` do
+                not apply. Move the built model with `.to(...)`; the Hub reads its credentials from the Hugging Face
+                environment variables (`HF_TOKEN`).
+
+        Returns:
+            The model.
+
+        Raises:
+            TypeError: Both `config` and `config_kwargs` are given, `config` is not a `StaticLMConfig`, or the class
+                is a base class (`StaticLMPreTrainedModel`, `StaticLMHeadModel`).
+            ValueError: A keyword is not a `StaticLMConfig` field, the output table's vocabulary differs from the
+                input's (rows or token ids), its width differs from the `output_embedding_size` the config states, the
+                config states one without an output table, `output_revision` is given without
+                `output_model_name_or_path`, `output_model_name_or_path` is given to a model without an output layer
+                (`StaticLMModel`), or the config is invalid.
+        """
+        if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
+            raise TypeError(
+                f'{cls.__name__} is a base class without a model of its own; call from_model2vec on StaticLMModel, '
+                'StaticLMForCausalLM or StaticLMForMaskedLM'
+            )
+        if config is None:
+            check_known_keys(StaticLMConfig, config_kwargs, 'from_model2vec')
+            config = StaticLMConfig(**config_kwargs)
+        elif not isinstance(config, StaticLMConfig):
+            raise TypeError(f'config must be a StaticLMConfig, got {type(config).__name__}')
+        elif config_kwargs:
+            raise TypeError(
+                f'from_model2vec got both config and the config fields {sorted(config_kwargs)}: the keywords build '
+                'a config when none is given; set the fields on config instead'
+            )
+        else:
+            config = copy.deepcopy(config)
+        if output_model_name_or_path is None and output_revision is not None:
+            raise ValueError('output_revision needs output_model_name_or_path')
+        if output_model_name_or_path is not None and not issubclass(cls, StaticLMHeadModel):
+            raise ValueError(f'{cls.__name__} has no output layer, so it takes no output_model_name_or_path')
+        table = load_static_table(model_name_or_path, revision=revision, random_seed=random_seed)
+        config.vocab_size, config.embedding_size = table.shape
+        config.static_model_name_or_path = str(model_name_or_path)
+        config.static_model_revision = revision
+        tables = {'static_table': table}
+        if output_model_name_or_path is not None:
+            output_table = load_static_table(output_model_name_or_path, revision=output_revision)
+            if len(output_table) != len(table):
+                raise ValueError(
+                    f'{output_model_name_or_path} has {len(output_table)} rows, but {model_name_or_path} has '
+                    f'{len(table)}; the two tables must share one vocabulary'
+                )
+            _check_same_token_ids(((model_name_or_path, revision), (output_model_name_or_path, output_revision)))
+            width = output_table.shape[1]
+            if config.output_embedding_size not in (None, width):
+                raise ValueError(
+                    f'{output_model_name_or_path} has width {width}, but the model config states '
+                    f'output_embedding_size={config.output_embedding_size}'
+                )
+            config.output_embedding_size = width
+            config.output_static_model_name_or_path = str(output_model_name_or_path)
+            config.output_static_model_revision = output_revision
+            tables['output_static_table'] = output_table
+        elif config.output_embedding_size is not None:
+            raise ValueError(
+                f'the model config states output_embedding_size={config.output_embedding_size}, a separate output '
+                'table, but output_model_name_or_path is not given'
+            )
+        config.validate()
+        # What AutoModelFor*.from_config calls: it applies the config's dtype and DeepSpeed ZeRO-3's init.
+        return cast(Self, cls._from_config(config, **tables))
 
     def to_static_model(self, tokenizer: PreTrainedTokenizerFast, normalize: bool = False) -> 'StaticModel':
         """The model's token rows as a model2vec `StaticModel`, which embeds a text as the mean of its rows.

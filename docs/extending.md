@@ -12,7 +12,7 @@ The language model's Transformer is whatever `text_config` describes, so a new o
 2. Register it under a name, with how it uses the static table (a `TableUse`, see [architecture.md](architecture.md#registries)):
 
    ```python
-   from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, InputSpec, TableUse
+   from staticlm import INPUT_EMBEDDINGS, InputSpec, TableUse
 
    INPUT_EMBEDDINGS['mine'] = InputSpec(TableUse.READ, MyInput)
    ```
@@ -27,7 +27,7 @@ A process that loads a saved model with the new name needs the same entry. `to_s
 2. Register it under a name, with how it uses the output table and whether it takes `output_small_size`:
 
    ```python
-   from staticlm.models.static_lm.modeling_static_lm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
+   from staticlm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
 
    OUTPUT_EMBEDDINGS['scaled'] = OutputSpec(TableUse.READ, small=False, build=ScaledOutput)
    ```

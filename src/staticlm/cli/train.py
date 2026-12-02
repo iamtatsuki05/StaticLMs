@@ -31,8 +31,8 @@ from staticlm.data import (
     tokenize_into_blocks,
 )
 from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMHeadModel
 from staticlm.static_table import load_static_table
 from staticlm.trainer import StaticLMTrainer
 
@@ -41,64 +41,23 @@ logger = logging.getLogger(__name__)
 FINAL_DIR = 'final'
 
 
-def _check_known_keys(config: transformers.PreTrainedConfig, source: str) -> None:
-    # The loader turns any key into an attribute, so a misspelled field would silently keep its default.
-    unknown = config.to_dict().keys() - type(config)().to_dict().keys()
-    if unknown:
-        raise ValueError(f'{source} has keys that {type(config).__name__} lacks: {sorted(unknown)}')
-
-
-def check_same_vocabulary(model_args: ModelArguments, rows: int, output_rows: int) -> None:
-    """Raise `ValueError` unless the output static model has the vocabulary of the input one: as many rows, and a
-    tokenizer that gives every token the same id."""
-    if output_rows != rows:
-        raise ValueError(
-            f'{model_args.output_static_model_name_or_path} has {output_rows} rows, but '
-            f'{model_args.static_model_name_or_path} has {rows}; the two tables must share one vocabulary'
-        )
-    vocabularies = [
-        AutoTokenizer.from_pretrained(name, revision=revision).get_vocab()
-        for name, revision in (
-            (model_args.static_model_name_or_path, model_args.static_model_revision),
-            (model_args.output_static_model_name_or_path, model_args.output_static_model_revision),
-        )
-    ]
-    differing = sorted(
-        t for t in vocabularies[0].keys() | vocabularies[1].keys() if len({v.get(t) for v in vocabularies}) > 1
-    )
-    if differing:
-        raise ValueError(
-            f'the tokenizers of {model_args.static_model_name_or_path} and {model_args.output_static_model_name_or_path} '
-            f'give {len(differing)} tokens different ids, for example {differing[:5]}'
-        )
-
-
 def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
     """A new model holding the static table, from `config_name` (or the default config of `model_type`): the
     `AutoModelForMaskedLM` model with `mlm`, else the `AutoModelForCausalLM` one.
 
-    The table sets the config's `vocab_size` and `embedding_size`; `config_overrides` applies on top of the config and
-    `text_config_overrides` on top of a `static_lm` model's `text_config`. A `static_lm` config records where the table
-    came from. A separate output table (`output_static_model_name_or_path`) sets `output_embedding_size` likewise.
+    `config_overrides` applies on top of the config and `text_config_overrides` on top of a `static_lm` model's
+    `text_config`. A `static_lm` model is built with `from_model2vec`, which reads the tables, sets the sizes and
+    records where the tables came from. Another model type, such as a research model, gets the table's
+    `vocab_size` and `embedding_size` and the table alone.
     """
-    table = load_static_table(
-        model_args.static_model_name_or_path,
-        revision=model_args.static_model_revision,
-        random_seed=model_args.static_table_random_seed,
-    )
-    output_table = None
-    if model_args.output_static_model_name_or_path is not None:
-        output_table = load_static_table(
-            model_args.output_static_model_name_or_path, revision=model_args.output_static_model_revision
-        )
-        check_same_vocabulary(model_args, len(table), len(output_table))
-    elif model_args.output_static_model_revision is not None:
+    if model_args.output_static_model_revision is not None and model_args.output_static_model_name_or_path is None:
         raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
     if model_args.config_name is not None:
         config = AutoConfig.from_pretrained(model_args.config_name)
-        _check_known_keys(config, model_args.config_name)
+        check_known_keys(type(config), config.to_dict(), model_args.config_name)
         if isinstance(config, StaticLMConfig):
-            _check_known_keys(config.get_text_config(), f'text_config of {model_args.config_name}')
+            text_config = config.get_text_config()
+            check_known_keys(type(text_config), text_config.to_dict(), f'text_config of {model_args.config_name}')
     else:
         config = AutoConfig.for_model(model_args.model_type)
     if model_args.config_overrides is not None:
@@ -107,34 +66,34 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
         if not isinstance(config, StaticLMConfig):
             raise ValueError(f'text_config_overrides needs a static_lm model, got model_type={config.model_type!r}')
         config.get_text_config().update_from_string(model_args.text_config_overrides)
-    config.vocab_size, config.embedding_size = table.shape
-    tables = {'static_table': table}
     if isinstance(config, StaticLMConfig):
-        config.static_model_name_or_path = model_args.static_model_name_or_path
-        config.static_model_revision = model_args.static_model_revision
-        if output_table is not None:
-            width = output_table.shape[1]
-            if config.output_embedding_size not in (None, width):
-                raise ValueError(
-                    f'{model_args.output_static_model_name_or_path} has width {width}, but the model config states '
-                    f'output_embedding_size={config.output_embedding_size}'
-                )
-            config.output_embedding_size = width
-            config.output_static_model_name_or_path = model_args.output_static_model_name_or_path
-            config.output_static_model_revision = model_args.output_static_model_revision
-            tables['output_static_table'] = output_table
-        elif config.output_embedding_size is not None:
+        if config.output_embedding_size is not None and model_args.output_static_model_name_or_path is None:
             raise ValueError(
                 f'the model config states output_embedding_size={config.output_embedding_size}, a separate output '
                 'table, but output_static_model_name_or_path is not set'
             )
-    elif output_table is not None:
+        model_class = StaticLMForMaskedLM if mlm else StaticLMForCausalLM
+        return model_class.from_model2vec(
+            model_args.static_model_name_or_path,
+            revision=model_args.static_model_revision,
+            output_model_name_or_path=model_args.output_static_model_name_or_path,
+            output_revision=model_args.output_static_model_revision,
+            random_seed=model_args.static_table_random_seed,
+            config=config,
+        )
+    if model_args.output_static_model_name_or_path is not None:
         raise ValueError(
             f'output_static_model_name_or_path needs a static_lm model, got model_type={config.model_type!r}'
         )
+    table = load_static_table(
+        model_args.static_model_name_or_path,
+        revision=model_args.static_model_revision,
+        random_seed=model_args.static_table_random_seed,
+    )
+    config.vocab_size, config.embedding_size = table.shape
     config.validate()
     auto_class = AutoModelForMaskedLM if mlm else AutoModelForCausalLM
-    model: PreTrainedModel = auto_class.from_config(config, **tables)
+    model: PreTrainedModel = auto_class.from_config(config, static_table=table)
     return model
 
 

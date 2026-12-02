@@ -1,4 +1,6 @@
+import importlib
 from importlib.metadata import version
+from typing import TYPE_CHECKING, Any
 
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM
 
@@ -9,7 +11,20 @@ from staticlm.models.static_lm import (
     StaticLMModel,
     StaticLMPreTrainedModel,
 )
+from staticlm.models.static_lm.modeling_static_lm import (
+    INPUT_EMBEDDINGS,
+    OUTPUT_EMBEDDINGS,
+    InputSpec,
+    OutputSpec,
+    TableUse,
+)
 from staticlm.static_table import load_static_table
+
+if TYPE_CHECKING:
+    from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
+    from staticlm.evaluation import EvaluationResult, evaluate_language_model
+    from staticlm.trainer import StaticLMTrainer
+    from staticlm.training_args import StaticLMTrainingArguments
 
 __version__ = version('staticlm')
 
@@ -18,12 +33,47 @@ AutoModel.register(StaticLMConfig, StaticLMModel)
 AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 
+# Imported on first access, so that `import staticlm` does not load datasets, pyarrow or pydantic.
+_LAZY_IMPORTS = {
+    'PackedCausalLMCollator': 'staticlm.data_collator',
+    'PackedMaskedLMCollator': 'staticlm.data_collator',
+    'EvaluationResult': 'staticlm.evaluation',
+    'evaluate_language_model': 'staticlm.evaluation',
+    'StaticLMTrainer': 'staticlm.trainer',
+    'StaticLMTrainingArguments': 'staticlm.training_args',
+}
+
+
+if not TYPE_CHECKING:
+    # Defined only at run time, so that type checkers see the names imported above and reject unknown ones.
+
+    def __getattr__(name: str) -> Any:
+        if name not in _LAZY_IMPORTS:
+            raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+        return getattr(importlib.import_module(_LAZY_IMPORTS[name]), name)
+
+
+def __dir__() -> list[str]:
+    return sorted(globals().keys() | _LAZY_IMPORTS.keys())
+
+
 __all__ = [
+    'INPUT_EMBEDDINGS',
+    'OUTPUT_EMBEDDINGS',
+    'EvaluationResult',
+    'InputSpec',
+    'OutputSpec',
+    'PackedCausalLMCollator',
+    'PackedMaskedLMCollator',
     'StaticLMConfig',
     'StaticLMForCausalLM',
     'StaticLMForMaskedLM',
     'StaticLMModel',
     'StaticLMPreTrainedModel',
+    'StaticLMTrainer',
+    'StaticLMTrainingArguments',
+    'TableUse',
     '__version__',
+    'evaluate_language_model',
     'load_static_table',
 ]
