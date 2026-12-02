@@ -98,7 +98,9 @@ import staticlm  # static_lm を Auto クラスに登録する
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
-body = Transformer('outputs/mlm_static')  # 学習した StaticLMModel を AutoModel で読む
+# 学習した StaticLMModel を AutoModel で読む。max_seq_length は examples/config/model/mlm_static.json の
+# max_position_embeddings。sentence-transformers は最大長をモデルではなく tokenizer から読む。
+body = Transformer('outputs/mlm_static', max_seq_length=512)
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])  # (2, 256)
 encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(このディレクトリ) で読み直せる

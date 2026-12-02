@@ -26,5 +26,6 @@ guides/extending
 :maxdepth: 1
 :caption: 解説
 
+conceptual/positioning
 conceptual/architecture
 ```
