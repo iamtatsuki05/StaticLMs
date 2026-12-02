@@ -315,3 +315,70 @@ def test_an_onnx_file_in_the_hub_cache_loads_without_the_hub(tmp_path: Path, no_
     assert out.returncode == 0, out.stderr[-2000:]
     expected = StaticLMGenerator.from_pretrained(str(tmp_path / 'model')).generate([[1, 2, 3]], max_new_tokens=5)
     assert out.stdout.split('[[')[-1].split(']]')[0].split() == [str(t) for t in expected[0]]
+
+
+@pytest.fixture(scope='module')
+def exported(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp('exported')
+    save_model(directory)
+    export_onnx_model(str(directory))
+    return directory
+
+
+def usable_cpus(monkeypatch: pytest.MonkeyPatch, count: int, source: str) -> None:
+    """Make `count` CPUs usable by the process, read from its CPU affinity (Linux) or from `os.cpu_count` (macOS,
+    Windows)."""
+    if source == 'affinity':
+        monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: set(range(count)), raising=False)
+        monkeypatch.setattr(os, 'cpu_count', lambda: 64)
+    else:
+        monkeypatch.delattr(os, 'sched_getaffinity', raising=False)
+        monkeypatch.setattr(os, 'cpu_count', lambda: count)
+
+
+def session_threads(generator: StaticLMGenerator) -> int:
+    assert isinstance(generator.backend, OnnxBackend)
+    return int(generator.backend.session.get_session_options().intra_op_num_threads)
+
+
+@pytest.mark.parametrize('source', ['affinity', 'cpu_count'])
+@pytest.mark.parametrize(('usable', 'threads'), [(8, 4), (2, 2)])
+def test_the_default_thread_count_is_at_most_4_and_the_usable_cpus(
+    exported: Path, monkeypatch: pytest.MonkeyPatch, source: str, usable: int, threads: int
+) -> None:
+    usable_cpus(monkeypatch, usable, source)
+
+    generator = StaticLMGenerator.from_pretrained(str(exported), backend='onnx')
+
+    assert session_threads(generator) == threads
+
+
+def test_num_threads_0_keeps_onnx_runtimes_default_and_a_positive_count_is_used_as_given(
+    exported: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import onnxruntime
+
+    usable_cpus(monkeypatch, 8, 'affinity')
+
+    default = StaticLMGenerator.from_pretrained(str(exported), backend='onnx', model_kwargs={'num_threads': 0})
+    six = StaticLMGenerator.from_pretrained(str(exported), backend='onnx', model_kwargs={'num_threads': 6})
+
+    assert session_threads(default) == onnxruntime.SessionOptions().intra_op_num_threads == 0
+    assert session_threads(six) == 6
+
+
+def test_a_negative_num_threads_is_refused(exported: Path) -> None:
+    with pytest.raises(ValueError, match='num_threads must be 0 or more, got -1'):
+        OnnxBackend.from_pretrained(str(exported), num_threads=-1)
+
+
+def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_model(tmp_path)
+    usable_cpus(monkeypatch, 2, 'affinity')
+
+    generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+
+    assert not (tmp_path / 'onnx').exists()
+    assert session_threads(generator) == 2

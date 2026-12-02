@@ -85,7 +85,7 @@ Pass them as `model_kwargs`, under the names sentence-transformers uses where it
 | `file_name` | `model.onnx` | The ONNX file, under the root or `onnx/`; a path such as `onnx/other.onnx` also works. |
 | `provider` | `CPUExecutionProvider` | The ONNX Runtime execution provider. |
 | `export` | `False` | Export from the PyTorch weights even if the ONNX file exists. |
-| `num_threads` | ONNX Runtime's default | ONNX Runtime's `intra_op_num_threads`. |
+| `num_threads` | the smaller of 4 and the CPUs the process may use | ONNX Runtime's `intra_op_num_threads`; `0` takes ONNX Runtime's default. See [Thread count](#thread-count). |
 
 ```python
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', model_kwargs={'num_threads': 2})
@@ -95,7 +95,20 @@ For the `torch` backend, `model_kwargs` are the keyword arguments of `StaticLMFo
 
 ## Thread count
 
-More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. In the measurement above, 2 threads were fastest for `small_only` with 64 learned columns and for `static` over potion-base-2M, and 4 threads for the `learned` output and `small_only` with 128 learned columns. Start from these and measure on your machine: ONNX Runtime's default uses every physical core, which can be slower than 2 or 4.
+By default the `onnx` backend runs ONNX Runtime on the smaller of 4 and the number of CPUs the process may use: those of its CPU affinity where the platform has one (Linux), else all of the machine's. ONNX Runtime's own default, which `num_threads=0` asks for, starts a thread per physical core of the machine and pins each to a core. When the process may use only some of the CPUs, as in a Slurm job, a container with a CPU set or under `taskset`, that default is slow, and ONNX Runtime prints `pthread_setaffinity_np failed` for each thread it could not pin. A thread count set explicitly pins nothing.
+
+Decode step in ms with trained weights in float32, batch 1, a prompt of 16 tokens, 256 new tokens, median of 5 runs, onnxruntime 1.32.0, no pinning by the caller. The AMD row gives the range of two runs.
+
+| Machine | Output layer | ONNX Runtime's default | 1 thread | 4 threads | 8 threads |
+|---|---|---|---|---|---|
+| AMD EPYC 7313P, 16 of 32 logical CPUs usable | `learned` | 4.53 to 7.65 | 1.72 to 1.74 | 0.79 to 0.90 | 0.78 to 0.84 |
+| same | `small_only`, 64 learned columns | 1.12 to 1.31 | 0.76 to 0.77 | 0.56 to 0.70 | 0.75 to 0.78 |
+| Intel Xeon E5-2620 v4, all 16 logical CPUs | `learned` | 2.08 | 4.42 | 2.21 | 2.07 |
+| same | `small_only`, 64 learned columns | 1.57 | 2.01 | 1.28 | 1.24 |
+| Apple M1 Max, all 10 logical CPUs | `learned` | 0.96 | 1.41 | 1.02 | 1.09 |
+| same | `small_only`, 64 learned columns | 0.69 | 0.78 | 0.72 | 0.67 |
+
+Against the fastest setting of each run, ONNX Runtime's default took 1.6 to 9.7 times as long under the restricted CPU set and 1.0 to 1.3 times on the whole machine. 4 threads took 1.0 to 1.2 times everywhere, and 1 thread up to 2.2 times. More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. The fastest count depends on the machine and the model: in the measurement at the top of this page, 2 threads were fastest for `small_only` with 64 learned columns and for `static` over potion-base-2M. Measure yours, with `num_threads` of 1, 2, 4 and 8 and with `0`.
 
 ## Add a backend
 

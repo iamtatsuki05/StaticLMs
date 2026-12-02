@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import os
 import tempfile
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
@@ -38,6 +39,20 @@ def _import_onnxruntime() -> Any:
     except ImportError as e:
         raise ImportError(f"backend='onnx' needs onnxruntime: {_INSTALL}") from e
     return onnxruntime
+
+
+def _intra_op_threads(num_threads: int | None) -> int:
+    """The `intra_op_num_threads` for `num_threads`: `None` is the smaller of 4 and the CPUs this process may use.
+
+    ONNX Runtime's own default (0) starts a thread per physical core of the machine and pins each to a core, which is
+    slow when the process may use only some of the CPUs, as in a Slurm job or a container with a CPU set.
+    """
+    if num_threads is None:
+        usable = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+        return min(4, usable or 1)
+    if num_threads < 0:
+        raise ValueError(f'num_threads must be 0 or more, got {num_threads}')
+    return num_threads
 
 
 class _WithCache(torch.nn.Module):
@@ -292,10 +307,12 @@ class OnnxBackend:
             file_name: The ONNX file, looked up under the root and then under `onnx/`.
             provider: The ONNX Runtime execution provider.
             export: Export from the PyTorch weights even if the ONNX file exists.
-            num_threads: ONNX Runtime's `intra_op_num_threads`; `None` keeps ONNX Runtime's default.
+            num_threads: ONNX Runtime's `intra_op_num_threads`. `None` uses the smaller of 4 and the CPUs this
+                process may use; `0` uses ONNX Runtime's default, a thread per physical core, each pinned to a core.
 
         Raises:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
+            ValueError: `num_threads` is negative.
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
                 `export_config.json` is missing or names another opset, it was exported from other weights than the
                 model's `model.safetensors` (checked on a Hub repository only when the Hub can be reached), or its
@@ -305,8 +322,7 @@ class OnnxBackend:
         """
         ort = _import_onnxruntime()
         options = ort.SessionOptions()
-        if num_threads is not None:
-            options.intra_op_num_threads = num_threads
+        options.intra_op_num_threads = _intra_op_threads(num_threads)
         onnx_file = None if export else _find_onnx_file(model_name_or_path, file_name, revision, token)
         if onnx_file is not None:
             _check_export_config(model_name_or_path, onnx_file, revision, token)
