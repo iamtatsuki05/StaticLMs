@@ -286,8 +286,8 @@ def test_a_direct_call_scores_packed_rows_as_the_command_does(tmp_path: Path) ->
 
     model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
     rows = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
-    collate_fn = PackedCausalLMCollator(AutoTokenizer.from_pretrained(tmp_path / 'model'))
-    result = evaluate_language_model(model, rows, batch_size=4, bootstrap_samples=50, collate_fn=collate_fn)
+    packer = PackedCausalLMCollator(AutoTokenizer.from_pretrained(tmp_path / 'model'))
+    result = evaluate_language_model(model, rows, batch_size=4, bootstrap_samples=50, data_collator=packer)
 
     assert result.model_dump(exclude=DATA_FIELDS) == written.model_dump(exclude=DATA_FIELDS)
     assert result.packing_strategy is None and written.packing_strategy == 'bfd_split'
@@ -300,3 +300,24 @@ def test_the_written_json_reads_back_into_the_result(tmp_path: Path) -> None:
     assert EvaluationResult.model_validate_json(text) == result
     # Without packing, the JSON holds no packing fields, as before EvaluationResult.
     assert 'packing_strategy' not in json.loads(text)
+
+
+KEYS = ['model_name_or_path', 'dataset_name', 'dataset_config_name', 'validation_file', 'num_blocks', 'block_size']
+KEYS += ['device', 'staticlm_version', 'metrics']
+
+
+@pytest.mark.parametrize('packing', [False, True])
+def test_the_json_keeps_its_key_order(tmp_path: Path, packing: bool) -> None:
+    args, data = _lm_arguments(tmp_path)
+    data.packing = packing
+    evaluate(args, data)
+
+    written = json.loads((tmp_path / 'eval.json').read_text())
+    assert list(written) == KEYS + (['packing_strategy', 'packing_mask_document_starts'] if packing else [])
+
+
+def test_the_command_names_the_block_size_when_the_data_holds_no_block(tmp_path: Path) -> None:
+    args, data = _lm_arguments(tmp_path)
+    write_text(tmp_path / 'valid.txt', [[5, 6, 7]])  # 3 tokens, fewer than one block of 16
+    with pytest.raises(ValueError, match='the validation data holds no block of 16 tokens'):
+        evaluate(args, data)

@@ -21,6 +21,7 @@ from staticlm.data import (
 from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.evaluation import (
     EvaluationResult,
+    NoBlocksError,
     PerBlockMetrics,
     causal_lm_metrics,
     continuation_metrics,
@@ -118,31 +119,40 @@ def evaluate(
             )
         generation_metrics = partial(generators[type(model)], model, evaluator, args=args)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
-    collate_fn = None
+    data_collator = None
     if data_args.packing:  # evaluate_language_model checks these too, but only after the data is tokenized
         if type(model) is not StaticLMForCausalLM:
             raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
         model.model.check_packing()
         if generation_metrics is not None:
             raise ValueError('generation continues one text from a block, which a packed row is not; unset packing')
-        collate_fn = PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
+        data_collator = PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
+
+    def block_metrics(batch: torch.Tensor) -> PerBlockMetrics:
+        yield from per_block_metrics(model, batch, args)
+        if generation_metrics is not None:
+            yield from generation_metrics(batch)
+
     raw = load_raw_dataset(data_args, 'validation')
     dataset = first_blocks(
         tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
     )
-    with _autocast(device, args.bf16):
-        result = evaluate_language_model(
-            model,
-            dataset,
-            batch_size=args.per_device_eval_batch_size,
-            bootstrap_samples=args.bootstrap_samples,
-            seed=args.seed,
-            collate_fn=collate_fn,
-            generation=generation_metrics,
-            metrics=None if data_args.packing else lambda batch: per_block_metrics(model, batch, args),
-        )
-    result = result.model_copy(
-        update={
+    try:
+        with _autocast(device, args.bf16):
+            result = evaluate_language_model(
+                model,
+                dataset,
+                batch_size=args.per_device_eval_batch_size,
+                bootstrap_samples=args.bootstrap_samples,
+                seed=args.seed,
+                data_collator=data_collator,
+                metrics=None if data_args.packing else block_metrics,
+            )
+    except NoBlocksError as error:
+        raise ValueError(f'the validation data holds no block of {block_size} tokens') from error
+    result = EvaluationResult.model_validate(
+        result.model_dump()
+        | {
             'dataset_name': data_args.dataset_name,
             'dataset_config_name': data_args.dataset_config_name,
             'validation_file': data_args.validation_file,

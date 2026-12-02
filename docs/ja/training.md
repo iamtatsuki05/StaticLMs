@@ -290,4 +290,47 @@ trainer.train()
 
 `metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。形は `staticlm.evaluation.EvaluationResult` が定めます(`EvaluationResult.model_json_schema()`)。
 
-Python からは `staticlm.evaluation.evaluate_language_model(model, blocks)` で、`input_ids` を持つ行(`staticlm.data.tokenize_into_blocks` のブロックなど)についてモデルを評価できます。返り値は同じ `EvaluationResult` で、データの項目(`dataset_name`、`dataset_config_name`、`validation_file`、`packing_strategy`)は入りません。同じモデルとブロックで同じデバイスなら、`staticlm-eval` が書く値と一致します。CUDA で `bf16: true` の `staticlm-eval` は `torch.autocast(dtype=torch.bfloat16)` の中で評価するので、合わせるには呼び出しをその中に入れます。packing した行では、`block_size` は評価した行のうち最長のものの長さです。`staticlm-eval` は設定した `block_size` を書きます。
+### Python から
+
+`staticlm.evaluation.evaluate_language_model(model, blocks)` は、`input_ids` を持つ行(dict の list や `datasets.Dataset`)でモデルを評価し、同じ `EvaluationResult` を返します。データの項目(`dataset_name`、`dataset_config_name`、`validation_file`、`packing_strategy`)は入りません。次の例は `config/eval/lm.yaml` のブロックを評価します。
+
+```python
+from itertools import chain
+
+from transformers import AutoTokenizer
+
+from staticlm import StaticLMForCausalLM
+from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
+from staticlm.data_collator import PackedCausalLMCollator
+from staticlm.evaluation import causal_lm_metrics, distinct_ratio, evaluate_language_model
+
+model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline/final')
+tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline/final')
+data_args = DataArguments(
+    dataset_name='Salesforce/wikitext', dataset_config_name='wikitext-103-raw-v1', add_special_tokens=False
+)
+raw = load_raw_dataset(data_args, 'validation')
+blocks = first_blocks(tokenize_into_blocks(raw, tokenizer, 512, data_args, labels=False), 480)
+result = evaluate_language_model(model, blocks)
+print(result.metrics['ce'])  # {'mean': ..., 'ci_low': ..., 'ci_high': ...}
+
+
+# 指標を足すには、(名前, ブロックごとの値) の組を yield する。ここでは CE と並べる。
+def ce_and_distinct(input_ids):
+    return chain(causal_lm_metrics(model, input_ids), [('distinct', distinct_ratio(input_ids))])
+
+
+result = evaluate_language_model(model, blocks, metrics=ce_and_distinct)
+
+# packing した行には、行の中のテキストの境目を付ける collator が要る。
+packed_args = DataArguments(
+    dataset_name='Salesforce/wikitext',
+    dataset_config_name='wikitext-103-raw-v1',
+    add_special_tokens=False,
+    packing=True,
+)
+rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokenizer, 512, packed_args, labels=False)
+result = evaluate_language_model(model, rows, data_collator=PackedCausalLMCollator(tokenizer))
+```
+
+ブロックはすべて同じ長さにします。packing した行には `data_collator=PackedCausalLMCollator(tokenizer)` が要り、無いと拒否されます。同じモデルとブロックで同じデバイスなら、`staticlm-eval` が書く値と一致します。CUDA で `bf16: true` の `staticlm-eval` は `torch.autocast(dtype=torch.bfloat16)` の中で評価するので、合わせるには呼び出しをその中に入れます。packing した行では、`block_size` は評価した行のうち最長のものの長さです。`staticlm-eval` は設定した `block_size` を書きます。
