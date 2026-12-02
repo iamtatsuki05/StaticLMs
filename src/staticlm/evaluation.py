@@ -3,7 +3,6 @@ from collections.abc import Iterator
 import numpy as np
 import torch
 import torch.nn.functional as F
-from scipy.stats import bootstrap
 
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
@@ -23,19 +22,11 @@ def bootstrap_interval(values: np.ndarray, num_samples: int = 1000, seed: int = 
         `{"mean", "ci_low", "ci_high"}`.
     """
     values = np.asarray(values, dtype=np.float64)
-    if len(values) == 1:
-        # scipy rejects a single observation; every resample of one block is that block, as in the prototype.
-        return {'mean': float(values[0]), 'ci_low': float(values[0]), 'ci_high': float(values[0])}
-    interval = bootstrap(
-        (values,),
-        np.mean,
-        n_resamples=num_samples,
-        confidence_level=0.95,
-        method='percentile',
-        vectorized=True,
-        rng=np.random.default_rng(seed),
-    ).confidence_interval
-    return {'mean': float(values.mean()), 'ci_low': float(interval.low), 'ci_high': float(interval.high)}
+    if values.ndim != 1 or len(values) == 0:
+        raise ValueError(f'values must be a non-empty 1-D array with one value per block, got shape {values.shape}')
+    resampled = values[np.random.default_rng(seed).integers(0, len(values), (num_samples, len(values)))]
+    ci_low, ci_high = np.percentile(resampled.mean(axis=-1), [2.5, 97.5])
+    return {'mean': float(values.mean()), 'ci_low': float(ci_low), 'ci_high': float(ci_high)}
 
 
 def token_cross_entropy(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
