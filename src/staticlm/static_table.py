@@ -1,10 +1,11 @@
 import hashlib
+import re
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import torch
-from huggingface_hub import DryRunFileInfo, hf_hub_download
+from huggingface_hub import hf_hub_download
 from safetensors.numpy import load_file
 
 
@@ -40,12 +41,13 @@ def static_model_file(model_name_or_path: str | Path, revision: str | None = Non
             raise ValueError(f'{model_name_or_path} is a local directory, so revision={revision!r} cannot apply to it')
         return StaticModelFile(local / 'model.safetensors', None, None)
     model_id = str(model_name_or_path)
-    # The dry run resolves the revision to a commit, also offline from the cache; reading the file at that commit
-    # keeps the record and the table the same even if the branch moves in between.
-    info = hf_hub_download(model_id, 'model.safetensors', revision=revision, dry_run=True)
-    assert isinstance(info, DryRunFileInfo)
-    path = hf_hub_download(model_id, 'model.safetensors', revision=info.commit_hash)
-    return StaticModelFile(Path(path), model_id, info.commit_hash)
+    # The download writes refs/<revision> into the cache, which a later offline run resolves the revision with.
+    path = Path(hf_hub_download(model_id, 'model.safetensors', revision=revision))
+    # The cache keeps each file under snapshots/<commit>/, so the path names the commit the revision resolved to.
+    commit = path.parent.name
+    if path.parent.parent.name != 'snapshots' or not re.fullmatch('[0-9a-f]{40}', commit):
+        raise ValueError(f'cannot tell the commit of {model_id} from the cached file {path.name} in {commit!r}')
+    return StaticModelFile(path, model_id, commit)
 
 
 def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tensor:

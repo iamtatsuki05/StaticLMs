@@ -3,6 +3,7 @@ saving, loading and training."""
 
 import hashlib
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,6 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-from huggingface_hub import DryRunFileInfo
 from safetensors.numpy import save_file
 from transformers import AutoModelForCausalLM, BertTokenizer
 
@@ -155,25 +155,19 @@ def test_from_model2vec_records_a_separate_output_table(tmp_path: Path) -> None:
 COMMIT = 'a' * 40
 
 
-def _fake_hub(monkeypatch: pytest.MonkeyPatch, repositories: dict[str, Path]) -> list[tuple[str, str | None, bool]]:
-    """Serve `repositories` (Hub id -> local model2vec directory) through `hf_hub_download`, where every revision
-    resolves to `COMMIT`. Returns the calls as `(repo_id, revision, dry_run)`."""
-    calls: list[tuple[str, str | None, bool]] = []
+def _fake_hub(
+    monkeypatch: pytest.MonkeyPatch, cache: Path, repositories: dict[str, Path]
+) -> list[tuple[str, str | None]]:
+    """Serve `repositories` (Hub id -> local model2vec directory) through `hf_hub_download`, which returns each file
+    from the cache's `snapshots/COMMIT/` whatever the revision. Returns the calls as `(repo_id, revision)`."""
+    calls: list[tuple[str, str | None]] = []
 
-    def hub_download(repo_id: str, filename: str, revision: str | None = None, dry_run: bool = False) -> Any:
-        calls.append((repo_id, revision, dry_run))
-        path = repositories[repo_id] / filename
-        if dry_run:
-            return DryRunFileInfo(
-                commit_hash=COMMIT,
-                file_size=path.stat().st_size,
-                filename=filename,
-                local_path=str(path),
-                is_cached=True,
-                will_download=False,
-            )
-        assert revision == COMMIT
-        return str(path)
+    def hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
+        calls.append((repo_id, revision))
+        snapshot = cache / repo_id.replace('/', '--') / 'snapshots' / COMMIT
+        snapshot.mkdir(parents=True, exist_ok=True)
+        shutil.copy(repositories[repo_id] / filename, snapshot / filename)
+        return str(snapshot / filename)
 
     monkeypatch.setattr('staticlm.static_table.hf_hub_download', hub_download)
     return calls
@@ -184,21 +178,22 @@ def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
 ) -> None:
     source = _write_model2vec(tmp_path / 'static_model', V, D)
     output = _write_model2vec(tmp_path / 'output_model', V, 6)
-    calls = _fake_hub(monkeypatch, {'org/static': source, 'org/output': output})
-    monkeypatch.setattr(
-        'staticlm.models.static_lm.modeling_static_lm.AutoTokenizer.from_pretrained',
-        lambda name, revision=None: BertTokenizer.from_pretrained(source),
-    )
+    calls = _fake_hub(monkeypatch, tmp_path / 'cache', {'org/static': source, 'org/output': output})
+    tokenizers: list[tuple[str, str | None]] = []
+
+    def hub_tokenizer(name: str, revision: str | None = None) -> BertTokenizer:
+        tokenizers.append((name, revision))
+        return BertTokenizer.from_pretrained(source)
+
+    monkeypatch.setattr('staticlm.models.static_lm.modeling_static_lm.AutoTokenizer.from_pretrained', hub_tokenizer)
 
     model = StaticLMForCausalLM.from_model2vec(
-        'org/static', output_model_name_or_path='org/output', output_embedding='static', random_seed=7
+        'org/static', revision='v1', output_model_name_or_path='org/output', output_embedding='static', random_seed=7
     )
 
-    # The table is read at the commit the branch resolved to, so a branch that moves cannot split the two.
-    assert calls == [('org/static', None, True), ('org/static', COMMIT, False)] + [
-        ('org/output', None, True),
-        ('org/output', COMMIT, False),
-    ]
+    assert calls == [('org/static', 'v1'), ('org/output', None)]
+    # The vocabularies are compared at the commits the tables were read at.
+    assert tokenizers == [('org/static', COMMIT), ('org/output', COMMIT)]
     config = model.config
     assert (config.static_model_id, config.static_model_revision, config.static_table_random_seed) == (
         'org/static',
@@ -207,6 +202,18 @@ def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
     )
     assert (config.output_static_model_id, config.output_static_model_revision) == ('org/output', COMMIT)
     assert config.static_model_sha256 == hashlib.sha256((source / 'model.safetensors').read_bytes()).hexdigest()
+    assert config.output_static_model_sha256 == hashlib.sha256((output / 'model.safetensors').read_bytes()).hexdigest()
+
+
+def test_from_model2vec_refuses_a_hub_file_outside_a_commit_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    monkeypatch.setattr(
+        'staticlm.static_table.hf_hub_download', lambda *args, **kwargs: str(source / 'model.safetensors')
+    )
+    with pytest.raises(ValueError, match='cannot tell the commit of org/static'):
+        StaticLMForCausalLM.from_model2vec('org/static')
 
 
 def test_a_saved_model_keeps_no_path_of_a_local_table(tmp_path: Path) -> None:

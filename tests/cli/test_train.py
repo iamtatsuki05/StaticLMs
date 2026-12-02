@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import math
+import shutil
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,6 @@ import numpy as np
 import pytest
 import torch
 from datasets import Dataset
-from huggingface_hub import DryRunFileInfo
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
@@ -225,17 +225,19 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
 
 
 def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model(
-    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     local = train_config['static_model_name_or_path']
     load_tokenizer = AutoTokenizer.from_pretrained
     downloads: list[tuple[str, ...]] = []
 
-    def hub_download(repo_id: str, filename: str, revision: str | None = None, dry_run: bool = False) -> Any:
+    def hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
         downloads.append((repo_id, filename, str(revision)))
-        if dry_run:
-            return DryRunFileInfo(COMMIT, 0, filename, str(Path(local) / filename), True, False)
-        return str(Path(local) / filename)
+        # The Hub cache keeps each file under snapshots/<commit>/.
+        snapshot = tmp_path / 'cache' / 'snapshots' / COMMIT
+        snapshot.mkdir(parents=True, exist_ok=True)
+        shutil.copy(Path(local) / filename, snapshot / filename)
+        return str(snapshot / filename)
 
     def hub_tokenizer(name: str, revision: str | None = None) -> Any:
         downloads.append((name, 'tokenizer', str(revision)))
@@ -254,11 +256,8 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
 
     final_dir = train(parse(train_config))
 
-    assert downloads == [
-        ('org/static-model', 'model.safetensors', 'v1'),
-        ('org/static-model', 'model.safetensors', COMMIT),
-        ('org/static-model', 'tokenizer', 'v1'),
-    ]
+    # The tokenizer saved with the model is read at the commit the table was read at.
+    assert downloads == [('org/static-model', 'model.safetensors', 'v1'), ('org/static-model', 'tokenizer', COMMIT)]
     config = AutoConfig.from_pretrained(final_dir)
     # The record holds the commit that v1 resolved to, which pins the table even if the tag moves.
     assert (config.static_model_id, config.static_model_revision) == ('org/static-model', COMMIT)
