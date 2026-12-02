@@ -3,12 +3,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pydantic.dataclasses
 import pytest
 from pydantic import TypeAdapter
 from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
-from staticlm.cli.arguments import TRAIN_GROUPS, ArgumentsError, argument_parser, parse_arguments
+from staticlm.cli.arguments import TRAIN_GROUPS, ArgumentsError, argument_parser, parse_arguments, validate_arguments
 from staticlm.cli.train import main
 from staticlm.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
@@ -22,6 +23,7 @@ SUFFIXES = ['.yaml', '.json', '.toml']
     ('key', 'value', 'expected'),
     [
         ('bf16', 'false', False),
+        ('bf16', 1, True),
         ('learning_rate', '1e-3', 0.001),
         ('seed', '3', 3),
         ('static_table_random_seed', 2.0, 2),
@@ -148,22 +150,26 @@ def test_a_toml_date_is_not_a_string(train_config: dict[str, Any], tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    ('name', 'text'),
-    [('train.yaml', 'max_steps: [1\n'), ('train.json', '{"max_steps": 1,}'), ('train.toml', 'max_steps = \n')],
+    ('name', 'text', 'expected'),
+    [
+        ('train.yaml', 'max_steps: [1\n', 'cannot parse it'),
+        ('train.json', '{"max_steps": 1,}', 'cannot parse it'),
+        ('train.toml', 'max_steps = \n', 'cannot parse it'),
+        ('train.yaml', '- 1\n', 'must hold a mapping of argument names to values'),
+        ('train.json', '[1]', 'must hold a mapping of argument names to values'),
+        ('missing.yaml', None, 'cannot read it: [Errno 2] No such file or directory'),
+    ],
 )
-def test_a_syntax_error_names_the_file(tmp_path: Path, name: str, text: str) -> None:
+def test_a_config_file_that_cannot_be_read_is_an_error_naming_it(
+    tmp_path: Path, name: str, text: str | None, expected: str
+) -> None:
     path = tmp_path / name
-    path.write_text(text)
-    with pytest.raises(ValueError, match=name):
-        parse_arguments([str(path)])
-
-
-@pytest.mark.parametrize(('name', 'text'), [('train.yaml', '- 1\n'), ('train.json', '[1]')])
-def test_a_file_that_is_no_mapping_is_an_error(tmp_path: Path, name: str, text: str) -> None:
-    path = tmp_path / name
-    path.write_text(text)
-    with pytest.raises(TypeError, match=f'{name} must hold a mapping'):
-        parse_arguments([str(path)])
+    if text is not None:
+        path.write_text(text)
+    with pytest.raises(SystemExit) as exit_info:
+        main([str(path)])
+    assert isinstance(exit_info.value.code, str)
+    assert exit_info.value.code.startswith(f'error: invalid arguments\n  {path}: {expected}')
 
 
 @pytest.mark.parametrize(
@@ -221,3 +227,24 @@ def test_arguments_validate_after_another_parser_rewrote_the_field_types(
     )  # rewrites dict | str | None to str on the shared fields
     config = train_config | {'lr_scheduler_kwargs': {'num_decay_steps': 3}, 'report_to': ['none']}
     assert parse(config).training_args.lr_scheduler_kwargs == {'num_decay_steps': 3}
+
+
+@pytest.mark.parametrize(
+    ('key', 'value'),
+    [('max_steps', True), ('weight_decay', False), ('learning_rate', True), ('static_table_random_seed', False)],
+)
+def test_a_bool_for_a_number_is_an_error(train_config: dict[str, Any], parse: Parse, key: str, value: bool) -> None:
+    # pydantic's lax mode would read true as 1: a one-step run, or a learning rate of 1.0.
+    with pytest.raises(ArgumentsError) as error:
+        parse(train_config | {key: value})
+    assert error.value.problems == [f'{key}: a bool is not a number (got {value!r})']
+
+
+def test_a_failed_assertion_in_a_post_init_is_a_bug_not_an_argument_error() -> None:
+    @pydantic.dataclasses.dataclass
+    class Group:
+        def __post_init__(self) -> None:
+            raise AssertionError('internal state')
+
+    with pytest.raises(AssertionError, match='internal state'):
+        validate_arguments({'group': Group}, {})

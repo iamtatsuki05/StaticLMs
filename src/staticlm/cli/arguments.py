@@ -14,7 +14,7 @@ import tomllib
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from types import MappingProxyType
+from types import UnionType
 from typing import Annotated, Any, NamedTuple
 
 import yaml
@@ -215,24 +215,28 @@ class ArgumentsError(ValueError):
 def argument_parser(dataclass_types: Iterable[type[Any]]) -> HfArgumentParser:
     """`HfArgumentParser` over the groups, with the `description` of each pydantic field as its help.
 
-    `HfArgumentParser` reads a field's help from `metadata['help']` only, and rewrites `dataclasses.Field.type` in
-    place (`dict | str | None` to `str`, `Annotated[...]` to the bare type), also on the fields that
-    `TrainingArguments` shares with its subclasses. Both are put back once the parser is built.
+    Build the parser of argument groups with this function. `HfArgumentParser` reads a field's help from
+    `metadata['help']` only, and rewrites `dataclasses.Field.type` in place (`dict | str | None` to `str`,
+    `Annotated[...]` to the bare type), also on the fields that `TrainingArguments` and a pydantic dataclass share
+    with their subclasses; this function sets the types back once the parser is built. A subclass defined after a
+    plain `HfArgumentParser` has run would inherit the rewritten types and lose their constraints.
     """
     types = list(dataclass_types)
-    metadata = [(f, f.metadata) for cls in types for f in dataclasses.fields(cls)]
-    for cls in types:
-        descriptions = {name: info.description for name, info in getattr(cls, '__pydantic_fields__', {}).items()}
-        for f in dataclasses.fields(cls):
-            if descriptions.get(f.name):
-                f.metadata = MappingProxyType({**f.metadata, 'help': descriptions[f.name]})
     try:
-        return HfArgumentParser([DataClassType(cls) for cls in types])
+        parser = HfArgumentParser([DataClassType(cls) for cls in types])
     finally:
-        for f, declared in metadata:
-            f.metadata = declared
         for cls in types:
             _declare_types(cls)
+    descriptions = {
+        name: info.description
+        for cls in types
+        for name, info in getattr(cls, '__pydantic_fields__', {}).items()
+        if info.description
+    }
+    for action in parser._actions:
+        if action.dest in descriptions:
+            action.help = descriptions[action.dest]
+    return parser
 
 
 def _declare_types(cls: type[Any]) -> None:
@@ -252,8 +256,9 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
     `validate_arguments`.
 
     `CONFIG_FILE` is a flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) mapping from argument name to
-    value, read by its suffix. Flags override its values. A file the format cannot parse, a key that is no field of
-    the parser's dataclasses (`ArgumentsError`) and an unknown flag (argparse exits) are errors.
+    value, read by its suffix. Flags override its values. A file that cannot be read or parsed or holds no mapping,
+    and a key that is no field of the parser's dataclasses, are an `ArgumentsError`; argparse exits on an unknown or
+    malformed flag.
 
     Returns:
         The arguments as given, without the defaults.
@@ -264,10 +269,12 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
     if config_file is not None:
         try:
             given = CONFIG_FILE_LOADERS[suffix](Path(config_file).read_text(encoding='utf-8'))
+        except OSError as error:
+            raise ArgumentsError([f'{config_file}: cannot read it: {error}']) from error
         except (yaml.YAMLError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
-            raise ValueError(f'cannot parse {config_file}: {error}') from error
+            raise ArgumentsError([f'{config_file}: cannot parse it: {error}']) from error
         if not isinstance(given, dict):
-            raise TypeError(f'{config_file} must hold a mapping of argument names to values')
+            raise ArgumentsError([f'{config_file}: must hold a mapping of argument names to values'])
         known = set().union(*(_field_names(cls) for cls in parser.dataclass_types))
         unknown = sorted(given.keys() - known)
         if unknown:
@@ -281,29 +288,56 @@ def read_arguments(parser: HfArgumentParser, argv: list[str]) -> dict[str, Any]:
 
 
 def _unknown(key: str, known: set[str]) -> str:
-    near = difflib.get_close_matches(key, known, n=1)
+    # A high cutoff, so that an argument of the other command gets no unrelated suggestion.
+    near = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
     return f'{key}: unknown argument' + (f'; did you mean {near[0]}?' if near else '')
 
 
 def validate_arguments(groups: Mapping[str, type[Any]], given: Mapping[str, Any]) -> list[Any]:
     """Build each group's dataclass from the given values of its fields, with pydantic in its lax mode (a YAML
-    `'1e-3'` is the float 0.001, `'false'` the bool `False`), and run its `__post_init__`.
+    `'1e-3'` is the float 0.001, `'false'` the bool `False`), and run its `__post_init__`. A bool given for an int or
+    a float, which the lax mode would read as 1 or 0, is an error.
 
     Raises:
         ArgumentsError: Every problem of every group. A group's `__post_init__` runs only once its fields are valid.
+        AssertionError: An assertion in a `__post_init__` failed, a bug rather than a wrong argument.
     """
     built, problems = [], []
     for group, cls in groups.items():
         names = _field_names(cls)
         values = {name: value for name, value in given.items() if name in names}
         _declare_types(cls)
+        hints = typing.get_type_hints(cls)
+        booleans = [
+            f'{name}: a bool is not a number (got {value!r})'
+            for name, value in values.items()
+            if _bool_for_number(hints[name], value)
+        ]
+        if booleans:
+            problems += booleans
+            continue
         try:
             built.append(TypeAdapter(cls).validate_python(values))
         except ValidationError as error:
-            problems += [_problem(group, details) for details in error.errors(include_url=False)]
+            details = error.errors(include_url=False)
+            for detail in details:
+                if detail['type'] == 'assertion_error':
+                    raise detail['ctx']['error'] from error
+            problems += [_problem(group, detail) for detail in details]
     if problems:
         raise ArgumentsError(problems)
     return built
+
+
+def _bool_for_number(hint: Any, value: Any) -> bool:
+    """Whether `value` holds a bool where `hint`, an int, a float, a list of either or their `| None` forms, wants a
+    number."""
+    args = [arg for arg in typing.get_args(hint) if arg is not type(None)]
+    if typing.get_origin(hint) in (typing.Union, UnionType) and len(args) == 1:
+        hint = args[0]
+    if typing.get_origin(hint) is list:
+        return isinstance(value, list) and any(_bool_for_number(typing.get_args(hint)[0], item) for item in value)
+    return hint in (int, float) and isinstance(value, bool)
 
 
 def _problem(group: str, details: ErrorDetails) -> str:

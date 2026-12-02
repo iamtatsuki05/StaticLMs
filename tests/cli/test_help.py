@@ -6,7 +6,7 @@ dataclass field's help breaks the command itself there; earlier versions fail on
 
 import dataclasses
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
@@ -14,14 +14,10 @@ import pytest
 from staticlm.cli.arguments import EVAL_GROUPS, TRAIN_GROUPS, parse_arguments, parse_eval_arguments
 
 
-@pytest.mark.parametrize(
-    ('parse', 'groups'),
-    [(parse_arguments, TRAIN_GROUPS), (parse_eval_arguments, EVAL_GROUPS)],
-    ids=['staticlm-train', 'staticlm-eval'],
-)
-def test_help_lists_every_argument_with_its_description(
-    parse: Callable[[list[str]], Any], groups: dict[str, type[Any]], capsys: pytest.CaptureFixture[str]
+def check_help_lists_every_argument_with_its_description(
+    parse: Callable[[list[str]], Any], groups: Mapping[str, type[Any]], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """`parse(['--help'])` exits 0 and shows every field of `groups` as a flag with its help."""
     with pytest.raises(SystemExit) as exit_info:
         parse(['--help'])
 
@@ -38,3 +34,14 @@ def test_help_lists_every_argument_with_its_description(
             description = info.description if info is not None else field.metadata.get('help')
             if description:
                 assert ''.join(description.replace('%%', '%').split()) in help_text
+
+
+@pytest.mark.parametrize(
+    ('parse', 'groups'),
+    [(parse_arguments, TRAIN_GROUPS), (parse_eval_arguments, EVAL_GROUPS)],
+    ids=['staticlm-train', 'staticlm-eval'],
+)
+def test_help_lists_every_argument_with_its_description(
+    parse: Callable[[list[str]], Any], groups: dict[str, type[Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    check_help_lists_every_argument_with_its_description(parse, groups, capsys)

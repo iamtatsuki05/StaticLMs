@@ -43,6 +43,11 @@ def test_bad_settings_are_rejected(tmp_path: Path, overrides: dict[str, Any]) ->
         _parse(tmp_path, REQUIRED | overrides)
 
 
+def test_a_bool_for_a_step_count_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ArgumentsError, match=r'flow_steps: a bool is not a number \(got \[4, True\]\)'):
+        _parse(tmp_path, REQUIRED | EVALUATOR | {'flow_steps': [4, True]})
+
+
 def test_a_file_value_that_is_no_value_of_its_type_is_an_error_naming_the_argument(tmp_path: Path) -> None:
     with pytest.raises(ArgumentsError, match='flow_steps.0: Input should be a valid integer, got a number with a'):
         _parse(tmp_path, REQUIRED | EVALUATOR | {'flow_steps': [4.5]})

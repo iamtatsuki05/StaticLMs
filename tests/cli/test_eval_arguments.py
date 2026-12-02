@@ -54,10 +54,26 @@ def test_keys_of_the_nested_layout_are_rejected(tmp_path: Path) -> None:
     with pytest.raises(ArgumentsError) as error:
         _parse(tmp_path, old)
     assert error.value.problems == [
-        'eval_file: unknown argument; did you mean validation_file?',
+        'eval_file: unknown argument',
         'generation: unknown argument',
-        'model_path: unknown argument; did you mean model_name_or_path?',
+        'model_path: unknown argument',
     ]
+
+
+def test_an_argument_of_staticlm_train_gets_no_unrelated_suggestion(tmp_path: Path) -> None:
+    with pytest.raises(ArgumentsError) as error:
+        _parse(tmp_path, REQUIRED | {'learning_rate': 0.001, 'max_eval_sample': 4})
+    assert error.value.problems == [
+        'learning_rate: unknown argument',
+        'max_eval_sample: unknown argument; did you mean max_eval_samples?',
+    ]
+
+
+@pytest.mark.parametrize(('key', 'value'), [('per_device_eval_batch_size', True), ('temperatures', [1.0, True])])
+def test_a_bool_for_a_number_is_an_error(tmp_path: Path, key: str, value: Any) -> None:
+    with pytest.raises(ArgumentsError) as error:
+        _parse(tmp_path, REQUIRED | EVALUATOR | {key: value})
+    assert error.value.problems == [f'{key}: a bool is not a number (got {value!r})']
 
 
 @pytest.mark.parametrize(
