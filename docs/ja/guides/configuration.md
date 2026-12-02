@@ -95,12 +95,13 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 - リストの引数は、1 つのフラグのあとに値を並べます(`--report_to wandb tensorboard`)。
 - 次の組み合わせは、引数名を示すエラーになります。
   - `dataset_name` と、`train_file` または `validation_file`
+  - 拡張子の違う `train_file` と `validation_file`
   - `mlm: true` なしで 0.15 以外の `mlm_probability`
-  - `packing: true` なしの `packing_strategy` と `packing_mask_document_starts`
+  - `packing: true` なしの `packing_strategy` または `packing_mask_document_starts`
   - `packing` と `streaming`
   - `mlm` と `packing_mask_document_starts: false`
   - `streaming` と、`preprocessing_num_workers` または `overwrite_cache`
-  - `global_batch_size` と `per_device_train_batch_size`
+  - `global_batch_size` と、`per_device_train_batch_size` または `auto_find_batch_size`
   - `use_muon` と `deepspeed`
   - ローカルのディレクトリと、`static_model_revision` または `output_static_model_revision`
   - `output_static_model_name_or_path` なしの `output_static_model_revision`

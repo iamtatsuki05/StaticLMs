@@ -95,12 +95,13 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 - A list argument takes several values after one flag: `--report_to wandb tensorboard`.
 - These combinations are errors that name the arguments:
   - `dataset_name` with `train_file` or `validation_file`
+  - `train_file` and `validation_file` with different extensions
   - `mlm_probability` other than 0.15 without `mlm: true`
   - `packing_strategy` or `packing_mask_document_starts` without `packing: true`
   - `packing` with `streaming`
   - `packing_mask_document_starts: false` with `mlm`
   - `streaming` with `preprocessing_num_workers` or `overwrite_cache`
-  - `global_batch_size` with `per_device_train_batch_size`
+  - `global_batch_size` with `per_device_train_batch_size` or `auto_find_batch_size`
   - `use_muon` with `deepspeed`
   - `static_model_revision` or `output_static_model_revision` with a local directory
   - `output_static_model_revision` without `output_static_model_name_or_path`
