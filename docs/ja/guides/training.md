@@ -50,8 +50,8 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/packing-dark.svg">
-    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/packing-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/packing-dark.svg">
+    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。" src="../../_static/brand/diagrams/packing-light.svg" width="830">
   </picture>
 </p>
 

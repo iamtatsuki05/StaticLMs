@@ -17,8 +17,8 @@ staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCaus
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/overview-dark.svg">
-    <img alt="トークン「cat」を、凍結した静的な表(static_table)の 1 行として引きます。その行が入力の埋め込みになり、学習する Transformer(text_model)を通ったあと、出力層(lm_head)が表の各行との内積で語彙全体を採点し、次のトークン「sat」を選びます。input_embedding と output_embedding を static にした場合の図です。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/overview-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/overview-dark.svg">
+    <img alt="トークン「cat」を、凍結した静的な表(static_table)の 1 行として引きます。その行が入力の埋め込みになり、学習する Transformer(text_model)を通ったあと、出力層(lm_head)が表の各行との内積で語彙全体を採点し、次のトークン「sat」を選びます。input_embedding と output_embedding を static にした場合の図です。" src="../../_static/brand/diagrams/overview-light.svg" width="830">
   </picture>
 </p>
 
@@ -43,8 +43,8 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/embeddings-dark.svg">
-    <img alt="input_embedding と output_embedding の各方式で、凍結する部分(灰色)と学習する部分(濃色)を示した図です。入力では、learned はトークンごとの行を学習し、static は凍結した表 E を学習する射影 P で読み、static_small は E の隣に小さな学習する表 S を置きます。出力では、learned は V x H の行列 W を学習し、small_only は学習する写像 Q と幅の狭い学習する表 S による低ランクの出力、static は Q を通して凍結した表 E と照合し、static_small は E に小さな学習する補正 S を加えます。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/embeddings-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/embeddings-dark.svg">
+    <img alt="input_embedding と output_embedding の各方式で、凍結する部分(灰色)と学習する部分(濃色)を示した図です。入力では、learned はトークンごとの行を学習し、static は凍結した表 E を学習する射影 P で読み、static_small は E の隣に小さな学習する表 S を置きます。出力では、learned は V x H の行列 W を学習し、small_only は学習する写像 Q と幅の狭い学習する表 S による低ランクの出力、static は Q を通して凍結した表 E と照合し、static_small は E に小さな学習する補正 S を加えます。" src="../../_static/brand/diagrams/embeddings-light.svg" width="830">
   </picture>
 </p>
 
@@ -118,8 +118,8 @@ GPT-2 の層のパラメータは試作のブロックと同じです。Transfor
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/objectives-dark.svg">
-    <img alt="同じ静的な入力の埋め込みの上に作る 2 つのモデルです。StaticLMForCausalLM は「the cat sat on」を読んで各位置の次のトークン「cat sat on mat」を予測し、attention は因果的(下三角)で、Transformer は既定で GPT-2 です。StaticLMForMaskedLM は「the [MASK] sat on」を両方向に読んで、隠したトークン「cat」を予測します。学習した本体は文の埋め込みのモデルとして使えます。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/objectives-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/objectives-dark.svg">
+    <img alt="同じ静的な入力の埋め込みの上に作る 2 つのモデルです。StaticLMForCausalLM は「the cat sat on」を読んで各位置の次のトークン「cat sat on mat」を予測し、attention は因果的(下三角)で、Transformer は既定で GPT-2 です。StaticLMForMaskedLM は「the [MASK] sat on」を両方向に読んで、隠したトークン「cat」を予測します。学習した本体は文の埋め込みのモデルとして使えます。" src="../../_static/brand/diagrams/objectives-light.svg" width="830">
   </picture>
 </p>
 

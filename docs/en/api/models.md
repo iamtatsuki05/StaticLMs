@@ -33,6 +33,8 @@ AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 
 ## StaticLMModel
 
+Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`).
+
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMModel
    :members:
@@ -41,6 +43,8 @@ AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 
 ## StaticLMForCausalLM
 
+Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`) and from transformers' `GenerationMixin`, which gives it `generate`.
+
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMForCausalLM
    :members:
@@ -48,6 +52,8 @@ AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
 
 ## StaticLMForMaskedLM
+
+Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`).
 
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMForMaskedLM

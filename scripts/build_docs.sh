@@ -15,6 +15,10 @@ for language in en ja; do
     uv run --group docs sphinx-build -b html --fail-on-warning --nitpicky -c docs -D language="$language" \
         "docs/$language" "docs/_build/html/$language"
 done
+# The pages draw the diagrams with raw <picture> HTML, whose paths Sphinx does not rewrite. They point at
+# docs/_static from the Markdown file, which on the site is _static at the root, next to en/ and ja/.
+mkdir -p docs/_build/html/_static/brand/diagrams
+cp docs/_static/brand/diagrams/*.svg docs/_build/html/_static/brand/diagrams/
 cat > docs/_build/html/index.html <<'EOF'
 <!doctype html>
 <meta charset="utf-8">

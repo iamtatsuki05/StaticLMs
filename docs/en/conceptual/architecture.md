@@ -17,8 +17,8 @@ A training batch is `{"input_ids": (B, T), "labels": (B, T)}`. The model reads t
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/overview-dark.svg">
-    <img alt="A token, &quot;cat&quot;, is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, &quot;sat&quot;. Shown with input_embedding and output_embedding set to static." src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/overview-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/overview-dark.svg">
+    <img alt="A token, &quot;cat&quot;, is looked up as one row of the frozen static table (static_table). The row becomes the input embedding, passes through the trained Transformer (text_model), and the output layer (lm_head) scores every token against the table to choose the next token, &quot;sat&quot;. Shown with input_embedding and output_embedding set to static." src="../../_static/brand/diagrams/overview-light.svg" width="830">
   </picture>
 </p>
 
@@ -43,8 +43,8 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/embeddings-dark.svg">
-    <img alt="The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E." src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/embeddings-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/embeddings-dark.svg">
+    <img alt="The modes of input_embedding and output_embedding, with frozen parts in grey and trained parts in dark. Input: learned trains a row per token; static reads the frozen table E through a learned projection P; static_small puts a small learned table S next to E. Output: learned trains a V x H matrix W; small_only is low rank, a learned map Q followed by a narrow learned table S; static scores against the frozen table E through Q; static_small adds a small learned correction S to E." src="../../_static/brand/diagrams/embeddings-light.svg" width="830">
   </picture>
 </p>
 
@@ -118,8 +118,8 @@ A `static_init` model stores the trained copy of the table, and the frozen table
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/objectives-dark.svg">
-    <img alt="Two models on the same static input embedding. StaticLMForCausalLM reads &quot;the cat sat on&quot; and predicts each next token, &quot;cat sat on mat&quot;; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads &quot;the [MASK] sat on&quot; in both directions and predicts the masked token, &quot;cat&quot;; its trained body is a sentence encoder." src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/objectives-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/objectives-dark.svg">
+    <img alt="Two models on the same static input embedding. StaticLMForCausalLM reads &quot;the cat sat on&quot; and predicts each next token, &quot;cat sat on mat&quot;; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. StaticLMForMaskedLM reads &quot;the [MASK] sat on&quot; in both directions and predicts the masked token, &quot;cat&quot;; its trained body is a sentence encoder." src="../../_static/brand/diagrams/objectives-light.svg" width="830">
   </picture>
 </p>
 

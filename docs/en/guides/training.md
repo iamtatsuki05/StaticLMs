@@ -50,8 +50,8 @@ The `.bin` files of the old `staticlm-prepare` cannot be read anymore. To get th
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/packing-dark.svg">
-    <img alt="Three texts of 6, 5 and 4 tokens and one padding token are packed into one row of 16 tokens. document_ids gives each token's text (-1 for the padding), and position_ids restart at 0 with each text. The attention masks are block diagonal: under a causal Transformer (GPT-2) each block is lower triangular, under a bidirectional one (BERT) each block is full, and no token attends across a text boundary." src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/packing-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/packing-dark.svg">
+    <img alt="Three texts of 6, 5 and 4 tokens and one padding token are packed into one row of 16 tokens. document_ids gives each token's text (-1 for the padding), and position_ids restart at 0 with each text. The attention masks are block diagonal: under a causal Transformer (GPT-2) each block is lower triangular, under a bidirectional one (BERT) each block is full, and no token attends across a text boundary." src="../../_static/brand/diagrams/packing-light.svg" width="830">
   </picture>
 </p>
 

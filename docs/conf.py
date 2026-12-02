@@ -14,6 +14,7 @@ from typing import Any
 
 from sphinx.application import Sphinx
 from sphinx.config import Config
+from sphinx.errors import ConfigError
 from sphinx.pycode import ModuleAnalyzer
 
 project = 'staticlm'
@@ -122,8 +123,13 @@ def _own_fields(
     parameters = inspect.signature(obj).parameters.values()
     if all(parameter.name in own for parameter in parameters):
         return None
-    shown = [f'{p.name}={p.default!r}' for p in parameters if p.name in own]
-    return f'({", ".join([*shown, "**kwargs"])})', return_annotation
+    shown = [
+        p.replace(kind=inspect.Parameter.KEYWORD_ONLY, annotation=inspect.Parameter.empty)
+        for p in parameters
+        if p.name in own
+    ]
+    kwargs = inspect.Parameter('kwargs', inspect.Parameter.VAR_KEYWORD)
+    return str(inspect.Signature([*shown, kwargs])), return_annotation
 
 
 def _reexported_data_docstring(app: Sphinx, what: str, name: str, obj: Any, options: Any, lines: list[str]) -> None:
@@ -146,7 +152,7 @@ def _language_site(app: Sphinx, config: Config) -> None:
     # The two sites share page paths, so the language switch links to the same path in the other site, or to its
     # top page when it has no such page (docs/ja has no api/).
     if config.language != Path(app.srcdir).name or config.language not in LANGUAGES:
-        raise ValueError(
+        raise ConfigError(
             f'build docs/<language> with -D language=<language>, one of {sorted(LANGUAGES)}; got language '
             f'{config.language!r} for {app.srcdir}'
         )

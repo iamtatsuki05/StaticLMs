@@ -7,10 +7,17 @@ from pathlib import Path
 import staticlm
 
 API_PAGES = Path(__file__).resolve().parents[1] / 'docs' / 'en' / 'api'
+# Only directives in an {eval-rst} block are rendered; one in another code block or an HTML comment is not.
+EVAL_RST = re.compile(r'^```\{eval-rst\}\n(.*?)^```$', re.MULTILINE | re.DOTALL)
+COMMENT = re.compile(r'<!--.*?-->', re.DOTALL)
 DIRECTIVE = re.compile(r'^\.\. auto\w+:: (\S+)$', re.MULTILINE)
 
 
 def test_every_public_name_is_documented_once() -> None:
-    pages = sorted(API_PAGES.glob('*.md'))
-    documented = Counter(name for page in pages for name in DIRECTIVE.findall(page.read_text()))
+    blocks = [
+        block
+        for page in sorted(API_PAGES.glob('*.md'))
+        for block in EVAL_RST.findall(COMMENT.sub('', page.read_text()))
+    ]
+    documented = Counter(name for block in blocks for name in DIRECTIVE.findall(block))
     assert documented == Counter(f'staticlm.{name}' for name in staticlm.__all__)
