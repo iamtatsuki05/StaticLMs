@@ -8,15 +8,8 @@ from transformers import TrainingArguments
 from transformers.trainer_utils import SchedulerType
 
 from staticlm.train.arguments import StaticLMTrainingArguments
-from staticlm.train.distributed import load_deepspeed_config, world_size
+from staticlm.train.distributed import autotp_size, load_deepspeed_config, world_size
 from staticlm_research.schedulers import CUSTOM_SCHEDULERS
-
-
-def autotp_size(deepspeed_config: dict[str, Any] | None) -> int:
-    """Tensor-parallel degree from `tensor_parallel.autotp_size`, 1 without AutoTP."""
-    if deepspeed_config is None:
-        return 1
-    return int(deepspeed_config.get('tensor_parallel', {}).get('autotp_size', 1))
 
 
 def check_autotp_config(deepspeed_config: dict[str, Any]) -> None:
@@ -69,11 +62,6 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     )
 
     def __post_init__(self) -> None:
-        if self.deepspeed is not None:
-            deepspeed_config = load_deepspeed_config(self.deepspeed)
-            assert deepspeed_config is not None
-            # Before StaticLMTrainingArguments divides global_batch_size by data_parallel_size.
-            check_autotp_config(deepspeed_config)
         super().__post_init__()
         if self.custom_lr_scheduler is None:
             return
@@ -92,7 +80,10 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 f'got {self.lr_scheduler_kwargs!r}'
             )
 
-    def data_parallel_size(self) -> int:
-        """Every process, except that AutoTP ranks share one batch. AutoTP spans all processes
-        (`check_autotp_config`), so under AutoTP this is 1."""
-        return world_size() // autotp_size(load_deepspeed_config(self.deepspeed))
+    def tensor_parallel_size(self) -> int:
+        """`tensor_parallel.autotp_size`, after `check_autotp_config`: the AutoTP ranks span all processes and read
+        one batch."""
+        deepspeed_config = load_deepspeed_config(self.deepspeed)
+        if deepspeed_config is not None:
+            check_autotp_config(deepspeed_config)
+        return autotp_size(deepspeed_config)

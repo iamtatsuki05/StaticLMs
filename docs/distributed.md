@@ -1,6 +1,6 @@
 # Distributed training
 
-staticlm trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. staticlm adds no distributed code of its own. It adds the `global_batch_size` key and checks that reject settings which would silently change a run. DeepSpeed AutoTP tensor parallelism is part of the research code; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#deepspeed-autotp).
+staticlm trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. staticlm adds no distributed code of its own. It adds the `global_batch_size` key and checks that reject settings which would silently change a run. staticlm refuses DeepSpeed AutoTP tensor parallelism (`tensor_parallel.autotp_size` other than 1), which has not been checked with its models; the research code uses it, see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#deepspeed-autotp).
 
 ## Keep the batch, add GPUs
 

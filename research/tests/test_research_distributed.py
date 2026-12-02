@@ -25,10 +25,10 @@ AUTOTP = {
 
 @pytest.mark.parametrize(
     ('world_size', 'deepspeed', 'expected'),
-    [(None, None, 1), ('4', None, 4), ('2', AUTOTP, 1)],
+    [(None, None, 1), ('4', None, 1), ('2', AUTOTP, 2)],
     ids=['single process', 'torchrun x4', 'AutoTP over both processes'],
 )
-def test_data_parallel_size_counts_tensor_parallel_ranks_once(
+def test_autotp_ranks_read_one_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     world_size: str | None,
@@ -42,7 +42,7 @@ def test_data_parallel_size_counts_tensor_parallel_ranks_once(
     if world_size is not None:
         monkeypatch.setenv('WORLD_SIZE', world_size)
     args.deepspeed = deepspeed
-    assert args.data_parallel_size() == expected
+    assert args.tensor_parallel_size() == expected
 
 
 @pytest.mark.parametrize(

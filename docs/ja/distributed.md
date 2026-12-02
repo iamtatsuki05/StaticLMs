@@ -1,6 +1,6 @@
 # 複数 GPU での学習
 
-staticlm は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。staticlm 独自の分散処理のコードはありません。staticlm が足すのは、`global_batch_size` のキーと、run を黙って変えてしまう設定を止める検査の 2 つです。DeepSpeed AutoTP(Tensor Parallel)は研究用のコードの機能です([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#deepspeed-autotp) を参照)。
+staticlm は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。staticlm 独自の分散処理のコードはありません。staticlm が足すのは、`global_batch_size` のキーと、run を黙って変えてしまう設定を止める検査の 2 つです。DeepSpeed AutoTP(Tensor Parallel)は staticlm のモデルで確かめていないので、`tensor_parallel.autotp_size` が 1 以外の設定は staticlm が拒否します。研究用のコードはこれを使います([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#deepspeed-autotp) を参照)。
 
 ## 全体の batch を固定して GPU を増やす
 

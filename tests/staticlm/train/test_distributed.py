@@ -17,17 +17,20 @@ from tests.staticlm.train.distributed_worker import run_workers
 CONFIG_DIR = Path(__file__).parents[3] / 'config'
 
 
-@pytest.mark.parametrize(('world_size', 'expected'), [(None, 1), ('4', 4)], ids=['single process', 'torchrun x4'])
-def test_data_parallel_size_counts_every_process(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world_size: str | None, expected: int
-) -> None:
-    monkeypatch.delenv('WORLD_SIZE', raising=False)
+def test_every_process_reads_its_own_batch(tmp_path: Path) -> None:
     args = StaticLMTrainingArguments(output_dir=str(tmp_path), use_cpu=True)
-    # Set after the arguments exist: a WORLD_SIZE above 1 at construction would make accelerate initialize
-    # torch.distributed for the rest of the process.
-    if world_size is not None:
-        monkeypatch.setenv('WORLD_SIZE', world_size)
-    assert args.data_parallel_size() == expected
+    assert args.tensor_parallel_size() == 1
+
+
+@pytest.mark.parametrize('autotp_size', [2, 0])
+def test_deepspeed_autotp_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, autotp_size: int) -> None:
+    monkeypatch.setenv('WORLD_SIZE', '2')
+    deepspeed = {
+        'zero_optimization': {'stage': 0, 'stage3_gather_16bit_weights_on_model_save': True},
+        'tensor_parallel': {'autotp_size': autotp_size},
+    }
+    with pytest.raises(ValueError, match='AutoTP .* has not been checked with staticlm models; use DDP or ZeRO'):
+        StaticLMTrainingArguments(output_dir=str(tmp_path), use_cpu=True, deepspeed=deepspeed)
 
 
 def test_per_device_batch_size_divides_exactly() -> None:

@@ -24,6 +24,13 @@ def load_deepspeed_config(deepspeed: str | dict[str, Any] | None) -> dict[str, A
     return config
 
 
+def autotp_size(deepspeed_config: dict[str, Any] | None) -> int:
+    """Tensor-parallel degree from `tensor_parallel.autotp_size`, 1 without AutoTP."""
+    if deepspeed_config is None:
+        return 1
+    return int(deepspeed_config.get('tensor_parallel', {}).get('autotp_size', 1))
+
+
 def world_size() -> int:
     """Number of processes. `torchrun`, `accelerate launch` and the `deepspeed` launcher set `WORLD_SIZE` in every
     process; a plain `python` or `staticlm-train` run is one process."""

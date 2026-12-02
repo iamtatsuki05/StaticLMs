@@ -21,7 +21,13 @@ from transformers.training_args import OptimizerNames
 from transformers.utils import strtobool
 
 from staticlm.data.language_modeling import FILE_BUILDERS, DataArguments
-from staticlm.train.distributed import check_deepspeed_config, load_deepspeed_config, per_device_batch_size, world_size
+from staticlm.train.distributed import (
+    autotp_size,
+    check_deepspeed_config,
+    load_deepspeed_config,
+    per_device_batch_size,
+    world_size,
+)
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
@@ -202,6 +208,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         if self.deepspeed is not None:
             deepspeed_config = load_deepspeed_config(self.deepspeed)
             assert deepspeed_config is not None
+            self.tensor_parallel_size()
             check_deepspeed_config(deepspeed_config)
         if self.global_batch_size is not None:
             self._set_per_device_batch_size(self.global_batch_size)
@@ -213,9 +220,20 @@ class StaticLMTrainingArguments(TrainingArguments):
                 f'{OptimizerNames(self.optim).value!r}'
             )
 
-    def data_parallel_size(self) -> int:
-        """Number of processes that read different batches, by which `global_batch_size` is divided: every process."""
-        return world_size()
+    def tensor_parallel_size(self) -> int:
+        """Processes that read one batch together, by which the world size is divided to get the data-parallel
+        processes for `global_batch_size`: 1, since staticlm refuses DeepSpeed AutoTP.
+
+        Raises:
+            ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1.
+        """
+        tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
+        if tensor_parallel != 1:
+            raise ValueError(
+                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) has not been checked with staticlm '
+                'models; use DDP or ZeRO'
+            )
+        return 1
 
     def _set_per_device_batch_size(self, global_batch_size: int) -> None:
         if global_batch_size < 1:
@@ -232,7 +250,7 @@ class StaticLMTrainingArguments(TrainingArguments):
             )
         self.per_device_train_batch_size = per_device_batch_size(
             global_batch_size,
-            self.data_parallel_size(),
+            world_size() // self.tensor_parallel_size(),
             self.gradient_accumulation_steps,
         )
 
