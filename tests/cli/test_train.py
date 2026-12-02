@@ -13,9 +13,9 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer
 
-from staticlm import StaticLMForCausalLM
+from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_trainer, main, train
+from staticlm.cli.train import build_model, build_trainer, main, train
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
 from tests.cli.conftest import Parse
@@ -354,7 +354,7 @@ def test_separate_output_table_must_share_the_vocabulary(
     ('model_config', 'given', 'message'),
     [
         ({'output_embedding': 'static', 'output_embedding_size': 6}, True, 'has width 4, but the model config states'),
-        ({'output_embedding': 'static', 'output_embedding_size': 4}, False, 'output_static_model_name_or_path is not'),
+        ({'output_embedding': 'static', 'output_embedding_size': 4}, False, 'output_model_name_or_path is not given'),
         ({'output_embedding': 'small_only', 'output_small_size': 4}, True, 'reads no static rows'),
         (None, True, "needs a static_lm model, got model_type='gpt2'"),
     ],
@@ -381,6 +381,68 @@ def test_separate_output_table_settings_are_checked(
         )
     with pytest.raises((ValueError, StrictDataclassClassValidationError), match=message):
         build_trainer(parse(train_config))
+
+
+BERT = {
+    'model_type': 'bert',
+    'hidden_size': 32,
+    'num_hidden_layers': 1,
+    'num_attention_heads': 2,
+    'intermediate_size': 64,
+    'max_position_embeddings': 8,
+    'vocab_size': 1,
+    'hidden_dropout_prob': 0.0,
+    'attention_probs_dropout_prob': 0.0,
+}
+
+
+@pytest.mark.parametrize(
+    ('model_class', 'fields', 'output_table', 'random_seed'),
+    [
+        (StaticLMForCausalLM, {'input_embedding': 'static_small'}, False, None),
+        (StaticLMForCausalLM, {'input_embedding': 'learned'}, False, 3),
+        (StaticLMForCausalLM, {'input_embedding': 'static_init', 'output_embedding': 'static_init'}, True, None),
+        (StaticLMForCausalLM, {'output_embedding': 'static', 'output_static_unit': True}, True, None),
+        (StaticLMForMaskedLM, {'input_embedding': 'static', 'text_config': BERT}, False, None),
+    ],
+)
+def test_from_model2vec_builds_what_staticlm_train_builds(
+    train_config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    model_class: type[StaticLMForCausalLM | StaticLMForMaskedLM],
+    fields: dict[str, Any],
+    output_table: bool,
+    random_seed: int | None,
+) -> None:
+    static_model = train_config['static_model_name_or_path']
+    output_model = None
+    if output_table:
+        output_model = _write_static_model(tmp_path / 'output_model', 4, _vocabulary(static_model))
+        train_config['output_static_model_name_or_path'] = output_model
+    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 32, 'n_positions': 8}
+    del train_config['model_type'], train_config['config_overrides'], train_config['text_config_overrides']
+    train_config['config_name'] = str(tmp_path / 'model.json')
+    (tmp_path / 'model.json').write_text(json.dumps({'model_type': 'static_lm', 'text_config': text_config} | fields))
+    train_config['static_table_random_seed'] = random_seed
+    arguments = parse(train_config)
+    torch.manual_seed(0)
+    built = build_model(arguments.model_args, model_class is StaticLMForMaskedLM)
+
+    torch.manual_seed(0)
+    model = model_class.from_model2vec(
+        static_model,
+        output_model_name_or_path=output_model,
+        random_seed=random_seed,
+        **({'text_config': text_config} | fields),
+    )
+
+    assert type(model) is type(built)
+    # AutoConfig.from_pretrained records the file it read the config from.
+    assert model.config.to_dict() == built.config.to_dict() | {'_name_or_path': ''}
+    state, built_state = model.state_dict(), built.state_dict()
+    assert state.keys() == built_state.keys()
+    assert all(torch.equal(state[key], built_state[key]) for key in state)
 
 
 def test_tokenizer_must_have_a_token_per_row_of_the_static_table(train_config: dict[str, Any], parse: Parse) -> None:

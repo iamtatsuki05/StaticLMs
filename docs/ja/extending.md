@@ -12,7 +12,7 @@
 2. static 埋め込みの表の使い方(`TableUse`。[architecture.md](architecture.md#registry) を参照)を添えて、名前で登録する。
 
    ```python
-   from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, InputSpec, TableUse
+   from staticlm import INPUT_EMBEDDINGS, InputSpec, TableUse
 
    INPUT_EMBEDDINGS['mine'] = InputSpec(TableUse.READ, MyInput)
    ```
@@ -27,7 +27,7 @@
 2. 出力の表の使い方と、`output_small_size` を取るかどうかを添えて、名前で登録する。
 
    ```python
-   from staticlm.models.static_lm.modeling_static_lm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
+   from staticlm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
 
    OUTPUT_EMBEDDINGS['scaled'] = OutputSpec(TableUse.READ, small=False, build=ScaledOutput)
    ```

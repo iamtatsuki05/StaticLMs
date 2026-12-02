@@ -115,24 +115,15 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-モデルを新しく作る場合は、Transformer を `text_config` で渡します(`inputs_embeds` を受け取る transformers のモデルならどれでもよい。`DEFAULT_TEXT_CONFIG` は幅 256、1 層、dropout なしの GPT-2)。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので因果言語モデルになりません。
+モデルを新しく作る場合は、`from_model2vec` で model2vec のモデルから始めます。その埋め込み行列が static 埋め込みの表になり、`vocab_size` と `embedding_size` を決めます。ほかのキーワードは `StaticLMConfig` の項目です。`text_config` を渡さなければ、Transformer は幅 256、1 層、dropout なしの GPT-2 です。`text_config` には `inputs_embeds` を受け取る transformers のモデルならどれでも書けます。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので因果言語モデルになりません。
 
 ```python
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm import StaticLMForCausalLM
 
 name = 'minishlab/potion-base-8M'
-table = load_static_table(name)
-config = StaticLMConfig(
-    vocab_size=table.shape[0],
-    embedding_size=table.shape[1],
-    input_embedding='static',
-    static_model_name_or_path=name,
-    text_config=DEFAULT_TEXT_CONFIG | {'n_layer': 4},
-)
-model = StaticLMForCausalLM(config, table)
+model = StaticLMForCausalLM.from_model2vec(name, input_embedding='static')
 model.save_pretrained('my_model')  # static 埋め込みの表も重みと一緒に保存される
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
@@ -152,10 +143,7 @@ bert = {
     'hidden_dropout_prob': 0.0,
     'attention_probs_dropout_prob': 0.0,
 }
-config = StaticLMConfig(
-    vocab_size=table.shape[0], embedding_size=table.shape[1], input_embedding='static', text_config=bert
-)
-model = StaticLMForMaskedLM(config, table).eval()
+model = StaticLMForMaskedLM.from_model2vec(name, input_embedding='static', text_config=bert).eval()
 inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_type_ids も含む
 logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t 自身を採点する
 ```

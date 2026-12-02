@@ -115,24 +115,15 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-To build a model from scratch, give the Transformer as `text_config` (any transformers model that accepts `inputs_embeds`; `DEFAULT_TEXT_CONFIG` is a one-layer GPT-2 of width 256 without dropout). A dict names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a causal language model:
+To build a new model, start from a model2vec model with `from_model2vec`: its embedding matrix becomes the static table, which sets `vocab_size` and `embedding_size`. The other keywords are `StaticLMConfig` fields. Without `text_config` the Transformer is a one-layer GPT-2 of width 256 without dropout; `text_config` takes any transformers model that accepts `inputs_embeds`, as a dict that names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a causal language model:
 
 ```python
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, load_static_table
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from staticlm import StaticLMForCausalLM
 
 name = 'minishlab/potion-base-8M'
-table = load_static_table(name)
-config = StaticLMConfig(
-    vocab_size=table.shape[0],
-    embedding_size=table.shape[1],
-    input_embedding='static',
-    static_model_name_or_path=name,
-    text_config=DEFAULT_TEXT_CONFIG | {'n_layer': 4},
-)
-model = StaticLMForCausalLM(config, table)
+model = StaticLMForCausalLM.from_model2vec(name, input_embedding='static')
 model.save_pretrained('my_model')  # the static table is saved with the weights
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
@@ -152,10 +143,7 @@ bert = {
     'hidden_dropout_prob': 0.0,
     'attention_probs_dropout_prob': 0.0,
 }
-config = StaticLMConfig(
-    vocab_size=table.shape[0], embedding_size=table.shape[1], input_embedding='static', text_config=bert
-)
-model = StaticLMForMaskedLM(config, table).eval()
+model = StaticLMForMaskedLM.from_model2vec(name, input_embedding='static', text_config=bert).eval()
 inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_type_ids included
 logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 ```
