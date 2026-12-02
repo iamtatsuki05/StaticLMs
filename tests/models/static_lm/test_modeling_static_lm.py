@@ -238,7 +238,7 @@ def test_a_model_trains_with_its_parameters_alone_in_bf16(
 def test_num_parameters_counts_the_trained_parameters_and_not_the_static_tables(
     input_embedding: str, output_embedding: str, expected: int
 ) -> None:
-    # The default Transformer and the 29,528 x 256 table of potion-base-8M, as in docs/architecture.md.
+    # The default Transformer and the 29,528 x 256 table of potion-base-8M, as in docs/en/conceptual/architecture.md.
     config = StaticLMConfig(
         vocab_size=29_528, embedding_size=256, input_embedding=input_embedding, output_embedding=output_embedding
     )
@@ -1193,8 +1193,8 @@ def test_from_pretrained_refuses_trained_rows_of_another_shape_even_when_mismatc
 
 
 def test_a_static_init_model_built_from_the_table_takes_the_weights_of_a_static_one(tmp_path: Path) -> None:
-    # The recipe of docs/architecture.md: build the static_init model from the table, then load the static one's
-    # weights; the trained rows, which the static checkpoint lacks, keep the table they were built from.
+    # The recipe of docs/en/conceptual/architecture.md: build the static_init model from the table, then load the
+    # static one's weights; the trained rows, which the static checkpoint lacks, keep the table they were built from.
     table = torch.randn(V, D)
     static = make_model('static', table=table)
     torch.manual_seed(1)

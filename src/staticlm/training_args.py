@@ -81,6 +81,26 @@ class StaticLMTrainingArguments(TrainingArguments):
 
     `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
     `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
+
+    Args:
+        logging_nan_inf_filter (`bool`, *optional*, defaults to `False`):
+            The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step checks its
+            loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average of the others,
+            and leaves NaN or inf blocks out of `eval_loss`. When false, a NaN or inf training loss stops training at
+            the next log.
+        global_batch_size (`int`, *optional*):
+            Blocks per optimizer step over all processes. Sets `per_device_train_batch_size` to
+            `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`; leave
+            `per_device_train_batch_size` at its default when you set this.
+        use_muon (`bool`, *optional*, defaults to `False`):
+            Update the `nn.Linear` and GPT-2 `Conv1D` weight matrices (all but the vocabulary projection) with
+            `torch.optim.Muon` and every other parameter with `optim`.
+        muon_learning_rate (`float`, *optional*, defaults to `0.02`):
+            Peak learning rate of Muon; the schedule scales it like `learning_rate`.
+        muon_momentum (`float`, *optional*, defaults to `0.95`):
+            Momentum of Muon.
+
+    The other arguments are those of `transformers.TrainingArguments`.
     """
 
     _argument_group_name: ClassVar[str] = 'training'

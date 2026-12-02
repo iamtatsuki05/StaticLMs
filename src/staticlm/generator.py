@@ -126,10 +126,12 @@ class StaticLMGenerator:
     the same way for the same scores. Build it with `from_pretrained`.
 
     Args:
-        backend: The backend that scores the next token.
-        generation_config: The checkpoint's generation config, for its `eos_token_id`, `pad_token_id` and sampling
-            settings.
-        max_positions: The Transformer's `max_position_embeddings`.
+        backend (`GenerationBackend`):
+            The backend that scores the next token.
+        generation_config (`GenerationConfig`):
+            The checkpoint's generation config, for its `eos_token_id`, `pad_token_id` and sampling settings.
+        max_positions (`int`):
+            The Transformer's `max_position_embeddings`.
     """
 
     def __init__(self, backend: GenerationBackend, generation_config: GenerationConfig, max_positions: int) -> None:
@@ -150,14 +152,19 @@ class StaticLMGenerator:
         """Load a saved `StaticLMForCausalLM` from a local directory or a Hugging Face Hub repository.
 
         Args:
-            model_name_or_path: A directory written by `save_pretrained`, or a Hub repository id.
-            backend: A key of `GENERATION_BACKENDS`: `torch` (the default) runs the model in PyTorch, `onnx` runs
-                the model exported to ONNX in ONNX Runtime (`pip install 'staticlm[onnx]'`).
-            model_kwargs: Keyword arguments of the backend's `from_pretrained`. For `torch`, those of
-                `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `provider`, `export` and
-                `num_threads` (see `OnnxBackend.from_pretrained`).
-            revision: The Hub revision (branch, tag or commit).
-            token: The Hub token.
+            model_name_or_path (`str`):
+                A directory written by `save_pretrained`, or a Hub repository id.
+            backend (`str`, *optional*, defaults to `'torch'`):
+                A key of `GENERATION_BACKENDS`: `torch` (the default) runs the model in PyTorch, `onnx` runs the model
+                exported to ONNX in ONNX Runtime (`pip install 'staticlm[onnx]'`).
+            model_kwargs (`dict[str, Any]`, *optional*):
+                Keyword arguments of the backend's `from_pretrained`. For `torch`, those of
+                `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `provider`, `export` and `num_threads`
+                (see `OnnxBackend.from_pretrained`).
+            revision (`str`, *optional*):
+                The Hub revision (branch, tag or commit).
+            token (`str` or `bool`, *optional*):
+                The Hub token.
 
         Raises:
             ValueError: `backend` is not a key of `GENERATION_BACKENDS`, or the checkpoint's generation config sets
@@ -218,21 +225,30 @@ class StaticLMGenerator:
         samples differ from those of `generate`, which draws with torch.
 
         Args:
-            input_ids: `(B, T)` token ids, a numpy array or anything `np.asarray` takes (a CPU tensor, a list).
-                The rows of a batch must have the same length, without padding.
-            max_new_tokens: Number of tokens to add, at least 1.
-            do_sample: Sample instead of taking the highest score.
-            temperature: Divides the scores before sampling.
-            top_k: Sample among this many highest scores; 0 for all.
-            top_p: Sample among the fewest tokens whose probabilities sum to at least this; 1 for all.
-            eos_token_id: Token(s) that end a row. Defaults to the checkpoint's generation config.
-            seed: Seed of the sampling generator.
-            attention_mask: `(B, T)` mask from the tokenizer, checked to be all ones.
+            input_ids (`np.ndarray`):
+                `(B, T)` token ids, a numpy array or anything `np.asarray` takes (a CPU tensor, a list). The rows of a
+                batch must have the same length, without padding.
+            max_new_tokens (`int`):
+                Number of tokens to add, at least 1.
+            do_sample (`bool`, *optional*):
+                Sample instead of taking the highest score.
+            temperature (`float`, *optional*):
+                Divides the scores before sampling.
+            top_k (`int`, *optional*):
+                Sample among this many highest scores; 0 for all.
+            top_p (`float`, *optional*):
+                Sample among the fewest tokens whose probabilities sum to at least this; 1 for all.
+            eos_token_id (`int` or `list[int]`, *optional*):
+                Token(s) that end a row. Defaults to the checkpoint's generation config.
+            seed (`int`, *optional*):
+                Seed of the sampling generator.
+            attention_mask (`np.ndarray`, *optional*):
+                `(B, T)` mask from the tokenizer, checked to be all ones.
 
         Returns:
-            `(B, T + n)` int64: `input_ids` and the `n <= max_new_tokens` new tokens. A row that ended with an end
-            token is filled with the pad token (or the first end token) until every row has ended or `n` reaches
-            `max_new_tokens`, as `generate` does.
+            `np.ndarray`: `(B, T + n)` int64, `input_ids` and the `n <= max_new_tokens` new tokens. A row that ended
+            with an end token is filled with the pad token (or the first end token) until every row has ended or `n`
+            reaches `max_new_tokens`, as `generate` does.
 
         Raises:
             ValueError: `input_ids` is not a non-empty 2-D array, `attention_mask` has a 0 (a padded batch),

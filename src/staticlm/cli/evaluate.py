@@ -76,7 +76,8 @@ def evaluate(
     """Score a trained model on the first blocks of the validation data and write the result as JSON.
 
     The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm train` cuts
-    them, and scored with `staticlm.evaluation.evaluate_language_model`. See `docs/training.md` for the schema.
+    them, and scored with `staticlm.evaluation.evaluate_language_model`. See `docs/en/guides/training.md` for the
+    schema.
 
     Args:
         args: Model and metric settings.

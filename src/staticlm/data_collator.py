@@ -67,6 +67,12 @@ class PackedCausalLMCollator:
     Only a `static_lm` model reads `document_ids`. Any other model drops them without a word and attends across the
     documents of a row.
 
+    Args:
+        tokenizer (`PreTrainedTokenizerBase`):
+            The tokenizer the rows were made with, for its pad token.
+        mask_document_starts (`bool`, *optional*, defaults to `True`):
+            Set the label of the first token of every document to -100.
+
     Raises:
         ValueError: The tokenizer has no pad token.
     """
@@ -96,6 +102,12 @@ class PackedMaskedLMCollator:
 
     Only a `static_lm` model reads `document_ids`. Any other model drops them without a word and attends across the
     documents of a row.
+
+    Args:
+        tokenizer (`PreTrainedTokenizerBase`):
+            The tokenizer the rows were made with, for its pad token and its special tokens.
+        mlm_probability (`float`, *optional*, defaults to `0.15`):
+            The share of tokens to mask, passed to `DataCollatorForLanguageModeling`.
 
     Raises:
         ValueError: The tokenizer has no pad token.

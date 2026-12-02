@@ -73,14 +73,16 @@ def load_static_table(
     """Load the embedding matrix of a model2vec model and scale it so that the median row norm is 1.
 
     Args:
-        model_name_or_path: Local directory or Hub repository (such as `minishlab/potion-base-8M`) holding
-            `model.safetensors`.
-        revision: Branch, tag or commit of the Hub repository. `None` reads the default branch.
-        random_seed: If set, replace the values with standard normal noise of the same shape,
-            drawn from this seed. This is the random-table control.
+        model_name_or_path (`str` or `os.PathLike`):
+            Local directory or Hub repository (such as `minishlab/potion-base-8M`) holding `model.safetensors`.
+        revision (`str`, *optional*):
+            Branch, tag or commit of the Hub repository. `None` reads the default branch.
+        random_seed (`int`, *optional*):
+            If set, replace the values with standard normal noise of the same shape, drawn from this seed. This is the
+            random-table control.
 
     Returns:
-        `(V, D)` float32 table.
+        `torch.Tensor`: `(V, D)` float32 table.
 
     Raises:
         ValueError: When `revision` is given with a local directory, which has no revisions.

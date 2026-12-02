@@ -177,7 +177,7 @@ def test_eval_takes_the_log_levels_of_transformers(capsys: pytest.CaptureFixture
 
 
 def test_no_file_names_the_removed_commands() -> None:
-    skipped = {'__pycache__', '_build', 'api', 'dist', 'outputs'}
+    skipped = {'__pycache__', '_build', 'dist', 'outputs'}
     named = [
         path.relative_to(REPO_ROOT)
         for path in REPO_ROOT.rglob('*')

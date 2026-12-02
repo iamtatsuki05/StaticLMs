@@ -21,7 +21,7 @@ CONFIG_DIR = Path(__file__).parents[1] / 'examples' / 'config'
 def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     arguments = parse_arguments([str(path), '--bf16', 'false', '--use_cpu', 'true'])
     assert 'output_dir' in yaml.safe_load(path.read_text())
-    # Both would make every step wait for the GPU (docs/training.md).
+    # Both would make every step wait for the GPU (docs/en/guides/training.md).
     assert arguments.training_args.include_num_input_tokens_seen == 'no'
     assert arguments.training_args.logging_nan_inf_filter is False
     monkeypatch.chdir(CONFIG_DIR.parents[1])  # config_name is relative to the repository root

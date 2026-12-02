@@ -19,7 +19,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 uv run pytest research/tests
 ```
 
-The two entry points read a config file and flags as `staticlm train` and `staticlm eval` do (see [docs/configuration.md](../docs/configuration.md)), take the arguments in [Configuration](#configuration) as well, and also train and score `static_lm` models. One process per GPU:
+The two entry points read a config file and flags as `staticlm train` and `staticlm eval` do (see [docs/en/guides/configuration.md](../docs/en/guides/configuration.md)), take the arguments in [Configuration](#configuration) as well, and also train and score `static_lm` models. One process per GPU:
 
 ```bash
 PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
@@ -150,7 +150,7 @@ The dev cross-entropy and the generation numbers of the language model configs (
 
 The `staticlm-prepare` command of earlier versions wrote `valid.bin`, `test.bin` and `table.npy` that were byte-identical (same MD5) to the files the prototype's `prep_data.py` produced. `train.bin` was not compared. The cluster runs in section 3 did not use a `train.bin` written by `staticlm-prepare` either: their jobs set `train_file` to `train.bin` in the prototype's data directory (`sd-prelim/data/`), so they trained on the prototype's own `train.bin`.
 
-`staticlm-prepare` is gone; the shipped WikiText-103 configs read the corpus with `datasets` (see [training.md](../docs/training.md#data)) with `add_special_tokens: false`. The tokens are the same: on wikitext-2's train split, the concatenated tokens are identical to `staticlm-prepare`'s `.bin` (2,303,695 tokens). The blocks differ from the windows after the first 1,000 lines, because each batch of 1,000 lines drops its last partial block: of the first 4,000 blocks of 32 tokens of the validation split, the first 2,813 are the windows of `valid.bin` and the rest are shifted by the dropped tokens; of the 465 blocks of 512 (466 windows before), the first 175 (measured on wikitext-2's validation split, which is WikiText-103's).
+`staticlm-prepare` is gone; the shipped WikiText-103 configs read the corpus with `datasets` (see [training.md](../docs/en/guides/training.md#data)) with `add_special_tokens: false`. The tokens are the same: on wikitext-2's train split, the concatenated tokens are identical to `staticlm-prepare`'s `.bin` (2,303,695 tokens). The blocks differ from the windows after the first 1,000 lines, because each batch of 1,000 lines drops its last partial block: of the first 4,000 blocks of 32 tokens of the validation split, the first 2,813 are the windows of `valid.bin` and the rest are shifted by the dropped tokens; of the 465 blocks of 512 (466 windows before), the first 175 (measured on wikitext-2's validation split, which is WikiText-103's).
 
 ### 3. Same settings, same dev cross-entropy
 
@@ -158,7 +158,7 @@ The `staticlm-prepare` command of earlier versions wrote `valid.bin`, `test.bin`
 
 Trainer draws its batches from a different random stream than the prototype, so the runs are not bit-identical. The target is the prototype's value within 0.03 nats.
 
-From the repository root, with the `datasets` cache on a node-local or scratch disk (see [training.md](../docs/training.md#cache-and-offline-nodes)), each run on one GPU:
+From the repository root, with the `datasets` cache on a node-local or scratch disk (see [training.md](../docs/en/guides/training.md#cache-and-offline-nodes)), each run on one GPU:
 
 ```bash
 export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
@@ -186,11 +186,11 @@ Run on one RTX 3090 per run (four runs, about 16 minutes each). These runs used 
 | `default.yaml` (WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
 | `default.yaml` (WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
 
-Both `prelim_repro` runs are within 0.03 nats of the prototype. The `residual` value 2.3338 also equals, to four decimals, a rerun of the prototype on an A100 (2.3338), but the two are separate runs: the unrounded means are 2.33381 (staticlm) and 2.33379 (prototype rerun), and the intervals are [2.3172, 2.3510] and [2.3176, 2.3508]. The greedy overlaps also match the prototype closely: bag 0.578 / bigram 0.198 for `residual` (prototype 0.575 / 0.194) and 0.445 / 0.165 for `raw` (0.438 / 0.164). Each number comes from one seed, so the differences include seed-to-seed variation, which these runs do not measure. The WSD rows only record the default recipe as it was then, with a cosine decay, and were not tuned. `default.yaml` now decays linearly (see [training.md](../docs/training.md#learning-rate-schedules)), so a rerun of it trains with a different schedule.
+Both `prelim_repro` runs are within 0.03 nats of the prototype. The `residual` value 2.3338 also equals, to four decimals, a rerun of the prototype on an A100 (2.3338), but the two are separate runs: the unrounded means are 2.33381 (staticlm) and 2.33379 (prototype rerun), and the intervals are [2.3172, 2.3510] and [2.3176, 2.3508]. The greedy overlaps also match the prototype closely: bag 0.578 / bigram 0.198 for `residual` (prototype 0.575 / 0.194) and 0.445 / 0.165 for `raw` (0.438 / 0.164). Each number comes from one seed, so the differences include seed-to-seed variation, which these runs do not measure. The WSD rows only record the default recipe as it was then, with a cosine decay, and were not tuned. `default.yaml` now decays linearly (see [training.md](../docs/en/guides/training.md#learning-rate-schedules)), so a rerun of it trains with a different schedule.
 
 ## Models
 
-The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. Both read the static table as staticlm's language model does (see [docs/architecture.md](../docs/architecture.md)).
+The ReScan decoder (`ReScanDecoder`) decodes a sentence from its *sentence vector*, the sum of the static (model2vec) embeddings of its tokens. The two-stage language model (`SpanLM`) first predicts a vector for each span of the next few tokens, then emits the span's tokens from it. Both read the static table as staticlm's language model does (see [docs/en/conceptual/architecture.md](../docs/en/conceptual/architecture.md)).
 
 ### Data shapes
 
@@ -311,7 +311,7 @@ research/staticlm_research/
 
 ## Configuration
 
-The entry points take every argument of `staticlm train` and `staticlm eval` (see [docs/configuration.md](../docs/configuration.md)) and the ones below. `model_type` (without `config_name`) also takes `rescan` and `span_lm`. A config value the model rejects (an unknown `conditioning`, or a `span_lm` option that would have no effect with the chosen `plan`) is an error before training starts. `mlm: true` and `packing: true` are errors for `rescan` and `span_lm`, and `text_config_overrides` is an error for them too.
+The entry points take every argument of `staticlm train` and `staticlm eval` (see [docs/en/guides/configuration.md](../docs/en/guides/configuration.md)) and the ones below. `model_type` (without `config_name`) also takes `rescan` and `span_lm`. A config value the model rejects (an unknown `conditioning`, or a `span_lm` option that would have no effect with the chosen `plan`) is an error before training starts. `mlm: true` and `packing: true` are errors for `rescan` and `span_lm`, and `text_config_overrides` is an error for them too.
 
 `model_type: rescan` (ReScan decoder)
 
@@ -380,7 +380,7 @@ The decoder gets these metrics:
 
 A two-stage model (`span_lm`) gets `ce` and, when its planner is regressed (`plan: joint` or `detach`, and `planner_only`), the preliminary experiment's plan metrics: `cos_c` and `cos_o`, the cosine between the predicted and the true content and order vectors (mean over spans), and `first_tok_acc`, how often the token whose unit row is closest to the predicted order vector is the span's first token. With `planner_only` there is no `ce`.
 
-With `evaluator_name_or_path`, a `span_lm` with `plan: flow` also generates (see [docs/training.md](../docs/training.md#generation-quality) for the shared metrics). Its labels are `flow<N>` (span vectors sampled with `N` Euler steps for each of `flow_steps`, each span decoded greedily) and `oracle` (the true span vectors of the reference decoded the same way). While a span is decoded, earlier spans keep the vectors of their own tokens, as in the prototype. Two more metrics:
+With `evaluator_name_or_path`, a `span_lm` with `plan: flow` also generates (see [docs/en/guides/training.md](../docs/en/guides/training.md#generation-quality) for the shared metrics). Its labels are `flow<N>` (span vectors sampled with `N` Euler steps for each of `flow_steps`, each span decoded greedily) and `oracle` (the true span vectors of the reference decoded the same way). While a span is decoded, earlier spans keep the vectors of their own tokens, as in the prototype. Two more metrics:
 
 | Metric | Meaning |
 |---|---|
@@ -391,7 +391,7 @@ Differences from the prototype: the prototype's labels `flow` and `flow8` are `f
 
 ## DeepSpeed AutoTP
 
-The training entry point also runs DeepSpeed AutoTP tensor parallelism, which splits each layer's weights over the GPUs of a group that reads the same batch. It has only been checked with `model_type: rescan` and is an error for the other models; DDP and ZeRO (see [docs/distributed.md](../docs/distributed.md)) are not restricted by model. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the data-parallel count by which `global_batch_size` is divided is 1 (`autotp_size` must equal `WORLD_SIZE`).
+The training entry point also runs DeepSpeed AutoTP tensor parallelism, which splits each layer's weights over the GPUs of a group that reads the same batch. It has only been checked with `model_type: rescan` and is an error for the other models; DDP and ZeRO (see [docs/en/guides/distributed.md](../docs/en/guides/distributed.md)) are not restricted by model. Under AutoTP the ranks of one tensor-parallel group read the same batch, and the Trainer makes one group of all processes, so the data-parallel count by which `global_batch_size` is divided is 1 (`autotp_size` must equal `WORLD_SIZE`).
 
 | | What is split | Use when |
 |---|---|---|
@@ -425,11 +425,11 @@ For this, the decoder follows AutoTP's rules. The output layer is an `nn.Linear`
 - AutoTP needs Transformer layers. The `gru` and `lstm` backbones and `num_hidden_layers: 0` are errors.
 - AutoTP needs `zero_optimization.stage3_gather_16bit_weights_on_model_save: true`, without which the Trainer saves no model weights (an error otherwise). The model saved at the root of `output_dir` is whole and loads on one GPU.
 - The Trainer's AutoTP makes one tensor-parallel group of all processes and hands every process the same batch, so AutoTP cannot be combined with data parallelism here. `autotp_size` must equal the number of processes (an error otherwise; `research/config/train/ds_config/ds_zero0_tp.json` is for 2 GPUs). DeepSpeed advises against resuming a DeepSpeed checkpoint with a different `autotp_size` or number of GPUs; resume with the same layout.
-- staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [training.md](../docs/training.md#token-counts)). The `optimizer/*` statistics cover only the part of the parameters each process holds.
+- staticlm's `num_input_tokens_seen`, `tokens_per_second` and `samples_per_second` count the shared batch of the AutoTP ranks once. With `include_num_input_tokens_seen` on, the Trainer's `num_input_tokens_seen` and `train_tokens_per_second` count each rank's copy of the batch, so they are `autotp_size` times too large (see [training.md](../docs/en/guides/training.md#token-counts)). The `optimizer/*` statistics cover only the part of the parameters each process holds.
 
 ### Measurements
 
-All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`research/config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD with the cosine decay the config had then (it now decays linearly, see [training.md](../docs/training.md#learning-rate-schedules)), 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm eval` on the first 4,000 windows of `valid.bin` (the token file of the pipeline before `datasets`; the same blocks as the first 4,000 of WikiText-103's validation split with `add_special_tokens: false`, up to the remainders described in [training.md](../docs/training.md#data)). Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
+All runs: NVIDIA A100-SXM4-40GB on one node, the default recipe (`research/config/train/distributed.yaml`: one Transformer layer, hidden 256, residual conditioning, 32-token windows, `global_batch_size: 1024`, WSD with the cosine decay the config had then (it now decays linearly, see [training.md](../docs/en/guides/training.md#learning-rate-schedules)), 10,000 steps, but with accelerate's default `dispatch_batches: true`; precision in [Precision of these runs](#precision-of-these-runs)), DeepSpeed 0.20.2, torch 2.15.0, transformers 5.24.1. dev CE is `staticlm eval` on the first 4,000 windows of `valid.bin` (the token file of the pipeline before `datasets`; the same blocks as the first 4,000 of WikiText-103's validation split with `add_special_tokens: false`, up to the remainders described in [training.md](../docs/en/guides/training.md#data)). Step time is the mean `seconds_per_step` of the logging intervals after the first; tokens/s is `tokens_per_second` over the same intervals. Peak memory is `max_memory_allocated` on rank 0. Training time is the Trainer's `train_runtime`. Each configuration ran once, and other jobs shared the node, so differences of a few percent are within noise.
 
 | Configuration | GPUs | Mixed precision | dev CE | tokens/s | s/step | Speed-up | Peak memory (GiB) | Training time (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -452,7 +452,7 @@ Every dev CE is within 0.002 of the one-GPU run (and within 0.004 of 2.1868, the
 Every run kept the weights, the static table and the optimizer state in float32 and ran the matrix products in bfloat16 under `torch.autocast`. None used DeepSpeed's own `bf16` mode. The runs reached autocast by two switches:
 
 - **Trainer `bf16`** (one GPU and DDP rows): `bf16: true` from `research/config/train/distributed.yaml`. DDP all-reduces float32 gradients.
-- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--bf16 False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, which the example configs used when these runs were made (see [docs/distributed.md](../docs/distributed.md#deepspeed)). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
+- **DeepSpeed `torch_autocast`** (AutoTP and ZeRO-1 rows): `--bf16 False` with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}` in the DeepSpeed config, which the example configs used when these runs were made (see [docs/en/guides/distributed.md](../docs/en/guides/distributed.md#deepspeed)). Under ZeRO, DeepSpeed 0.20.2 then reduces the gradients of `nn.Linear` weights in bfloat16. AutoTP as run here exchanges no gradients, because every rank reads the same batch.
 
 So both groups run the forward and backward passes under the same autocast setting, but a row of one group differs from a row of the other in two more ways than the split: the engine that runs the step (DeepSpeed or the Trainer's DDP) and, for ZeRO-1 against DDP, the precision of the gradient exchange. Compare within a group to see the effect of the split alone; a gap between groups may come from any of the three.
 

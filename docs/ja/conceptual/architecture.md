@@ -1,6 +1,6 @@
 # 構成
 
-staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は Hugging Face の Transformer(config で別のものを指定しなければ GPT-2)に、学習する入力埋め込みか固定した static な入力埋め込みを渡し、テキストの長いブロックの各トークンをそれより前のトークンから予測します。masked language model(`StaticLMForMaskedLM`)は、同じ入力の埋め込みを双方向の Transformer(BERT、ModernBERT)に渡し、マスクしたトークンを予測します。学習した本体は文埋め込みモデルになります。研究用のモデル(ReScan デコーダと二段の言語モデル)はパッケージに含めず、リポジトリの `research/` ディレクトリに置いています。説明は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#モデル) にあります。このページではデータの形とモデルを説明します。学習の方法は [training.md](training.md) を見てください。
+staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCausalLM`)は Hugging Face の Transformer(config で別のものを指定しなければ GPT-2)に、学習する入力埋め込みか固定した static な入力埋め込みを渡し、テキストの長いブロックの各トークンをそれより前のトークンから予測します。masked language model(`StaticLMForMaskedLM`)は、同じ入力の埋め込みを双方向の Transformer(BERT、ModernBERT)に渡し、マスクしたトークンを予測します。学習した本体は文埋め込みモデルになります。研究用のモデル(ReScan デコーダと二段の言語モデル)はパッケージに含めず、リポジトリの `research/` ディレクトリに置いています。説明は [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#モデル) にあります。このページではデータの形とモデルを説明します。学習の方法は [training.md](../guides/training.md) を見てください。
 
 ## データの形
 
@@ -17,8 +17,8 @@ staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCaus
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../_static/brand/diagrams/overview-dark.svg">
-    <img alt="トークン「cat」を、凍結した静的な表(static_table)の 1 行として引きます。その行が入力の埋め込みになり、学習する Transformer(text_model)を通ったあと、出力層(lm_head)が表の各行との内積で語彙全体を採点し、次のトークン「sat」を選びます。input_embedding と output_embedding を static にした場合の図です。" src="../_static/brand/diagrams/overview-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/overview-dark.svg">
+    <img alt="トークン「cat」を、凍結した静的な表(static_table)の 1 行として引きます。その行が入力の埋め込みになり、学習する Transformer(text_model)を通ったあと、出力層(lm_head)が表の各行との内積で語彙全体を採点し、次のトークン「sat」を選びます。input_embedding と output_embedding を static にした場合の図です。" src="../../_static/brand/diagrams/overview-light.svg" width="830">
   </picture>
 </p>
 
@@ -31,11 +31,11 @@ logits        = lm_head(hidden, E)                       # 出力層は output_e
 loss          = cross_entropy(logits[:, :-1], labels[:, 1:])   # ラベルは transformers の ForCausalLMLoss がずらす
 ```
 
-transformers の因果言語モデルと同じく `logits[:, t]` はトークン `t + 1` を予測するので、ブロックの最初のトークンは読むだけで採点しません。BOS の位置はありません。`forward` は `input_ids`、`attention_mask`、`cache`、`use_cache`、`labels` と、Transformer に渡すそのほかのキーワード引数を受け取り、`CausalLMOutputWithPast` を返します。packing した行では、`attention_mask` と `position_ids` の代わりに `document_ids` を渡します([training.md](training.md#packing) を参照)。
+transformers の因果言語モデルと同じく `logits[:, t]` はトークン `t + 1` を予測するので、ブロックの最初のトークンは読むだけで採点しません。BOS の位置はありません。`forward` は `input_ids`、`attention_mask`、`cache`、`use_cache`、`labels` と、Transformer に渡すそのほかのキーワード引数を受け取り、`CausalLMOutputWithPast` を返します。packing した行では、`attention_mask` と `position_ids` の代わりに `document_ids` を渡します([training.md](../guides/training.md#packing) を参照)。
 
 `text_config` には、`inputs_embeds` を受け取るモデルなら transformers のどの config でも書けます。既定は予備実験のモデルと同じ形の GPT-2 で、幅 256、4 head の Pre-LayerNorm の層 1 つ、幅 1,024 の厳密な GELU の MLP、512 位置の学習する位置埋め込み、dropout なしです(`configuration_static_lm.py` の `DEFAULT_TEXT_CONFIG`)。`text_config` を dict で書くときは `model_type` が必要です。また、その種類での既定値が 0 でない dropout の項目(`*dropout*`、`*_pdrop`)はすべて書く必要があり、書かないとエラーになります。ライブラリの dropout で知らないうちに学習しないためです。GPT-2 と BERT の既定値は 0.1 なので、それぞれの率を書きます(dropout なしなら 0.0)。attention が因果かどうかはモデルの種類で決まります。`gpt2` や `llama` は因果、`bert` は双方向で、staticlm には切り替えの項目はありません。双方向の Transformer(たとえば `is_decoder: true` を付けない `bert`)は [`StaticLMForMaskedLM`](#masked-language-model) で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られるので、loss はほぼ 0 まで下がり(ランダムなトークン列で 300 step 後に 0.02。偶然の水準は ln 50 = 3.9。実測)、言語モデルになりません。`StaticLMForCausalLM` は、Transformer の attention のモジュールが `is_causal = False` を宣言していると警告を log に出しますが、モデルは拒否しません。transformers には因果か双方向かを区別する config の項目がなく(`is_decoder` は因果の GPT-NeoX では `False` で、双方向の ModernBERT には存在しない)、`is_causal` を定義しない Transformer もありうるからです。入力埋め込みが置き換えるので、`StaticLMModel` は Transformer 自身のトークンの表を外します(`set_input_embeddings(None)`)。また、クラスが `add_pooling_layer` を受け取る Transformer(BERT、RoBERTa)は pooling の層なしで作ります。pooler の出力はどこからも読まれないので、勾配の来ない学習するパラメータになり、DDP がそれを拒否するからです。
 
-モデルは 2 つのクラスに分かれていて、名前は transformers にならっています。`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、`input_embedding`、Transformer の `text_model` を持ち、`last_hidden_state` が `(B, T, H)` の `BaseModelOutputWithPast` を返します。`StaticLMForCausalLM` はこれを `model` として持ち、`lm_head` を足します。そのため、前者のパラメータは後者では `model.*` という名前になり、言語モデルの checkpoint の本体を `StaticLMModel.from_pretrained` で読めます。`StaticLMForMaskedLM` も同じ形で `StaticLMModel` の上に作っていて、別の head も同じように作れます([extending.md](extending.md))。
+モデルは 2 つのクラスに分かれていて、名前は transformers にならっています。`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、`input_embedding`、Transformer の `text_model` を持ち、`last_hidden_state` が `(B, T, H)` の `BaseModelOutputWithPast` を返します。`StaticLMForCausalLM` はこれを `model` として持ち、`lm_head` を足します。そのため、前者のパラメータは後者では `model.*` という名前になり、言語モデルの checkpoint の本体を `StaticLMModel.from_pretrained` で読めます。`StaticLMForMaskedLM` も同じ形で `StaticLMModel` の上に作っていて、別の head も同じように作れます([extending.md](../guides/extending.md))。
 
 `StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。ステップの間では Transformer の key と value のキャッシュを使い、キャッシュの有無で出るトークンは変わりません。プロンプトと新しいトークンの合計は Transformer の位置の数(GPT-2 では `n_positions`)に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm eval` は `top_k=0` を渡すので、試作の `flow.py` と同じく、各トークンをその温度の softmax 全体からサンプルします。生成の設定には終わりのトークンがないので、`generate` はいつも `max_new_tokens` 個のトークンを足します。プロンプトは `add_special_tokens=False` で作ってください。既定のままだと tokenizer が末尾に `[SEP]` を付け、学習データではそれが新しい文書の始まりを表します。
 
@@ -43,8 +43,8 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../_static/brand/diagrams/embeddings-dark.svg">
-    <img alt="input_embedding と output_embedding の各方式で、凍結する部分(灰色)と学習する部分(濃色)を示した図です。入力では、learned はトークンごとの行を学習し、static は凍結した表 E を学習する射影 P で読み、static_small は E の隣に小さな学習する表 S を置きます。出力では、learned は V x H の行列 W を学習し、small_only は学習する写像 Q と幅の狭い学習する表 S による低ランクの出力、static は Q を通して凍結した表 E と照合し、static_small は E に小さな学習する補正 S を加えます。" src="../_static/brand/diagrams/embeddings-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/embeddings-dark.svg">
+    <img alt="input_embedding と output_embedding の各方式で、凍結する部分(灰色)と学習する部分(濃色)を示した図です。入力では、learned はトークンごとの行を学習し、static は凍結した表 E を学習する射影 P で読み、static_small は E の隣に小さな学習する表 S を置きます。出力では、learned は V x H の行列 W を学習し、small_only は学習する写像 Q と幅の狭い学習する表 S による低ランクの出力、static は Q を通して凍結した表 E と照合し、static_small は E に小さな学習する補正 S を加えます。" src="../../_static/brand/diagrams/embeddings-light.svg" width="830">
   </picture>
 </p>
 
@@ -75,7 +75,7 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 初期化。Transformer の出力は LayerNorm(GPT-2 の `ln_f`、masked language model の `transform`)を通るので、各成分の大きさは 1 程度、`|h|` は `sqrt(H)` 程度です。`W` と `Q` は正規分布(標準偏差 0.02)から取るので、`learned` の logits の標準偏差は最初 `0.02 sqrt(H)`、`H = 256` で 0.32 です。static な行は長さの中央値が 1 なので、`static` と `static_init` も同じ大きさから始まります。`S` は正規分布(標準偏差 `1 / sqrt(s)`)から取り、行の長さの期待値を static な行と同じ 1 にします。そのため `small_only` も同じ大きさから始まります。`static_small` では、行の 2 つの部分がそれぞれ長さの半分を受け持ちます。`forward` が static な部分を `1 / sqrt(2)` 倍し(射影した `D` 個の値に掛けるので、固定した表はそのままで、トークンあたり `D` 回の乗算で済みます)、`S` は標準偏差 `1 / sqrt(2 s)` で取ります。これで行全体の長さの期待値が static な行と同じ 1 になります。初期化した直後の測定値(GPT-2 4 層、幅 256、`V` = 29,528、potion-base-8M の行、ランダムなトークン 8 x 128)では、logits の標準偏差は `learned` が 0.320、`static` と `static_init` が 0.315、`small_only` が `r` = 64 / 128 / 256 で 0.323 / 0.324 / 0.320、`s` = 64 の `static_small` が 0.321(幅 64 の出力用の表では 0.326)でした。BERT 4 層の `StaticLMForMaskedLM` では 0.313 から 0.321 です。どの名前も `learned` との差は 3% 以内です。初期の loss はどの名前でも 10.32 から 10.37 で、ln V = 10.29 に近い値です。`S` を `nn.Embedding` と同じ正規分布(標準偏差 0.02)から取ると `small_only` は 3 から 6 分の 1 の大きさで始まるので、`S` は素のパラメータにして、`StaticLMHeadModel._init_weights` が専用の大きさで取ります。同じ `_init_weights` が `b` をゼロにするので、保存した body を head のモデルに読み込むときのように checkpoint にない出力層も、新しく作ったモデルと同じ初期値から始まります。`static_init` の学習する行 `E'` は、入力でも出力でも、表を渡してモデルを作るときに表から写します。この行がない checkpoint は、写す元の表をモデルが持たないので `from_pretrained` が拒否します([Hugging Face との関係](#hugging-face-との関係) を参照)。DeepSpeed ZeRO-3 は確かめていません。transformers は ZeRO-3 でモデルを作るとき(`zero.Init`)に `_init_weights` を呼ばないので、そこで一から作ったモデルはこの初期値になりません。同梱の設定に ZeRO-3 を使うものはありません。
 
-**出力用の別の表。** static な行を読む出力層(`static`、`static_small`、`static_init`)は、入力とは別の表と照合できます。config で `output_embedding_size` を指定すると、出力はその幅の表を使います。`static` と `static_small` はこの表を読むので、head のモデルは 2 つ目の buffer `output_static_table` `(V, output_embedding_size)` として持ちます。これは `static_table` と同じく保存・読み込みされ、`_init_weights` が値を取り直すこともありません。`static_init` はモデルを作るときに行を写し、2 つ目の表は持ちません。指定しなければ出力は入力の `model.static_table` を読み、state dict のキーも増えません。`staticlm train` は `output_static_model_name_or_path` からこの表を読みます([configuration.md](configuration.md) を参照)。2 つの static なモデルは語彙が同じでなければなりません。表の行数が等しく、2 つの tokenizer がどのトークンにも同じ id を与えることを確かめ、違えば異なるトークンを示して `staticlm train` が止まります。potion のモデル(potion-base-8M、4M、2M。幅は 256、128、64)は tokenizer が同じなので、`output_static_model_name_or_path: minishlab/potion-base-2M` とすると、入力は potion-base-8M の幅 256 の行のまま、出力は幅 64 の行を使います。`static_table_random_seed` で置き換わるのは入力の表だけです。
+**出力用の別の表。** static な行を読む出力層(`static`、`static_small`、`static_init`)は、入力とは別の表と照合できます。config で `output_embedding_size` を指定すると、出力はその幅の表を使います。`static` と `static_small` はこの表を読むので、head のモデルは 2 つ目の buffer `output_static_table` `(V, output_embedding_size)` として持ちます。これは `static_table` と同じく保存・読み込みされ、`_init_weights` が値を取り直すこともありません。`static_init` はモデルを作るときに行を写し、2 つ目の表は持ちません。指定しなければ出力は入力の `model.static_table` を読み、state dict のキーも増えません。`staticlm train` は `output_static_model_name_or_path` からこの表を読みます([configuration.md](../guides/configuration.md) を参照)。2 つの static なモデルは語彙が同じでなければなりません。表の行数が等しく、2 つの tokenizer がどのトークンにも同じ id を与えることを確かめ、違えば異なるトークンを示して `staticlm train` が止まります。potion のモデル(potion-base-8M、4M、2M。幅は 256、128、64)は tokenizer が同じなので、`output_static_model_name_or_path: minishlab/potion-base-2M` とすると、入力は potion-base-8M の幅 256 の行のまま、出力は幅 64 の行を使います。`static_table_random_seed` で置き換わるのは入力の表だけです。
 
 **長さ 1 に揃えた行。** `output_static_unit: true` にすると、`static` と `static_small` は固定の行を長さ 1 に揃えてから照合します。入力の `static_unit` が読むのと同じ行です。`static` は `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]` を計算し、`static_small` は `[E / sqrt(2); S]` の `E` をこの行に置き換えます。揃えるのは行だけで、`Q h` は揃えず、`Q` のほかに倍率も学習しません。head のモデルは出力の表(別の表があればそちら)を、モデルを作るときと読み込むときに一度だけ揃えて、buffer `output_unit_table` に持ちます。`output_table` が返すのはこの buffer です。forward のたびに揃えても logits は同じですが、生成する 1 トークンごとに `V x D` の表をもう一度なめることになります。buffer は保存しないので、checkpoint のキーはこの指定の有無で変わらず、どちらの checkpoint もどちらの設定で読めます。head のモデルの `load_state_dict` も読み込んだ行を揃えます。ただし、表をその場で書き換えた場合や、本体の `model.model` にだけ重みを読み込んだ場合は、揃えた行は元のまま残ります。`output_cost()` は変わりません。出力が入力の表を共有するときは、揃えた写しの分だけメモリが `V x D` 個増えます。行を学習する `learned`、`static_init`、`small_only` と組み合わせると、config と、組み立て時の head のモデルが例外にします。効く理由の見立ては次のとおりです。logit は行の長さに比例しますが、potion の表では頻出語の行が短く(頻度上位 100 語の行の長さの中央値が 0.16〜0.22、表全体では 1.0)、固定の行のままでは、言語モデルが最もよく予測するトークンの logit が抑えられます。これは推定で、直接は測っていません。測定の条件は、GPT-2 の 4 層・幅 256、`input_embedding: static_small`、`output_embedding: static`、入力と出力で同じ potion の表、FineWeb の 1 ファイルを 512 トークンの block に切って 1 epoch(128 block を 10,752 step。トークン化は以前の `staticlm-prepare`)、AdamW の学習率 3e-3、WSD の schedule の decay は cosine です(同梱の config はいまは linear に decay します)。dev の cross-entropy は、potion-base-8M(`D` = 256、4 本)で 5.114 から 4.624〜4.629、potion-base-4M(128、1 本)で 5.465 から 4.857、potion-base-2M(64、2 本)で 5.805 から 5.128 と 5.142 になりました。比べた相手は、この指定なしの 1 本ずつです。発散した run はありません。4M と 2M の run と 8M の 2 本は、`b` を unigram の頻度の対数から始めていますが、8M では差が出ていません(あり 4.629 と 4.624、なし 4.628 と 4.624)。コサイン logits(`Q h` も長さ 1 に揃え、学習する倍率を掛ける)は 8M で同等、2M でやや悪い結果でした。`static_small` にこの指定をした学習はまだしていません。例は `examples/config/model/lm_output_static_unit.json` です。
 
@@ -118,12 +118,12 @@ GPT-2 の層のパラメータは試作のブロックと同じです。Transfor
 
 <p align="center" class="slm-figure">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../_static/brand/diagrams/objectives-dark.svg">
-    <img alt="同じ静的な入力の埋め込みの上に作る 2 つのモデルです。StaticLMForCausalLM は「the cat sat on」を読んで各位置の次のトークン「cat sat on mat」を予測し、attention は因果的(下三角)で、Transformer は既定で GPT-2 です。StaticLMForMaskedLM は「the [MASK] sat on」を両方向に読んで、隠したトークン「cat」を予測します。学習した本体は文の埋め込みのモデルとして使えます。" src="../_static/brand/diagrams/objectives-light.svg" width="830">
+    <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/objectives-dark.svg">
+    <img alt="同じ静的な入力の埋め込みの上に作る 2 つのモデルです。StaticLMForCausalLM は「the cat sat on」を読んで各位置の次のトークン「cat sat on mat」を予測し、attention は因果的(下三角)で、Transformer は既定で GPT-2 です。StaticLMForMaskedLM は「the [MASK] sat on」を両方向に読んで、隠したトークン「cat」を予測します。学習した本体は文の埋め込みのモデルとして使えます。" src="../../_static/brand/diagrams/objectives-light.svg" width="830">
   </picture>
 </p>
 
-`StaticLMForMaskedLM` は、言語モデルと同じ部品で作るエンコーダで、`text_config` に双方向の Transformer(`bert`、`modernbert` など)を書いて使います。学習では、各ブロックのトークンの一部をマスクし、選んだ位置ごとに元のトークンで採点します([training.md](training.md#masked-language-model))。
+`StaticLMForMaskedLM` は、言語モデルと同じ部品で作るエンコーダで、`text_config` に双方向の Transformer(`bert`、`modernbert` など)を書いて使います。学習では、各ブロックのトークンの一部をマスクし、選んだ位置ごとに元のトークンで採点します([training.md](../guides/training.md#masked-language-model))。
 
 ```
 hidden = StaticLMModel(input_ids, attention_mask).last_hidden_state   # (B, T, H)。どの位置もほかのすべての位置を読む
@@ -135,7 +135,7 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 
 `lm_head` の前の dense 層、GELU、LayerNorm(`transform`)は、transformers の masked language model の head にならったものです。BERT の `BertPredictionHeadTransform`、RoBERTa の `RobertaLMHead`、ModernBERT の `ModernBertPredictionHead` は、どれもこの位置にこれらを置いています。これがあるので、文埋め込みモデルが pooling する hidden states そのものを語彙の採点の入力にしなくて済みます。これらの head と違い、活性化関数と LayerNorm は Transformer の config に従いません。どの `text_config` でも厳密な GELU と PyTorch の `eps=1e-5` です。
 
-学習した本体が文埋め込みモデルです。masked language model の checkpoint を `AutoModel.from_pretrained` で読むと `StaticLMModel` になり、sentence-transformers はこれを読みます([training.md](training.md#文埋め込みモデルとして使う))。
+学習した本体が文埋め込みモデルです。masked language model の checkpoint を `AutoModel.from_pretrained` で読むと `StaticLMModel` になり、sentence-transformers はこれを読みます([training.md](../guides/training.md#文埋め込みモデルとして使う))。
 
 入力の埋め込みは `[MASK]` をほかのトークンと同じに扱います。`learned`、`static_small`、`small_only`、`static_init` では、`[MASK]` は学習する行を持ちます(自分の行、固定の行の隣にある学習する幅 64 の行、または static な行の学習するコピー)。`static` と `static_unit` は固定の static な行を読むので、マスクした位置は `P E[mask]` として Transformer に入り、それをどう読むかは `P` だけが学びます。`minishlab/potion-base-8M` では、この行は短く(ノルム 0.14。中央値は 1)、どの普通のトークンとも離れています(コサインは最大 0.38)が、`[SEP]` の行とはほぼ同じです(コサイン 0.999、距離 0.019)。`static` の初期状態では、BERT の層が同じ位置で受け取る `[MASK]` と `[SEP]` のベクトルのコサインは 0.9999 です(`static_small` では 0.987)。これが問題になるのはブロックに `[SEP]` があるときだけで、ブロックに `[SEP]` が入るのは `add_special_tokens: true`(既定。同梱の WikiText-103 の設定では `false`)のときです。そのときマスクした位置は文書の境目とほとんど区別できません。短い学習では両者の差は出ませんでした。`[SEP]` を含む wikitext-2 の窓(トークンの 1%)で、幅 128 の BERT の層 1 つを 600 step 学習すると、マスクしたトークンの loss は potion の行で 7.27、代わりに長さ 1 のランダムな行を入れると 7.24、`[MASK]` を見せた位置ではどちらも 7.32 でした(seed 1 つ、学習の初期)。この段落の値はすべて実測です。`[SEP]` で区切った文書でエンコーダを学習するなら、マスクの行を学習する `static_small` か `static_init` を使えば、この問題を避けられます。
 
@@ -154,7 +154,7 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
 | `INIT` | 行の写し `rows_table` を持ち、学習する | 作るときに表を写し、表は持たない | `static_init` |
 | `NONE` | static な行を読まない | 表を持たない | `learned`、`small_only` |
 
-ほかはすべてこの宣言から決まります。本体は、入力が表を読むとき、または出力が表を読み出力用の別の表がないときに `static_table` を持ちます。head は、出力が別の表を読むときに `output_static_table` を持ちます。モジュールの `forward` には、`READ` なら表を、それ以外なら `None` を渡します。config の検査は、`output_small_size` を取る出力層(`small`)、`output_static_unit` で行を長さ 1 にできる出力層(`READ`)、出力用の別の表を使える出力層(`READ` か `INIT`)を registry から引きます。config は名前を文字列で持ち、registry にない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`static_lm`。研究用の入口では `rescan` と `span_lm` も)を選びます。追加の手順は [extending.md](extending.md) にあります。
+ほかはすべてこの宣言から決まります。本体は、入力が表を読むとき、または出力が表を読み出力用の別の表がないときに `static_table` を持ちます。head は、出力が別の表を読むときに `output_static_table` を持ちます。モジュールの `forward` には、`READ` なら表を、それ以外なら `None` を渡します。config の検査は、`output_small_size` を取る出力層(`small`)、`output_static_unit` で行を長さ 1 にできる出力層(`READ`)、出力用の別の表を使える出力層(`READ` か `INIT`)を registry から引きます。config は名前を文字列で持ち、registry にない名前は config を作った時点で拒否します。学習では、モデルの config の JSON(`config_name`)の `model_type`、JSON を渡さないときは引数の `model_type` でモデル(`static_lm`。研究用の入口では `rescan` と `span_lm` も)を選びます。追加の手順は [extending.md](../guides/extending.md) にあります。
 
 ## Hugging Face との関係
 

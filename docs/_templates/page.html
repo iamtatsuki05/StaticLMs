@@ -1,0 +1,15 @@
+{% extends "!page.html" %}
+{#- furo's announcement bar is the one header it draws at every width; it holds the language switch. -#}
+{%- block announcement %}
+<nav class="slm-languages" aria-label="Language">
+  {%- for code, name in languages.items() %}
+  {%- if code == language %}
+  <span aria-current="page">{{ name }}</span>
+  {%- else %}
+  {%- set target = pagename if pagename in other_pages else master_doc %}
+  <a href="{{ pathto('../' + code + '/' + target + file_suffix, 1) }}" hreflang="{{ code }}" lang="{{ code }}">{{ name }}</a>
+  {%- endif %}
+  {%- if not loop.last %} / {% endif %}
+  {%- endfor %}
+</nav>
+{%- endblock announcement %}

@@ -9,7 +9,7 @@ The name `staticlm` was free on PyPI when the project took it (checked 2026-11-3
 ## Build and check locally
 
 ```bash
-sh scripts/build_docs.sh          # sphinx-apidoc, then sphinx-build with --fail-on-warning
+sh scripts/build_docs.sh          # en/ and ja/ with sphinx-build --fail-on-warning --nitpicky
 uv build                          # dist/*.whl and dist/*.tar.gz
 uvx twine check dist/*            # the metadata check PyPI applies
 ```

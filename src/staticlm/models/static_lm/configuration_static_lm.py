@@ -49,48 +49,63 @@ class StaticLMConfig(PreTrainedConfig):
     decides whether attention is causal (`gpt2`, `llama`, ...) or bidirectional (`bert`, `modernbert`, ...). The other
     fields describe what staticlm adds around it. Defaults match the `minishlab/potion-base-8M` table.
 
-    Attributes:
-        text_config: The Transformer's config, or a dict with its `model_type` and fields. `None` gives
+    Args:
+        text_config (`dict` or `PreTrainedConfig`, *optional*):
+            The Transformer's config, or a dict with its `model_type` and fields. `None` gives
             `GPT2Config(**DEFAULT_TEXT_CONFIG)`. A dict without `model_type` is an error, and so is a dict that leaves
-            out a dropout field (`*dropout*` or `*_pdrop`) whose default for that `model_type` is not 0: GPT-2 and
-            BERT default to dropout 0.1, so their dicts must state each rate (0.0 for none).
-        vocab_size: Number of rows in the static table and of output classes.
-        embedding_size: Width of the static table.
-        input_embedding: A key of `INPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (the ordinary language
-            model), or `static`, `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small
-            learned table, or both, or `static_init`, which reads a trained copy of the static rows.
-        output_embedding: A key of `OUTPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (a learned matrix), or a
-            learned map of the hidden state scored against the rows its `input_embedding` namesake reads: `static`
-            (the fixed static rows), `static_small` (the fixed rows and a small learned table), `static_init` (a
-            trained copy of the rows) or `small_only` (a small learned table alone: a learned low-rank output of rank
-            `output_small_size`).
-        output_small_size: Width of the small learned output table of `static_small` and `small_only`. Required by
-            those two, 0 for the others.
-        output_embedding_size: Width of a separate static table for the output. `None` (the default) scores against
-            the input's table. Only for the output layers that use static rows: `static` and `static_small` read it,
-            held as the buffer `output_static_table` beside the input's `static_table`, and `static_init`
-            copies its rows when the model is built.
-        output_static_unit: Score against the fixed static rows scaled to length 1 (the rows the input `static_unit`
-            reads) instead of the stored rows. For `static`, `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`,
-            with the learned map `Q` (`lm_head.proj`) and the bias `b` (`lm_head.bias`); `static_small` then scales
-            these rows by `1 / sqrt(2)` as it does the stored ones. Only for the output layers that score against the
-            fixed rows (`static`, `static_small`). The head models scale the rows when they are built, loaded with
-            `from_pretrained` or given weights with `load_state_dict`, and hold them as the buffer
-            `output_unit_table`, which is not saved. Changing a table in place, or loading weights into the body
-            `model.model` alone, leaves the scaled rows as they were.
-        static_model_id: The Hub repository the static table was read from, or `None` when it was read from a local
-            directory, whose path is not recorded: a saved config, and the Hub, would otherwise show a path of the
-            machine that built the model. A record only, like the other fields below: loading a saved model reads
-            the table from its weights. `from_model2vec` (and so `staticlm train`) sets them.
-        static_model_revision: The commit of `static_model_id` the table was read at: the requested branch or tag
-            resolved, so that the record pins the table. `None` for a local directory.
-        static_model_sha256: SHA-256 of the `model.safetensors` the table was read from, the digest the Hub shows
-            for the file. It identifies a table read from a local directory.
-        static_table_random_seed: The seed of the random-table control: the static table is standard normal noise of
-            the read table's shape (see `load_static_table`), not the read rows.
-        output_static_model_id: `static_model_id` of the separate output table.
-        output_static_model_revision: `static_model_revision` of the separate output table.
-        output_static_model_sha256: `static_model_sha256` of the separate output table.
+            out a dropout field (`*dropout*` or `*_pdrop`) whose default for that `model_type` is not 0: GPT-2 and BERT
+            default to dropout 0.1, so their dicts must state each rate (0.0 for none).
+        vocab_size (`int`, *optional*, defaults to `29528`):
+            Number of rows in the static table and of output classes.
+        embedding_size (`int`, *optional*, defaults to `256`):
+            Width of the static table.
+        input_embedding (`str`, *optional*, defaults to `'learned'`):
+            A key of `INPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (the ordinary language model), or `static`,
+            `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small learned table, or
+            both, or `static_init`, which reads a trained copy of the static rows.
+        output_embedding (`str`, *optional*, defaults to `'learned'`):
+            A key of `OUTPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (a learned matrix), or a learned map of the
+            hidden state scored against the rows its `input_embedding` namesake reads: `static` (the fixed static
+            rows), `static_small` (the fixed rows and a small learned table), `static_init` (a trained copy of the
+            rows) or `small_only` (a small learned table alone: a learned low-rank output of rank `output_small_size`).
+        static_model_id (`str`, *optional*):
+            The Hub repository the static table was read from, or `None` when it was read from a local directory, whose
+            path is not recorded: a saved config, and the Hub, would otherwise show a path of the machine that built
+            the model. A record only, like `static_model_revision`, `static_model_sha256`, `static_table_random_seed`
+            and the `output_static_model_*` fields: loading a saved model reads the table from its weights.
+            `from_model2vec` (and so `staticlm train`) sets them.
+        static_model_revision (`str`, *optional*):
+            The commit of `static_model_id` the table was read at: the requested branch or tag resolved, so that the
+            record pins the table. `None` for a local directory.
+        static_model_sha256 (`str`, *optional*):
+            SHA-256 of the `model.safetensors` the table was read from, the digest the Hub shows for the file. It
+            identifies a table read from a local directory.
+        static_table_random_seed (`int`, *optional*):
+            The seed of the random-table control: the static table is standard normal noise of the read table's shape
+            (see `load_static_table`), not the read rows.
+        output_small_size (`int`, *optional*, defaults to `0`):
+            Width of the small learned output table of `static_small` and `small_only`. Required by those two, 0 for
+            the others.
+        output_embedding_size (`int`, *optional*):
+            Width of a separate static table for the output. `None` (the default) scores against the input's table.
+            Only for the output layers that use static rows: `static` and `static_small` read it, held as the buffer
+            `output_static_table` beside the input's `static_table`, and `static_init` copies its rows when the model
+            is built.
+        output_static_unit (`bool`, *optional*, defaults to `False`):
+            Score against the fixed static rows scaled to length 1 (the rows the input `static_unit` reads) instead of
+            the stored rows. For `static`, `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`, with the learned map
+            `Q` (`lm_head.proj`) and the bias `b` (`lm_head.bias`); `static_small` then scales these rows by
+            `1 / sqrt(2)` as it does the stored ones. Only for the output layers that score against the fixed rows
+            (`static`, `static_small`). The head models scale the rows when they are built, loaded with
+            `from_pretrained` or given weights with `load_state_dict`, and hold them as the buffer `output_unit_table`,
+            which is not saved. Changing a table in place, or loading weights into the body `model.model` alone, leaves
+            the scaled rows as they were.
+        output_static_model_id (`str`, *optional*):
+            `static_model_id` of the separate output table.
+        output_static_model_revision (`str`, *optional*):
+            `static_model_revision` of the separate output table.
+        output_static_model_sha256 (`str`, *optional*):
+            `static_model_sha256` of the separate output table.
     """
 
     model_type = 'static_lm'

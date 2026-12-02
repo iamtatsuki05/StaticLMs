@@ -1,18 +1,21 @@
-"""Sphinx configuration for the staticlm documentation site.
+"""Sphinx configuration shared by the English (docs/en) and Japanese (docs/ja) sites.
 
-scripts/build_docs.sh regenerates docs/api/ from src/staticlm with sphinx-apidoc and then builds this
-directory; the Markdown guides here and in docs/ja/ are read by myst-parser as they are.
+scripts/build_docs.sh builds each directory as its own project with this file (`-c docs`) and `-D language=en` or
+`ja`, so that each site has its own `<html lang>`, search index and previous / next links. The API pages are
+written by hand in docs/en/api/; the Japanese site links to them.
 """
 
 import dataclasses
 import inspect
 import json
-import typing
+import sys
 from pathlib import Path
 from typing import Any
 
 from sphinx.application import Sphinx
-from sphinx.util.typing import stringify_annotation
+from sphinx.config import Config
+from sphinx.errors import ConfigError
+from sphinx.pycode import ModuleAnalyzer
 
 project = 'staticlm'
 author = 'The staticlm authors'
@@ -28,20 +31,18 @@ extensions = [
 ]
 
 autodoc_member_order = 'bysource'
-autodoc_typehints = 'description'
+# The docstrings state each argument's type in the Hugging Face form, as transformers' docs show them.
+autodoc_typehints = 'none'
 # Without this, every undocumented `forward` shows torch's generic `nn.Module.forward` text.
 autodoc_inherit_docstrings = False
-# Render `Attributes:` sections as a field list. As attribute entries they would repeat the dataclass fields
-# autodoc already lists, and Sphinx warns about each duplicate.
-napoleon_use_ivar = True
 
 # The docstrings mark names and values with single backticks; render them as inline code, not reST's default
 # italic title reference.
 default_role = 'code'
 
 myst_heading_anchors = 3
-
-exclude_patterns = ['_build']
+# The API pages head each name with a heading; without this, the page's contents would repeat every object and member.
+toc_object_entries = False
 
 html_theme = 'furo'
 html_title = 'staticlm'
@@ -106,19 +107,68 @@ html_theme_options = {
 }
 
 
-def _types_without_field_info(app: Sphinx, what: str, name: str, obj: Any, *args: Any) -> None:
-    # The argument dataclasses declare their fields as Annotated[T, Field(description=...)], whose FieldInfo repr
-    # autodoc would print as the type of the parameters and the attributes. Show T alone; this changes the classes
-    # only in the process that builds the docs, after pydantic has built them.
-    if what != 'class' or not dataclasses.is_dataclass(obj) or not hasattr(obj, '__pydantic_fields__'):
+def _own_fields(
+    app: Sphinx, what: str, name: str, obj: Any, options: Any, signature: str | None, return_annotation: str | None
+) -> tuple[str, str | None] | None:
+    # A config or training-arguments dataclass also takes every field of its transformers base, which transformers'
+    # docs describe: the signature shows the fields staticlm declares, then **kwargs for the rest.
+    if what != 'class' or not dataclasses.is_dataclass(obj):
+        return None
+    own = {
+        field
+        for cls in obj.__mro__
+        if cls.__module__.startswith('staticlm.')
+        for field in inspect.get_annotations(cls)
+    }
+    parameters = inspect.signature(obj).parameters.values()
+    if all(parameter.name in own for parameter in parameters):
+        return None
+    shown = [
+        p.replace(kind=inspect.Parameter.KEYWORD_ONLY, annotation=inspect.Parameter.empty)
+        for p in parameters
+        if p.name in own
+    ]
+    kwargs = inspect.Parameter('kwargs', inspect.Parameter.VAR_KEYWORD)
+    return str(inspect.Signature([*shown, kwargs])), return_annotation
+
+
+def _reexported_data_docstring(app: Sphinx, what: str, name: str, obj: Any, options: Any, lines: list[str]) -> None:
+    # autodoc reads a variable's docstring in the module the directive names, and `staticlm` only re-exports its
+    # registries: read the docstring in the module that assigns the variable.
+    if what != 'data':
         return
-    hints = typing.get_type_hints(obj)
-    obj.__annotations__ = {field: hints[field] for field in inspect.get_annotations(obj)}
-    annotations = app.env.current_document.autodoc_annotations.get(name, {})
-    for field, hint in hints.items():
-        if field in annotations:
-            annotations[field] = stringify_annotation(hint, 'smart')
+    attribute = name.rpartition('.')[2]
+    for module in sorted(module for module in sys.modules if module.startswith('staticlm.')):
+        docstring = ModuleAnalyzer.for_module(module).find_attr_docs().get(('', attribute))
+        if docstring and getattr(sys.modules[module], attribute, None) is obj:
+            lines[:] = list(docstring)
+            return
+
+
+LANGUAGES = {'en': 'English', 'ja': '日本語'}
+
+
+def _language_site(app: Sphinx, config: Config) -> None:
+    # The two sites share page paths, so the language switch links to the same path in the other site, or to its
+    # top page when it has no such page (docs/ja has no api/).
+    if config.language != Path(app.srcdir).name or config.language not in LANGUAGES:
+        raise ConfigError(
+            f'build docs/<language> with -D language=<language>, one of {sorted(LANGUAGES)}; got language '
+            f'{config.language!r} for {app.srcdir}'
+        )
+    other = next(language for language in LANGUAGES if language != config.language)
+    other_dir = Path(app.srcdir).parent / other
+    config.html_theme_options['source_directory'] = f'docs/{config.language}/'
+    # furo draws its announcement bar, which _templates/page.html fills with the switch, only when this is set.
+    config.html_theme_options['announcement'] = LANGUAGES[other]
+    config.html_context['languages'] = LANGUAGES
+    # Sphinx writes a search page and an index in each site.
+    config.html_context['other_pages'] = {'search', 'genindex'} | {
+        path.relative_to(other_dir).with_suffix('').as_posix() for path in other_dir.rglob('*.md')
+    }
 
 
 def setup(app: Sphinx) -> None:
-    app.connect('autodoc-process-signature', _types_without_field_info)
+    app.connect('config-inited', _language_site)
+    app.connect('autodoc-process-signature', _own_fields)
+    app.connect('autodoc-process-docstring', _reexported_data_docstring)

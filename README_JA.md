@@ -68,7 +68,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev の CE
 ```
 
-transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/training.md](docs/ja/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
+transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/guides/training.md](docs/ja/guides/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
@@ -90,13 +90,13 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosin
     --output_file outputs/l4_cosine/eval.json
 ```
 
-`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/configuration.md](docs/ja/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[examples/config/](examples/config/) のファイルを写して使ってください。学習なら [examples/config/train/lm_static.yaml](examples/config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: examples/config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
+`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/guides/configuration.md](docs/ja/guides/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[examples/config/](examples/config/) のファイルを写して使ってください。学習なら [examples/config/train/lm_static.yaml](examples/config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: examples/config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm train path/to/train.yaml
 ```
 
-`staticlm train --help` と `staticlm eval --help` は全引数を群ごとに表示します。`staticlm schema train` は学習の設定ファイルの JSON Schema を出力し、エディタはこれで設定ファイルを補完・検査できます([docs/ja/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
+`staticlm train --help` と `staticlm eval --help` は全引数を群ごとに表示します。`staticlm schema train` は学習の設定ファイルの JSON Schema を出力し、エディタはこれで設定ファイルを補完・検査できます([docs/ja/guides/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/guides/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
 
 設定ファイルを使わずに、下の Python API から使うこともできます。
 
@@ -131,7 +131,7 @@ model.save_pretrained('my_model')  # static 埋め込みの表も重みと一緒
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
 
-双方向の Transformer からは masked language model を作ります。学習した本体は文埋め込みモデルになります([docs/ja/training.md](docs/ja/training.md#文埋め込みモデルとして使う))。
+双方向の Transformer からは masked language model を作ります。学習した本体は文埋め込みモデルになります([docs/ja/guides/training.md](docs/ja/guides/training.md#文埋め込みモデルとして使う))。
 
 ```python
 from staticlm import StaticLMForMaskedLM
@@ -151,7 +151,7 @@ inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_
 logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t 自身を採点する
 ```
 
-`model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([docs/ja/training.md](docs/ja/training.md#トークンの行を-model2vec-に書き出す))。
+`model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([docs/ja/guides/training.md](docs/ja/guides/training.md#トークンの行を-model2vec-に書き出す))。
 
 <p align="center">
   <picture>
@@ -183,15 +183,15 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 
 ## 文書
 
-- [構成](docs/ja/architecture.md): データの形、言語モデルと masked language model、registry
-- [設定](docs/ja/configuration.md): 設定項目の一覧
-- [学習と評価](docs/ja/training.md): Trainer、scheduler、optimizer、log する指標、結果の JSON
-- [実験の追跡](docs/ja/tracking.md): W&B と TensorBoard、run の名前、オフライン
-- [複数 GPU での学習](docs/ja/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO、torch.compile
-- [拡張](docs/ja/extending.md): 別の Transformer、入力と出力の埋め込み、head の足し方
-- [ドキュメントのサイトとリリース](docs/ja/release.md): ドキュメントのビルド、GitHub Pages、PyPI の Trusted Publishing、リリースの手順
+- [構成](docs/ja/conceptual/architecture.md): データの形、言語モデルと masked language model、registry
+- [設定](docs/ja/guides/configuration.md): 設定項目の一覧
+- [学習と評価](docs/ja/guides/training.md): Trainer、scheduler、optimizer、log する指標、結果の JSON
+- [実験の追跡](docs/ja/guides/tracking.md): W&B と TensorBoard、run の名前、オフライン
+- [複数 GPU での学習](docs/ja/guides/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO、torch.compile
+- [拡張](docs/ja/guides/extending.md): 別の Transformer、入力と出力の埋め込み、head の足し方
+- [ドキュメントのサイトとリリース](docs/ja/guides/release.md): ドキュメントのビルド、GitHub Pages、PyPI の Trusted Publishing、リリースの手順
 
-英語版は [docs/](docs/) にあります。研究用のモデル、予備実験の再現、AutoTP は [research/README_JA.md](research/README_JA.md) にまとめています。
+英語版は [docs/en/](docs/en/) にあります。研究用のモデル、予備実験の再現、AutoTP は [research/README_JA.md](research/README_JA.md) にまとめています。
 
 ## 開発
 
@@ -200,7 +200,7 @@ uv run tox                  # ruff check、ruff format --check、mypy、research
 sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html にビルド
 ```
 
-開発の流れは [CONTRIBUTING.md](CONTRIBUTING.md)(英語)、リリースの手順は [docs/ja/release.md](docs/ja/release.md) にあります。
+開発の流れは [CONTRIBUTING.md](CONTRIBUTING.md)(英語)、リリースの手順は [docs/ja/guides/release.md](docs/ja/guides/release.md) にあります。
 
 ## ディレクトリ
 
@@ -218,7 +218,7 @@ src/staticlm/
   evaluation.py      指標
   cli/               引数、分散学習の検査、train()(staticlm train)、evaluate()(staticlm eval)
 tests/     src/staticlm/ と同じ木構造。学習の run のテストは tests/cli/ の fixture を共有する
-docs/      英語の文書。docs/ja/ に日本語版
+docs/      文書。docs/en/ に英語版、docs/ja/ に日本語版
 research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コード
            (prelim/)、一致の確認(tools/)
 ```

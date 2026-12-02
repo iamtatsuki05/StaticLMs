@@ -87,12 +87,12 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 | 項目 | 既定値 | 意味 |
 |---|---|---|
-| `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init`([architecture.md](architecture.md#言語モデル) を参照) |
-| `output_embedding` | `learned` | `learned`、`static`、`static_small`、`static_init`、`small_only`([architecture.md](architecture.md#言語モデル) を参照) |
+| `input_embedding` | `learned` | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init`([architecture.md](../conceptual/architecture.md#言語モデル) を参照) |
+| `output_embedding` | `learned` | `learned`、`static`、`static_small`、`static_init`、`small_only`([architecture.md](../conceptual/architecture.md#言語モデル) を参照) |
 | `output_small_size` | `0` | `static_small` と `small_only` の出力層が学習する表の幅(`small_only` ではランク)。この 2 つでは必須で、ほかでは 0 |
 | `output_embedding_size` | `null` | 出力用の別の表の幅(`output_static_model_name_or_path` が設定する)。`null` なら入力の表と照合する。`static`、`static_small`、`static_init` でだけ使える |
-| `output_static_unit` | `false` | 固定の static な行を長さ 1 に揃えてから照合する([architecture.md](architecture.md#言語モデル) を参照)。`static` と `static_small` でだけ使える |
-| `text_config` | GPT-2 の層 1 つ | Transformer の config。`model_type` と、その Transformer 自身の項目名で書く(GPT-2 なら `n_embd`、`n_layer`、`n_head`、`n_positions`)。その `max_position_embeddings` が入力の最大長で、`block_size` の既定値にもなる。dict では、既定値が 0 でない dropout の項目をすべて書く([architecture.md](architecture.md#言語モデル) を参照)。`n_layer: 0` も使える |
+| `output_static_unit` | `false` | 固定の static な行を長さ 1 に揃えてから照合する([architecture.md](../conceptual/architecture.md#言語モデル) を参照)。`static` と `static_small` でだけ使える |
+| `text_config` | GPT-2 の層 1 つ | Transformer の config。`model_type` と、その Transformer 自身の項目名で書く(GPT-2 なら `n_embd`、`n_layer`、`n_head`、`n_positions`)。その `max_position_embeddings` が入力の最大長で、`block_size` の既定値にもなる。dict では、既定値が 0 でない dropout の項目をすべて書く([architecture.md](../conceptual/architecture.md#言語モデル) を参照)。`n_layer: 0` も使える |
 
 ### データの引数(`DataTrainingArguments`)
 

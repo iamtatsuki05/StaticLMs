@@ -1,0 +1,11 @@
+{#- furo's navigation tree. The Japanese site adds the English API pages after it: it has no API pages of its own,
+    and a toctree takes only documents of its own project or absolute URLs. -#}
+<div class="sidebar-tree">
+  {{ furo_navigation_tree }}
+  {%- if language == 'ja' %}
+  <p class="caption" role="heading"><span class="caption-text">API</span></p>
+  <ul>
+    <li class="toctree-l1"><a class="reference external" href="{{ pathto('../en/api/models' + file_suffix, 1) }}" hreflang="en">API リファレンス(英語)</a></li>
+  </ul>
+  {%- endif %}
+</div>

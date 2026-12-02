@@ -1,10 +1,11 @@
 # lm_baseline_fineweb.yaml with packing: the FineWeb documents are packed into rows of at most 512 tokens, and a
-# token attends only to the earlier tokens of its own document, at positions that restart at 0 (docs/training.md,
-# "Packing"). bfd_split packs the rest of a document longer than a row as further documents, which start at position
-# 0, do not see the pieces before them and lose their first token to the loss; bfd would cut it off, which drops 48%
-# of the tokens of FineWeb at 512 (measured on the first 20,000 documents of the training file). On that sample the
-# rows are 99.7% full and number 0.3% more than the blocks of 512, so one epoch takes about the steps, and the
-# schedule, of lm_baseline_fineweb.yaml. Needs trl 1.19 or later: pip install 'staticlm[packing]'.
+# token attends only to the earlier tokens of its own document, at positions that restart at 0
+# (docs/en/guides/training.md, "Packing"). bfd_split packs the rest of a document longer than a row as further
+# documents, which start at position 0, do not see the pieces before them and lose their first token to the loss; bfd
+# would cut it off, which drops 48% of the tokens of FineWeb at 512 (measured on the first 20,000 documents of the
+# training file). On that sample the rows are 99.7% full and number 0.3% more than the blocks of 512, so one epoch
+# takes about the steps, and the schedule, of lm_baseline_fineweb.yaml. Needs trl 1.19 or later: pip install
+# 'staticlm[packing]'.
 # Its eval_loss and staticlm eval's ce score each token within its own document, so they do not compare with the
 # numbers of lm_baseline_fineweb.yaml; staticlm eval scores packed rows with --packing true --streaming false.
 config_name: examples/config/model/lm_baseline.json
