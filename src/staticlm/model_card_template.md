@@ -57,7 +57,7 @@ from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
 # sentence-transformers takes the length limit from the tokenizer, not from the model: give it the model's.
-body = Transformer('{{ model_id }}', max_seq_length={{ config.get_text_config().max_position_embeddings }})
+body = Transformer('{{ model_id }}', max_seq_length={{config.get_text_config().max_position_embeddings}})
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 embeddings = encoder.encode(['The cat sat on the mat.'])
 ```

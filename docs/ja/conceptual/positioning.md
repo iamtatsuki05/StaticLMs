@@ -52,7 +52,9 @@ generator = pipeline('text-generation', model='my_lm')
 # [SEP] のせいで続きではなく新しい文書が始まる。学習前のモデルなので、
 # 出てくる文は意味をなさない。
 generated = generator(
-    'the cat sat on', max_new_tokens=8, add_special_tokens=False
+    'the cat sat on',
+    max_new_tokens=8,
+    add_special_tokens=False,
 )
 print(generated[0]['generated_text'])
 
@@ -88,7 +90,9 @@ bert = {
     'attention_probs_dropout_prob': 0.0,
 }
 masked = StaticLMForMaskedLM.from_model2vec(
-    name, input_embedding='static', text_config=bert
+    name,
+    input_embedding='static',
+    text_config=bert,
 )
 masked.save_pretrained('my_mlm')
 tokenizer.save_pretrained('my_mlm')
