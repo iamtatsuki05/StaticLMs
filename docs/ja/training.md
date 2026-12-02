@@ -106,6 +106,8 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(こ�
 
 本体を読むとき、transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして報告しますが、本体はすべて読み込まれます。mean pooling は padding を除き、双方向の Transformer も padding には attention を向けないので、文の埋め込みは単独でも padding のある batch の中でも同じです。sentence-transformers は staticlm の依存には入っていないので、別に入れてください。このコード例のモジュールと padding を確かめるテストは、sentence-transformers があるときだけ動き(6.3.0 で確認)、ないときは skip されます。対照学習で埋め込みモデルをさらに学習する機能は、まだありません。
 
+[examples/train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py) は masked language model を学習して、この形で埋め込みモデルを保存します。[examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) は埋め込みモデルを STS-B で評価します。
+
 ### トークンの行を model2vec に書き出す
 
 `to_static_model(tokenizer, normalize=False)` は、`static_lm` のモデル(`StaticLMModel`、`StaticLMForCausalLM`、`StaticLMForMaskedLM`)のトークンの行を、[model2vec](https://github.com/MinishLab/model2vec) の `StaticModel` にします。`StaticModel` は、文をそのトークンの行の平均で埋め込み、Transformer を使いません。`model2vec` extra が必要です(`pip install 'staticlm[model2vec]'`)。
@@ -121,6 +123,8 @@ model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_bas
 static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 ```
+
+[examples/export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py) は、保存したモデルでこの手順を動かします。
 
 書き出すのは入力側だけで、出力層(出力用の別の表 `output_static_table` を含む)は `StaticModel` に入りません。保存先は専用のディレクトリにしてください。model2vec は自分の `config.json` を書くので、モデルの `config.json` が置き換わってしまいます。sentence-transformers は同じディレクトリを `StaticEmbedding` モジュールとして読み、`normalize=True` ならその後に `Normalize` を置きます(sentence-transformers 6.3.0 と model2vec 0.11.0 で確認)。
 

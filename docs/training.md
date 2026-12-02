@@ -106,6 +106,8 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that 
 
 When it loads the body, transformers reports the masked language model's head (`transform.*`, `lm_head.*`) as unexpected weights; the body itself loads in full. Mean pooling skips padding, and a bidirectional Transformer does not attend to it, so a sentence gets the same embedding alone and in a padded batch. sentence-transformers is not a dependency of staticlm; install it yourself. The tests that check this snippet's modules and the padding run only where it is installed (checked with 6.3.0), so the test suite skips them otherwise. staticlm does not yet train the encoder further with a contrastive loss.
 
+[examples/train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py) trains a masked language model and saves its encoder this way, and [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) scores an encoder on STS-B.
+
 ### Export the token rows to model2vec
 
 `to_static_model(tokenizer, normalize=False)` turns the token rows of any `static_lm` model (`StaticLMModel`, `StaticLMForCausalLM` or `StaticLMForMaskedLM`) into a [model2vec](https://github.com/MinishLab/model2vec) `StaticModel`. It embeds a text as the mean of its tokens' rows, without the Transformer. It needs the `model2vec` extra (`pip install 'staticlm[model2vec]'`):
@@ -121,6 +123,8 @@ model.to_static_model(tokenizer, normalize=True).save_pretrained('outputs/lm_bas
 static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 ```
+
+[examples/export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py) runs these steps on a saved model.
 
 Only the input side is exported: the output layer, including a separate `output_static_table`, is not part of the `StaticModel`. Save it in a directory of its own: model2vec writes its own `config.json`, which would replace the model's. sentence-transformers loads the same directory as a `StaticEmbedding` module, followed by `Normalize` when `normalize=True` (checked with sentence-transformers 6.3.0 and model2vec 0.11.0).
 

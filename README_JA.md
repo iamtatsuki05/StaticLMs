@@ -160,6 +160,16 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
   </picture>
 </p>
 
+## 例
+
+[examples/](https://github.com/iamtatsuki05/staticlm/tree/main/examples) に、CPU で動く短い script があります。各 script は依存を冒頭に宣言しているので、`uv run examples/<script>.py` で依存ごと入れて動きます。既定では公開のモデルとデータセットを読みます。
+
+- [train_causal_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_causal_lm.py): model2vec のモデルから因果言語モデルを作り、`StaticLMTrainer` で学習して保存し、生成する。
+- [train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py): masked language model を学習し、本体を sentence-transformers のモデルとして保存する。
+- [evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py): sentence-transformers のモデルを、sentence-transformers の `EmbeddingSimilarityEvaluator` で STS-B を使って評価する。
+- [export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py): `to_static_model` でモデルのトークンの行を model2vec に書き出す。
+- [generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py): 因果言語モデルを ONNX に書き出し、`StaticLMGenerator` の `torch` と `onnx` で生成する。
+
 ## 選べるもの
 
 `model_type` とその下のモデルの項目は、モデルの config の JSON(`examples/config/model/*.json`)か `config_overrides` で指定します。最後の行は学習の引数です。
@@ -195,7 +205,8 @@ sh scripts/build_docs.sh    # ドキュメントだけを docs/_build/html に�
 ## ディレクトリ
 
 ```
-examples/config/    model/ の JSON、train/ と eval/ の YAML、train/ds_config/ の DeepSpeed の JSON
+examples/  学習、評価、書き出し、生成の script。config/ に model/ の JSON、train/ と eval/ の YAML、
+           train/ds_config/ の DeepSpeed の JSON
 scripts/   build_docs.sh
 src/staticlm/
   models/            言語モデル(static_lm/)、入力と出力の埋め込み

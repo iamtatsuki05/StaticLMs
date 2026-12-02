@@ -31,6 +31,7 @@ jobs:
             tests: >-
               tests/backend tests/test_generator.py tests/test_import.py tests/test_model_card.py
               tests/cli/test_train.py::test_the_card_usage_runs_against_the_saved_directory
+              tests/test_examples.py::test_generate_onnx_gives_the_tokens_of_torch
           - { toxenv: lint, python-version: "3.12" }
           - { toxenv: lint-research, python-version: "3.12" }
           - { toxenv: docs, python-version: "3.12" }

@@ -160,6 +160,16 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
   </picture>
 </p>
 
+## Examples
+
+[examples/](https://github.com/iamtatsuki05/staticlm/tree/main/examples) holds short scripts that run on a CPU. Each declares its dependencies in its header, so `uv run examples/<script>.py` installs them; the defaults read public models and datasets:
+
+- [train_causal_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_causal_lm.py): build a causal language model from a model2vec model, train it with `StaticLMTrainer`, save it and generate.
+- [train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py): train a masked language model and save its body as a sentence-transformers model.
+- [evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py): score a sentence-transformers model on STS-B with sentence-transformers' `EmbeddingSimilarityEvaluator`.
+- [export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py): export a model's token rows to model2vec with `to_static_model`.
+- [generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py): export a causal language model to ONNX and generate with `StaticLMGenerator` on `torch` and `onnx`.
+
 ## Choices
 
 `model_type` and the model fields below it are set in the model config JSON (`examples/config/model/*.json`) or with `config_overrides`; the last row is a training argument.
@@ -195,7 +205,8 @@ See [CONTRIBUTING.md](https://github.com/iamtatsuki05/staticlm/blob/main/CONTRIB
 ## Layout
 
 ```
-examples/config/    model/ JSON files, train/ and eval/ YAML files, train/ds_config/ DeepSpeed JSON files
+examples/  scripts that train, evaluate, export and generate; config/ holds the model/ JSON files, the train/ and
+           eval/ YAML files and the train/ds_config/ DeepSpeed JSON files
 scripts/   build_docs.sh
 src/staticlm/
   models/            the language model (static_lm/), input and output embeddings
