@@ -427,11 +427,10 @@ def config_schema(groups: Mapping[str, type[Any]], title: str) -> dict[str, Any]
     """The JSON Schema of a config file of `groups`: one flat mapping of their fields, no other key, each field with
     its type, default and description (a `TrainingArguments` field's help).
 
-    The schema checks the types strictly: a value that `validate_arguments` converts, such as the YAML string
-    `'1e-3'` for a float, fails it.
+    No field is required, since flags can give the ones a file leaves out. The schema checks the types strictly: a
+    value that `validate_arguments` converts, such as the YAML string `'1e-3'` for a float, fails it.
     """
     properties: dict[str, Any] = {}
-    required: list[str] = []
     definitions: dict[str, Any] = {}
     for cls in groups.values():
         _declare_types(cls)
@@ -442,14 +441,12 @@ def config_schema(groups: Mapping[str, type[Any]], title: str) -> dict[str, Any]
                 # argparse formats the help with %, so a literal % is written %%.
                 field_schema['description'] = helps[name].replace('%%', '%')
             properties[name] = field_schema
-        required += schema.get('required', [])
         definitions |= schema.get('$defs', {})
     return {
         '$schema': 'https://json-schema.org/draft/2020-12/schema',
         'title': title,
         'type': 'object',
         'properties': properties,
-        'required': required,
         'additionalProperties': False,
         '$defs': definitions,
     }

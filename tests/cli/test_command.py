@@ -22,6 +22,14 @@ from tests.slow_parquet import REPO_ROOT
 GROUPS = {'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS}
 
 
+@pytest.fixture(autouse=True)
+def plain_wide_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Help without colour, one line per argument at most, whatever the terminal of the test run."""
+    monkeypatch.setenv('COLUMNS', '400')
+    monkeypatch.delenv('FORCE_COLOR', raising=False)
+    monkeypatch.setenv('NO_COLOR', '1')
+
+
 def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
     with pytest.raises(SystemExit) as exit_info:
         main(argv)
@@ -39,7 +47,8 @@ def test_the_help_of_train_and_eval_has_a_short_usage_and_a_heading_per_group(
 
     assert out.startswith(f'Usage: staticlm {command} [CONFIG] [--flag value ...]\n')
     assert [line for line in out.splitlines() if line in headings] == headings
-    assert re.search(r'--seed SEED\s.*\(default: (0|42)\)', out, re.DOTALL)
+    seed = {'train': 42, 'eval': 0}[command]
+    assert re.search(rf'^  --seed SEED +\S.*\(default: {seed}\)$', out, re.MULTILINE)
 
 
 def test_the_help_of_schema_and_of_the_command_name_their_choices(capsys: pytest.CaptureFixture[str]) -> None:
@@ -80,6 +89,8 @@ def test_the_schema_of_a_config_file_describes_every_argument_and_checks_the_bun
     for config in configs:
         assert not list(validator.iter_errors(yaml.safe_load(config.read_text()))), config
     assert not validator.is_valid({'learnig_rate': 0.001})
+    # Flags can give what a file leaves out, as --model_name_or_path to config/eval/lm.yaml.
+    assert validator.is_valid({})
 
 
 def test_the_schema_of_the_result_describes_every_field_and_checks_a_result(
@@ -101,6 +112,14 @@ def test_schema_takes_one_choice(capsys: pytest.CaptureFixture[str]) -> None:
             main(argv)
         assert exit_info.value.code == 2
     assert 'unrecognized arguments: eval' in capsys.readouterr().err
+
+
+def test_a_flag_before_the_command_is_an_error(capsys: pytest.CaptureFixture[str]) -> None:
+    # Handed on, it would land ahead of the config file, which then would not be read as one.
+    with pytest.raises(SystemExit) as exit_info:
+        main(['--do_train', 'train', 'train.yaml'])
+    assert exit_info.value.code == 2
+    assert 'unrecognized arguments: --do_train' in capsys.readouterr().err
 
 
 def test_staticlm_is_the_only_command() -> None:

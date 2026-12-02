@@ -94,12 +94,14 @@ def main(argv: list[str] | None = None) -> None:
         formatter_class=RichHelpFormatter,
     )
     schema.add_argument('of', choices=SCHEMAS, help='The config file of train or eval, or the evaluation result.')
-    args, rest = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
-    if args.command == 'train':
-        _train(rest)
-    elif args.command == 'eval':
-        _evaluate(rest)
-    else:
+    argv = sys.argv[1:] if argv is None else argv
+    args, rest = parser.parse_known_args(argv)
+    if args.command == 'schema':
         if rest:
             parser.error(f'unrecognized arguments: {" ".join(rest)}')
         print(json.dumps(_schema(args.of), indent=2))
+        return
+    if argv[0] != args.command:
+        # parse_known_args would move a flag given before the command after it, ahead of the config file.
+        parser.error(f'unrecognized arguments: {" ".join(argv[: argv.index(args.command)])}')
+    (_train if args.command == 'train' else _evaluate)(argv[1:])

@@ -139,7 +139,7 @@ W&B and TensorBoard take their settings from their own environment variables (`W
 
 ## Evaluation (`staticlm eval`)
 
-`staticlm eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs to standard output as `staticlm train` does: INFO from staticlm and transformers, or the level of `--log_level`.
+`staticlm eval` takes `[CONFIG_FILE] [--argument value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. `--help` lists the arguments. It logs as `staticlm train` does, at INFO or the level of `--log_level`: staticlm's messages to standard output, transformers' to standard error.
 
 See `config/eval/lm.yaml` for the language models, `config/eval/lm_generation.yaml` for generation quality and `config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
@@ -182,7 +182,7 @@ A list takes several values after one flag: `--temperatures 1.0 0.7`. The resear
 
 ## Config file schema (`staticlm schema`)
 
-`staticlm schema train` and `staticlm schema eval` print the JSON Schema of a config file of either command: every argument with its type, default and description, and no other key. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
+`staticlm schema train` and `staticlm schema eval` print the JSON Schema of a config file of either command: every argument with its type, default and description, and no other key. No argument is required in the file, since flags can give the rest. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
 
 ```bash
 staticlm schema train > train.schema.json
