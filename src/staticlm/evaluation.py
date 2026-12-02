@@ -38,7 +38,7 @@ class EvaluationResult(BaseModel):
     were made, which only the caller knows: `evaluate_language_model` leaves them unset and `staticlm eval` fills them.
 
     Args:
-        model_name_or_path (`str`):
+        model_name_or_path (`str` or `None`):
             Where the model was loaded from; unset for a model built in memory.
         dataset_name (`str`, *optional*):
             The dataset the blocks were cut from, if any.

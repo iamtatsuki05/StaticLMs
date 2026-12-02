@@ -83,15 +83,15 @@ class StaticLMTrainingArguments(TrainingArguments):
     `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
 
     Args:
-        global_batch_size (`int`, *optional*):
-            Blocks per optimizer step over all processes. Sets `per_device_train_batch_size` to
-            `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`; leave
-            `per_device_train_batch_size` at its default when you set this.
         logging_nan_inf_filter (`bool`, *optional*, defaults to `False`):
             The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step checks its
             loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average of the others,
             and leaves NaN or inf blocks out of `eval_loss`. When false, a NaN or inf training loss stops training at
             the next log.
+        global_batch_size (`int`, *optional*):
+            Blocks per optimizer step over all processes. Sets `per_device_train_batch_size` to
+            `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`; leave
+            `per_device_train_batch_size` at its default when you set this.
         use_muon (`bool`, *optional*, defaults to `False`):
             Update the `nn.Linear` and GPT-2 `Conv1D` weight matrices (all but the vocabulary projection) with
             `torch.optim.Muon` and every other parameter with `optim`.

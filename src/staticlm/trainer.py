@@ -205,6 +205,8 @@ class StaticLMTrainer(Trainer):
         card_datasets (`list[str]`, *optional*):
             Hub ids of the training datasets, which the model card (`create_model_card`) lists.
 
+    The other arguments are those of `transformers.Trainer`.
+
     Raises:
         ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
             defaults.
