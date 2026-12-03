@@ -267,6 +267,50 @@ def test_a_body_past_payload_limit_is_a_413_before_it_is_read(model: Path) -> No
     assert small.status_code == 200
 
 
+def test_a_declared_body_past_payload_limit_is_refused_unread(model: Path) -> None:
+    app = _app(model, payload_limit=200)
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        raise AssertionError('the body was read')
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    headers = [(b'host', b'localhost'), (b'content-type', b'application/json'), (b'content-length', b'201')]
+    scope = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'POST', 'scheme': 'http'}
+    scope |= {'path': '/v1/completions', 'raw_path': b'/v1/completions', 'query_string': b'', 'root_path': ''}
+    scope |= {'headers': headers, 'client': ('127.0.0.1', 1), 'server': ('127.0.0.1', 8000)}
+
+    asyncio.run(app(scope, receive, send))
+
+    assert sent[0]['status'] == 413
+
+
+def test_a_body_of_exactly_payload_limit_bytes_is_answered(model: Path) -> None:
+    body = b'{"prompt": "w1 w2", "max_tokens": 2}'
+    json_body = {'content': body, 'headers': {'Content-Type': 'application/json'}}
+
+    exact = _client(_app(model, payload_limit=len(body))).post('/v1/completions', **json_body)
+    one_less = _client(_app(model, payload_limit=len(body) - 1)).post('/v1/completions', **json_body)
+
+    assert (exact.status_code, one_less.status_code) == (200, 413)
+
+
+@pytest.mark.parametrize(
+    ('content_type', 'status'),
+    [('application/json', 200), ('application/json; charset=utf-8', 200), ('text/plain', 415), (None, 415)],
+)
+def test_a_post_that_is_not_declared_as_json_is_a_415(model: Path, content_type: str | None, status: int) -> None:
+    headers = {} if content_type is None else {'Content-Type': content_type}
+
+    response = _client(_app(model)).post('/v1/completions', content=b'{"prompt": "w1 w2"}', headers=headers)
+
+    assert response.status_code == status
+    if status == 415:
+        assert response.json()['error']['message'] == 'the request body must be application/json'
+
+
 @pytest.mark.parametrize(
     ('host', 'name', 'answered'),
     [
@@ -274,6 +318,10 @@ def test_a_body_past_payload_limit_is_a_413_before_it_is_read(model: Path) -> No
         ('127.0.0.1', '127.0.0.1:8000', True),
         ('127.0.0.1', '[::1]:8000', True),
         ('127.0.0.1', 'localhost', True),
+        ('127.0.0.1', 'LOCALHOST:8000', True),
+        ('127.0.0.1', '[::1%attacker.example]', False),
+        ('127.1', 'attacker.example', False),
+        ('LOCALHOST', 'attacker.example', False),
         ('127.0.0.2', '127.0.0.2:8000', True),
         ('127.0.0.1', '[::1]', True),
         ('127.0.0.1', '192.0.2.1:8000', False),

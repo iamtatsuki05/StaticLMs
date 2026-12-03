@@ -7,6 +7,7 @@
 import asyncio
 import copy
 import ipaddress
+import socket
 import threading
 import time
 import uuid
@@ -44,8 +45,10 @@ UNSUPPORTED_FIELDS: dict[str, Any] = {
 changes nothing. A request that sets one to another value is refused with 400."""
 
 
+JSON = 'application/json'
+
 MIN_TEMPERATURE = 0.01
-"""The lowest `temperature` that samples. Dividing the scores by a much smaller one overflows them."""
+"""The lowest `temperature` that samples. A smaller positive one is refused rather than taken for greedy."""
 
 
 class CompletionRequest(BaseModel):
@@ -252,24 +255,34 @@ def _continuation(tokenizer: PreTrainedTokenizerBase, prompt: list[int], new: li
     return whole[len(before) :] if whole.startswith(before) else alone
 
 
-def _is_loopback(host: str) -> bool:
+def _listens_on_loopback(host: str) -> bool:
+    """Whether every address the listen address `host` resolves to is a loopback address, as the socket binds
+    them: `127.1` and `LOCALHOST` are loopback too."""
     try:
-        return host == 'localhost' or ipaddress.ip_address(host).is_loopback
-    except ValueError:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
         return False
+    # getaddrinfo gives a link-local IPv6 address with its zone id, which ip_address does not take on every version.
+    return bool(addresses) and all(ipaddress.ip_address(str(a).partition('%')[0]).is_loopback for a in addresses)
 
 
 def _names_loopback(header: str) -> bool:
     """Whether a Host header names `localhost` or a loopback address, with or without a port: `localhost:8000`,
-    `127.0.0.1`, `[::1]:8000`."""
+    `127.0.0.1`, `[::1]:8000`. The name is compared as text and never resolved: a client chooses it."""
     name, _, port = header.rpartition(':') if not header.endswith(']') else (header, '', '')
-    return _is_loopback((name if name and port.isdigit() else header).lower().strip('[]'))
+    host = (name if name and port.isascii() and port.isdigit() else header).lower().strip('[]')
+    try:
+        return host == 'localhost' or ('%' not in host and ipaddress.ip_address(host).is_loopback)
+    except ValueError:
+        return False
 
 
 class _Guard:
     """ASGI middleware in front of the app. A body of more than `payload_limit` bytes is a 413 before it is parsed:
     by its Content-Length, else as soon as more arrives. With `loopback`, a Host header that names another host is a
-    400, so that a web page cannot reach a server on a loopback address through DNS rebinding."""
+    400, so that a web page cannot reach a server on a loopback address through DNS rebinding. A POST whose body is
+    not declared as JSON is a 415: a web page can send such a body to another site without asking, and a JSON one
+    only after a preflight that this server does not answer."""
 
     def __init__(self, app: ASGIApp, payload_limit: int, loopback: bool) -> None:
         self.app, self.payload_limit, self.loopback = app, payload_limit, loopback
@@ -279,13 +292,17 @@ class _Guard:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        if self.loopback and not _names_loopback(headers.get('host', '')):
-            message = f'Host {headers.get("host")!r} is not a loopback host name, as the server listens on loopback'
+        host = headers.get('host', '')
+        if self.loopback and not _names_loopback(host):
+            message = f'Host {host!r} is not a loopback host name, as the server listens on loopback'
             await _error(400, message, 'invalid_request_error')(scope, receive, send)
+            return
+        if scope['method'] == 'POST' and headers.get('content-type', '').partition(';')[0].strip().lower() != JSON:
+            await _error(415, f'the request body must be {JSON}', 'invalid_request_error')(scope, receive, send)
             return
         too_large = f'the request body is larger than payload_limit={self.payload_limit} bytes'
         length = headers.get('content-length', '')
-        if length.isdigit() and int(length) > self.payload_limit:
+        if length.isascii() and length.isdigit() and int(length) > self.payload_limit:
             await _error(413, too_large, 'invalid_request_error')(scope, receive, send)
             return
         received = 0
@@ -321,7 +338,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
         title='staticlm serve',
         description=f'OpenAI-compatible completions with {model_id}. No authentication.',
     )
-    app.add_middleware(_Guard, payload_limit=args.payload_limit, loopback=_is_loopback(args.host))
+    app.add_middleware(_Guard, payload_limit=args.payload_limit, loopback=_listens_on_loopback(args.host))
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(request: Request, error: RequestValidationError) -> JSONResponse:
