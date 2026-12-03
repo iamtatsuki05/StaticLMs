@@ -899,6 +899,27 @@ def test_static_small_scores_against_the_fixed_rows_beside_a_learned_table(outpu
     assert not torch.allclose(rows[:, -S:], head.small)  # the learned table trains
 
 
+@pytest.mark.parametrize('autocast', [False, True])
+def test_static_small_logits_and_gradients_are_those_of_the_two_products_added(autocast: bool) -> None:
+    model = make_output_model('static_small').train()
+    x = torch.randint(0, V, (4, T))
+    head = model.lm_head
+    assert isinstance(head, ProjectedOutput) and head.small is not None
+    with torch.no_grad():
+        head.bias.normal_()
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=autocast):
+        hidden = model.model(x).last_hidden_state
+        actual = head(hidden, model.output_table)
+        z_rows, z_small = head.proj(hidden).split([D, S], dim=-1)
+        rows = model.output_table.to(z_rows.dtype)
+        expected = F.linear(z_rows * 2**-0.5, rows, head.bias) + F.linear(z_small, head.small)
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    gradients = torch.autograd.grad(actual.float().square().mean(), params, retain_graph=True)
+    assert torch.equal(actual, expected)
+    assert all(map(torch.equal, gradients, torch.autograd.grad(expected.float().square().mean(), params)))
+
+
 @pytest.mark.parametrize('output_embedding', UNIT_OUTPUTS)
 def test_output_static_unit_scores_against_the_fixed_rows_scaled_to_length_one(output_embedding: str) -> None:
     model = make_output_model(output_embedding)
