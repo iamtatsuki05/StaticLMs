@@ -77,6 +77,18 @@ def sharpen(directory: Path) -> None:
     model.save_pretrained(directory)
 
 
+def shift_biases(directory: Path) -> None:
+    """Draw the biases of the model in `directory`, which transformers starts at 0, and save it again, so that a step
+    that leaves a bias out scores otherwise."""
+    model = StaticLMForCausalLM.from_pretrained(directory)
+    generator = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith('.bias'):
+                parameter.copy_(torch.randn(parameter.shape, generator=generator))
+    model.save_pretrained(directory)
+
+
 def step_logits(backend: Any, tokens: np.ndarray, prefill: int) -> np.ndarray:
     """`(B, T - prefill + 1, V)` scores along `tokens`: the first `prefill` tokens at once, then one at a time."""
     backend.reset()
@@ -109,6 +121,9 @@ BODY_OPTIONS = {
     'gpt2 scaled by the inverse layer index': ('gpt2', {'scale_attn_by_inverse_layer_idx': True}),
     'llama with a head size other than width / heads': ('llama', {'head_dim': 8}),
     'llama with one kv head': ('llama', {'num_key_value_heads': 1}),
+    'lfm2 with convolution biases': ('lfm2', {'conv_bias': True}),
+    'lfm2 with a kernel of 5': ('lfm2', {'conv_L_cache': 5}),
+    'lfm2 with one kv head': ('lfm2', {'num_key_value_heads': 1}),
 }
 """Transformer options that the step reads, by test id, as `(body, text_config fields)`."""
 
@@ -120,6 +135,7 @@ def test_onnx_scores_as_torch_with_the_options_the_step_reads(
     monkeypatch.setitem(BODIES, 'other', BODIES[body] | options)
     save_model(tmp_path, 'other')
     sharpen(tmp_path)
+    shift_biases(tmp_path)
     export_onnx_model(str(tmp_path))
     ids = prompt().numpy()
     torch_generator = StaticLMGenerator.from_pretrained(str(tmp_path))
@@ -176,7 +192,16 @@ def test_onnx_generates_what_torch_generates_from_every_input(tmp_path: Path, bo
         (
             {'model_type': 'qwen2', 'hidden_size': 16, 'num_hidden_layers': 1, 'num_attention_heads': 2,
              'num_key_value_heads': 2, 'intermediate_size': 32, 'vocab_size': 1},
-            "exports a GPT-2 or Llama Transformer, not 'qwen2'; run this model with the torch backend",
+            "exports a GPT-2, Llama or LFM2 Transformer, not 'qwen2'; run this model with the torch backend",
+        ),
+        (
+            BODIES['lfm2'] | {'layer_types': ['conv'] * 3},
+            r"does not export an LFM2 without an attention layer \(layer_types: \['conv', 'conv', 'conv'\]\)",
+        ),
+        (BODIES['lfm2'] | {'is_causal': False}, r'attends in both directions \(is_causal: False\)'),
+        (
+            BODIES['lfm2'] | {'layer_types': ['conv', 'sliding_attention', 'full_attention']},
+            r"attends within a window \(layer_types: \['conv', 'sliding_attention', 'full_attention'\]\)",
         ),
         (
             BODIES['gpt2'] | {'add_cross_attention': True},
@@ -196,7 +221,8 @@ def test_onnx_generates_what_torch_generates_from_every_input(tmp_path: Path, bo
         ),
     ],
     ids=[
-        'qwen2', 'gpt2 with cross-attention', 'gpt2 not causal', 'llama not causal', 'gpt2 sliding window',
+        'qwen2', 'lfm2 without attention', 'lfm2 not causal', 'lfm2 sliding layer', 'gpt2 with cross-attention',
+        'gpt2 not causal', 'llama not causal', 'gpt2 sliding window',
         'llama sliding window', 'llama sliding layer', 'llama dynamic rope',
     ],
 )  # fmt: skip
@@ -224,7 +250,7 @@ def test_onnx_generates_what_torch_generates_up_to_the_last_position(tmp_path: P
     np.testing.assert_array_equal(onnx_generator.generate(ids, max_new_tokens=new_tokens), tokens)
 
 
-@pytest.mark.parametrize('body', sorted(BODIES))
+@pytest.mark.parametrize('body', sorted(set(BODIES) - {'lfm2'}))
 def test_rows_with_histories_of_different_lengths_score_as_each_row_alone(tmp_path: Path, body: str) -> None:
     save_model(tmp_path, body)
     export_onnx_model(str(tmp_path))
@@ -263,6 +289,20 @@ def test_rows_with_histories_of_different_lengths_score_as_each_row_alone(tmp_pa
         np.testing.assert_array_equal(greedy[0, len(p) :], [*tokens[row], alone[-1].argmax()])
 
 
+def test_a_padded_position_is_refused_for_a_model_with_short_convolutions(tmp_path: Path) -> None:
+    save_model(tmp_path, 'lfm2')
+    backend = OnnxBackend.from_pretrained(str(tmp_path))
+    ids = prompt().numpy()
+    positions = np.broadcast_to(np.arange(ids.shape[1]), ids.shape)
+    mask = np.ones_like(ids)
+    mask[1, 0] = 0
+
+    with pytest.raises(ValueError, match='short convolutions, which read every position of a row'):
+        backend.logits(ids, positions, mask)
+    # A mask that pads nothing is accepted.
+    assert backend.logits(ids, positions, np.ones_like(ids)).shape == (2, 60)
+
+
 def test_export_writes_the_model_and_its_config(tmp_path: Path) -> None:
     save_model(tmp_path)
 
@@ -279,6 +319,23 @@ def test_export_writes_the_model_and_its_config(tmp_path: Path) -> None:
         'past.0.key', 'past.0.value', 'past.1.key', 'past.1.value',
     ]  # fmt: skip
     assert config['output_names'] == ['logits', 'new.0.key', 'new.0.value', 'new.1.key', 'new.1.value']
+
+
+def test_an_lfm2_export_names_the_states_of_each_layer(tmp_path: Path) -> None:
+    save_model(tmp_path, 'lfm2')
+
+    export_onnx_model(str(tmp_path))
+
+    config = json.loads((tmp_path / 'onnx' / 'export_config.json').read_text())
+    states = ['0.conv', '1.key', '1.value', '2.conv']
+    assert config['input_names'] == [
+        'input_ids',
+        'position_ids',
+        'past_bias',
+        'new_bias',
+        *(f'past.{s}' for s in states),
+    ]
+    assert config['output_names'] == ['logits', *(f'new.{s}' for s in states)]
 
 
 def test_a_missing_onnx_file_is_exported_with_a_warning_to_save_it(
