@@ -1,5 +1,6 @@
 """Draft-and-verify decoding of `staticlm_research.spec_heads`: a draft model on PyTorch and ONNX, and trained heads."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ from staticlm_research.spec_heads import (
     draw,
     head_loss,
     heads_generate,
+    main,
     softmax64,
     train_heads,
     verify,
@@ -196,3 +198,19 @@ def test_heads_sampling_accepts_the_trained_pattern(trained: tuple) -> None:
     assert len(tokens) == 34
     assert np.mean(accepted) > 0.5
     assert tokens.max() < V
+
+
+def test_the_draft_command_reports_acceptance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    save_model(tmp_path / 'target', 'lfm2')
+    save_model(tmp_path / 'draft', 'llama')
+    np.savez(tmp_path / 'prompts.npz', prompts=np.tile(PROMPT, (2, 1)))
+
+    main(['draft', str(tmp_path / 'target'), str(tmp_path / 'target'), '--prompts', str(tmp_path / 'prompts.npz'),
+          '--new_tokens', '6', '--gamma', '2', '--greedy'])  # fmt: skip
+    main(['draft', str(tmp_path / 'target'), str(tmp_path / 'draft'), '--prompts', str(tmp_path / 'prompts.npz'),
+          '--new_tokens', '6', '--gamma', '2'])  # fmt: skip
+
+    same, other = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    # The target drafting for itself accepts every draft: 3 tokens per call, 2 rounds of 6 tokens per prompt.
+    assert same['draft_acceptance'] == 1.0 and same['tokens_per_call'] == 3.0 and same['rounds'] == 4
+    assert 0 <= other['draft_acceptance'] <= 1 and other['prompts'] == 2

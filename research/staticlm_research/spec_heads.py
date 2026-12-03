@@ -26,7 +26,10 @@ The random numbers: every round draws `2 * gamma + 1` uniforms (draft, accept, f
 `numpy.random.Generator`, used or not, so PyTorch and ONNX consume the same stream. All probabilities are float64.
 """
 
-from typing import Protocol
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Protocol
 
 import numpy as np
 import torch
@@ -260,3 +263,55 @@ def heads_generate(
             dtype=np.int64,
         )
     return np.array(seq[: len(prompt) + new_tokens], dtype=np.int64), accepted
+
+
+def draft_stats(
+    target: Scorer, draft: Scorer, prompts: np.ndarray, new_tokens: int, gamma: int, seed: int, greedy: bool
+) -> dict[str, Any]:
+    """Acceptance of `draft` for `target` over `prompts` `(N, P)`: drafts accepted per round, tokens per target call
+    (accepted + 1), and the share of drafts accepted, each a mean over rounds, with the rounds counted."""
+    rng = np.random.default_rng(seed)
+    rounds: list[int] = []
+    for prompt in prompts:
+        rounds += draft_generate(target, draft, prompt, new_tokens, gamma, rng, greedy)[1]
+    accepted = np.array(rounds, dtype=np.float64)
+    return {
+        'gamma': gamma,
+        'greedy': greedy,
+        'prompts': len(prompts),
+        'rounds': len(rounds),
+        'accepted_per_round': float(accepted.mean()),
+        'tokens_per_call': float(accepted.mean() + 1),
+        'draft_acceptance': float(accepted.mean() / gamma),
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """`draft TARGET DRAFT --prompts prompts.npz`: the draft-model baseline's acceptance (pilot Q3) as JSON."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    command = commands.add_parser('draft', help="A draft model's acceptance for a target, over gen_eval's prompts.")
+    command.add_argument('target')
+    command.add_argument('draft')
+    command.add_argument('--prompts', type=Path, required=True, help='The prompts file of gen_eval prompts.')
+    command.add_argument('--count', type=int, default=200)
+    command.add_argument('--new_tokens', type=int, default=256)
+    command.add_argument('--gamma', type=int, nargs='+', default=[3])
+    command.add_argument('--greedy', action='store_true')
+    command.add_argument('--backend', choices=('torch', 'onnx'), default='torch')
+    command.add_argument('--seed', type=int, default=0)
+    args = parser.parse_args(argv)
+    prompts = np.load(args.prompts)['prompts'][: args.count]
+
+    def scorer(path: str) -> Scorer:
+        if args.backend == 'onnx':
+            return OnnxScorer(OnnxBackend.from_pretrained(path, num_threads=1))
+        return TorchScorer(StaticLMForCausalLM.from_pretrained(path).eval())
+
+    target, draft = scorer(args.target), scorer(args.draft)
+    for gamma in args.gamma:
+        print(json.dumps(draft_stats(target, draft, prompts, args.new_tokens, gamma, args.seed, args.greedy)))
+
+
+if __name__ == '__main__':
+    main()
