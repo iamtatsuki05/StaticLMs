@@ -39,7 +39,7 @@ staticlm does not call `wandb.init` and sets no environment variable. Set the va
 | `WANDB_RUN_GROUP` | Group |
 | `WANDB_TAGS` | Tags, comma-separated |
 
-W&B files go to `./wandb/` in the working directory unless `WANDB_DIR` is set. Other W&B settings (`WANDB_MODE`, `WANDB_LOG_MODEL`, `WANDB_WATCH`, ...) are read from the environment as usual.
+W&B files go to `./wandb/` in the working directory unless `WANDB_DIR` is set. When that puts `wandb/` at the root of `output_dir`, a push by the Trainer leaves it out (see [Saving and sharing](training.md#saving-and-sharing)). Other W&B settings (`WANDB_MODE`, `WANDB_LOG_MODEL`, `WANDB_WATCH`, ...) are read from the environment as usual.
 
 transformers' W&B integration starts a run only when none is open. Calling `staticlm.cli.train.train` twice in one process with `report_to: wandb` therefore logs both trainings into the same W&B run. Call `wandb.finish()` between them to get two runs.
 

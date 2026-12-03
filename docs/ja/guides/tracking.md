@@ -39,7 +39,7 @@ staticlm は `wandb.init` を自分では呼ばず、環境変数も設定しま
 | `WANDB_RUN_GROUP` | group |
 | `WANDB_TAGS` | タグ(カンマ区切り) |
 
-W&B のファイルは、`WANDB_DIR` を設定していなければ作業ディレクトリの `./wandb/` に置かれます。ほかの W&B の設定(`WANDB_MODE`、`WANDB_LOG_MODEL`、`WANDB_WATCH` など)は、これまでどおり環境変数から読まれます。
+W&B のファイルは、`WANDB_DIR` を設定していなければ作業ディレクトリの `./wandb/` に置かれます。`wandb/` が `output_dir` の直下にできるとき、Trainer の push はそれを上げません([保存と共有](training.md#保存と共有)を参照)。ほかの W&B の設定(`WANDB_MODE`、`WANDB_LOG_MODEL`、`WANDB_WATCH` など)は、これまでどおり環境変数から読まれます。
 
 transformers の W&B の integration は、開いている run がないときだけ run を始めます。そのため、同じプロセスで `report_to: wandb` のまま `staticlm.cli.train.train` を 2 回呼ぶと、2 回の学習が同じ W&B の run に記録されます。run を分けるには、間で `wandb.finish()` を呼んでください。
 
