@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 import torch
+from transformers import AutoConfig
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm_research.export import parameters_by_part
@@ -16,6 +17,7 @@ from staticlm_research.position_bodies import (
     Lfm2SinusoidalModel,
     LlamaNoRopeModel,
 )
+from staticlm_research.recurrent_body import RecurrentBody
 
 V, D, H = 13, 4, 8
 LLAMA: dict[str, Any] = {
@@ -135,3 +137,23 @@ def test_the_export_counts_what_a_variant_trains(tmp_path: Path, name: str) -> N
 
     assert counts['params_trainable'] == model.num_parameters(only_trainable=True)
     assert counts['params_position'] == 0 and counts['params_frozen'] == V * D  # the static table, not the sinusoids
+
+
+CONFIGS = {
+    'lm_gpt2_nopos.json': GPT2NoPosModel,
+    'lm_gpt2_sinusoidal.json': GPT2SinusoidalModel,
+    'lm_llama_norope.json': LlamaNoRopeModel,
+    'lfm2/lm_lfm2_norope_S2.json': Lfm2NoRopeModel,
+    'lfm2/lm_lfm2_sinusoidal_S2.json': Lfm2SinusoidalModel,
+    'lm_lstm4.json': RecurrentBody,
+    'lm_lstm6.json': RecurrentBody,
+    'lm_gru8.json': RecurrentBody,
+}
+
+
+@pytest.mark.parametrize('name', sorted(CONFIGS))
+def test_a_shipped_config_builds_its_body(name: str) -> None:
+    config = AutoConfig.from_pretrained(Path(__file__).parents[1] / 'config' / 'model' / name)
+    with torch.device('meta'):
+        model = StaticLMForCausalLM(config, torch.zeros(config.vocab_size, config.embedding_size))
+    assert type(model.model.text_model) is CONFIGS[name]

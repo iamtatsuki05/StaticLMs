@@ -110,7 +110,8 @@ class Size:
         return 8 * d * d + 8 * d + 2 * d
 
     def lstm_layers(self) -> int:
-        """The LSTM layers whose body comes nearest the Llama body's count: the "same size" LSTM (6 at S2)."""
+        """The LSTM layers whose body comes nearest the Llama body's count: the "same size" LSTM (6 at S2, 0.4% above
+        it). At a size of an odd n_layer whole layers come no nearer than 6-11% (S1, S3)."""
         return max(1, round(self.body('llama') / self._lstm_layer()))
 
     def flops_per_token(self, body: str = 'lfm2', family: str = 'static') -> int:
@@ -118,6 +119,8 @@ class Size:
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
         512-token context, in the attention layers only."""
         d = self.d_model
+        if body not in BODIES:
+            raise ValueError(f'FLOPs are counted for the bodies {BODIES}, not {body!r}')
         if body == 'llama':
             blocks, attention = self.n_layer * (4 * d * d + 3 * d * self.intermediate), self.n_layer
         else:
