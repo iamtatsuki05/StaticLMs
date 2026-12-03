@@ -59,7 +59,7 @@ def save_model(directory: Path, body: str = 'gpt2', output: str = 'learned', **c
     """Save a model under `directory` and return it, in evaluation mode: a `static_small` input unless `config` names
     another `input_embedding`."""
     torch.manual_seed(0)
-    fields = OUTPUTS[output]
+    fields = {key: value for key, value in OUTPUTS[output].items() if key not in config}
     model_config = StaticLMConfig(
         vocab_size=V,
         embedding_size=D,

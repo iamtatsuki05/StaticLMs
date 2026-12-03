@@ -117,6 +117,20 @@ def test_onnx_generates_what_torch_generates(tmp_path: Path, body: str, output: 
     np.testing.assert_allclose(step_logits(onnx_generator.backend, tokens, prefill), expected, rtol=0, atol=1e-4)
 
 
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_onnx_scores_a_tied_output_as_torch(tmp_path: Path, body: str) -> None:
+    # The output layer reads the input's learned table, which the graph holds once.
+    save_model(tmp_path, body, input_embedding='learned', output_embedding='tied')
+    export_onnx_model(str(tmp_path))
+    tokens = prompt().numpy()
+    torch_generator = StaticLMGenerator.from_pretrained(str(tmp_path))
+    onnx_generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+
+    expected = step_logits(torch_generator.backend, tokens, 2)
+
+    np.testing.assert_allclose(step_logits(onnx_generator.backend, tokens, 2), expected, rtol=0, atol=1e-4)
+
+
 BODY_OPTIONS = {
     'gpt2 scaled by the inverse layer index': ('gpt2', {'scale_attn_by_inverse_layer_idx': True}),
     'llama with a head size other than width / heads': ('llama', {'head_dim': 8}),

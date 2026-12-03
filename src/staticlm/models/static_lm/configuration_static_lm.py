@@ -67,7 +67,8 @@ class StaticLMConfig(PreTrainedConfig):
             A key of `OUTPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (a learned matrix), or a learned map of the
             hidden state scored against the rows its `input_embedding` namesake reads: `static` (the fixed static
             rows), `static_small` (the fixed rows and a small learned table), `static_init` (a trained copy of the
-            rows) or `small_only` (a small learned table alone: a learned low-rank output of rank `output_small_size`).
+            rows) or `small_only` (a small learned table alone: a learned low-rank output of rank `output_small_size`);
+            or `tied`, the learned input table itself with a bias (tied weights; needs `input_embedding='learned'`).
         static_model_id (`str`, *optional*):
             The Hub repository the static table was read from, or `None` when it was read from a local directory, whose
             path is not recorded: a saved config, and the Hub, would otherwise show a path of the machine that built
@@ -183,6 +184,11 @@ class StaticLMConfig(PreTrainedConfig):
             )
         if not spec.small and self.output_small_size != 0:
             raise ValueError(f'output_small_size applies to output_embedding in {small}, not {output}')
+        if spec.tied and self.input_embedding != 'learned':
+            raise ValueError(
+                f'output_embedding={output} scores against the learned input table, so it needs '
+                f'input_embedding=learned, not {self.input_embedding}'
+            )
         if self.output_static_unit and spec.table is not TableUse.READ:
             raise ValueError(
                 f'output_static_unit scales the fixed static rows, which only output_embedding in '

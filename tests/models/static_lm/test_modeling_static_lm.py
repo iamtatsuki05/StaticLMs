@@ -141,6 +141,7 @@ MODES = [
     (input_embedding, output_embedding, fields)
     for input_embedding in sorted(INPUT_EMBEDDINGS)
     for output_embedding, spec in sorted(OUTPUT_EMBEDDINGS.items())
+    if not spec.tied or input_embedding == 'learned'
     for fields in [{'output_small_size': S} if spec.small else {}]
     for fields in [fields, fields | {'output_embedding_size': D_OUT}][: 1 if spec.table is TableUse.NONE else 2]
 ]
@@ -683,7 +684,7 @@ def test_config_rejects_unknown_embeddings() -> None:
     with pytest.raises(StrictDataclassClassValidationError):
         StaticLMConfig(input_embedding='frozen')
     with pytest.raises(StrictDataclassClassValidationError):
-        StaticLMConfig(output_embedding='tied')
+        StaticLMConfig(output_embedding='frozen')
 
 
 def test_config_rejects_transformer_fields_outside_text_config() -> None:
@@ -1240,3 +1241,47 @@ def test_a_static_init_model_built_from_the_table_takes_the_weights_of_a_static_
     assert isinstance(rows, torch.nn.Parameter) and rows.requires_grad and torch.equal(rows, table)
     x = torch.randint(0, V, (2, T))
     torch.testing.assert_close(logits(model.eval(), x), logits(static, x), rtol=0, atol=0)
+
+
+def test_a_tied_output_scores_against_the_input_table_before_and_after_training(tmp_path: Path) -> None:
+    model = make_model('learned', output_embedding='tied')
+    x = torch.randint(0, V, (2, T))
+
+    def by_hand(m: StaticLMForCausalLM) -> torch.Tensor:
+        """The logits from the input table, the one tensor both layers use."""
+        with torch.no_grad():
+            hidden = m.model(x).last_hidden_state
+            return F.linear(hidden, input_table(m), m.state_dict()['lm_head.bias'])
+
+    torch.testing.assert_close(logits(model, x), by_hand(model))
+    before = input_table(model).detach().clone()
+    train_steps(model)
+    # The optimizer moved the one table, and the output scores against its new rows.
+    assert not torch.equal(input_table(model), before)
+    torch.testing.assert_close(logits(model, x), by_hand(model))
+    model.save_pretrained(tmp_path)
+
+    loaded = AutoModelForCausalLM.from_pretrained(tmp_path).eval()
+
+    saved = set(load_file(tmp_path / 'model.safetensors'))
+    assert {key for key in saved if key.startswith('lm_head.')} == {'lm_head.bias'}
+    torch.testing.assert_close(logits(loaded, x), logits(model, x), rtol=0, atol=0)
+    torch.testing.assert_close(logits(loaded, x), by_hand(loaded))
+
+
+def input_table(model: StaticLMForCausalLM) -> torch.Tensor:
+    """The `learned` input's table, by its name in the state dict."""
+    return dict(model.named_parameters())['model.input_embedding.embedding.weight']
+
+
+def test_a_tied_model_trains_the_untied_ones_parameters_without_the_output_matrix() -> None:
+    untied, tied = make_model('learned'), make_model('learned', output_embedding='tied')
+
+    assert untied.num_parameters(only_trainable=True) - tied.num_parameters(only_trainable=True) == V * H
+    assert tuple(tied.output_cost()) == (V, 0, H * V)
+
+
+@pytest.mark.parametrize('input_embedding', ['static_small', 'static_init', 'small_only'])
+def test_a_tied_output_needs_the_learned_input(input_embedding: str) -> None:
+    with pytest.raises(StrictDataclassClassValidationError, match='needs input_embedding=learned'):
+        make_config(input_embedding, 'tied')

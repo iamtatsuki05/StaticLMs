@@ -68,8 +68,11 @@ The model is two classes, named as in transformers. `StaticLMModel` is the model
 | `static_small` | `[E / sqrt(2); S] (Q h) + b`, the fixed rows next to a learned table `S` of width `output_small_size` | `Q` (`H` to `D + s`), `S`, `b` |
 | `static_init` | `E' (Q h) + b`, where `E'` is a copy of `E` made when the model is built | `Q`, `E'`, `b` |
 | `small_only` | `S (Q h) + b`, a learned table of width `output_small_size` alone: a learned output of rank `r = output_small_size` | `Q` (`H` to `r`), `S`, `b` |
+| `tied` | `W h + b`, where `W` is the `V x H` table of the `learned` input: tied weights, one table for both layers | `b` (and `W`, counted as the input's) |
 
 `Q` is `lm_head.proj`, `S` is `lm_head.small`, `E'` is `lm_head.rows_table` and `b` is `lm_head.bias`, one value per token. `Q` also sets the scale of the logits, so there is no separate temperature. The rows are used as stored, with their norms, unless `output_static_unit` scales them to length 1 (below). `static_small` computes `E (Q_E h) + S (Q_S h)`, the two parts of `Q h`, so it never builds the `V x (D + s)` table. `small_only` is the input's `small_only` on the output side. It separates the width `r` of the rows from whether they are fixed: `small_only` with `r = D` costs what `static` costs but learns its rows, and `static_init` learns them starting from the static rows. At `r = H`, `small_only` is no longer low-rank: it is the learned output written as the product of two matrices.
+
+`tied` needs `input_embedding: learned`; the config refuses it with any other input. Its layer, `lm_head`, holds only the bias `b`: `output_table` returns the input's table `model.input_embedding.embedding.weight`, so the model saves one `V x H` table, an optimizer step moves both layers at once, and the model trains `V x H` parameters fewer than `learned` with `learned`. `output_cost()` counts `b` as its trained parameters.
 
 `output_small_size` is required by `static_small` and `small_only` and must be 0 for the others. The bias `b` and the bias of `Q` are kept in every mode, as in `static`: the bias of `Q` only adds a per-token constant that `b` could also hold, and costs `D + s` values.
 
