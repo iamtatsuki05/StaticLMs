@@ -1,6 +1,7 @@
 """Variants of the `static_small` input that change its learned part: the width of the learned rows, and which tokens
-have one. `register()` adds them to staticlm's `INPUT_EMBEDDINGS`; the entry points `staticlm_research.train` and
-`staticlm_research.evaluate` call it, and other code that loads such a model calls it first.
+have one. `register()` adds them to staticlm's `INPUT_EMBEDDINGS`; the entry points `staticlm_research.train`,
+`.evaluate` and `.downstream` and `research/tools/check_blimp_by_hand.py` call it, and other code that loads such a
+model calls it first.
 
 | name | learned rows | width |
 |---|---|---|
@@ -17,6 +18,7 @@ import json
 from collections.abc import Sequence
 from functools import cache, partial
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch import nn
@@ -78,9 +80,10 @@ class PartlyLearnedInput(nn.Module):
 
 
 @cache
-def _subsets() -> dict[str, list[int]]:
-    subsets: dict[str, list[int]] = json.loads(SUBSETS_FILE.read_text())['subsets']
-    return subsets
+def _subsets() -> dict[str, Any]:
+    """`input_subsets.json`: `vocab_size` and `static_model`, the vocabulary its token ids belong to, and `subsets`."""
+    record: dict[str, Any] = json.loads(SUBSETS_FILE.read_text())
+    return record
 
 
 def _subset_input(
@@ -88,9 +91,14 @@ def _subset_input(
 ) -> PartlyLearnedInput:
     """A `PartlyLearnedInput` of width 64 whose learned rows are those of `subset` in `input_subsets.json`, or, with
     `complement`, those of every other token."""
-    token_ids = _subsets()[subset]
-    if max(token_ids) >= vocab_size:
-        raise ValueError(f'subset {subset} holds token ids up to {max(token_ids)}, beyond vocab_size {vocab_size}')
+    record = _subsets()
+    # Another vocabulary of any size would give these ids to other tokens without an error.
+    if record['vocab_size'] != vocab_size:
+        raise ValueError(
+            f'the subsets are token ids of {record["static_model"]} ({record["vocab_size"]} tokens), not of a '
+            f'vocabulary of {vocab_size}'
+        )
+    token_ids: list[int] = record['subsets'][subset]
     if complement:
         token_ids = sorted(set(range(vocab_size)) - set(token_ids))
     return PartlyLearnedInput(vocab_size, embedding_size, hidden_size, SMALL_EMBEDDING_DIM, token_ids)

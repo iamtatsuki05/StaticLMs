@@ -1,5 +1,6 @@
 """The research models' metrics, through `staticlm_research.evaluate.evaluate`."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,12 @@ import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.data import DataArguments
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
-from staticlm_research.evaluate import evaluate
+from staticlm_research.evaluate import evaluate, main
 from staticlm_research.evaluation import ResearchEvalArguments
+from staticlm_research.input_variants import INPUT_VARIANTS
+from tests.config_files import write_config
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 TEXT_CONFIG: dict[str, Any] = {
@@ -168,3 +172,22 @@ def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'model')
     assert set(evaluate(*_arguments(tmp_path)).metrics) == {'ce'}
+
+
+def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
+    torch.manual_seed(0)
+    config = StaticLMConfig(vocab_size=20, embedding_size=4, input_embedding='static_small16', text_config=TEXT_CONFIG)
+    StaticLMForCausalLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
+    args, data = _arguments(tmp_path, noise_ratios=[], greedy=False)
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')
+
+    fields: dict[str, Any] = {'model_name_or_path': args.model_name_or_path, 'output_file': args.output_file}
+    fields |= {'validation_file': str(data.validation_file), 'per_device_eval_batch_size': 4, 'bootstrap_samples': 50}
+    fields |= {'noise_ratios': [], 'greedy': False, 'block_size': 8}
+
+    main([str(write_config(tmp_path / 'eval.yaml', fields))])
+
+    assert 'ce' in json.loads(Path(args.output_file).read_text())['metrics']

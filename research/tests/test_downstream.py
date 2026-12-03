@@ -194,8 +194,13 @@ def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
     tokenizer.save_pretrained(tmp_path / 'model')
     monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')
     loaded: list[Any] = []
+
+    def evaluate(model: Any, *args: Any) -> dict[str, Any]:
+        loaded.append(model)
+        return {}
+
     monkeypatch.setattr(downstream, 'SUITES', {'check': []})
-    monkeypatch.setattr(downstream, 'evaluate', lambda model, *args: loaded.append(model) or {})
+    monkeypatch.setattr(downstream, 'evaluate', evaluate)
 
     downstream.main(
         [str(tmp_path / 'model'), '--suite', 'check', '--output_file', str(tmp_path / 'out.json'), '--device', 'cpu']

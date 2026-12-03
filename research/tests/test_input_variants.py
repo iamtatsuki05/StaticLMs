@@ -21,7 +21,8 @@ from tests.cli.conftest import Parse
 
 V, D, H = 40, 8, 16
 SUBSETS = {'row_lt_0.5': [2, 3, 9], 'row_lt_0.9': [2, 3, 9, 20, 31], 'top_1000': [0, 2, 5, 6, 7]}
-"""Stand-ins for `input_subsets.json`, whose token ids are those of potion-base-8M's 29,528 tokens."""
+"""Stand-ins for the subsets of `input_subsets.json`, whose token ids are those of potion-base-8M's 29,528 tokens."""
+RECORD = {'static_model': 'tiny', 'vocab_size': V, 'subsets': SUBSETS}
 
 
 def _learned_tokens(name: str) -> list[int]:
@@ -43,7 +44,7 @@ def registry() -> Iterator[None]:
 
 @pytest.fixture
 def registered(registry: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(input_variants, '_subsets', lambda: SUBSETS)
+    monkeypatch.setattr(input_variants, '_subsets', lambda: RECORD)
     input_variants.register()
 
 
@@ -149,7 +150,7 @@ def test_the_saved_model_keeps_its_subset_whatever_the_package_file_now_holds(
 ) -> None:
     model = _model('static_small_top_1000')
     model.save_pretrained(tmp_path)
-    monkeypatch.setattr(input_variants, '_subsets', lambda: {'top_1000': [30, 31, 32, 33, 34]})
+    monkeypatch.setattr(input_variants, '_subsets', lambda: RECORD | {'subsets': {'top_1000': [30, 31, 32, 33, 34]}})
 
     reloaded = StaticLMForCausalLM.from_pretrained(tmp_path)
 
@@ -159,14 +160,21 @@ def test_the_saved_model_keeps_its_subset_whatever_the_package_file_now_holds(
     assert slot[[0, 2, 5, 6, 7]].tolist() == [0, 1, 2, 3, 4]
 
 
-def test_a_subset_beyond_the_vocabulary_is_refused(registry: None) -> None:
-    input_variants.register()  # the real subsets, of potion-base-8M's 29,528 tokens
-    with pytest.raises(ValueError, match='subset row_lt_0.5 holds token ids up to .*, beyond vocab_size 40'):
-        _model('static_small_row_lt_0.5')
+@pytest.mark.parametrize('vocab_size', [29528, V - 10])
+def test_subsets_of_another_vocabulary_are_refused(
+    vocab_size: int, registry: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A larger vocabulary as well as a smaller one: its ids would name other tokens."""
+    monkeypatch.setattr(input_variants, '_subsets', lambda: RECORD | {'vocab_size': vocab_size})
+    input_variants.register()
+    with pytest.raises(ValueError, match=f'token ids of tiny \\({vocab_size} tokens\\), not of a vocabulary of {V}'):
+        _model('static_small_row_ge_0.5')
 
 
 def test_the_package_subsets_are_those_of_potion_base_8m() -> None:
-    subsets = input_variants._subsets()
+    record = input_variants._subsets()
+    assert (record['static_model'], record['vocab_size']) == ('minishlab/potion-base-8M', 29528)
+    subsets = record['subsets']
     assert len(subsets['row_lt_0.5']) == 347
     assert len(subsets['top_1000']) == 1000
     assert set(subsets['row_lt_0.5']) < set(subsets['row_lt_0.9'])
@@ -211,7 +219,7 @@ def test_the_research_entry_point_trains_a_variant(
     registry: None,
     source: str,
 ) -> None:
-    monkeypatch.setattr(input_variants, '_subsets', lambda: SUBSETS)
+    monkeypatch.setattr(input_variants, '_subsets', lambda: RECORD)
     if source == 'token blocks':
         blocks = tmp_path / 'blocks'
         tokenize(
@@ -236,7 +244,7 @@ def test_the_research_entry_point_trains_a_variant(
 def test_the_export_counts_only_the_stored_rows_of_a_subset(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: None
 ) -> None:
-    monkeypatch.setattr(input_variants, '_subsets', lambda: SUBSETS)
+    monkeypatch.setattr(input_variants, '_subsets', lambda: RECORD)
     saved = _train_variant(train_config, parse, tmp_path, monkeypatch)
     model = StaticLMForCausalLM.from_pretrained(saved)
 
