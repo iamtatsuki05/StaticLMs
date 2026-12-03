@@ -19,6 +19,7 @@ the end on the masked dev CE with a fixed mask (`staticlm_research.evaluate`), a
 
 import argparse
 import math
+import re
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -277,6 +278,14 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
     return result
 
 
+def in_checkout(grid: dict[str, Any], code: str) -> dict[str, Any]:
+    """`grid` with its `code/` paths (the train config and the model configs) under the run root's link `code`."""
+    if code == 'code':
+        return grid
+    text = yaml.safe_dump(grid, sort_keys=False, width=1000)
+    return yaml.safe_load(re.sub(r'(?<![\w/])code/', f'{code}/', text))
+
+
 def _rates(pairs: list[str]) -> dict[str, float]:
     rates = {}
     for pair in pairs:
@@ -296,6 +305,9 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--budget', choices=sorted(BUDGETS))
     grid.add_argument('--lr', nargs='+', default=[], help='pp1: body=rate for each body and twin=rate.')
     grid.add_argument('--sizes', nargs='+', default=list(SIZE_NAMES), help='lr_sweep: the sizes.')
+    grid.add_argument(
+        '--code', default='code', help="The run root's link to the checkout the runs read their configs from."
+    )
     commands.add_parser('table', help='Print the ladder: parameters of the encoders in pretraining.')
     fit = commands.add_parser('fit', help='Fit the learning rate to size from an exported table of the LR sweep.')
     fit.add_argument('table')
@@ -326,7 +338,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         out = lr_sweep_grid(args.budget or '0.353', tuple(args.sizes))
     print(f'# Written by python -m staticlm_research.encoder_grid {" ".join(sys.argv[1:] if argv is None else argv)}')
-    print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
+    print(yaml.safe_dump(in_checkout(out, args.code), sort_keys=False, width=1000), end='')
 
 
 if __name__ == '__main__':

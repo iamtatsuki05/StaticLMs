@@ -79,6 +79,14 @@ def test_pp1_reads_each_bodys_rate_and_the_canary_times_both_scorings() -> None:
     assert all(_flag(run.flags, '--max_steps') == ['300'] for run in canary.values())
 
 
+def test_a_grid_can_read_its_configs_from_another_checkout_link() -> None:
+    runs = expand(encoder_grid.in_checkout(pp2_grid(), 'code-p2'))
+
+    assert all(run.train_config.startswith('code-p2/examples/') for run in runs)
+    assert all(_flag(run.flags, '--config_name')[0].startswith('code-p2/research/config/model/') for run in runs)
+    assert 'code/' not in ' '.join(run.flags.replace('code-p2/', '') for run in runs)
+
+
 def test_the_alternative_bodies_are_refused_away_from_s2() -> None:
     with pytest.raises(ValueError, match=r'modernbert is written for sizes \(.S2.,\), not S3'):
         encoder_grid.run_flags(SIZES[3], '0.353', 1e-3, 'modernbert')
