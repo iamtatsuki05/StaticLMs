@@ -6,6 +6,8 @@
 - `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
 - `prelim/`: 予備実験の試作(`sd.py`、`flow.py`)。照合の基準です。
 - `tools/check_prelim_parity.py`: 試作との照合(下の 1 節)。
+- `staticlm_research/sweep.py` と `config/sweep/`: 実験の格子とその launcher([sweep](#sweep))。`staticlm_research/export.py`: 終わった run を論文用の表にまとめる。`staticlm_research/scaling.py`: scaling の論文の格子と学習率の fit。
+- `staticlm_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスクの評価([下流タスクの評価](#下流タスクの評価))。
 - `tests/`: 以上のテスト。
 
 ## 動かし方
@@ -353,6 +355,9 @@ research/staticlm_research/
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
+| `max_train_hours` | `null` | 学習がこの時間を超えたら、`output_dir` に checkpoint とファイル `incomplete` を残して止まる(モデルは保存しない)。同じ引数とコードで再び起動すると `output_dir` の最後の checkpoint から再開する(`output_dir/run_identity.json` に記録した commit や引数と違う chunk は、`resume_despite_changes` を指定しない限り再開しない)。終わった run は checkpoint を消す。時間制限のある job 用 |
+| `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
+| `downstream_eval_steps` | `null` | step がこの値の倍数になる評価のときだけ suite を採点する。未指定なら毎回の評価で採点する |
 
 `custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
 
@@ -390,6 +395,39 @@ DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると Au
 | `flow<N>/recode_cos_c`、`recode_cos_o` | サンプルしたベクトルと、そこから復号した区間のベクトルの cos(内容と順序の部分) |
 
 試作との違いは次のとおりです。試作のラベル `flow` と `flow8` は、ここでは `flow32` と `flow8` です。`cos_to_gold_code` はブロックごとに区間で平均してから bootstrap します(試作は (窓, 区間) の組を resample していました。平均は同じで、区間の幅が変わります)。`target: content` では `recode_cos_o` を出しません(試作は正解の順序ベクトルから計算した値を出していました)。
+
+## 下流タスクの評価
+
+`staticlm_research.downstream` は、因果言語モデルを lm-evaluation-harness(`lm_eval`)の決まったタスクの組(suite)で採点します。先に extra を入れてください(`uv sync --extra downstream`)。
+
+```bash
+PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downstream outputs/<run> \
+  --suite p1 --output_file outputs/<run>/downstream.json
+```
+
+| suite | タスク |
+|---|---|
+| `p1` | LAMBADA-OpenAI(acc、perplexity)、SciQ、ARC-Easy、PIQA、HellaSwag(acc、acc_norm)、BLiMP(acc)、WikiText-2(単語 perplexity、bits per byte)。すべて zero-shot |
+| `p1_fewshot` | LAMBADA-OpenAI の 1-shot、ARC-Easy と PIQA の 1-shot と 5-shot(512 token を超えるプロンプトが 5% 以下の K だけを残す。1-shot の SciQ は 8%、5-shot の LAMBADA は 28% で外した)。`lambada_openai` には test しかないので、LAMBADA の shot は元の LAMBADA の development set から取る(`lambada_openai_devshots`、`staticlm_research/lm_eval_tasks/`) |
+| `training` | LAMBADA-OpenAI(500 問)、SciQ と ARC-Easy(各 300 問)の zero-shot。`downstream_eval_suite` 用 |
+
+出力ファイルには、タスクごとの指標、その標準誤差、かかった秒数、`truncated_share`(harness がモデルの 512 位置に合わせて左から切った文脈の割合)が入ります。lm_eval の `hf` モデルは、そのままでは StaticLM を正しく採点できません。static モデルの BERT tokenizer には BOS も EOS もないので、harness の既定の符号化は文を `[CLS]` ... `[SEP]` で囲み、文脈と続きを間違った token で切ります。また、文だけを採点するときに前へ置く token もありません。`StaticLMHarnessModel` は特殊 token なしで符号化し、学習文書と同じく、どの文脈も `[CLS]` から始めます。`research/tests/test_downstream.py` は、harness を通した値がモデルの logits から直接計算した値と一致することを確かめます。`tools/check_blimp_by_hand.py MODEL` は、学習済みモデルの BLiMP の 1 paradigm で同じ照合をします。
+
+## sweep
+
+`staticlm_research.sweep` は格子のファイルから run を作り、Slurm に投入します。格子のファイルには軸を書きます。軸はラベルから、そのラベルが加える flag への対応です。run は軸の直積で、名前は `<name>_<label>_<label>...` です。軸を増やしても既存の run の名前は変わりません。`rules` は、`when` に合う run に `flags` や `sbatch` の option を足すか、`skip` で除くか、後の `tier` に回します。書式は `sweep.py` の docstring にあり、`config/sweep/p1_p0_throughput.yaml` が例です。
+
+```bash
+PYTHONPATH=research python -m staticlm_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
+python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x --max_jobs 4 \
+  --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
+```
+
+`launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します(`--share N --others PREFIX ...` を付けると、他の worker の queue にある job が N から残した数まで。ただし `--min_jobs` より下げない)。`--max_attempts` 回失敗した run は諦めます。投入のたびに、その時点で run がどこまで進んでいたかを記録します(`outputs/<run>.launches`)。何も進めなかった job、つまり学習を終えず、時間制限で前回より後の step に止まることもなかった job は、落ちた場合も kill された場合も最後の評価で失敗した場合も、失敗として数えます(`outputs/<run>.stalled-<投入回>`)。後の tier の run は、それより下の tier に投入を待つ run がないときだけ投入します。下の tier が使わない枠だけを使います。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。 `max_train_hours` で前回より後の step に止まった run は再投入し、checkpoint から再開します。runner がそうした停止(exit 75)を報告するのは、学習がその step を書いて自分で終わったときだけです。Trainer は重み、optimizer、schedule、乱数の状態、データの位置を戻すので、CPU では再開した run が中断のない run と同じ重みで終わります(`research/tests/test_time_limit.py`)。GPU では `torch.compile` と bf16 の kernel がビット単位で決定的ではないため、近い重みで終わります。
+
+`python -m staticlm_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']` は `PAPER_DIR/data/p1_grid.csv` を書きます。終わった run(`outputs/<run>/eval.json` がある)ごとに 1 行で、読んだデータの経路(`token_blocks` か `text`)、形と recipe を決める flag、保存した重みから数えた部分ごとのパラメータ数(`params_input`、`params_position`、`params_body`、`params_output`、`params_trainable`、`params_frozen`)、学習した token 数、学習時間、各 job の最初の記録区間(torch.compile の warm-up)を除いた tokens/s、GPU メモリの最大値、GPU、dev CE とその区間、すべての下流タスクの値(`outputs/<run>/downstream*.json`)、W&B の run id、Slurm の job と commit が入ります。`max_train_hours` で複数の job に分かれた run は、時間と速度をすべての job について数えます。重みを残さない run は、パラメータ数を `outputs/<run>/params_by_part.json` から読みます。
+
+`staticlm_research.scaling` は、scaling の論文(P1)の設計から格子を書き出します。8 段の Llama の body(`config/model/lm_llama.json` に `text_config_overrides`。head の次元 64、d_model / n_layer = 64、FFN round(8d/3))、7 段のデータ量(FineWeb の 1/8 から 8 ファイル。学習データの先頭の block を使うので、小さいデータ量は大きいデータ量の先頭部分になる。`staticlm tokenize` が書く token block の directory、run root の `data/token_blocks/fineweb_<file>` から読む。学習には 000-006 と 008 をこの順に使い、各 run はそのデータ量が届くものだけを指定する。007 の先頭の block が dev set)、S4 から S7 は micro-batch 64 を 2 回累積、batch 128 x 512、最後の 30% の step で 0 まで線形に下げる warmup_stable_decay、warmup min(N_trainable token、データ量の 20%)、`max_train_hours 3.25`、dev CE を 1 run に 20 回、`training` の下流タスクをおよそ 4 回、です。`table` はパラメータ数と FLOP 数の表、`grid lr_sweep` は学習率の sweep(サイズと family ごとに 3e-3 x (N_trainable / 12.85M)^-0.36 の周りの 5 点)を出します。`fit TABLE.csv` はその sweep の export から、サイズごとの最良の学習率を log 学習率の放物線の最小点で求め、family ごとに log LR* を log N_trainable に直線で fit します。`grid column --budget B --lr_fit FIT.json` は fit した学習率で 1 つのデータ量の格子を出します。body と schedule はどちらの引数でも変えられます。`--model_config`(run root からの相対パス)と `--size_overrides`(`{d}`、`{layers}`、`{heads}`、`{ffn}`)、`--schedule cosine:<下限>` または `wsd:<decay の割合>` です(既定は Llama の body と `wsd:0.3`)。どの格子でも最大のサイズは tier 1 です。
 
 ## DeepSpeed AutoTP
 

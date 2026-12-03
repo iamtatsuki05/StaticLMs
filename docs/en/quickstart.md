@@ -10,7 +10,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev cross-entropy
 ```
 
-As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [Training and evaluation](guides/training.md#data). The other configs read the same data:
+As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [Training and evaluation](guides/training.md#data). `staticlm tokenize` stores the blocks of a file once, at 2 bytes per token, for `train_blocks` and `validation_blocks` to read in place of the text ([token block directories](guides/training.md#token-block-directories)). The other configs read the same data:
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline

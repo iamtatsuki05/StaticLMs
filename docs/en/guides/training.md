@@ -46,6 +46,31 @@ On a node without internet access, either point `train_file` and `validation_fil
 
 The `.bin` files of the old `staticlm-prepare` cannot be read anymore. To get the same data, give the corpus they came from: `dataset_name: Salesforce/wikitext`, `dataset_config_name: wikitext-103-raw-v1` and `add_special_tokens: false` for `wikitext103_potion8m`, or `train_file` and `validation_file` of the two FineWeb parquet files for `fineweb_potion8m` (see `examples/config/train/lm_baseline_fineweb.yaml`). Only the leading blocks are the old windows; after the first batch of 1,000 texts, the remainders above shift every block against them. Validation numbers measured on the old `.bin` windows are therefore not bit-comparable with numbers measured on the new blocks: re-measure every model of a comparison with one pipeline. `staticlm eval` gives the same numbers only for the same blocks. The arguments name files and splits, not ranges of documents: `max_eval_samples: 4033` of `examples/config/eval/lm_fineweb.yaml` takes the old `valid` split (the first 3,000 documents of the validation file), but the old `test` split (documents 3,000 to 6,000) has no equivalent.
 
+### Token block directories
+
+`staticlm tokenize` cuts a text file into blocks once and writes them to a directory that `staticlm train` and `staticlm eval` read in place of the text:
+
+```bash
+staticlm tokenize examples/config/tokenize/fineweb.yaml        # data/token_blocks/fineweb_000
+staticlm tokenize examples/config/tokenize/fineweb.yaml \
+  --text_file hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet \
+  --output_dir data/token_blocks/fineweb_007
+staticlm train examples/config/train/lm_baseline_fineweb_blocks.yaml
+```
+
+The blocks are those that steps 1 to 3 above cut from the whole file with the same `static_model_name_or_path`, `block_size`, `add_special_tokens`, `keep_linebreaks` and `preprocessing_num_workers`. A token block directory holds the whole file, as `staticlm train` reads a `train_file` when a `validation_file` is named; without one, it holds out the first 5 percent. The directory is what `datasets.Dataset.save_to_disk` writes, one column `input_ids` of `block_size` ids, each stored in the smallest unsigned integer type that holds the vocabulary (uint16 for the 29,528 tokens of the potion tokenizers), and `token_blocks.json`, written last. It records the text file, the static model, the vocabulary size and a SHA-256 of its tokens, the settings and the number of blocks. On the first 19,990 documents of FineWeb's `000_00000.parquet` (26,726 blocks of 512, 13.7M tokens), the directory takes 2.0 bytes per token, and the `datasets` cache that training on the text leaves 12.6.
+
+`cache_dir` takes the Arrow files and the caches of `datasets`, 14.6 bytes per token on that sample, and the downloads of the static model's tokenizer and of an `hf://` file (`cache_dir/hub`; on a node without internet access, fill it there first). Neither `HF_DATASETS_CACHE` nor the Hub cache is written, and `output_dir` gets the result alone. Put `cache_dir` on a node-local disk and remove it afterwards. `output_dir` must not exist or must be empty.
+
+`train_blocks` and `validation_blocks` take one or several directories, read memory-mapped and concatenated in the order given. The ids come out as Python ints, so the batches are those of the text. `max_train_samples` and `max_eval_samples` keep the first blocks of the concatenation. `staticlm eval` takes `validation_blocks` and records it in its JSON.
+
+- The arguments that read or cut text are refused with them: `dataset_name`, `dataset_config_name`, `train_file`, `validation_file`, `validation_split_percentage`, `keep_linebreaks`, `streaming`, `preprocessing_num_workers`, `overwrite_cache` and `packing`. Packing needs whole texts, which the blocks no longer are, and streaming would read again what is memory-mapped already.
+- A run with `train_blocks` that evaluates during training needs `validation_blocks`.
+- A run stops before training or scoring when a directory has no `token_blocks.json`, holds another number of blocks than it records, or was made with another vocabulary, `block_size` or `add_special_tokens` than the run uses. An unset `block_size` is the model's `max_position_embeddings`, so a directory of shorter blocks needs `block_size` set to its own.
+- It also stops when a block it will read holds an id outside the vocabulary. Only the blocks that `max_train_samples` keeps are checked.
+
+Files written one by one do not give the blocks of one run on all of them: each file drops the remainder of its own last batch of 1,000 texts, and `preprocessing_num_workers` divides each file, not all of them, into shares. Compare runs on one of the two forms.
+
 ### Packing
 
 <p align="center" class="slm-figure">
@@ -312,11 +337,11 @@ With `backend: torch` or `backend: onnx`, `staticlm eval` scores the blocks as `
 }
 ```
 
-Every entry in `metrics` has the same three fields. The numbers above only show the shape. With `backend`, the JSON adds `backend`, `backend_settings` (the backend's settings that were given), `backend_batch_size` and `backend_num_threads` after `metrics`. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
+Every entry in `metrics` has the same three fields. The numbers above only show the shape. With `validation_blocks`, the JSON adds `validation_blocks` after `validation_file`. With `backend`, the JSON adds `backend`, `backend_settings` (the backend's settings that were given), `backend_batch_size` and `backend_num_threads` after `metrics`. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
 
 ### From Python
 
-`staticlm.evaluation.evaluate_language_model(model, blocks)` scores a model on rows with `input_ids` (a list of dicts or a `datasets.Dataset`) and returns the same `EvaluationResult` without the data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`). The example scores the blocks of `examples/config/eval/lm.yaml`:
+`staticlm.evaluation.evaluate_language_model(model, blocks)` scores a model on rows with `input_ids` (a list of dicts or a `datasets.Dataset`) and returns the same `EvaluationResult` without the data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `validation_blocks`, `packing_strategy`). The example scores the blocks of `examples/config/eval/lm.yaml`:
 
 ```python
 from itertools import chain

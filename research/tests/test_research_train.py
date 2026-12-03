@@ -1,5 +1,6 @@
 """`python -m staticlm_research.train`: the research models and the options of the preliminary experiment."""
 
+import json
 import logging
 import math
 from pathlib import Path
@@ -318,3 +319,38 @@ def test_both_entry_points_train_an_output_layer_without_cost(
 
     assert any('output layer: _ScaledOutput has no cost()' in message for message in caplog.messages)
     assert trainer.state.global_step == 2
+
+
+def test_a_static_lm_whose_body_has_no_position_limit_trains_with_a_block_size(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    # Mamba's config has no max_position_embeddings (as Bloom's and xLSTM's): block_size alone sets the length.
+    model_config = {
+        'model_type': 'static_lm',
+        'vocab_size': 40,
+        'embedding_size': 8,
+        'input_embedding': 'static',
+        'output_embedding': 'learned',
+        'text_config': {
+            'model_type': 'mamba',
+            'hidden_size': 16,
+            'num_hidden_layers': 1,
+            'vocab_size': 1,
+            'pad_token_id': None,
+            'bos_token_id': None,
+            'eos_token_id': None,
+        },
+    }
+    (tmp_path / 'mamba.json').write_text(json.dumps(model_config))
+    config = {k: v for k, v in train_config.items() if k not in ('model_type', 'config_overrides')}
+    trainer = build_trainer(
+        parse(config | {'config_name': str(tmp_path / 'mamba.json'), 'block_size': 8, 'max_steps': 2})
+    )
+    trainer.train()
+    assert trainer.state.global_step == 2
+
+
+def test_a_budget_larger_than_the_training_data_is_refused(train_config: dict[str, Any], parse: Parse) -> None:
+    # The training text cuts into 999 blocks of 8.
+    with pytest.raises(ValueError, match='max_train_samples is 5000 blocks, but the training data hold 999'):
+        build_trainer(parse(train_config | {'max_train_samples': 5000}))

@@ -42,6 +42,12 @@ jobs:
             extras: [onnx, serve]
             imports: onnxruntime, onnxscript, fastapi, uvicorn
             tests: tests/cli/test_serve.py
+          # The research harness of lm-evaluation-harness, whose tests skip without the downstream extra.
+          - toxenv: py
+            python-version: "3.12"
+            extras: [downstream]
+            imports: lm_eval
+            tests: research/tests/test_downstream.py
           - { toxenv: lint, python-version: "3.12" }
           - { toxenv: lint-research, python-version: "3.12" }
           - { toxenv: docs, python-version: "3.12" }
