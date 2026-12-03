@@ -112,7 +112,8 @@ class TimeLimitCallback(TrainerCallback):
 
     Both happen only at a step the Trainer logs at: a run resumed from a checkpoint between two logging steps would
     log the mean loss of the steps since the resume in place of the mean over `logging_steps`, and the steps before it
-    nowhere.
+    nowhere. Under DDP the processes take the decision of any of them, since each reads its own clock and a process
+    that saves or stops alone leaves the others waiting at their next collective operation.
     """
 
     def __init__(self, hours: float, checkpoint_hours: float | None = None) -> None:
@@ -133,11 +134,17 @@ class TimeLimitCallback(TrainerCallback):
         if args.logging_strategy == IntervalStrategy.STEPS and state.global_step % state.logging_steps:
             return
         now = time.monotonic()
-        if now - self.start > self.seconds:
+        decision = 2 if now - self.start > self.seconds else 0  # 2: save and stop, 1: save
+        if not decision and self.checkpoint_seconds is not None and now - self.saved > self.checkpoint_seconds:
+            decision = 1
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            agreed = torch.tensor([decision], device=args.device)
+            torch.distributed.all_reduce(agreed, op=torch.distributed.ReduceOp.MAX)
+            decision = int(agreed.item())
+        if decision:
             control.should_save = True
+        if decision == 2:
             control.should_training_stop = True
-        elif self.checkpoint_seconds is not None and now - self.saved > self.checkpoint_seconds:
-            control.should_save = True
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
         self.saved = time.monotonic()
@@ -381,18 +388,22 @@ def train(arguments: ParsedArguments) -> Path:
                 logger.warning('resuming with --resume_despite_changes; the run started with %s', recorded)
             else:
                 check_same_run(recorded, identity)
-        else:
+        elif args.should_save:  # the main process writes the run's files, under DDP too
             output_dir.mkdir(parents=True, exist_ok=True)
             (output_dir / IDENTITY).write_text(json.dumps(identity, indent=2) + '\n')
-        # Written before training, so that a job killed before it stops on its own still leaves a resumable run.
-        (output_dir / INCOMPLETE).write_text('started\n')
+        if args.should_save:
+            # Written before training, so that a job killed before it stops on its own still leaves a resumable run.
+            (output_dir / INCOMPLETE).write_text('started\n')
     trainer.train(resume_from_checkpoint=resume)
     if trainer.state.global_step < trainer.state.max_steps:
-        (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
+        if args.should_save:
+            (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
         logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
         return output_dir
     saved = save_final_model(trainer)
     # After the save: a save that fails or is killed leaves the run resumable from its last checkpoint.
+    if not args.should_save:
+        return saved
     (output_dir / INCOMPLETE).unlink(missing_ok=True)
     if args.max_train_hours is not None:
         # The checkpoints only served to resume; the finished model is saved at the root.

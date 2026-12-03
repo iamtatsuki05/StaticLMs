@@ -109,6 +109,14 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             '--resume_from_checkpoint.'
         },
     )
+    ddp_bf16_gradients: bool = field(
+        default=False,
+        metadata={
+            'help': 'Under DDP, all-reduce the gradients in bf16 (torch.distributed bf16_compress_hook): half the '
+            'bytes of the all-reduce that limits the speed-up of a small model, at bf16 precision of the averaged '
+            'gradient.'
+        },
+    )
     input_lr_multiplier: float | None = field(
         default=None,
         metadata={

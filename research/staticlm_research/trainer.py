@@ -1,9 +1,11 @@
+import dataclasses
 import os
 import shutil
 from pathlib import Path
 from typing import Any
 
 import torch
+from accelerate.utils import DDPCommunicationHookType
 from torch import nn
 from transformers import PreTrainedModel
 
@@ -87,6 +89,13 @@ class ResearchTrainer(StaticLMTrainer):
                 raise ValueError('input_mask_rate needs a tokenizer with a mask token')
             # A generator of its own, so the masks do not draw from the random state of the rest of training.
             self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
+
+    def _build_accelerator_args(self, **kwargs: Any) -> dict[str, Any]:
+        args = super()._build_accelerator_args(**kwargs)
+        if self.args.ddp_bf16_gradients:
+            [handler] = args['kwargs_handlers']
+            args['kwargs_handlers'] = [dataclasses.replace(handler, comm_hook=DDPCommunicationHookType.BF16)]
+        return args
 
     def _keep_last_hidden(self, module: nn.Module, args: tuple[Any, ...]) -> None:
         self._last_hidden = args[0]

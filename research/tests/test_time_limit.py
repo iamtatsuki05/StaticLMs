@@ -143,6 +143,26 @@ def test_a_run_restarted_from_its_kept_state_continues_as_the_run_did(
     assert_same_weights(original, branch)
 
 
+def test_a_ddp_run_stops_when_one_process_reaches_the_limit_and_resumes_as_an_unbroken_one(
+    config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from research_resume_worker import run_resume_workers
+
+    monkeypatch.delenv('WORLD_SIZE', raising=False)
+    del config['validation_file']  # the dev loss under DDP is not what this checks
+    config = {key: value for key, value in config.items() if not key.startswith('eval_')}
+    unbroken = config | {'output_dir': str(tmp_path / 'unbroken'), 'max_train_hours': 1.0}
+    expected = run_resume_workers(unbroken, tmp_path / 'w0', nproc=2, skewed=False)[0]['logs']
+
+    run = config | {'output_dir': str(tmp_path / 'run')}
+    # Only rank 0's clock passes 1.5 s (at its second logging step, 8); a rank that stopped alone would hang the other.
+    stopped = run_resume_workers(run | {'max_train_hours': 1.5 / 3600}, tmp_path / 'w1', nproc=2, skewed=True)
+    assert (tmp_path / 'run' / INCOMPLETE).read_text() == '8\n'
+    resumed = run_resume_workers(run | {'max_train_hours': 1.0}, tmp_path / 'w2', nproc=2, skewed=False)
+    assert stopped[0]['logs'] + resumed[0]['logs'] == expected
+    assert_same_weights(tmp_path / 'unbroken', tmp_path / 'run')
+
+
 def test_checkpoint_hours_needs_max_train_hours(config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='checkpoint_hours'):
         parse(config | {'checkpoint_hours': 0.5})
