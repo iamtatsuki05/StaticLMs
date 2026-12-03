@@ -18,6 +18,8 @@ the end on the masked dev CE with a fixed mask (`staticlm_research.evaluate`), a
 """
 
 import argparse
+import hashlib
+import json
 import math
 import re
 import sys
@@ -117,7 +119,9 @@ def warmup_steps(size: Size, budget: str) -> int:
 def run_flags(size: Size, budget: str, lr: float, body: str = 'eurobert') -> str:
     """Flags of one run but its input (`overrides`): body and size, data budget (the first blocks of the training
     files, one epoch), schedule, warmup, rate, dev CE 20 times, and the probes every fifth evaluation (about 25, 50,
-    75 and 100%)."""
+    75 and 100%). The 20 in-training dev CEs are evenly spaced and drawn with the training collator's random masks
+    (design 6.5 asks for log-spaced, fixed-mask ones; the random masks move the value by about 0.005); only the
+    final `eval.json` uses a fixed mask."""
     spec = BODIES[body]
     if size.name not in spec.sizes:
         raise ValueError(f'{body} is written for sizes {spec.sizes}, not {size.name}')
@@ -212,7 +216,9 @@ def pp1_grid(rates: dict[str, float], budget: str = '0.706') -> dict[str, Any]:
         for body, family in _body_family_cells()
     ]
     axes = {'cell': {f'{body}-{family}': '' for body, family in _body_family_cells()}, 'seed': {'s0': '--seed 0'}}
-    return _grid(f'p2pp1_d{budget}', axes, rules)
+    # The rates are in the name, so a grid with other rates never takes these runs' outputs as its own.
+    tag = hashlib.sha256(json.dumps(rates, sort_keys=True).encode()).hexdigest()[:6]
+    return _grid(f'p2pp1_d{budget}_r{tag}', axes, rules)
 
 
 SIZE_NAMES = tuple(size.name for size in SIZES)
@@ -282,6 +288,8 @@ def in_checkout(grid: dict[str, Any], code: str) -> dict[str, Any]:
     """`grid` with its `code/` paths (the train config and the model configs) under the run root's link `code`."""
     if code == 'code':
         return grid
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', code):
+        raise ValueError(f'code must be the name of a link in the run root, got {code!r}')
     text = yaml.safe_dump(grid, sort_keys=False, width=1000)
     return yaml.safe_load(re.sub(r'(?<![\w/])code/', f'{code}/', text))
 

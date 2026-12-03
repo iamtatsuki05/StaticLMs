@@ -102,15 +102,19 @@ def test_glue_averages_are_percentages_of_the_main_metrics() -> None:
     assert glue.glue_averages(main) == pytest.approx({'glue_l4': 62.5})
 
 
-def test_a_short_run_of_every_task_writes_its_scores(checkpoint: Path, tmp_path: Path) -> None:
+def test_a_short_run_of_every_task_writes_its_scores(
+    checkpoint: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(checkpoint.parent)
+    model = checkpoint.name  # relative: every result records the model as given
     out = tmp_path / 'runs'
     common = ['--output_dir', str(out), '--learning_rates', '1e-3', '--batch_size', '16', '--device', 'cpu']
-    glue.main(['finetune', str(checkpoint), *common, '--max_train_examples', '32'])
+    glue.main(['finetune', model, *common, '--max_train_examples', '32'])
 
     records = read(out)
-    assert sorted(records) == sorted(f'{name}_lr0.001_s0.json' for name in TASKS)
+    assert sorted(records) == sorted(f'{name}_finetune-mean-b16-n32_lr0.001_s0.json' for name in TASKS)
     for name, task in TASKS.items():
-        record = records[f'{name}_lr0.001_s0.json']
+        record = records[f'{name}_finetune-mean-b16-n32_lr0.001_s0.json']
         expected = set(task.metrics) | (
             {f'{metric}_mismatched' for metric in task.metrics} if task.mismatched else set()
         )
@@ -127,15 +131,15 @@ def test_a_short_run_of_every_task_writes_its_scores(checkpoint: Path, tmp_path:
         assert record['steps'] == 2 * task.epochs  # two batches of 16 per epoch
         assert record['examples_per_second'] > 0
 
-    glue.main(['finetune', str(checkpoint), *common, '--tasks', 'rte', '--holdout', '0.1'])
-    held_out = read(out)['rte_lr0.001_s0_holdout.json']
+    glue.main(['finetune', model, *common, '--tasks', 'rte', '--holdout', '0.1'])
+    held_out = read(out)['rte_finetune-mean-b16-h0.1_lr0.001_s0.json']
     assert (held_out['holdout'], held_out['train_examples'], held_out['scored_examples']) == (0.1, 36, 4)
 
 
 def test_a_run_whose_record_exists_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out = tmp_path / 'runs'
     out.mkdir()
-    (out / 'cola_lr0.0001_s0.json').write_text('{"kept": true}\n')
+    (out / 'cola_finetune-mean-b32_lr0.0001_s0.json').write_text('{"kept": true}\n')
     ran = []
 
     def fake_finetune(run: glue.Run, *args: Any) -> dict[str, Any]:
@@ -146,10 +150,15 @@ def test_a_run_whose_record_exists_is_skipped(tmp_path: Path, monkeypatch: pytes
     flags = ['--output_dir', str(out), '--tasks', 'cola', 'rte', '--learning_rates', '1e-4']
     glue.main(['finetune', 'model', *flags])
 
-    assert ran == ['rte_lr0.0001_s0.json']
-    assert json.loads((out / 'cola_lr0.0001_s0.json').read_text()) == {'kept': True}
+    assert ran == ['rte_finetune-mean-b32_lr0.0001_s0.json']
+    assert json.loads((out / 'cola_finetune-mean-b32_lr0.0001_s0.json').read_text()) == {'kept': True}
     glue.main(['finetune', 'model', *flags])
-    assert ran == ['rte_lr0.0001_s0.json']
+    assert ran == ['rte_finetune-mean-b32_lr0.0001_s0.json']
+    # Another protocol is another result, not one already done.
+    glue.main(['finetune', 'model', *flags, '--pooling', 'cls', '--batch_size', '128'])
+    assert ran[1:] == ['cola_finetune-cls-b128_lr0.0001_s0.json', 'rte_finetune-cls-b128_lr0.0001_s0.json']
+    with pytest.raises(SystemExit):
+        glue.main(['finetune', str(tmp_path / 'model'), *flags])
 
 
 def test_shards_cover_every_item_once() -> None:
@@ -168,15 +177,16 @@ def test_shards_cover_every_item_once() -> None:
 
 
 def test_cbow_on_frozen_encoder_states(checkpoint: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(checkpoint.parent)
     out = tmp_path / 'runs'
     flags = ['--output_dir', str(out), '--seeds', '0', '1', '--max_train_examples', '32', '--device', 'cpu']
-    glue.main(['cbow', str(checkpoint), '--features', 'encoder', *flags])
+    glue.main(['cbow', checkpoint.name, '--features', 'encoder', *flags])
 
     records = read(out)
     assert len(records) == 2 * len(TASKS)
     for name, task in TASKS.items():
         for seed in (0, 1):
-            record = records[f'{name}_lr0.001_s{seed}.json']
+            record = records[f'{name}_cbow-encoder-n32_lr0.001_s{seed}.json']
             assert (record['mode'], record['batch_size'], record['epochs']) == ('cbow-encoder', 128, task.cbow_epochs)
             assert record['steps'] == task.cbow_epochs  # 32 examples are one batch
             assert all(math.isfinite(value) for value in record['metrics'].values())
@@ -185,7 +195,7 @@ def test_cbow_on_frozen_encoder_states(checkpoint: Path, tmp_path: Path, monkeyp
         raise AssertionError('every run is done; the encoder need not be loaded')
 
     monkeypatch.setattr(glue, 'encoder_featurizer', no_model)
-    glue.main(['cbow', str(checkpoint), '--features', 'encoder', *flags])
+    glue.main(['cbow', checkpoint.name, '--features', 'encoder', *flags])
 
 
 def test_encoder_vectors_leave_the_padding_out(checkpoint: Path) -> None:
@@ -211,17 +221,17 @@ def test_the_table_takes_the_median_over_seeds(tmp_path: Path) -> None:
     main = {'cola': 0.1, 'sst2': 0.9, 'mrpc': 0.8, 'qqp': 0.7, 'stsb': 0.6, 'mnli': 0.5, 'qnli': 0.4, 'rte': 0.3}
     for name, value in main.items():
         for seed, offset in enumerate((0.0, 0.1, -0.2)):
-            run = {'task': name, 'model': 'm', 'mode': 'finetune', 'learning_rate': 1e-4, 'holdout': 0.0}
+            run = {'task': name, 'model': 'm', 'variant': 'finetune-mean-b32', 'learning_rate': 1e-4}
             metrics = {TASKS[name].main: value + offset} | ({'accuracy_mismatched': 0.6} if name == 'mnli' else {})
             run |= {'metrics': metrics, 'main_score': value + offset}
-            (tmp_path / f'{name}_lr0.0001_s{seed}.json').write_text(json.dumps(run))
-    (tmp_path / 'cola_lr0.0001_s0_holdout.json').write_text(
-        json.dumps(run | {'task': 'cola', 'holdout': 0.1, 'main_score': 0.5})
+            (tmp_path / f'{name}_finetune-mean-b32_lr0.0001_s{seed}.json').write_text(json.dumps(run))
+    (tmp_path / 'cola_finetune-mean-b32-h0.1_lr0.0001_s0.json').write_text(
+        json.dumps(run | {'task': 'cola', 'variant': 'finetune-mean-b32-h0.1', 'main_score': 0.5})
     )
 
     full, holdout = glue.table([tmp_path])
 
-    assert (full['holdout'], holdout['holdout']) == (0.0, 0.1)
+    assert (full['variant'], holdout['variant']) == ('finetune-mean-b32', 'finetune-mean-b32-h0.1')
     assert full['scores'] == pytest.approx({name: 100 * value for name, value in main.items()} | {'mnli_mm': 60.0})
     assert full['seeds'] == dict.fromkeys([*main, 'mnli_mm'], 3)
     assert (full['glue8'], full['glue_l4']) == pytest.approx((53.75, 62.5))

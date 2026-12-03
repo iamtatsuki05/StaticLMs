@@ -213,26 +213,49 @@ def synchronize(device: torch.device) -> None:
 
 @dataclass(frozen=True)
 class Run:
-    """One (task, learning rate, seed) item of a job."""
+    """One (task, learning rate, seed) item of a job under one protocol, `variant` (see `variant`)."""
 
     task: Task
     learning_rate: float
     seed: int
     holdout: float
+    variant: str
 
     @property
     def file_name(self) -> str:
-        suffix = '_holdout' if self.holdout else ''
-        return f'{self.task.name}_lr{self.learning_rate:g}_s{self.seed}{suffix}.json'
+        return f'{self.task.name}_{self.variant}_lr{self.learning_rate:g}_s{self.seed}.json'
+
+
+def variant(
+    mode: str, holdout: float, max_train_examples: int | None, pooling: str = '', batch_size: int | None = None
+) -> str:
+    """The protocol of a run, in its file name and table key, so that two protocols never share a result: the mode
+    (`finetune`, `cbow-static`, `cbow-encoder`), pooling and batch size of a fine-tuning, the training cap and the
+    held-out share."""
+    parts = [mode]
+    if pooling:
+        parts.append(pooling)
+    if batch_size is not None:
+        parts.append(f'b{batch_size}')
+    if max_train_examples is not None:
+        parts.append(f'n{max_train_examples}')
+    if holdout:
+        parts.append(f'h{holdout:g}')
+    return '-'.join(parts)
 
 
 def plan(
-    tasks: Sequence[str], learning_rates: Sequence[float], seeds: Sequence[int], holdout: float, shard: tuple[int, int]
+    tasks: Sequence[str],
+    learning_rates: Sequence[float],
+    seeds: Sequence[int],
+    holdout: float,
+    shard: tuple[int, int],
+    protocol: str = 'finetune',
 ) -> list[Run]:
     """The runs of shard `i` of `k`: every k-th of the (task, learning rate, seed) items, starting at the i-th."""
     index, count = shard
     runs = [
-        Run(TASKS[task], learning_rate, seed, holdout)
+        Run(TASKS[task], learning_rate, seed, holdout, protocol)
         for task, learning_rate, seed in itertools.product(tasks, learning_rates, seeds)
     ]
     return runs[index::count]
@@ -379,6 +402,7 @@ def record(
         'task': run.task.name,
         'model': model_name_or_path,
         'mode': mode,
+        'variant': run.variant,
         'learning_rate': run.learning_rate,
         'seed': run.seed,
         'batch_size': batch_size,
@@ -539,25 +563,24 @@ def run_cbow(
 
 
 def table(directories: Sequence[Path]) -> list[dict[str, Any]]:
-    """One row per (model, mode, learning rate, holdout): each task's main metric (and MNLI-mm), the median over
+    """One row per (model, variant, learning rate): each task's main metric (and MNLI-mm), the median over
     seeds in percent, the number of seeds of each, and GLUE-8 and GLUE-L4 of the medians when every task is in."""
-    scores: dict[tuple[str, str, float, float], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    scores: dict[tuple[str, str, float], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for directory in directories:
         for path in sorted(directory.glob('*_lr*_s*.json')):
             run = json.loads(path.read_text())
-            row = scores[run['model'], run['mode'], run['learning_rate'], run['holdout']]
+            row = scores[run['model'], run['variant'], run['learning_rate']]
             row[run['task']].append(run['main_score'])
             if 'accuracy_mismatched' in run['metrics']:
                 row['mnli_mm'].append(run['metrics']['accuracy_mismatched'])
     rows = []
-    for (model, mode, learning_rate, holdout), by_task in sorted(scores.items()):
+    for (model, protocol, learning_rate), by_task in sorted(scores.items()):
         medians = {task: statistics.median(values) for task, values in by_task.items()}
         rows.append(
             {
                 'model': model,
-                'mode': mode,
+                'variant': protocol,
                 'learning_rate': learning_rate,
-                'holdout': holdout,
                 'scores': {task: 100 * medians[task] for task in [*TASKS, 'mnli_mm'] if task in medians},
                 'seeds': {task: len(values) for task, values in by_task.items()},
                 **glue_averages(medians),
@@ -568,16 +591,12 @@ def table(directories: Sequence[Path]) -> list[dict[str, Any]]:
 
 def format_table(rows: Sequence[Mapping[str, Any]]) -> str:
     columns = [*TASKS, 'mnli_mm', *AVERAGES]
-    lines = ['\t'.join(['model', 'mode', 'lr', 'holdout', *columns, 'seeds'])]
+    lines = ['\t'.join(['model', 'variant', 'lr', *columns, 'seeds'])]
     for row in rows:
         values = row['scores'] | {name: row[name] for name in AVERAGES if name in row}
         cells = [f'{values[column]:.1f}' if column in values else '-' for column in columns]
         seeds = min(row['seeds'].values())
-        lines.append(
-            '\t'.join(
-                [row['model'], row['mode'], f'{row["learning_rate"]:g}', f'{row["holdout"]:g}', *cells, str(seeds)]
-            )
-        )
+        lines.append('\t'.join([row['model'], row['variant'], f'{row["learning_rate"]:g}', *cells, str(seeds)]))
     return '\n'.join(lines)
 
 
@@ -626,10 +645,18 @@ def main(argv: list[str] | None = None) -> None:
         print(format_table(rows))
         return
 
+    if Path(args.model_name_or_path).is_absolute():
+        # Every result records the model as given.
+        parser.error('give the model as a Hub id or a relative path, not an absolute one')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
-    learning_rates = args.learning_rates if args.command == 'finetune' else [CBOW_LEARNING_RATE]
-    runs = plan(args.tasks, learning_rates, args.seeds, args.holdout, args.shard)
+    if args.command == 'finetune':
+        learning_rates = args.learning_rates
+        protocol = variant('finetune', args.holdout, args.max_train_examples, args.pooling, args.batch_size)
+    else:
+        learning_rates = [CBOW_LEARNING_RATE]
+        protocol = variant(f'cbow-{args.features}', args.holdout, args.max_train_examples)
+    runs = plan(args.tasks, learning_rates, args.seeds, args.holdout, args.shard, protocol)
     if args.command == 'cbow':
         run_cbow(runs, args.model_name_or_path, args.features, args.output_dir, args.max_train_examples, device)
         return

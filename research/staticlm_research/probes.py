@@ -32,6 +32,7 @@ MAX_LENGTH = 128
 PROBE_STEPS = 100
 """L-BFGS iterations of the logistic regression."""
 PROBE_WEIGHT_DECAY = 1e-4
+PROBE_SPLITS = (('sst2', 'train'), ('sst2', 'validation'), ('stsb', 'validation'))
 
 
 @cache
@@ -90,8 +91,7 @@ def probe_scores(encoder: PreTrainedModel, tokenizer: PreTrainedTokenizerBase) -
     """`sst2_probe_acc` and `stsb_cosine_spearman` of the frozen `encoder` (a `StaticLMModel` or any model whose
     output has `last_hidden_state`), in eval mode."""
     encoder.eval()
-    sst2_train, sst2_dev = glue_split('sst2', 'train'), glue_split('sst2', 'validation')
-    stsb = glue_split('stsb', 'validation')
+    sst2_train, sst2_dev, stsb = (glue_split(task, split) for task, split in PROBE_SPLITS)
     accuracy = linear_probe_accuracy(
         mean_pooled(encoder, tokenizer, sst2_train['sentence']),
         torch.tensor(sst2_train['label']),
@@ -113,6 +113,9 @@ class EncoderProbeCallback(TrainerCallback):
     def __init__(self, trainer: Trainer, every_steps: int) -> None:
         self.trainer = trainer
         self.every_steps = every_steps
+        # Read now, so that a missing dataset stops the run before training rather than at its first probe.
+        for task, split in PROBE_SPLITS:
+            glue_split(task, split)
 
     def on_evaluate(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any

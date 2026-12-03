@@ -71,9 +71,11 @@ def test_pp1_reads_each_bodys_rate_and_the_canary_times_both_scorings() -> None:
     runs = {run.name: run for run in expand(pp1_grid(rates))}
     canary = {run.name: run for run in expand(canary_grid())}
 
-    assert _flag(runs['p2pp1_d0.706_bert-static_s0'].flags, '--learning_rate') == ['1.000e-03']
-    assert _flag(runs['p2pp1_d0.706_eurobert-twin_s0'].flags, '--learning_rate') == ['4.000e-03']
-    assert _flag(runs['p2pp1_d0.706_eurobert-static_s0'].flags, '--max_train_samples') == [str(10766 * 128)]
+    name = pp1_grid(rates)['name']
+    assert name.startswith('p2pp1_d0.706_r') and pp1_grid(rates | {'bert': 2e-3})['name'] != name
+    assert _flag(runs[f'{name}_bert-static_s0'].flags, '--learning_rate') == ['1.000e-03']
+    assert _flag(runs[f'{name}_eurobert-twin_s0'].flags, '--learning_rate') == ['4.000e-03']
+    assert _flag(runs[f'{name}_eurobert-static_s0'].flags, '--max_train_samples') == [str(10766 * 128)]
     assert 'score_masked_only' not in canary['p2canary_dense_s0'].flags
     assert 'score_masked_only=true' in canary['p2canary_masked_s0'].flags
     assert all(_flag(run.flags, '--max_steps') == ['300'] for run in canary.values())
@@ -85,6 +87,8 @@ def test_a_grid_can_read_its_configs_from_another_checkout_link() -> None:
     assert all(run.train_config.startswith('code-p2/examples/') for run in runs)
     assert all(_flag(run.flags, '--config_name')[0].startswith('code-p2/research/config/model/') for run in runs)
     assert 'code/' not in ' '.join(run.flags.replace('code-p2/', '') for run in runs)
+    with pytest.raises(ValueError, match='code must be the name of a link'):
+        encoder_grid.in_checkout(pp2_grid(), '/abs/link')
 
 
 def test_the_alternative_bodies_are_refused_away_from_s2() -> None:

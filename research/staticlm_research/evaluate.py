@@ -70,11 +70,9 @@ def masked_lm_metrics(
     rows = [masker.torch_mask_tokens(row[None].cpu().clone()) for row in batch]
     inputs, labels = (torch.cat(part).to(batch.device) for part in zip(*rows, strict=True))
     scored = labels != -100
-    logits = model(inputs, labels=labels).logits
+    logits = model(inputs).logits
     assert logits is not None
-    if logits.dim() == 3:
-        logits = logits[scored]
-    losses = F.cross_entropy(logits.float(), labels[scored], reduction='none')
+    losses = F.cross_entropy(logits[scored].float(), labels[scored], reduction='none')
     counts = scored.sum(dim=1)
     if not counts.all():
         raise ValueError('a block has no masked token to score; use longer blocks')
