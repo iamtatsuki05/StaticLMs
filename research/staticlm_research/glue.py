@@ -177,7 +177,7 @@ def splits(
     data = load_task(task)
     train = data['train']
     if holdout:
-        parts = train.train_test_split(test_size=holdout, seed=HOLDOUT_SEED, keep_in_memory=True)
+        parts = train.train_test_split(test_size=holdout, seed=HOLDOUT_SEED)
         train, scored = parts['train'], {'': parts['test']}
     else:
         scored = {'': data[task.dev]}

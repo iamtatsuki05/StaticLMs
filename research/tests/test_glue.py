@@ -238,3 +238,17 @@ def test_the_table_takes_the_median_over_seeds(tmp_path: Path) -> None:
     assert holdout['scores'] == pytest.approx({'cola': 50.0}) and 'glue8' not in holdout
     glue.main(['table', str(tmp_path), '--output_file', str(tmp_path / 'table' / 'glue.json')])
     assert json.loads((tmp_path / 'table' / 'glue.json').read_text()) == [full, holdout]
+
+
+def test_the_holdout_split_of_a_dataset_on_disk_gives_fixed_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # load_dataset returns datasets backed by cache files, which an in-memory split refused.
+    rows = {'sentence': [f's{i}' for i in range(40)], 'label': [i % 2 for i in range(40)]}
+    datasets.DatasetDict({'train': datasets.Dataset.from_dict(rows)}).save_to_disk(tmp_path / 'sst2')
+    monkeypatch.setattr(glue, 'load_task', lambda task: datasets.load_from_disk(tmp_path / 'sst2'))
+
+    train, scored = glue.splits(TASKS['sst2'], 0.1, None)
+
+    assert scored[''].cache_files and scored['']['sentence'] == ['s11', 's27', 's4', 's24']
+    assert len(train) == 36 and not set(train['sentence']) & set(scored['']['sentence'])

@@ -1,4 +1,6 @@
 import json
+import socket
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -85,8 +87,56 @@ def test_logging_sends_the_table_and_summary_to_the_runs_own_id(
 
     glue_wandb.main([str(tmp_path), '--group', 'p2-glue'])
 
-    (_, started), (_, logged), (_, _) = calls
+    (_, started), (_, _) = calls
     assert started['group'] == 'p2-glue' and started['resume'] == 'allow' and started['id'].startswith('p2glue-')
     assert started['settings']['x_disable_meta'] and started['settings']['console'] == 'off'
-    assert len(logged['glue/results']['data']) == 4
+    assert len(summary['glue/results']['data']) == 4
     assert summary['glue/rte'] == pytest.approx(60.5)
+
+
+@pytest.mark.parametrize('spelling', ['./outputs/p2pp1_run_s0', 'outputs/x/../p2pp1_run_s0'])
+def test_spellings_of_one_model_are_one_run(tmp_path: Path, spelling: str) -> None:
+    write_results(tmp_path / 'a', 'outputs/p2pp1_run_s0', 'finetune-mean-b32', {'rte': 0.6}, seeds=1)
+    write_results(tmp_path / 'b', spelling, 'finetune-mean-b32', {'mrpc': 0.8}, seeds=1)
+
+    (run,) = glue_wandb.glue_runs([tmp_path / 'a', tmp_path / 'b'])
+
+    assert run.config['model'] == 'outputs/p2pp1_run_s0' and len(run.rows) == 2
+
+
+@pytest.mark.parametrize('model', ['/abs/outputs/r_s0', '../outputs/r_s0', 'r_s0', 'a/b/c'])
+def test_a_model_that_is_neither_a_run_nor_a_hub_id_is_refused(tmp_path: Path, model: str) -> None:
+    write_results(tmp_path, model, 'finetune-mean-b32', {'rte': 0.6}, seeds=1)
+
+    with pytest.raises(ValueError, match='model'):
+        glue_wandb.glue_runs([tmp_path])
+
+
+def test_a_result_given_twice_is_refused(tmp_path: Path) -> None:
+    write_results(tmp_path, 'outputs/r_s0', 'finetune-mean-b32', {'rte': 0.6})
+
+    with pytest.raises(ValueError, match='repeats the result'):
+        glue_wandb.glue_runs([tmp_path, tmp_path])
+
+
+def test_the_offline_record_holds_no_host_git_or_system_statistics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip('wandb')
+    write_results(tmp_path / 'results', 'outputs/r_s0', 'finetune-mean-b32', {'rte': 0.6})
+    monkeypatch.chdir(Path(__file__).parent)  # inside this repository, which has a git remote
+    monkeypatch.setenv('WANDB_MODE', 'offline')
+    monkeypatch.setenv('WANDB_SILENT', 'true')
+
+    glue_wandb.log_runs(glue_wandb.glue_runs([tmp_path / 'results']), 'p2-glue', dir=str(tmp_path / 'w'))
+
+    (record,) = (tmp_path / 'w').rglob('*.wandb')
+    data = record.read_bytes()
+    remote = subprocess.run(
+        ['git', 'remote', 'get-url', 'origin'], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    assert socket.gethostname().encode() not in data
+    assert b'p2-glue' in data and b'rte' in data
+    assert not remote or remote.encode() not in data
+    assert b'system.' not in data
+    assert not list((tmp_path / 'w').rglob('wandb-metadata.json'))
