@@ -382,3 +382,16 @@ def test_the_lstm_body_is_the_one_nearest_the_llama_bodys_count() -> None:
             assert gap <= abs(other * size._lstm_layer() + 2 * size.d_model - size.body('llama')), size.name
     with pytest.raises(ValueError, match='FLOPs are counted'):
         SIZES[2].flops_per_token('lstm')
+
+
+def test_the_sweep_centre_is_part_of_the_recipe() -> None:
+    flat = Recipe(body='llama', lr_centre=4e-3, lr_exponent=0.0)
+    assert Recipe().tag == 'r78fb0b'  # the first sweep keeps its names
+    assert flat.tag != Recipe(body='llama').tag
+
+    def rate(recipe: Recipe, size: str) -> float:
+        run = next(r for r in expand(lr_sweep_grid(recipe=recipe)) if r.name.endswith(f'_static_{size}_x1_s0'))
+        return float(run.flags.split('--learning_rate ')[1].split()[0])
+
+    assert rate(flat, 'S0') == rate(flat, 'S7') == pytest.approx(4e-3)
+    assert rate(Recipe(body='llama'), 'S0') > rate(Recipe(body='llama'), 'S7')

@@ -290,11 +290,12 @@ ABLATION_FAMILIES = tuple(name for name in FAMILIES if name not in ('trained', '
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
 
-def lr_centre(size: Size, body: str = 'lfm2') -> float:
-    """The centre of a size's sweep: 3e-3, the best rate measured at S2 (GPT-2 body, 12.85M trainable), scaled by
-    Porian et al.'s N^-0.36 of StaticLM's count, for every family. Only a centre: the sweep spans x0.5 to x2 around it
-    and the fit replaces it."""
-    return 3e-3 * (FAMILIES['static'].trainable(size, body) / 12.85e6) ** -0.36
+def lr_centre(size: Size, body: str = 'lfm2', centre: float = 3e-3, exponent: float = -0.36) -> float:
+    """The centre of a size's sweep: `centre` at 12.85M trained parameters (3e-3, the best rate measured at S2, GPT-2
+    body), scaled by N^`exponent` of StaticLM's count (Porian et al.'s -0.36), for every family. Only a centre: the
+    sweep spans x0.5 to x2 around it and the fit replaces it. The lfm2 sweep found the best rate nearly flat in size,
+    so a later sweep may take exponent 0."""
+    return centre * (FAMILIES['static'].trainable(size, body) / 12.85e6) ** exponent
 
 
 def steps(budget: str) -> int:
@@ -328,8 +329,11 @@ OPTIMISATION_DEFAULTS = {
     'adam_beta2': 0.95,
     'weight_decay': 0.01,
     'max_grad_norm': 1.0,
+    'lr_centre': 3e-3,
+    'lr_exponent': -0.36,
 }
-"""The optimisation settings of the first tagged sweep (p1lr_d0.353_r78fb0b, lfm2, wsd:0.3)."""
+"""The optimisation settings of the first tagged sweep (p1lr_d0.353_r78fb0b, lfm2, wsd:0.3), the sweep's centre
+included: a run named x1 is that centre, so another centre is another recipe."""
 
 
 @dataclass(frozen=True)
@@ -348,6 +352,8 @@ class Recipe:
     adam_beta2: float = 0.95
     weight_decay: float = 0.01
     max_grad_norm: float = 1.0
+    lr_centre: float = 3e-3
+    lr_exponent: float = -0.36
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
@@ -552,7 +558,7 @@ def lr_sweep_grid(
         budget,
         families,
         SIZES,
-        lambda size, family: lr_centre(size, recipe.body),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
         recipe,
         lr_multipliers=LR_MULTIPLIERS | extra,
     )
@@ -654,7 +660,7 @@ def canary_grid(
         '0.706',
         families,
         [SIZE['S2']],
-        lambda size, family: lr_centre(size, recipe.body),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
         recipe,
         input_lr_multipliers=input_lr_multipliers,
         data_seeds=data_seeds,
@@ -801,6 +807,8 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--model_config', default='', help="A model config other than the body's ({size}: S0-S7).")
     grid.add_argument('--size_overrides', help="text_config_overrides of a size other than the body's.")
     grid.add_argument('--schedule', default=Recipe.schedule, help='cosine:<floor> or wsd:<decay share>.')
+    grid.add_argument('--lr_centre', type=float, default=Recipe.lr_centre, help="The sweep's centre at 12.85M.")
+    grid.add_argument('--lr_exponent', type=float, default=Recipe.lr_exponent, help='The centre scales as N^this.')
     grid.add_argument(
         '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
     )
@@ -838,7 +846,14 @@ def main(argv: list[str] | None = None) -> None:
         print()
         return
     try:
-        recipe = Recipe(args.body, args.model_config, args.size_overrides, args.schedule)
+        recipe = Recipe(
+            args.body,
+            args.model_config,
+            args.size_overrides,
+            args.schedule,
+            lr_centre=args.lr_centre,
+            lr_exponent=args.lr_exponent,
+        )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
     except ValueError as error:
         parser.error(str(error))
