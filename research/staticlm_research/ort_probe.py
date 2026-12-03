@@ -3,7 +3,7 @@
     python -P ort_probe.py GRAPH IDS.npy [--save_logits OUT.npy]
 
 decodes the `(B, T)` ids of `IDS.npy` one position at a time from an empty cache and prints, as JSON, the peak resident
-memory of the process so far (MB, `ru_maxrss`) after importing numpy and onnxruntime, after opening the session and
+memory of the process so far (MB) after importing numpy and onnxruntime, after opening the session and
 after the last step, and the bytes of the cache. `staticlm_research.analyses memory` runs it in a child process, so that what it measures
 holds no torch, transformers or staticlm, which a process serving the graph does not import. Run with `-P`: the
 script's directory holds modules whose names could shadow others.
@@ -15,16 +15,23 @@ not yet written is masked as `OnnxBackend` masks it. One intra-op thread.
 import argparse
 import json
 import resource
-import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 
 def peak_mb() -> float:
-    """The peak resident memory of this process so far: `ru_maxrss` is in KiB on Linux and in bytes on macOS."""
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak / 1e6 if sys.platform == 'darwin' else peak * 1024 / 1e6
+    """The peak resident memory of this process so far, MB.
+
+    On Linux, `VmHWM` of `/proc/self/status`: `ru_maxrss` survives `execve`, so in a child process it reports the
+    parent's peak when that is higher. On macOS, `ru_maxrss` (bytes there).
+    """
+    status = Path('/proc/self/status')
+    if status.is_file():
+        line = next(line for line in status.read_text().splitlines() if line.startswith('VmHWM:'))
+        return int(line.split()[1]) * 1024 / 1e6
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
 
 
 def empty_states(session: Any, batch: int, capacity: int) -> dict[str, np.ndarray]:

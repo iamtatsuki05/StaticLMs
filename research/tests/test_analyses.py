@@ -352,6 +352,9 @@ def test_the_probe_decodes_as_the_backend_and_counts_the_cache(tmp_path: Path, b
         for i in session.get_inputs()[4:]
     )
     assert probe['cache_mb'] == cache / 1e6
+    # The child's own peak, not the parent's: this process holds torch and the model; numpy and onnxruntime alone
+    # take some tens of MB.
+    assert 0 < probe['peak_imports_mb'] < 200
 
 
 def test_memory_runs_the_probe_on_every_graph_and_batch(graphs: Graphs) -> None:
