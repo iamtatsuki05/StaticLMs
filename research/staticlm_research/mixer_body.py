@@ -3,18 +3,18 @@ exploration; research prototypes).
 
 `text_config` `{"model_type": "mixer_body", "mixers": ["conv", "delta", ...], ...}` builds a pre-norm residual
 stack: per layer `x + mixer(norm(x))`, then `x + ffn(norm(x))`, then a final RMSNorm. Every mixer keeps a state of
-fixed size, so a decode step costs the same at every position: no layer attends over a cache. Each mixer has two
+fixed size, so a decode step costs the same at every position, except `hymba`, whose attention heads read a cache. Each mixer has two
 forms written from its paper's equations: `forward` over a whole block (the state starts at zero for each sequence)
 and `step`, one position from a state, which `MixerStep` strings into an exported decode step. The tests hold the
 two equal.
 
-Mixers: `conv` (LFM2's gated short convolution), `mlstm` (xLSTM 7B's mLSTM), `rwkv7` (RWKV-7's time mix) and
-`delta` (a gated delta rule with a decay per channel, the recurrence of Kimi Delta Attention without its short
-convolutions). The delta-rule mixers share `dplr_chunked`, a chunked form of the diagonal-plus-low-rank recurrence
+Mixers: `conv` (LFM2's gated short convolution), `mlstm` (xLSTM 7B's mLSTM), `rwkv7` (RWKV-7's time mix), `delta`
+(a gated delta rule with a decay per channel, the recurrence of Kimi Delta Attention without its short convolutions)
+and `hymba` (Hymba-type parallel heads: attention beside `delta`'s recurrence; the one mixer whose step reads a
+cache). The delta-rule mixers share `dplr_chunked`, a chunked form of the diagonal-plus-low-rank recurrence
 in plain PyTorch, so that they train without a compiled kernel.
 """
 
-import math
 from typing import Any, Protocol, cast
 
 import torch
@@ -799,6 +799,3 @@ def matched_intermediate(config: dict[str, Any], target: int) -> int:
     base, slope = count(1), count(2) - count(1)
     guess = 1 + round((target - base) / slope)
     return min((w for w in (guess - 1, guess, guess + 1) if w >= 1), key=lambda w: (abs(count(w) - target), w))
-
-
-_ = math.pi  # math is used by the tools that import this module's constants
