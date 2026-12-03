@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Self, cast
 
 import torch
 import torch.nn.functional as F
+from huggingface_hub import HfApi
 from torch import nn
 from transformers import AutoModel, AutoTokenizer, GenerationMixin, PreTrainedModel, PreTrainedTokenizerFast
 from transformers import initialization as init
@@ -20,7 +21,7 @@ from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 
-from staticlm.model_card import write_model_card
+from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.static_table import read_static_table, static_model_file
 
@@ -395,19 +396,48 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         self.model_tags = ['staticlm']
 
     def save_pretrained(
-        self, save_directory: str | os.PathLike[str], is_main_process: bool = True, *args: Any, **kwargs: Any
+        self,
+        save_directory: str | os.PathLike[str],
+        is_main_process: bool = True,
+        state_dict: dict[str, torch.Tensor] | None = None,
+        push_to_hub: bool = False,
+        *args: Any,
+        **kwargs: Any,
     ) -> None:
         """`PreTrainedModel.save_pretrained`, then the model card, `README.md`.
 
         The card names staticlm as the library (`staticlm.model_card.write_model_card`). It replaces only a card
         staticlm wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
         the training arguments; saving the model again in its directory goes back to the card without them. A Trainer
-        checkpoint (a directory named `checkpoint-*`) gets no card. With
-        `push_to_hub=True`, transformers uploads before this card is written.
+        checkpoint (a directory named `checkpoint-*`) gets no card. With `push_to_hub=True`, the card is written before
+        the upload, as by `push_to_hub`: the staticlm card naming the repository, unless the repository holds a card
+        staticlm did not write, which is kept. The directory then holds the uploaded card.
         """
-        super().save_pretrained(save_directory, is_main_process, *args, **kwargs)
-        if is_main_process and not Path(save_directory).name.startswith(f'{PREFIX_CHECKPOINT_DIR}-'):
+        super().save_pretrained(save_directory, is_main_process, state_dict, push_to_hub, *args, **kwargs)
+        # With push_to_hub, _upload_modified_files has already written the card it uploaded.
+        checkpoint = Path(save_directory).name.startswith(f'{PREFIX_CHECKPOINT_DIR}-')
+        if is_main_process and not checkpoint and not push_to_hub:
             write_model_card(self, save_directory)
+
+    def _upload_modified_files(
+        self, working_dir: str | os.PathLike[str], repo_id: str, *args: Any, **kwargs: Any
+    ) -> Any:
+        """The upload of `push_to_hub` and `save_pretrained(..., push_to_hub=True)`, with the staticlm card.
+
+        transformers has written `README.md` into `working_dir`: the card of the Hub repository with `model_tags`
+        added, or for a repository without a card its own. This replaces it with the staticlm card, with the tags
+        `model_tags` and `repo_id` in the usage examples, unless the repository holds a card staticlm did not write
+        (one without `MARKER`); that card is uploaded as transformers wrote it. A card staticlm wrote is replaced
+        whole, its tags included, as `save_pretrained` replaces it in a directory.
+        """
+        readme = Path(working_dir) / 'README.md'
+        if MARKER in readme.read_text(encoding='utf-8') or not HfApi().file_exists(
+            repo_id, 'README.md', token=kwargs.get('token')
+        ):
+            readme.unlink()  # write_model_card keeps a card without MARKER
+            # PreTrainedModel.push_to_hub appends the tags it is given to model_tags.
+            write_model_card(self, working_dir, model_id=repo_id, tags=self.model_tags)
+        return super()._upload_modified_files(working_dir, repo_id, *args, **kwargs)
 
     @classmethod
     def from_model2vec(
