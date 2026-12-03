@@ -9,11 +9,12 @@ The decoder has the shape of the research ReScan decoder (`research/staticlm_res
 - `summarize.py`: prints the JSON files of one output directory as Markdown tables.
 - `runs_*.txt`: the conditions, one run per line: a run name, then the arguments of `s2s.py`.
 
-The only changes from the code that produced the prototype's numbers are lint fixes: an unused import removed, imports sorted, and a context manager for reading the JSON files.
+The only changes from the code that produced the prototype's numbers are formatting and lint fixes: `ruff format`, an unused import removed, imports sorted, and a context manager for reading the JSON files.
 
 ## Running it
 
 ```bash
+mkdir -p data out
 python prep.py data                                                   # pair data into data/
 while read -r name args; do                                           # one list of conditions, in order
     python s2s.py --data data --out out --name "$name" $args
@@ -28,6 +29,6 @@ The lists were run in this order: `runs_smoke.txt`, `runs_pilot_para.txt` and `r
 - The sentence vector is the sum of the rows of the input sentence. The table is divided by the median row norm, as `load_static_table` does.
 - `--cond raw` adds `proj(z)` at every position; `--cond res` adds `proj(z - sum of the rows of the generated tokens)`; `--cond show` adds `proj(z)` and the row of the previous target token, the control for `res`. `--map` first multiplies `z` by a learned `D x D` matrix initialized to the identity.
 - `--vec oracle` passes the sum of the rows of the reference output instead of the input (the upper bound of reconstruction). `--cond none` is a language model without a sentence vector.
-- The output layer covers only the tokens that appear on the output side of the training data, plus `[UNK]` and EOS. Out-of-vocabulary tokens in the dev and test outputs are scored as `[UNK]`.
+- The output layer covers only the tokens that appear on the output side of the training data, plus `[UNK]` and EOS. For the cross-entropy, out-of-vocabulary tokens in the dev and test outputs are scored as `[UNK]`; BLEU and chrF compare against the original references.
 - BLEU and chrF compare the output and the reference after both are decoded by the tokenizer (lowercased, and with accents removed by the multilingual model), with sacrebleu's defaults (BLEU 13a; chrF character order 6, word order 0).
 - No checkpoint is saved; each run is scored at the end of training.
