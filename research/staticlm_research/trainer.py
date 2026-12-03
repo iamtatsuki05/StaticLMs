@@ -162,7 +162,15 @@ class ResearchTrainer(StaticLMTrainer):
         size = self.args.block_diffusion_size
         assert size is not None
         if model.training:
-            loss = block_diffusion_loss(model, input_ids, size, self.mask_token_id, self.mask_generator)
+            rates = self.args.block_diffusion_rates
+            loss = block_diffusion_loss(
+                model,
+                input_ids,
+                size,
+                self.mask_token_id,
+                self.mask_generator,
+                (rates[0], rates[1]) if rates else None,
+            )
         else:
             loss = block_bound(model, input_ids, size, self.mask_token_id, self.bound_generator)
         return (loss, {'loss': loss}) if return_outputs else loss

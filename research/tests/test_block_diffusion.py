@@ -254,6 +254,8 @@ def test_a_block_diffusion_run_trains_scores_the_bound_and_records_its_block_siz
     ('flags', 'message'),
     [
         (('--block_diffusion_size', '0'), 'at least 1'),
+        (('--block_diffusion_size', '4', '--block_diffusion_rates', '0.9', '0.2'), 'two numbers'),
+        (('--block_diffusion_rates', '0.1', '0.2'), 'needs block_diffusion_size'),
         (('--block_diffusion_size', '4', '--input_mask_rate', '0.1'), 'not run with input_mask_rate'),
         (('--block_diffusion_size', '4', '--downstream_eval_suite', 'training'), 'downstream_eval_suite'),
     ],
@@ -278,3 +280,25 @@ def test_a_run_starts_from_the_weights_of_init_from(lfm2_config: dict[str, Any],
     for (name, p), q, r in zip(model.state_dict().items(), start.state_dict().values(), other.state_dict().values()):
         assert torch.equal(p, q), name
     assert any(not torch.equal(q, r) for q, r in zip(start.state_dict().values(), other.state_dict().values()))
+
+
+def test_the_training_masks_follow_block_diffusion_rates(
+    lfm2_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import staticlm_research.block_diffusion as bd
+
+    seen: list[tuple[float, float]] = []
+    draw = bd.draw_masks
+
+    def recording(shape: Any, size: int, rates: tuple[float, float], generator: Any) -> Any:
+        seen.append(rates)
+        return draw(shape, size, rates, generator)
+
+    monkeypatch.setattr(bd, 'draw_masks', recording)
+    trainer = build_trainer(parse(lfm2_config, '--block_diffusion_size', '4', '--block_diffusion_rates', '0.2', '0.6'))
+    batch = next(iter(trainer.get_train_dataloader()))
+    assert trainer.model is not None
+
+    trainer.compute_loss(trainer.model.train(), dict(batch))
+
+    assert seen == [(0.2, 0.6)]

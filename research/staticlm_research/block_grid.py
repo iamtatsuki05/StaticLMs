@@ -76,6 +76,14 @@ PRESETS = {
     'q1init': Preset(
         "Q1: BD L4 at S2 for 0.353B from P1's S2 0.353B model (0.706B in all)", '0.353', ('bd4',), ('S2',), init=True
     ),
+    'g1init': Preset(
+        "X7: the BD L4 ladder from P1's next-token model of each size at 1.41B, 0.353B more",
+        '0.353',
+        ('bd4',),
+        tuple(s.name for s in SIZES),
+        group='p3-ladder',
+        init=True,
+    ),
     'q2': Preset(
         "Q2: BD L4 at S2 and S5, x0.5-x2 of P1's rate, 0.353B",
         '0.353',
@@ -127,15 +135,13 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
     preset = PRESETS[name]
     if preset.init != (init_from is not None):
         raise ValueError(f'{name} {"needs" if preset.init else "does not take"} init_from')
-    registry = dict(P3_FAMILIES)
+    registry = P3_FAMILIES
     if init_from is not None:
         path = Path(init_from)
         if path.is_absolute() or init_from.startswith('~') or '..' in path.parts:
             raise ValueError(f'init_from must be a path inside the run root: {init_from}')
-        registry = {
-            label: replace(family, objective=f'{family.objective} --init_from {init_from}')
-            for label, family in registry.items()
-        }
+        if len(preset.sizes) > 1 and '{size}' not in init_from:
+            raise ValueError(f'{name} spans sizes, so init_from must name the model of each by {{size}}')
     out = _cell_grid(
         f'p3{name}_d{preset.budget}_{recipe.tag}',
         preset.group,
@@ -149,6 +155,10 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
         registry=registry,
         downstream=False,
     )
+    if init_from is not None:
+        for rule in out['rules']:
+            if 'flags' in rule:
+                rule['flags'] += f' --init_from {init_from.format(size=rule["when"]["size"][0])}'
     out['rules'] += [{'when': when, 'skip': True} for when in SKIPPED.get(name, [])]
     return out
 
@@ -160,7 +170,9 @@ def main(argv: list[str] | None = None) -> None:
     command = commands.add_parser('grid', help='Print the grid file of a preset.')
     command.add_argument('preset', choices=sorted(PRESETS))
     command.add_argument('--lr_fit', type=Path, required=True, help="P1's fit of the recipe's sweep (scaling fit).")
-    command.add_argument('--init_from', help="Run-root relative directory of P1's saved model (q1init).")
+    command.add_argument(
+        '--init_from', help="Run-root relative directory of P1's saved model (q1init); {size} for each size (g1init)."
+    )
     command.add_argument('--body', default='llama', help="P1's body (default: llama).")
     command.add_argument('--model_config', default='')
     command.add_argument('--size_overrides')

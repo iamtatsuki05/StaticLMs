@@ -18,7 +18,7 @@ the same tokens unless a score difference of about 1e-6 moves a draw across a bo
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 import torch
@@ -80,6 +80,18 @@ def sample_rows(
     return tokens.astype(np.int64), chosen / total
 
 
+def max_probability(logits: np.ndarray, temperature: float = 1.0, top_p: float = 1.0) -> np.ndarray:
+    """`(R,)` the largest probability of each row's distribution as `sample_rows` samples it, in float64."""
+    scores = logits.astype(np.float64) / temperature
+    weights = np.exp(scores - scores.max(axis=1, keepdims=True))
+    if top_p < 1:
+        ordered = -np.sort(-weights, axis=1)
+        cumulative = np.cumsum(ordered, axis=1)
+        keep = (cumulative - ordered) < top_p * cumulative[:, -1:]
+        return 1 / np.where(keep, ordered, 0.0).sum(axis=1)
+    return 1 / weights.sum(axis=1)
+
+
 def reference_sample_rows(logits: np.ndarray, uniforms: np.ndarray) -> np.ndarray:
     """The plain float64 inverse CDF at temperature 1 (one cumulative sum over the vocabulary), for tests and the
     sampler benchmark."""
@@ -92,16 +104,24 @@ def reference_sample_rows(logits: np.ndarray, uniforms: np.ndarray) -> np.ndarra
 
 @dataclass(frozen=True)
 class Commit:
-    """Which sampled positions a call commits: those whose sampled token has probability at least `tau`, and the most
-    confident one in any case; or, with `calls`, a block in that many calls, the most confident ceil(masked / calls
-    left) each time. Exactly one of the two."""
+    """Which positions a call commits: those whose confidence is at least `tau`, and the most confident one in any
+    case; or, with `calls`, a block in that many calls, the most confident ceil(masked / calls left) each time.
+    Exactly one of the two.
+
+    The confidence (`by`): `'sample'`, the probability of the token sampled at the position, every masked position
+    sampled (the design's rule, section 4.3); `'max'`, the largest probability of the position's distribution, and
+    only the committed positions are sampled (LLaDA's and EB-Sampler's rule, review item X3), which saves the
+    sampling of the positions that stay masked."""
 
     tau: float | None = None
     calls: int | None = None
+    by: Literal['sample', 'max'] = 'sample'
 
     def __post_init__(self) -> None:
         if (self.tau is None) == (self.calls is None):
             raise ValueError('give tau or calls, not both or neither')
+        if self.by not in ('sample', 'max'):
+            raise ValueError(f"by must be 'sample' or 'max', not {self.by!r}")
         if self.calls is not None and self.calls < 1:
             raise ValueError(f'calls must be at least 1, got {self.calls}')
 
@@ -219,9 +239,15 @@ def block_generate(
                 where = np.flatnonzero(open_[row])
                 if not len(where):
                     continue
-                drawn, probs = sample_rows(scores[row, : len(where)], uniforms[row, where], temperature, top_p)
-                chosen = commit.choose(probs, call)
-                tokens[row, start + where[chosen]] = drawn[chosen]
+                rows = scores[row, : len(where)]
+                if commit.by == 'max':
+                    chosen = commit.choose(max_probability(rows, temperature, top_p), call)
+                    drawn, _ = sample_rows(rows[chosen], uniforms[row, where[chosen]], temperature, top_p)
+                else:
+                    drawn, probs = sample_rows(rows, uniforms[row, where], temperature, top_p)
+                    chosen = commit.choose(probs, call)
+                    drawn = drawn[chosen]
+                tokens[row, start + where[chosen]] = drawn
                 masked[row, start + where[chosen]] = False
             call += 1
     return tokens, calls

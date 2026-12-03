@@ -43,7 +43,7 @@ def test_every_family_trains_p1s_count() -> None:
 @pytest.mark.parametrize('label', sorted(PRESETS))
 def test_every_preset_expands(label: str) -> None:
     preset = PRESETS[label]
-    out = grid(label, FIT, RECIPE, 'outputs/p1run' if preset.init else None)
+    out = grid(label, FIT, RECIPE, 'outputs/p1_{size}' if preset.init else None)
     runs = expand(out)
 
     cells = len(preset.families) * len(preset.sizes) * len(preset.seeds) * max(1, len(preset.lr_multipliers))
@@ -75,3 +75,14 @@ def test_a_fit_of_another_recipe_is_refused(tmp_path, capsys) -> None:  # type: 
     with pytest.raises(SystemExit):
         main(['grid', 'q1', '--lr_fit', str(fit)])
     assert 'fitted on the sweep of recipe r000000' in capsys.readouterr().err
+
+
+def test_each_size_of_an_initialised_ladder_starts_from_its_own_model() -> None:
+    runs = expand(grid('g1init', FIT, RECIPE, 'outputs/p1_d1.41_{size}'))
+
+    assert len(runs) == 8
+    for run in runs:
+        size = run.name.split('_bd4_')[1].split('_')[0]
+        assert run.flags.endswith(f' --init_from outputs/p1_d1.41_{size}')
+    with pytest.raises(ValueError, match='by {size}'):
+        grid('g1init', FIT, RECIPE, 'outputs/p1run')

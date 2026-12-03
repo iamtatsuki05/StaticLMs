@@ -1,6 +1,7 @@
 """The sampler and the block decoder of `staticlm_research.block_sampler`, on PyTorch and on ONNX."""
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from staticlm_research.block_sampler import (
     TorchDenoiser,
     ar_generate,
     block_generate,
+    max_probability,
     reference_sample_rows,
     sample_rows,
 )
@@ -68,6 +70,9 @@ def test_the_commit_rule() -> None:
 
 
 def save(tmp_path: Path, body: str) -> StaticLMForCausalLM:
+    """A tiny model, exported to a graph that scores chosen positions (the tests that call it need the onnx extra)."""
+    for module in ('onnxruntime', 'onnxscript'):
+        pytest.importorskip(module)
     model = save_model(tmp_path, body).eval()
     export_onnx_model(str(tmp_path), scores='chosen')
     return model
@@ -78,6 +83,7 @@ CASES = {
     'L2 in 2 calls': (2, Commit(calls=2), 8),
     'L8 in 3 calls': (8, Commit(calls=3), 16),
     'one block with the prompt in it': (32, Commit(tau=0.3), 20),
+    'L4, confidence by the largest probability': (4, Commit(tau=0.5, by='max'), 8),
 }
 
 
@@ -155,7 +161,48 @@ def test_next_token_sampling_is_the_same_on_torch_and_onnx(tmp_path: Path, body:
 
 
 def test_block_decoding_on_onnx_needs_a_graph_that_scores_chosen_positions(tmp_path: Path) -> None:
+    pytest.importorskip('onnxscript')
     save_model(tmp_path, 'lfm2')
     export_onnx_model(str(tmp_path))
     with pytest.raises(ValueError, match="scores='chosen'"):
         OnnxDenoiser(OnnxBackend.from_pretrained(str(tmp_path)), 4)
+
+
+@pytest.mark.parametrize('top_p', [1.0, 0.7])
+def test_the_largest_probability_is_that_of_the_sampled_distribution(top_p: float) -> None:
+    logits = np.array([[2.0, 1.0, 0.5, -1.0]], dtype=np.float32)
+    p = np.exp(logits[0].astype(np.float64))
+    p /= p.sum()
+    if top_p < 1:
+        p = p[:2] / p[:2].sum()  # the nucleus: 0.61 alone is below 0.7, with 0.22 it reaches it
+
+    assert max_probability(logits, top_p=top_p)[0] == pytest.approx(p.max())
+    # The token sampled at u = 0 is the first with weight, and its probability is the same.
+    assert sample_rows(logits, np.zeros(1), top_p=top_p)[1][0] == pytest.approx(p.max())
+
+
+def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
+    import staticlm_research.block_sampler as sampler
+
+    sampled: list[int] = []
+    real = sampler.sample_rows
+
+    def counting(logits: np.ndarray, *args: Any) -> tuple[np.ndarray, np.ndarray]:
+        sampled.append(len(logits))
+        return real(logits, *args)
+
+    monkeypatch.setattr(sampler, 'sample_rows', counting)
+    # Four masked positions, one confident (0.9 after softmax) and three flat: one committed per call at tau 0.5.
+    scores = np.tile(np.array([[0.0] * 6]), (4, 1)).astype(np.float32)
+    scores[2, 1] = 10.0
+    tokens, calls = block_generate(
+        lambda tokens, start, end, wanted: scores[None, wanted[0]],
+        np.zeros((1, 4), dtype=np.int64),
+        4,
+        4,
+        5,
+        Commit(tau=0.5, by='max'),
+        np.random.default_rng(0),
+    )
+
+    assert tokens[0, 6] == 1 and calls == 4 and sampled == [1, 1, 1, 1]

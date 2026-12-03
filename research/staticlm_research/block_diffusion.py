@@ -150,17 +150,27 @@ def draw_masks(
 
 
 def draw_bound_masks(
-    shape: torch.Size, block_size: int, generator: torch.Generator
+    shape: torch.Size, block_size: int, generator: torch.Generator, eligible: torch.Tensor | None = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Bound masks: per block k uniform in 1..L and a uniform subset of k positions. Returns the `(B, N)` mask and
-    the `(B, N)` weight L / k of each token's block."""
+    """Bound masks: per block, of its m `eligible` positions (default all L), k uniform in 1..m and a uniform subset
+    of k of them. Returns the `(B, N)` mask and the `(B, N)` weight m / k of each token's block (0 where m = 0).
+
+    With some positions known (a context inside the block), this is the bound on the others given them."""
     batch, length = shape
     device = generator.device
     count = length // block_size
-    k = torch.randint(1, block_size + 1, (batch, count, 1), generator=generator, device=device)
-    rank = torch.rand((batch, count, block_size), generator=generator, device=device).argsort(dim=-1).argsort(dim=-1)
-    masked = (rank < k).flatten(1)
-    weight = (block_size / k).expand(-1, -1, block_size).flatten(1)
+    allowed = (
+        torch.ones((batch, count, block_size), dtype=torch.bool, device=device)
+        if eligible is None
+        else eligible.reshape(batch, count, block_size)
+    )
+    m = allowed.sum(dim=-1, keepdim=True)
+    k = (torch.rand((batch, count, 1), generator=generator, device=device) * m).floor() + 1
+    draws = torch.rand((batch, count, block_size), generator=generator, device=device)
+    # The positions that are not eligible rank last, so the k smallest ranks are eligible ones.
+    rank = torch.where(allowed, draws, 2.0).argsort(dim=-1).argsort(dim=-1)
+    masked = ((rank < k) & allowed).flatten(1)
+    weight = torch.where(m > 0, m / k, 0.0).expand(-1, -1, block_size).flatten(1)
     return masked, weight.to(torch.float32)
 
 

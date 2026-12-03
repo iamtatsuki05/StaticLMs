@@ -139,6 +139,13 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         },
     )
 
+    block_diffusion_rates: list[float] | None = field(
+        default=None,
+        metadata={
+            'help': 'The range (two numbers) of the mask rate per block in block-diffusion training; default the clipped '
+            'range BD3-LM reports for the block size (staticlm_research.block_diffusion.MASK_RATES), else 0 1.'
+        },
+    )
     init_from: str | None = field(
         default=None,
         metadata={
@@ -149,6 +156,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.block_diffusion_rates is not None and self.block_diffusion_size is None:
+            raise ValueError('block_diffusion_rates needs block_diffusion_size')
         if self.block_diffusion_size is not None:
             if self.block_diffusion_size < 1:
                 raise ValueError(f'block_diffusion_size must be at least 1, got {self.block_diffusion_size}')
@@ -158,6 +167,9 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 # The suite scores next-token likelihoods, which a denoiser does not give.
                 'downstream_eval_suite': self.downstream_eval_suite,
             }
+            rates = self.block_diffusion_rates
+            if rates is not None and not (len(rates) == 2 and 0 <= rates[0] <= rates[1] <= 1 and rates[1] > 0):
+                raise ValueError(f'block_diffusion_rates must be two numbers 0 <= low <= high <= 1, got {rates}')
             given = [name for name, value in others.items() if value is not None]
             if given:
                 raise ValueError(f'block_diffusion_size is not run with {", ".join(given)}')
