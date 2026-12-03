@@ -1035,7 +1035,8 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             cache (`Cache`, *optional*):
                 The Transformer's key and value cache, when it has one.
             use_cache (`bool`, *optional*):
-                Return the cache.
+                Return the cache. Unset, the Transformer's `use_cache` decides, except with `labels`: a training or
+                scoring step builds no cache unless `use_cache=True` asks for it.
             labels (`torch.Tensor`, *optional*):
                 `(B, T)` ids, usually `input_ids`. The loss shifts them: `logits[:, t]` is scored against
                 `labels[:, t + 1]`. `-100` is ignored.
@@ -1049,6 +1050,8 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             `CausalLMOutputWithPast`: `(B, T, V)` `logits` and, if `labels` is given, the mean token cross-entropy
             `loss`.
         """
+        if labels is not None and use_cache is None:
+            use_cache = False
         out = self.model(
             input_ids,
             attention_mask=attention_mask,

@@ -221,7 +221,7 @@ def continuation_metrics(
 
 def causal_lm_metrics(model: PreTrainedModel, input_ids: torch.Tensor) -> PerBlockMetrics:
     """`ce`, the mean cross-entropy of each block's next tokens. The first token of a block is not scored."""
-    logits = model(input_ids).logits
+    logits = model(input_ids, use_cache=False).logits
     assert logits is not None
     yield 'ce', _next_token_cross_entropy(logits, input_ids).mean(dim=1)
 
@@ -234,7 +234,7 @@ def _scored_rows(batch: dict[str, torch.Tensor]) -> torch.Tensor:
 def _packed_causal_lm_metrics(model: StaticLMForCausalLM, batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
     """`ce` of each packed row that has a scored token (`_scored_rows`): the mean over the tokens its `labels` score,
     each predicted within its own text."""
-    logits = model(batch['input_ids'], document_ids=batch['document_ids']).logits
+    logits = model(batch['input_ids'], document_ids=batch['document_ids'], use_cache=False).logits
     assert logits is not None
     scored = batch['labels'][:, 1:] != -100
     losses = _next_token_cross_entropy(logits, batch['labels'])  # 0 at the labels -100

@@ -441,6 +441,19 @@ def test_cache_gives_the_logits_of_a_full_pass() -> None:
     torch.testing.assert_close(step[:, -1], logits(model, x)[:, -1])
 
 
+def test_a_forward_with_labels_builds_no_cache_unless_asked() -> None:
+    model = make_model(num_hidden_layers=2).train()
+    x = torch.randint(0, V, (2, T))
+    assert model.config.get_text_config().use_cache
+
+    trained, cached = model(x, labels=x), model(x, labels=x, use_cache=True)
+
+    assert trained.cache is None and cached.cache is not None and model(x).cache is not None
+    assert torch.equal(trained.logits, cached.logits) and torch.equal(trained.loss, cached.loss)
+    params = [p for p in model.parameters() if p.requires_grad]
+    assert all(map(torch.equal, torch.autograd.grad(trained.loss, params), torch.autograd.grad(cached.loss, params)))
+
+
 @pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
 @pytest.mark.parametrize('do_sample', [False, True])
 def test_generate_gives_the_same_tokens_with_and_without_the_cache(do_sample: bool, output_embedding: str) -> None:
