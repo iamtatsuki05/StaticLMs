@@ -6,6 +6,7 @@ This directory holds the research models and tools that staticlm was built with.
 - `config/`: the model JSON files, training and evaluation YAML files of these models, and the AutoTP DeepSpeed config `train/ds_config/ds_zero0_tp.json`.
 - `prelim/`: the preliminary prototype (`sd.py`, `flow.py`), the reference of the parity check.
 - `tools/check_prelim_parity.py`: the parity check against the prototype (section 1 below).
+- `staticlm_research/sweep.py` and `config/sweep/`: grids of runs and their launcher ([Sweeps](#sweeps)).
 - `staticlm_research/downstream.py` and `tools/check_blimp_by_hand.py`: downstream evaluation through lm-evaluation-harness ([Downstream evaluation](#downstream-evaluation)).
 - `tests/`: the tests of all of the above.
 
@@ -410,6 +411,18 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 | `training` | LAMBADA-OpenAI (500 items), SciQ and ARC-Easy (300 each), zero-shot; for `downstream_eval_suite` |
 
 The output file holds each task's metrics, their standard errors, the seconds it took and `truncated_share`, the share of contexts the harness cut from the left to the model's 512 positions. lm_eval's `hf` model does not score a StaticLM correctly as it is: the BERT tokenizer of the static models has no BOS or EOS token, so the harness's default encoding wraps text in `[CLS]` ... `[SEP]` and cuts the continuation at the wrong token, and it has no token to put before a sentence scored alone. `StaticLMHarnessModel` encodes without special tokens and opens every context with `[CLS]`, as every training document opens. `research/tests/test_downstream.py` checks scores through the harness against the same scores computed from the model's logits; `tools/check_blimp_by_hand.py MODEL` does the same for one BLiMP paradigm of a trained model.
+
+## Sweeps
+
+`staticlm_research.sweep` turns a grid file into runs and submits them to Slurm. A grid file names axes, each a map from a label to the flags it adds; the runs are the product of the axes, named `<name>_<label>_<label>...`, so a run keeps its name when an axis grows. `rules` add `flags` or `sbatch` options to the runs a `when` clause matches, `skip` them, or put them in a later `tier`. The docstring of `sweep.py` shows the format; `config/sweep/p1_p0_throughput.yaml` is an example.
+
+```bash
+PYTHONPATH=research python -m staticlm_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
+python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x --max_jobs 4 \
+  --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
+```
+
+`launch` writes each run as one line (`name|wandb group|entry|eval block sizes|train config file|flags`) to `RUN_ROOT/runs/<grid name>/<run>.txt`, and submits `--script` with `W` and `RUNS` in its environment, as job `<job_prefix>-<run>`. It skips a run whose `outputs/<run>/eval.json` exists or whose job is queued, submits the rest in tier and grid order until `--max_jobs` jobs with the prefix are queued (with `--share N --others PREFIX ...`, until as many as the other workers' queued jobs leave of N, never below `--min_jobs`), and gives a run up after `--max_attempts` failures (an `outputs/<run>.failed-*` directory, or an unfinished `outputs/<run>` with no queued job). A run of a later tier is submitted only when no run of a lower tier waits to be submitted, so it takes only the slots the lower tiers leave free. It is safe to run at any time; running it at the end of each job keeps the queue full.
 
 ## DeepSpeed AutoTP
 
