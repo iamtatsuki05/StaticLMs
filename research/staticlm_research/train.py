@@ -46,7 +46,7 @@ from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
-from staticlm_research.trainer import COMPLETE, ResearchTrainer, complete_checkpoints
+from staticlm_research.trainer import COMPLETE, INCOMPLETE, ResearchTrainer, complete_checkpoints
 from staticlm_research.training_args import ResearchTrainingArguments
 
 # Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
@@ -55,8 +55,6 @@ logger = logging.getLogger('staticlm_research.train')
 FIT_BLOCKS = 256
 """Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
 
-INCOMPLETE = 'incomplete'
-"""The file in `output_dir` of a run that `max_train_hours` stopped; it holds the step it stopped at."""
 
 IDENTITY = 'run_identity.json'
 """The file in `output_dir` that records the code commit and the arguments a chunked run started with."""
@@ -148,10 +146,12 @@ class TimeLimitCallback(TrainerCallback):
             control.should_training_stop = True
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
-        self.saved = time.monotonic()
-        if state.is_world_process_zero and args.output_dir is not None:
-            # The step a job killed from now on has reached, for a launcher that counts progress.
-            (Path(args.output_dir) / INCOMPLETE).write_text(f'{state.global_step}\n')
+        # Only a save that left a complete checkpoint restarts the interval; after a failed one the next is due now.
+        if (
+            args.output_dir is not None
+            and (Path(args.output_dir) / f'checkpoint-{state.global_step}' / COMPLETE).exists()
+        ):
+            self.saved = time.monotonic()
 
 
 SNAPSHOT = 'snapshot-{}'
@@ -206,7 +206,10 @@ class KeepCallback(TrainerCallback):
 
     def keep(self, step: int, state: TrainerState) -> None:
         kept, checkpoint = self.output_dir / KEPT.format(step), self.output_dir / f'checkpoint-{step}'
-        if not state.is_world_process_zero or kept.exists() or not (checkpoint / COMPLETE).exists():
+        if not state.is_world_process_zero or kept.exists():
+            return
+        if not (checkpoint / COMPLETE).exists():
+            logger.warning(f'no kept state at step {step}: its checkpoint was not written')
             return
         partial = kept.with_name(kept.name + '.partial')
         shutil.rmtree(partial, ignore_errors=True)
@@ -405,7 +408,22 @@ def train(arguments: ParsedArguments) -> Path:
     output_dir = Path(args.output_dir)
     # Looked for before the Trainer, which creates output_dir: an empty one would read as a run with no checkpoint.
     existing = args.max_train_hours is not None and settled_is_dir(output_dir)
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        # One decision for all processes: they would otherwise start from different steps.
+        agreed = [existing]
+        torch.distributed.broadcast_object_list(agreed, src=0)
+        existing = bool(agreed[0])
     trainer = build_trainer(arguments)
+    if (
+        args.should_save  # alone: it writes run_identity.json after this, which another process could see first
+        and args.max_train_hours is not None
+        and not existing
+        and ((output_dir / IDENTITY).exists() or any(output_dir.glob('checkpoint-*')))
+    ):
+        raise ValueError(
+            f'{output_dir} was absent when the run started and holds a run now: the volume did not answer for a '
+            'while. Start the job again'
+        )
     resume = args.resume_from_checkpoint
     if existing:
         complete = complete_checkpoints(output_dir)

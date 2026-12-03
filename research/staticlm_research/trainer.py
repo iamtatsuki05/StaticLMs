@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 INPUT_PREFIX = 'model.input_embedding.'
 """Parameter names of the input layer of a staticlm head model, which `input_lr_multiplier` scales."""
 
+INCOMPLETE = 'incomplete'
+"""The file in `output_dir` of a run that `max_train_hours` stopped or a kill ended; it holds the step of its last
+complete checkpoint (`started` before the first)."""
 COMPLETE = 'checkpoint_complete'
 """The file the trainer writes into a checkpoint directory once every file of it is on disk (fsynced): a directory
 without it is a checkpoint whose write was cut off."""
@@ -41,8 +44,11 @@ def _mark_complete(checkpoint: Path, step: int) -> None:
     for path in checkpoint.rglob('*'):
         if path.is_file():
             _fsync(path)
-    (checkpoint / COMPLETE).write_text(f'{step}\n')
-    _fsync(checkpoint / COMPLETE)
+    # Written aside and renamed, so that the marker never stands in a checkpoint without being on disk itself.
+    marker = checkpoint / f'{COMPLETE}.partial'
+    marker.write_text(f'{step}\n')
+    _fsync(marker)
+    marker.replace(checkpoint / COMPLETE)
 
 
 def checkpoint_step(path: Path) -> int:
@@ -153,7 +159,13 @@ class ResearchTrainer(StaticLMTrainer):
         # leave no complete checkpoint; only the rotation after the marker deletes checkpoints.
         limit, self.args.save_total_limit = self.args.save_total_limit, None
         try:
-            saved = self._try_to_save(lambda: super(ResearchTrainer, self)._save_checkpoint(model, trial))
+            # Under DDP the save holds collective operations: a process that tried again alone would pair them with
+            # the others' next ones, so there a failed write ends the run, which resumes from its last checkpoint.
+            if self.args.world_size > 1:
+                super()._save_checkpoint(model, trial)
+                saved = True
+            else:
+                saved = self._try_to_save(lambda: super(ResearchTrainer, self)._save_checkpoint(model, trial))
         finally:
             self.args.save_total_limit = limit
         # Every process has written its files (its RNG state among them) before the marker says they are all there.
@@ -164,6 +176,9 @@ class ResearchTrainer(StaticLMTrainer):
         checkpoint = output_dir / f'checkpoint-{self.state.global_step}'
         if not self._try_to_save(lambda: _mark_complete(checkpoint, self.state.global_step)):
             return
+        if self.args.max_train_hours is not None:
+            # The step a job killed from now on has reached, for a launcher that counts progress.
+            self._try_to_save(lambda: (output_dir / INCOMPLETE).write_text(f'{self.state.global_step}\n'))
         keep = complete_checkpoints(output_dir)[-KEPT_CHECKPOINTS:]
         for path in output_dir.glob('checkpoint-*'):
             if path not in keep:

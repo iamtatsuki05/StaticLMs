@@ -174,12 +174,26 @@ def test_a_checkpoint_that_cannot_be_written_costs_the_checkpoint_not_the_run(
     monkeypatch.setattr(trainer_module, '_mark_complete', failing_at_8)
     monkeypatch.setattr(trainer_module, 'SAVE_WAIT', 0.0)
     run = tmp_path / 'run'
-    fake_clock(monkeypatch)  # saves at steps 8, 16 and 24, stops at 28
+    fake_clock(monkeypatch)
     train(parse(config | {'output_dir': str(run), 'max_train_hours': 9.5 / 3600, 'checkpoint_hours': 1.5 / 3600}))
     assert failures == [8] * trainer_module.SAVE_ATTEMPTS
-    assert [path.name for path in complete_checkpoints(run)] == ['checkpoint-24', 'checkpoint-28']
+    # The failed save does not restart the interval: the next falls at the next logging step, 12, then 20, 28, and
+    # the stop at 32 (against 8, 16, 24 and 28 when every save succeeds).
+    assert [path.name for path in complete_checkpoints(run)] == ['checkpoint-28', 'checkpoint-32']
+    assert (run / INCOMPLETE).read_text() == '32\n'
     train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
     assert_same_weights(unbroken, run)
+
+
+def test_a_run_directory_that_appears_while_the_run_is_built_stops_the_run(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = tmp_path / 'run'
+    fake_clock(monkeypatch)
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 2.5 / 3600}))
+    monkeypatch.setattr(module, 'settled_is_dir', lambda path: False)  # absent when looked for, there once built
+    with pytest.raises(ValueError, match='was absent when the run started'):
+        train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
 
 
 def test_checkpoints_of_older_code_stop_the_run_instead_of_restarting_it(
@@ -231,6 +245,7 @@ def test_a_run_restarted_from_its_kept_state_continues_as_the_run_did(
     assert_same_weights(original, branch)
 
 
+@pytest.mark.timeout(300)  # three runs of two processes each
 def test_a_ddp_run_stops_when_one_process_reaches_the_limit_and_resumes_as_an_unbroken_one(
     config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
