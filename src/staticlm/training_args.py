@@ -15,11 +15,13 @@ from accelerate.utils.deepspeed import HfDeepSpeedConfig
 from transformers import TrainingArguments
 from transformers.trainer_pt_utils import AcceleratorConfig
 from transformers.training_args import OptimizerNames
-from transformers.utils import strtobool
+from transformers.utils import is_accelerate_available, strtobool
 
 DISTRIBUTED_EXTRA = "pip install 'staticlm[distributed]'"
 # Sections with which DeepSpeed builds its own optimizer or schedule in place of the Trainer's.
 REPLACING_SECTIONS = ('optimizer', 'scheduler')
+ACCELERATE_FOR_TENSOR_PARALLEL = '1.12.0'
+"""The first accelerate whose Trainer integration takes a model that transformers split for tensor parallelism."""
 
 
 def load_deepspeed_config(deepspeed: str | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -152,6 +154,7 @@ class StaticLMTrainingArguments(TrainingArguments):
             assert deepspeed_config is not None
             self.tensor_parallel_size()
             check_deepspeed_config(deepspeed_config)
+        self._check_tensor_parallel()
         if self.global_batch_size is not None:
             self._set_per_device_batch_size(self.global_batch_size)
         super().__post_init__()
@@ -171,18 +174,54 @@ class StaticLMTrainingArguments(TrainingArguments):
 
     def tensor_parallel_size(self) -> int:
         """Processes that read one batch together, by which the world size is divided to get the data-parallel
-        processes for `global_batch_size`: 1, since StaticLM refuses DeepSpeed AutoTP.
+        processes for `global_batch_size`: `parallelism_config.tp_size`, 1 without it (see `staticlm.tensor_parallel`).
 
         Raises:
-            ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1.
+            ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1: StaticLM's tensor
+                parallelism is `parallelism_config.tp_size`, not DeepSpeed AutoTP.
         """
         tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
         if tensor_parallel != 1:
             raise ValueError(
-                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) has not been checked with StaticLM '
-                'models; use DDP or ZeRO'
+                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) is not supported by StaticLM '
+                'models; set parallelism_config.tp_size instead, without deepspeed'
             )
-        return 1
+        return 1 if self.parallelism_config is None else self.parallelism_config.tp_size
+
+    def _check_tensor_parallel(self) -> None:
+        config = self.parallelism_config
+        tp_size = 1 if config is None else config.tp_size
+        if config is None or tp_size == 1:
+            return
+        others = {
+            name: getattr(config, name)
+            for name in ('dp_replicate_size', 'dp_shard_size', 'cp_size', 'sp_size')
+            if getattr(config, name) != 1
+        }
+        problems = [f'{", ".join(f"{k}={v}" for k, v in others.items())}: only tp_size is supported'] if others else []
+        if world_size() != tp_size:
+            problems.append(
+                f'tp_size ({tp_size}) must equal the number of processes ({world_size()}): the processes of one '
+                'tensor-parallel group read one batch, and data parallelism beside it is not supported'
+            )
+        if self.use_muon:
+            problems.append('use_muon orthogonalizes whole weight matrices, which tensor parallelism splits')
+        if self.deepspeed is not None:
+            problems.append('deepspeed wraps the model in its own engine')
+        if self.torch_compile:
+            problems.append('torch_compile has not been checked with the split model')
+        # transformers saves the split weights, but neither it nor accelerate loads them back into the split model.
+        if self.save_strategy != 'no' and not self.save_only_model:
+            problems.append(
+                'a run split this way cannot resume from a checkpoint; set save_strategy no, or save_only_model true '
+                'for checkpoints of the weights alone'
+            )
+        if self.resume_from_checkpoint is not None:
+            problems.append('a run split this way cannot resume from a checkpoint')
+        if not is_accelerate_available(ACCELERATE_FOR_TENSOR_PARALLEL):
+            problems.append(f'needs accelerate>={ACCELERATE_FOR_TENSOR_PARALLEL}')
+        if problems:
+            raise ValueError(f'parallelism_config.tp_size={tp_size}: ' + '; '.join(problems))
 
     def _set_per_device_batch_size(self, global_batch_size: int) -> None:
         if global_batch_size < 1:

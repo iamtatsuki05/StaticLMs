@@ -55,6 +55,9 @@ OTHER_LINES = re.compile(r'(pip install|git clone|cd|export [A-Z_]+=\S*)(\s|$)')
 SKIPPED = {
     ('quickstart.md', 'staticlm train path/to/train.yaml'): 'a placeholder for the reader’s own config file',
     ('guides/configuration.md', 'staticlm train [CONFIG] [--flag value ...]'): 'the syntax of the command',
+    ('guides/distributed.md', 'staticlm train path/to/tensor_parallel.yaml'): (
+        'a placeholder for the reader’s own config, with a llama or lfm2 model and parallelism_config'
+    ),
     ('guides/distributed.md', '--deepspeed examples/config/train/ds_config/ds_zero1.json'): (
         'needs DeepSpeed (Linux with CUDA), without which the flag is an error by design'
     ),
