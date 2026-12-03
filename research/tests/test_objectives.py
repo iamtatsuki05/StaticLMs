@@ -10,6 +10,7 @@ from torch import nn
 from staticlm.cli.train import save_final_model
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.objectives import mask_inputs, next_chunk_targets
+from staticlm_research.scaling import ABLATION_FAMILIES, FAMILIES, OBJECTIVE_FAMILIES, objective_grid
 from staticlm_research.train import build_trainer
 from staticlm_research.trainer import ResearchTrainer
 from tests.cli.conftest import Parse
@@ -146,3 +147,17 @@ def test_a_run_with_the_head_does_not_resume(static_config: dict[str, Any], pars
     trainer = build_trainer(parse(static_config, '--next_chunk_loss_weight', '0.2', '--next_chunk_size', '4'))
     with pytest.raises(ValueError, match='cannot resume'):
         trainer.train(resume_from_checkpoint='checkpoint-2')
+
+
+def test_the_objective_runs_differ_from_their_control_only_by_the_objective() -> None:
+    grid = objective_grid()
+
+    flags = {rule['when']['family'][0]: rule['flags'] for rule in grid['rules']}
+    assert grid['axes']['family'].keys() == {'static', 'nextchunk', 'meap'}
+    assert grid['axes']['seed'] == {'s0': '--seed 0', 's1': '--seed 1', 's2': '--seed 2'}
+    for family, objective in (('nextchunk', FAMILIES['nextchunk'].objective), ('meap', '--input_mask_rate 0.15')):
+        assert objective and flags[family].replace(f' {objective}', '') == flags['static']
+
+
+def test_the_objective_families_stay_out_of_the_ablation_table() -> None:
+    assert not set(OBJECTIVE_FAMILIES) & set(ABLATION_FAMILIES)
