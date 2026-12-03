@@ -214,3 +214,51 @@ def test_the_draft_command_reports_acceptance(tmp_path: Path, capsys: pytest.Cap
     # The target drafting for itself accepts every draft: 3 tokens per call, 2 rounds of 6 tokens per prompt.
     assert same['draft_acceptance'] == 1.0 and same['tokens_per_call'] == 3.0 and same['rounds'] == 4
     assert 0 <= other['draft_acceptance'] <= 1 and other['prompts'] == 2
+
+
+class TableScorer:
+    """Scores the next token from the last two tokens through a fixed table: a second-order chain."""
+
+    def __init__(self, table: np.ndarray) -> None:
+        self.table = table
+
+    def reset(self) -> None:
+        pass
+
+    def __call__(self, tokens: np.ndarray, confirmed: int, count: int) -> np.ndarray:
+        rows = [self.table[tokens[i - 1], tokens[i]] for i in range(len(tokens) - count, len(tokens))]
+        return np.array(rows, dtype=np.float32)
+
+
+@pytest.mark.parametrize('gamma', [2, 3])
+def test_the_joint_distribution_of_several_tokens_is_the_targets(gamma: int) -> None:
+    vocab, new = 3, 3
+    tables = np.random.default_rng(123).normal(size=(2, vocab, vocab, vocab)) * 1.5
+    target, draft = TableScorer(tables[0]), TableScorer(tables[1])
+    prompt = np.array([0, 1])
+    exact = {}
+    for continuation in np.ndindex(*(vocab,) * new):
+        seq, p = [0, 1], 1.0
+        for token in continuation:
+            p *= softmax64(tables[0][seq[-2], seq[-1]].astype(np.float32)[None])[0][token]
+            seq.append(token)
+        exact[continuation] = p
+    runs, rng = 20_000, np.random.default_rng(0)
+    counts = dict.fromkeys(exact, 0)
+    for _ in range(runs):
+        tokens, _ = draft_generate(target, draft, prompt, new, gamma, rng)
+        counts[tuple(int(t) for t in tokens[2:])] += 1
+
+    chi2 = sum((counts[k] - runs * p) ** 2 / (runs * p) for k, p in exact.items())
+    # 26 degrees of freedom: the 0.999 quantile is about 54. Reusing a draft's uniform to accept it, or one draft
+    # row's probabilities for every draft, gives thousands.
+    assert chi2 < 60
+
+
+def test_an_onnx_scorer_serves_one_prompt_after_another(tmp_path: Path) -> None:
+    target, target_onnx = save(tmp_path / 'target', 'lfm2')
+    _, draft_onnx = save(tmp_path / 'draft', 'llama')
+    scorers = OnnxScorer(target_onnx), OnnxScorer(draft_onnx)
+    for prompt in (PROMPT, np.concatenate([PROMPT, PROMPT, PROMPT])):
+        tokens, _ = draft_generate(*scorers, prompt, 12, 2, np.random.default_rng(0), greedy=True)
+        np.testing.assert_array_equal(tokens, ar_greedy(target, prompt, 12))

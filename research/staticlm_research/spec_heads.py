@@ -95,10 +95,17 @@ class Scorer(Protocol):
         the first `confirmed` are final."""
         ...
 
+    def reset(self) -> None:
+        """Forget the tokens of the last sequence (`draft_generate` calls it before each)."""
+        ...
+
 
 class TorchScorer:
     def __init__(self, model: StaticLMForCausalLM) -> None:
         self.model = model
+
+    def reset(self) -> None:
+        pass
 
     @torch.no_grad()
     def __call__(self, tokens: np.ndarray, confirmed: int, count: int) -> np.ndarray:
@@ -113,7 +120,10 @@ class OnnxScorer:
         if not backend.scores_chosen:
             raise ValueError("draft-and-verify needs a graph exported with export_onnx_model(..., scores='chosen')")
         self.backend = backend
-        backend.reset()
+        self.reset()
+
+    def reset(self) -> None:
+        self.backend.reset()
         self.cached = 0
 
     def __call__(self, tokens: np.ndarray, confirmed: int, count: int) -> np.ndarray:
@@ -143,6 +153,8 @@ def draft_generate(
     The draft is scored again over the drafts of the round so far at each of its steps, which keeps its cache to the
     confirmed tokens; at the sizes P3 drafts with, its call cost is the per-call overhead, not the positions.
     """
+    target.reset()
+    draft.reset()
     seq = [int(t) for t in prompt]
     accepted: list[int] = []
     while len(seq) < len(prompt) + new_tokens:
