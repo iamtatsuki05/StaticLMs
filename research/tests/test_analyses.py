@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,7 @@ from transformers import AutoTokenizer
 
 from staticlm import StaticLMForCausalLM
 from staticlm.data import TokenBlocksInfo, save_token_blocks, vocabulary_sha256
-from staticlm.models.static_lm.modeling_static_lm import ProjectedInput
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, ProjectedInput
 from staticlm_research import analyses
 from staticlm_research.analyses import (
     BLOCK,
@@ -25,6 +26,15 @@ from staticlm_research.analyses import (
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V, D, UNK = 40, 8, 1
+
+
+@pytest.fixture(autouse=True)
+def registry() -> Iterator[None]:
+    """Leave `INPUT_EMBEDDINGS` as it was: `main` registers the research inputs, which another test checks unset."""
+    saved = dict(INPUT_EMBEDDINGS)
+    yield
+    INPUT_EMBEDDINGS.clear()
+    INPUT_EMBEDDINGS.update(saved)
 
 
 def make_model(tmp_path: Path, input_embedding: str = 'static_small', positions: int = 32) -> Path:
