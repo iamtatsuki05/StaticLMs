@@ -1,0 +1,7 @@
+para_show1_s4000_seed1 --task para --cond show --layers 1 --steps 4000 --eval_every 500 --seed 1
+para_show4_s4000_seed1 --task para --cond show --layers 4 --steps 4000 --eval_every 500 --seed 1
+ende_show4_s4000_seed1 --task ende --cond show --layers 4 --steps 4000 --eval_every 500 --seed 1
+ende_raw1_s20000_seed1 --task ende --cond raw --layers 1 --steps 20000 --eval_every 500 --seed 1
+ende_res1_s20000_seed1 --task ende --cond res --layers 1 --steps 20000 --eval_every 500 --seed 1
+ende_show1_s20000_seed1 --task ende --cond show --layers 1 --steps 20000 --eval_every 500 --seed 1
+ende_resmap1_s20000_seed1 --task ende --cond res --layers 1 --steps 20000 --eval_every 500 --map --seed 1
