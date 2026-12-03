@@ -1,7 +1,6 @@
 """P2's encoder pieces: the grid, the fixed-mask evaluation of a masked language model and the cheap probes."""
 
 import json
-import shlex
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +17,14 @@ from staticlm_research.evaluate import parse_arguments as parse_eval_arguments
 from staticlm_research.sweep import expand
 from staticlm_research.train import build_trainer, train
 from staticlm_research.train import parse_arguments as parse_train_arguments
+from staticlm_research.training_args import ResearchTrainingArguments
 from tests.cli.conftest import Parse
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _flag(flags: str, name: str) -> list[str]:
-    words = shlex.split(flags)
+    words = flags.split()  # as the runner splits them: bash word splitting, quotes kept
     return [words[i + 1] for i, word in enumerate(words) if word == name]
 
 
@@ -89,8 +89,9 @@ def test_a_grid_runs_flags_parse_as_the_runner_passes_them(monkeypatch: pytest.M
     monkeypatch.chdir(ROOT)
     for run in expand(pp2_grid()):
         flags = run.flags.replace('code/', '')
-        argv = [run.train_config.removeprefix('code/'), *shlex.split(flags), '--output_dir', 'unused']
+        argv = [run.train_config.removeprefix('code/'), *flags.split(), '--output_dir', 'unused']
         model_args, data_args, args = parse_train_arguments(argv)
+        assert isinstance(args, ResearchTrainingArguments) and model_args.config_name is not None
         assert data_args.mlm and args.encoder_probe_steps == 1350
         assert AutoConfig.from_pretrained(model_args.config_name).get_text_config().model_type in BODIES
 
@@ -99,26 +100,18 @@ def test_a_grid_runs_flags_parse_as_the_runner_passes_them(monkeypatch: pytest.M
 def masked_config(train_config: dict[str, Any]) -> dict[str, Any]:
     """`train_config` as a tiny `eurobert` masked language model over `static_small`, trained with masked-only
     scoring and the probes, the GLUE splits replaced by a few sentences."""
-    eurobert = {
-        'model_type': 'eurobert',
-        'hidden_size': 16,
-        'num_hidden_layers': 1,
-        'num_attention_heads': 2,
-        'num_key_value_heads': 2,
-        'intermediate_size': 32,
-        'max_position_embeddings': 8,
-        'attention_dropout': 0.0,
-        'vocab_size': 1,
-        'pad_token_id': 0,
-        'mask_token_id': 0,
-        'bos_token_id': None,
-        'eos_token_id': None,
+    config = {
+        key: value
+        for key, value in train_config.items()
+        if key not in ('custom_lr_scheduler', 'model_type', 'config_overrides')
     }
-    config = {key: value for key, value in train_config.items() if key not in ('custom_lr_scheduler', 'model_type')}
     return config | {
-        'model_type': 'static_lm',
-        'config_overrides': 'input_embedding=static_small,score_masked_only=true',
-        'text_config_overrides': ','.join(f'{k}={v}' for k, v in eurobert.items() if k != 'model_type'),
+        'config_name': str(ROOT / 'research/config/model/mlm_eurobert.json'),
+        'config_overrides': 'score_masked_only=true',
+        'text_config_overrides': 'hidden_size=16,num_hidden_layers=1,num_attention_heads=2,num_key_value_heads=2,'
+        'intermediate_size=32,max_position_embeddings=64',
+        # Long enough that every block has a masked token at 15%.
+        'block_size': 64,
         'mlm': True,
         'max_steps': 4,
         'eval_strategy': 'steps',
@@ -149,6 +142,7 @@ def test_training_with_the_probes_logs_them_and_the_masked_lm_is_scored_with_a_f
     masked_config: dict[str, Any], parse: Parse, tmp_path: Path
 ) -> None:
     trainer = build_trainer(parse(masked_config))
+    assert isinstance(trainer.model, StaticLMForMaskedLM)
     assert trainer.model.config.get_text_config().model_type == 'eurobert'
     trainer.train()
     probed = [entry for entry in trainer.state.log_history if 'eval_probe/sst2_probe_acc' in entry]
@@ -167,6 +161,8 @@ def test_training_with_the_probes_logs_them_and_the_masked_lm_is_scored_with_a_f
                 masked_config['validation_file'],
                 '--per_device_eval_batch_size',
                 str(batch_size),
+                '--block_size',
+                '64',
                 '--output_file',
                 str(output),
             ]
@@ -181,16 +177,19 @@ def test_training_with_the_probes_logs_them_and_the_masked_lm_is_scored_with_a_f
 def test_masked_lm_metrics_are_the_cross_entropy_of_each_blocks_masked_tokens(
     masked_config: dict[str, Any], parse: Parse
 ) -> None:
-    trainer = build_trainer(parse(masked_config))
-    model = trainer.model.eval()
+    model = build_trainer(parse(masked_config)).model
+    assert isinstance(model, StaticLMForMaskedLM)
+    model.eval()
     tokenizer = AutoTokenizer.from_pretrained(masked_config['static_model_name_or_path'])
-    masker = DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=0.5)
+    masker = DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=0.9)
     batch = torch.randint(5, 40, (3, 8))
+    original = batch.clone()
 
     torch.manual_seed(0)
     metrics = dict(masked_lm_metrics(model, masker, batch))
     torch.manual_seed(0)
-    rows = [masker.torch_mask_tokens(row[None]) for row in batch]
+    rows = [masker.torch_mask_tokens(row[None].clone()) for row in batch]
+    assert torch.equal(batch, original)
 
     for i, (inputs, labels) in enumerate(rows):
         with torch.no_grad():

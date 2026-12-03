@@ -66,7 +66,8 @@ def masked_lm_metrics(
     Each block is masked on its own, in order, with `DataCollatorForLanguageModeling`'s 80/10/10 rule and torch's
     random state, which `evaluate_language_model` seeds: the masks are the same for every model and batch size.
     """
-    rows = [masker.torch_mask_tokens(row[None].cpu()) for row in batch]
+    # torch_mask_tokens masks its input in place.
+    rows = [masker.torch_mask_tokens(row[None].cpu().clone()) for row in batch]
     inputs, labels = (torch.cat(part).to(batch.device) for part in zip(*rows, strict=True))
     scored = labels != -100
     logits = model(inputs, labels=labels).logits
@@ -75,8 +76,10 @@ def masked_lm_metrics(
         logits = logits[scored]
     losses = F.cross_entropy(logits.float(), labels[scored], reduction='none')
     counts = scored.sum(dim=1)
+    if not counts.all():
+        raise ValueError('a block has no masked token to score; use longer blocks')
     totals = torch.zeros(len(batch), device=losses.device).index_add_(0, scored.nonzero()[:, 0], losses)
-    yield 'ce', totals / counts.clamp(min=1)
+    yield 'ce', totals / counts
     yield 'masked_tokens', counts.float()
 
 
