@@ -38,6 +38,8 @@ QUANTIZED_FORMAT_KEY = 'staticlm_graph_format'
 """The metadata key of a quantized graph that records the `ONNX_FORMAT` of the graph it was quantized from."""
 QuantizedLayers = Literal['output', 'linear']
 """The matrices `export_dynamic_quantized_onnx_model` makes int8, and the `quantize` of the `onnx` backend."""
+ScoredPositions = Literal['last', 'chosen']
+"""The positions an exported step scores: the last new position, or those the caller names (`export_onnx_model`)."""
 _CACHE_CHUNK = 64
 # The largest difference between the export's scores and the model's that the export accepts, relative to the largest
 # magnitude of a score. Exports that score as the model differed by 2e-6 or less; a setting the step does not read
@@ -120,12 +122,17 @@ def _conv1d(layer: Any, x: torch.Tensor) -> torch.Tensor:
     return x @ layer.weight + layer.bias
 
 
-def _short_conv(layer: Any, x: torch.Tensor, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _short_conv(
+    layer: Any, x: torch.Tensor, state: torch.Tensor, whole_window: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
     """An LFM2 short convolution of the new positions `x` `(B, T, H)`, after the `(B, H, kernel - 1)` inputs of the
-    positions before them in `state`; return its output and the inputs it leaves for the next step."""
+    positions before them in `state`; return its output and the inputs it leaves for the next step, or with
+    `whole_window` all `kernel - 1 + T` inputs it convolved, from which the state after any new position is a slice."""
     gate, out_gate, inputs = layer.in_proj(x).transpose(-1, -2).chunk(3, dim=-2)
     window = torch.cat([state, gate * inputs], dim=-1)
     out = torch.nn.functional.conv1d(window, layer.conv.weight, layer.conv.bias, groups=window.shape[1])
+    if whole_window:
+        return layer.out_proj((out_gate * out).transpose(-1, -2)), window
     return layer.out_proj((out_gate * out).transpose(-1, -2)), window[:, :, window.shape[-1] - state.shape[-1] :]
 
 
@@ -170,10 +177,15 @@ def _refusal(text_config: Any) -> str | None:
     return None
 
 
-class _DecodeStep(torch.nn.Module):
+class _Step(torch.nn.Module):
     """The model's forward over flat tensors, as an exported graph takes them: the next-token scores of the last
     position and the keys and values of the new positions, attending over cache buffers that the caller fills. An
     LFM2 short convolution takes the last inputs of the positions before and returns those after the new positions.
+
+    `_DecodeStep` and `_ChosenStep` are its two graphs: the latter takes `score_positions` `(B, K)`, indices among
+    the new positions, after `new_bias`, and returns the `(B, K, V)` scores at them; each LFM2 short convolution
+    returns every input it convolved, `(B, H, kernel - 1 + T)`, so that the caller can keep the state after any new
+    position.
 
     Written out for the GPT-2, Llama and LFM2 Transformers, from their own modules, so that the graph reads the past
     keys and values where they lie: the traced transformers forward joins them with the new ones and transposes them,
@@ -185,20 +197,28 @@ class _DecodeStep(torch.nn.Module):
             rope_type 'dynamic'.
     """
 
-    def __init__(self, model: StaticLMForCausalLM) -> None:
+    def __init__(self, model: StaticLMForCausalLM, chosen: bool) -> None:
         super().__init__()
         refusal = _refusal(model.config.get_text_config())
         if refusal is not None:
             raise ValueError(f'{refusal}; run this model with the torch backend')
         self.model = model
+        self.chosen = chosen
 
-    def forward(
+    def _scored(self, x: torch.Tensor, positions: torch.Tensor | None) -> torch.Tensor:
+        """The states of `x` `(B, T, H)` that are scored: the last, or those at `positions`."""
+        if positions is None:
+            return x[:, -1:]
+        return torch.gather(x, 1, positions.unsqueeze(-1).expand(-1, -1, x.shape[-1]))
+
+    def _step(
         self,
         input_ids: torch.Tensor,
         position_ids: torch.Tensor,
         past_bias: torch.Tensor,
         new_bias: torch.Tensor,
-        *past: torch.Tensor,
+        positions: torch.Tensor | None,
+        past: tuple[torch.Tensor, ...],
     ) -> tuple[torch.Tensor, ...]:
         body = self.model.model
         x = body.input_embedding(input_ids, body.input_table)
@@ -220,14 +240,14 @@ class _DecodeStep(torch.nn.Module):
                 mlp = block.mlp
                 x = x + _conv1d(mlp.c_proj, mlp.act(_conv1d(mlp.c_fc, block.ln_2(x))))
                 new += [key, value]
-            x = text.ln_f(x[:, -1:])
+            x = text.ln_f(self._scored(x, positions))
         elif text.config.model_type == 'lfm2':
             cos, sin = text.rotary_emb(x, position_ids)
             states = iter(past)
             for layer in text.layers:
                 h = layer.operator_norm(x)
                 if not layer.is_attention_layer:
-                    out, state = _short_conv(layer.conv, h, next(states))
+                    out, state = _short_conv(layer.conv, h, next(states), self.chosen)
                     x = x + out
                     new.append(state)
                 else:
@@ -242,7 +262,7 @@ class _DecodeStep(torch.nn.Module):
                     x = x + attn.out_proj(out)
                     new += [key, value]
                 x = x + layer.feed_forward(layer.ffn_norm(x))
-            x = text.embedding_norm(x[:, -1:])
+            x = text.embedding_norm(self._scored(x, positions))
         else:
             cos, sin = text.rotary_emb(x, position_ids)
             for layer, past_key, past_value in zip(text.layers, past[::2], past[1::2], strict=True):
@@ -255,13 +275,49 @@ class _DecodeStep(torch.nn.Module):
                 )
                 x = x + layer.mlp(layer.post_attention_layernorm(x))
                 new += [key, value]
-            x = text.norm(x[:, -1:])
-        return (self.model.lm_head(x, self.model.output_table)[:, -1], *new)
+            x = text.norm(self._scored(x, positions))
+        logits = self.model.lm_head(x, self.model.output_table)
+        return (logits if self.chosen else logits[:, -1], *new)
+
+
+class _DecodeStep(_Step):
+    """The step that scores the last new position (`export_onnx_model(..., scores='last')`)."""
+
+    def __init__(self, model: StaticLMForCausalLM) -> None:
+        super().__init__(model, chosen=False)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        position_ids: torch.Tensor,
+        past_bias: torch.Tensor,
+        new_bias: torch.Tensor,
+        *past: torch.Tensor,
+    ) -> tuple[torch.Tensor, ...]:
+        return self._step(input_ids, position_ids, past_bias, new_bias, None, past)
+
+
+class _ChosenStep(_Step):
+    """The step that scores the positions `score_positions` names (`export_onnx_model(..., scores='chosen')`)."""
+
+    def __init__(self, model: StaticLMForCausalLM) -> None:
+        super().__init__(model, chosen=True)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        position_ids: torch.Tensor,
+        past_bias: torch.Tensor,
+        new_bias: torch.Tensor,
+        score_positions: torch.Tensor,
+        *past: torch.Tensor,
+    ) -> tuple[torch.Tensor, ...]:
+        return self._step(input_ids, position_ids, past_bias, new_bias, score_positions, past)
 
 
 def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
     """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 4 tokens,
-    then 3 tokens one at a time, in a batch of 2.
+    then 3 tokens one at a time, in a batch of 2; a graph that scores chosen positions is compared at every position.
 
     The step is written out from the Transformer's modules, so a setting of the Transformer that it does not read
     would otherwise give a graph that scores otherwise, without an error.
@@ -281,8 +337,13 @@ def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
     for start, end in ((0, 4), (4, 5), (5, 6), (6, 7)):
         with torch.no_grad():
             out = model(ids[:, start:end], position_ids=positions[:, start:end], cache=cache, use_cache=True)
-        expected = out.logits[:, -1].numpy()
-        scores = backend.logits(ids[:, start:end].numpy(), positions[:, start:end].numpy())
+        if backend.scores_chosen:
+            expected = out.logits.numpy()
+            every = np.broadcast_to(np.arange(end - start), (2, end - start))
+            scores = backend.score(ids[:, start:end].numpy(), positions[:, start:end].numpy(), positions=every)
+        else:
+            expected = out.logits[:, -1].numpy()
+            scores = backend.logits(ids[:, start:end].numpy(), positions[:, start:end].numpy())
         worst = max(worst, float(np.abs(scores - expected).max()))
         largest = max(largest, float(np.abs(expected).max()))
     # Written so that a NaN difference fails too.
@@ -307,11 +368,14 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None) -> Path:
+def _export(
+    model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None, scores: ScoredPositions = 'last'
+) -> Path:
     """Write `onnx/model.onnx` and `onnx/export_config.json` of `model` under `directory`; return the model's path.
 
     The graph has dynamic batch, input and cache buffer lengths, so one graph takes the prompt at once and then one
     token at a time. It is exported in float32. `weights_sha256` is the SHA-256 of the `model.safetensors` it comes from.
+    `scores` chooses the positions the graph scores (`_Step`).
     """
     for module in ('onnx', 'onnxscript', 'onnxruntime'):
         try:
@@ -319,7 +383,7 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
         except ImportError as e:
             raise ImportError(f'exporting to ONNX needs {module}: {_INSTALL}') from e
     model = model.float().eval()
-    step = _DecodeStep(model).eval()
+    step = (_ChosenStep(model) if scores == 'chosen' else _DecodeStep(model)).eval()
     size = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
     if size >= _MAX_ONNX_BYTES:
         raise ValueError(f'the model has {size} bytes of weights, more than an ONNX file holds without external data')
@@ -327,13 +391,16 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
     states = _layer_states(text_config)
     kv_heads = getattr(text_config, 'num_key_value_heads', None) or text_config.num_attention_heads
     head_dim = getattr(text_config, 'head_dim', None) or text_config.hidden_size // text_config.num_attention_heads
-    input_names = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *_cache_names('past', states)]
+    chosen = ['score_positions'] if scores == 'chosen' else []
+    input_names = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *chosen, *_cache_names('past', states)]
     output_names = ['logits', *_cache_names('new', states)]
     batch, sequence, capacity = (torch.export.Dim(name) for name in ('batch', 'sequence', 'capacity'))
     tokens = {0: batch, 1: sequence}
     kinds = [kind for layer in states for kind in layer]
     caches = tuple({0: batch} if kind == 'conv' else {0: batch, 2: capacity} for kind in kinds)
-    dynamic_shapes = (tokens, tokens, {0: batch, 1: capacity}, {0: batch, 1: sequence, 2: sequence}, caches)
+    biases = ({0: batch, 1: capacity}, {0: batch, 1: sequence, 2: sequence})
+    scored = ({0: batch, 1: torch.export.Dim('scored')},) if chosen else ()
+    dynamic_shapes = (tokens, tokens, *biases, *scored, caches)
     # Example shapes of 2, 3 and 4: torch.export fixes a dimension it sees as 0 or 1, or equal to another.
     past = [
         torch.zeros(2, text_config.hidden_size, text_config.conv_L_cache - 1)
@@ -346,6 +413,8 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
         torch.tensor([[2, 3, 4]] * 2),
         torch.tensor([[0.0, 0.0, -torch.inf, -torch.inf]] * 2),
         torch.full((2, 3, 3), -torch.inf).triu(1),
+        # 5 scored positions, a count no other dimension of the example has.
+        *([torch.tensor([[0, 1, 2, 2, 1]] * 2)] if chosen else []),
         *past,
     )
     with torch.no_grad():
@@ -384,7 +453,9 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
     return path
 
 
-def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create_pr: bool = False) -> None:
+def export_onnx_model(
+    model_name_or_path: str, push_to_hub: bool = False, create_pr: bool = False, *, scores: ScoredPositions = 'last'
+) -> None:
     """Export a saved `StaticLMForCausalLM` to `onnx/model.onnx`, with `onnx/export_config.json`, for
     `StaticLMGenerator.from_pretrained(..., backend='onnx')`.
 
@@ -396,9 +467,15 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
             Upload `onnx/` to the Hub repository `model_name_or_path`.
         create_pr (`bool`, *optional*, defaults to `False`):
             Upload as a pull request on the Hub repository.
+        scores (`Literal['last', 'chosen']`, *optional*, defaults to `'last'`):
+            `'last'`: the graph scores the last new position. `'chosen'`: it takes one more input,
+            `score_positions`, and scores the new positions it names, and each LFM2 short convolution returns every
+            input it convolved, so that `OnnxBackend.score` can keep a prefix of the new positions in the cache (for
+            drafting and verifying, or decoding a block of tokens per call). The backend and the generator run either.
 
     Raises:
-        ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set; or
+        ValueError: `scores` is not `'last'` or `'chosen'`; without `push_to_hub`, `model_name_or_path` is not a
+            local directory, or `create_pr` is set; or
             the model has no `model.safetensors`, or holds 2 GiB of weights or more; or its Transformer is not one
             the export writes a step for: not GPT-2, Llama or LFM2, an LFM2 without an attention layer, a GPT-2 with
             cross-attention, one that attends in both directions or within a window, or one with a rotary embedding
@@ -406,6 +483,8 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
             does not read can cause.
         ImportError: onnx, onnxscript or onnxruntime is not installed.
     """
+    if scores not in get_args(ScoredPositions):
+        raise ValueError(f"scores must be 'last' or 'chosen', not {scores!r}")
     if not push_to_hub:
         if create_pr:
             raise ValueError('create_pr needs push_to_hub=True')
@@ -416,13 +495,14 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
         weights = Path(model_name_or_path) / WEIGHTS_NAME
         if not weights.is_file():
             raise ValueError(f'{model_name_or_path!r} has no {WEIGHTS_NAME}, whose hash the export records')
-        _export(StaticLMForCausalLM.from_pretrained(model_name_or_path), Path(model_name_or_path), _sha256(weights))
+        model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
+        _export(model, Path(model_name_or_path), _sha256(weights), scores)
         return
     model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
     # The file from_pretrained has just downloaded, read from the cache.
     weights_sha256 = _sha256(Path(hf_hub_download(model_name_or_path, WEIGHTS_NAME)))
     with tempfile.TemporaryDirectory() as directory:
-        _export(model, Path(directory), weights_sha256)
+        _export(model, Path(directory), weights_sha256, scores)
         HfApi().upload_folder(
             repo_id=model_name_or_path,
             folder_path=Path(directory) / ONNX_DIR,
@@ -539,7 +619,7 @@ class OnnxBackend:
     of each LFM2 short convolution, as numpy arrays.
 
     Args:
-        session: An `onnxruntime.InferenceSession` of a graph written by `export_onnx_model`.
+        session: An `onnxruntime.InferenceSession` of a graph written by `export_onnx_model`, with either `scores`.
     """
 
     def __init__(self, session: Any) -> None:
@@ -547,7 +627,10 @@ class OnnxBackend:
         inputs = session.get_inputs()
         names = [i.name for i in inputs]
         outputs = [o.name for o in session.get_outputs()]
-        states = _graph_states(names[4:])
+        self.scores_chosen = names[4:5] == ['score_positions']
+        """Whether the graph scores the positions the caller names (`export_onnx_model(..., scores='chosen')`)."""
+        first = 5 if self.scores_chosen else 4
+        states = _graph_states(names[first:])
         if (
             states is None
             or names[:4] != ['input_ids', 'position_ids', 'past_bias', 'new_bias']
@@ -557,11 +640,12 @@ class OnnxBackend:
                 f'the ONNX graph has the inputs {names} and the outputs {outputs}, not those of a graph that '
                 'export_onnx_model writes'
             )
-        self._past_names = names[4:]
+        self._past_names = names[first:]
         # The shape of each state after the batch: (kv heads, 0, head size) of an empty cache buffer, whose shape is
         # (batch, kv heads, capacity, head size); (width, kernel - 1) of the inputs a short convolution keeps.
         self._past_shapes = [
-            (i.shape[1], i.shape[2]) if i.name.endswith('.conv') else (i.shape[1], 0, i.shape[3]) for i in inputs[4:]
+            (i.shape[1], i.shape[2]) if i.name.endswith('.conv') else (i.shape[1], 0, i.shape[3])
+            for i in inputs[first:]
         ]
         self._conv = [name.endswith('.conv') for name in self._past_names]
         self._past: list[np.ndarray] | None = None
@@ -741,33 +825,116 @@ class OnnxBackend:
                 'attention_mask pads a position, but the model has short convolutions, which read every position of '
                 'a row; score rows of different lengths one at a time'
             )
-        if self._past is None:
-            self._past = [np.zeros((batch, *shape), dtype=np.float32) for shape in self._past_shapes]
-            self._bias = np.zeros((batch, 0), dtype=np.float32)
         # A position also attends to itself, so that a padded one has a score that is not minus infinity: an
         # all-masked row would make the softmax NaN, and NaN keys and values would spoil the cache.
         allowed = keep[:, None, :] & np.tri(length, dtype=bool) | np.eye(length, dtype=bool)
         new_bias = np.where(allowed, np.float32(0), np.float32(-np.inf))
+        out = self._run(input_ids, position_ids, new_bias, np.full((batch, 1), length - 1, dtype=np.int64))
+        self._write(out[1:], length, keep)
+        return out[0][:, 0] if self.scores_chosen else out[0]
+
+    def score(
+        self,
+        input_ids: np.ndarray,
+        position_ids: np.ndarray,
+        *,
+        positions: np.ndarray | None = None,
+        new_bias: np.ndarray | None = None,
+        commit: int | None = None,
+    ) -> np.ndarray:
+        """Score new positions after the tokens kept since the last `reset`, and keep only the first `commit` of them.
+
+        For decoding more than one token per call: verifying drafts, of which only the accepted ones are kept, or
+        denoising a block of masked positions, of which none is kept, with a mask of the caller's own among them.
+
+        Args:
+            input_ids (`np.ndarray`):
+                `(B, T)` int64 token ids.
+            position_ids (`np.ndarray`):
+                `(B, T)` int64 positions, per row.
+            positions (`np.ndarray`, *optional*):
+                `(B, K)` int64 indices among the new positions, `0` to `T - 1`, at which to score the next token.
+                `None` scores the last.
+            new_bias (`np.ndarray`, *optional*):
+                `(B, T, T)` float32, 0 where a new position attends to a new position and minus infinity where it
+                does not. `None` is causal. Every new position attends to every kept one. A short convolution reads
+                the positions before it whatever the bias says.
+            commit (`int`, *optional*):
+                How many of the new positions, from the first, to keep in the cache, `0` to `T`; the others leave
+                the cache as it was. `None` keeps all of them.
+
+        Returns:
+            `np.ndarray`: `(B, K, V)` float32 scores.
+
+        Raises:
+            ValueError: `commit` is out of range; or the graph scores the last position only
+                (`export_onnx_model(..., scores='last')`) and `positions` names another, or the model has short
+                convolutions and `commit` keeps some of the new positions but not all.
+        """
+        batch, length = input_ids.shape
+        commit = length if commit is None else commit
+        if not 0 <= commit <= length:
+            raise ValueError(f'commit must be 0 to {length}, the new positions, not {commit}')
+        if positions is None:
+            positions = np.full((batch, 1), length - 1, dtype=np.int64)
+        if not self.scores_chosen:
+            again = "export it again with export_onnx_model(..., scores='chosen')"
+            if (positions != length - 1).any():
+                raise ValueError(f'the graph scores the last position only; to score others, {again}')
+            if any(self._conv) and commit not in (0, length):
+                raise ValueError(
+                    "the graph returns the short convolutions' state after the last position only, so it keeps all "
+                    f'of the new positions or none; to keep {commit} of {length}, {again}'
+                )
+        if new_bias is None:
+            new_bias = np.where(np.tri(length, dtype=bool), np.float32(0), np.float32(-np.inf))
+            new_bias = np.broadcast_to(new_bias, (batch, length, length))
+        out = self._run(input_ids, position_ids, new_bias, positions)
+        self._write(out[1:], commit, np.ones((batch, length), dtype=bool))
+        return out[0] if self.scores_chosen else out[0][:, None]
+
+    def _run(
+        self, input_ids: np.ndarray, position_ids: np.ndarray, new_bias: np.ndarray, positions: np.ndarray
+    ) -> list[np.ndarray]:
+        """One run of the graph over the new positions, after the kept ones; `positions` is read by a graph that
+        scores chosen positions."""
+        if self._past is None:
+            batch = input_ids.shape[0]
+            self._past = [np.zeros((batch, *shape), dtype=np.float32) for shape in self._past_shapes]
+            self._bias = np.zeros((batch, 0), dtype=np.float32)
         feed = {'input_ids': input_ids, 'position_ids': position_ids, 'past_bias': self._bias, 'new_bias': new_bias}
-        out = self.session.run(None, feed | dict(zip(self._past_names, self._past, strict=True)))
+        if self.scores_chosen:
+            feed['score_positions'] = positions
+        return cast(
+            list[np.ndarray], self.session.run(None, feed | dict(zip(self._past_names, self._past, strict=True)))
+        )
+
+    def _write(self, states: list[np.ndarray], count: int, keep: np.ndarray) -> None:
+        """Keep the first `count` new positions of a run's `states`: their keys and values, and each short
+        convolution's state after them; `keep` `(B, T)` is false at padding, which no later position attends to."""
+        if count == 0:
+            return
         start, capacity = self._length, self._bias.shape[1]
-        end = start + length
+        end = start + count
         if end > capacity:
             # Grown by whole chunks, so that the buffers are copied once per chunk rather than at every step.
             grow = -(-end // _CACHE_CHUNK) * _CACHE_CHUNK - capacity
             self._past = [
                 p if conv else np.pad(p, ((0, 0), (0, 0), (0, grow), (0, 0)))
-                for p, conv in zip(self._past, self._conv, strict=True)
+                for p, conv in zip(cast(list[np.ndarray], self._past), self._conv, strict=True)
             ]
             self._bias = np.pad(self._bias, ((0, 0), (0, grow)), constant_values=-np.inf)
-        for i, rows in enumerate(out[1:]):
-            if self._conv[i]:
-                self._past[i] = rows
+        past = cast(list[np.ndarray], self._past)
+        for i, rows in enumerate(states):
+            if not self._conv[i]:
+                past[i][:, :, start:end] = rows[:, :, :count]
+            elif self.scores_chosen:
+                # The whole window: the state after `count` new positions is the kernel - 1 inputs that end there.
+                past[i] = rows[:, :, count : count + self._past_shapes[i][-1]]
             else:
-                self._past[i][:, :, start:end] = rows
-        self._bias[:, start:end] = np.where(keep, np.float32(0), np.float32(-np.inf))
+                past[i] = rows
+        self._bias[:, start:end] = np.where(keep[:, :count], np.float32(0), np.float32(-np.inf))
         self._length = end
-        return out[0]
 
     def reset(self) -> None:
         self._past = None
