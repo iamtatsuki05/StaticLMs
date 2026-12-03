@@ -29,6 +29,9 @@ print(generator('The history of', max_new_tokens=32, add_special_tokens=False))
 {%- elif pipeline_tag == 'fill-mask' -%}
 fill = pipeline('fill-mask', model='{{ model_id }}')
 print(fill('The capital of France is [MASK].'))
+{%- elif pipeline_tag == 'text-classification' -%}
+classifier = pipeline('text-classification', model='{{ model_id }}')
+print(classifier('The cat sat on the mat.'))
 {%- else -%}
 extractor = pipeline('feature-extraction', model='{{ model_id }}')
 print(extractor('The cat sat on the mat.'))
@@ -68,7 +71,7 @@ embeddings = encoder.encode(['The cat sat on the mat.'])
 {%- if output_table_source %}
 - Separate output table: {{ output_table_source }}, width {{ config.output_embedding_size }}.
 {%- endif %}
-- Input embedding: `{{ config.input_embedding }}`{% if pipeline_tag != 'feature-extraction' %}; output layer: `{{ config.output_embedding }}`{% if config.output_static_unit %} with rows of length 1{% endif %}{% endif %}.
+- Input embedding: `{{ config.input_embedding }}`{% if pipeline_tag in ['text-generation', 'fill-mask'] %}; output layer: `{{ config.output_embedding }}`{% if config.output_static_unit %} with rows of length 1{% endif %}{% endif %}.
 - Transformer: {{ transformer }}.
 - Trained parameters: {{ trained_parameters }}. Values in the weight files: {{ saved_values }}, the size the Hub shows, which includes the fixed static tables ({{ table_values }} values).
 {% if hyperparameters %}

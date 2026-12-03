@@ -114,6 +114,8 @@ The blocks are the same as for the language model. transformers' `DataCollatorFo
 
 `examples/config/train/mlm_static.yaml` trains one BERT layer of width 256 (`examples/config/model/mlm_static.json`) on the static input, with the width, blocks, token budget and schedule of `lm_static.yaml`. Its BERT config states `hidden_dropout_prob` and `attention_probs_dropout_prob` as 0.0, like the language models (BERT's default is 0.1), and `type_vocab_size: 1`: staticlm does not read `token_type_ids`, so BERT adds its first token-type row at every position and a second row would never be trained.
 
+`score_masked_only: true` in the model config (or `--config_overrides score_masked_only=true`) makes a training step run the transform and the output layer on the masked positions alone: the loss and the gradients are the same, and the output layer, the largest part of a small model's step, works on `mlm_probability` of the positions instead of all of them. In training mode with `labels` the model then returns the logits of the masked positions alone, `(N, V)` in place of `(B, T, V)`; in eval mode (evaluation, `Trainer.predict`) or without `labels` it scores every position as before.
+
 ### Use as a sentence encoder
 
 The body of a trained masked language model is a sentence encoder for [sentence-transformers](https://sbert.net). `staticlm train` saves the tokenizer next to the weights, and sentence-transformers' `Transformer` module loads the body through `AutoModel`, so it needs `import staticlm` and no `trust_remote_code`:
@@ -134,6 +136,20 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(that 
 When it loads the body, transformers reports the masked language model's head (`transform.*`, `lm_head.*`) as unexpected weights; the body itself loads in full. Mean pooling skips padding, and a bidirectional Transformer does not attend to it, so a sentence gets the same embedding alone and in a padded batch. sentence-transformers is not a dependency of staticlm; install it yourself. The tests that check this snippet's modules and the padding run only where it is installed (checked with 6.3.0), so the test suite skips them otherwise. staticlm does not yet train the encoder further with a contrastive loss.
 
 [examples/train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py) trains a masked language model and saves its encoder this way, and [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) scores an encoder on STS-B.
+
+### Fine-tune on a classification task
+
+`StaticLMForSequenceClassification` puts a classifier on the body of a trained masked language model: the mean of the hidden states over the tokens that are not padding (`classifier_pooling: mean`, the default) or the state of the first token (`cls`), dropout (`classifier_dropout`, default 0.0) and one linear layer. With `num_labels` 1 it is a regression with a mean squared error loss, as for STS-B; otherwise the loss is cross-entropy over the classes. `AutoModelForSequenceClassification` reads the body from a masked language model's directory and starts the classifier at random; transformers reports the masked language model's head (`transform.*`, `lm_head.*`) as unexpected weights and the classifier as newly initialized. Sentence pairs go in as the tokenizer joins them, `[CLS] A [SEP] B [SEP]`; staticlm does not read `token_type_ids`.
+
+```python
+import staticlm  # registers static_lm with the Auto classes
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+model = AutoModelForSequenceClassification.from_pretrained('outputs/mlm_static', num_labels=2, classifier_dropout=0.1)
+tokenizer = AutoTokenizer.from_pretrained('outputs/mlm_static')
+batch = tokenizer(['a fine film', 'a dull film'], padding=True, return_tensors='pt')
+logits = model(**batch).logits  # (2, 2); train it with transformers.Trainer like any classifier
+```
 
 ### Export the token rows to model2vec
 

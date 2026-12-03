@@ -46,7 +46,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     `custom_lr_scheduler` selects a schedule from `staticlm_research.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
     parameter instead of skipping biases and LayerNorm weights. `downstream_eval_suite` scores a suite of
-    `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set).
+    `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set), and
+    `encoder_probe_steps` runs the probes of `staticlm_research.probes` on a masked language model.
     `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
     above 1 splits the Transformer blocks over that many processes, which then read one batch.
     """
@@ -90,6 +91,14 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             'evaluation when unset.'
         },
     )
+    encoder_probe_steps: int | None = field(
+        default=None,
+        metadata={
+            'help': 'Run the cheap probes of a masked language model (staticlm_research.probes: an SST-2 linear probe '
+            'and the STS-B cosine of its frozen body) after the evaluations whose step is a multiple of this and '
+            'after the last one.'
+        },
+    )
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -100,6 +109,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')
             if self.downstream_eval_steps < 1:
                 raise ValueError(f'downstream_eval_steps must be at least 1, got {self.downstream_eval_steps}')
+        if self.encoder_probe_steps is not None and self.encoder_probe_steps < 1:
+            raise ValueError(f'encoder_probe_steps must be at least 1, got {self.encoder_probe_steps}')
         if self.custom_lr_scheduler is None:
             return
         if self.custom_lr_scheduler not in CUSTOM_SCHEDULERS:

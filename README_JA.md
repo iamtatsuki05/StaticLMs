@@ -24,7 +24,7 @@
 staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
 
 - **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): テキストの長いブロックを読む通常の因果言語モデルです。Transformer には Hugging Face のどのモデル(既定は GPT-2)でも使え、`inputs_embeds` から入力を渡します。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
-- **masked language model**(`StaticLMForMaskedLM`、`model_type: static_lm` を `mlm: true` で学習): 同じ入力の埋め込みを、BERT や ModernBERT のような双方向の Transformer に渡します。学習した本体は sentence-transformers の文埋め込みモデルとして使えます。
+- **masked language model**(`StaticLMForMaskedLM`、`model_type: static_lm` を `mlm: true` で学習): 同じ入力の埋め込みを、BERT や ModernBERT のような双方向の Transformer に渡します。学習した本体は sentence-transformers の文埋め込みモデルとして使えます。`StaticLMForSequenceClassification` を使えば、GLUE のような分類や回帰のタスクで fine-tuning できます。
 
 予備実験の研究用のモデル(文中のトークンの static 埋め込みの和から文を生成する ReScan デコーダと、二段の言語モデル)は、パッケージには含めていません。専用の入口と設定とともに [research/](research/) に置いています。
 

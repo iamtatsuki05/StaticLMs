@@ -111,6 +111,33 @@ def test_loss_is_cross_entropy_over_the_masked_positions(body: str, output_embed
     torch.testing.assert_close(out.loss, expected)
 
 
+@pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
+def test_scoring_the_masked_positions_only_keeps_the_loss_and_the_gradients(output_embedding: str) -> None:
+    dense = make_model('bert', 'static_small', output_embedding).train()
+    sparse = make_model('bert', 'static_small', output_embedding).train()
+    sparse.config.score_masked_only = True
+    inputs, labels = masked(torch.randint(5, V, (3, T)), [1, 4])
+    labels[0, 4] = -100
+
+    dense_out, sparse_out = dense(inputs, labels=labels), sparse(inputs, labels=labels)
+    assert dense_out.loss is not None and sparse_out.loss is not None
+    dense_out.loss.backward()
+    sparse_out.loss.backward()
+
+    scored = labels != -100
+    assert sparse_out.logits is not None and sparse_out.logits.shape == (int(scored.sum()), V)
+    torch.testing.assert_close(sparse_out.logits, dense_out.logits[scored])
+    torch.testing.assert_close(sparse_out.loss, dense_out.loss)
+    sparse_grads = dict(sparse.named_parameters())
+    for name, p in dense.named_parameters():
+        if p.requires_grad:
+            torch.testing.assert_close(sparse_grads[name].grad, p.grad)
+    # Without labels, and in eval mode, every position is scored.
+    with torch.no_grad():
+        assert sparse(inputs).logits.shape == (3, T, V)
+        assert sparse.eval()(inputs, labels=labels).logits.shape == (3, T, V)
+
+
 @pytest.mark.parametrize('body', sorted(BODIES))
 def test_masked_lm_attends_both_ways_and_ignores_padding(body: str) -> None:
     model = make_model(body)

@@ -27,6 +27,9 @@ DEFAULT_TEXT_CONFIG: dict[str, Any] = {
 without dropout, over 512 positions. These replace GPT-2's defaults (dropout 0.1, `gelu_new`, a 50,257-row token
 table and token id 50,256 as BOS and EOS)."""
 
+CLASSIFIER_POOLING = ('mean', 'cls')
+"""The values of `StaticLMConfig.classifier_pooling`."""
+
 TEXT_CONFIG_FIELDS = ('hidden_size', 'num_hidden_layers', 'num_attention_heads', 'max_position_embeddings')
 
 REMOVED_FIELDS = {
@@ -107,6 +110,17 @@ class StaticLMConfig(PreTrainedConfig):
             `static_model_revision` of the separate output table.
         output_static_model_sha256 (`str`, *optional*):
             `static_model_sha256` of the separate output table.
+        score_masked_only (`bool`, *optional*, defaults to `False`):
+            `StaticLMForMaskedLM` in training mode with `labels` runs its transform and output layer on the masked
+            positions alone (the labels that are not -100) and returns their `(N, V)` logits, in place of
+            `(B, T, V)`. The loss is the same, and a training step skips the output layer at the positions the loss
+            ignores (85% of them at `mlm_probability` 0.15). In eval mode, or without `labels`, every position is
+            scored, so evaluation and `Trainer.predict` see the usual `(B, T, V)` logits. The other models ignore it.
+        classifier_pooling (`str`, *optional*, defaults to `'mean'`):
+            How `StaticLMForSequenceClassification` reads a text from the hidden states: `mean` over the tokens that
+            are not padding, or `cls`, the first token's (`[CLS]` in a BERT tokenizer's output).
+        classifier_dropout (`float`, *optional*, defaults to `0.0`):
+            Dropout on the pooled state before the classifier of `StaticLMForSequenceClassification`.
     """
 
     model_type = 'static_lm'
@@ -129,6 +143,9 @@ class StaticLMConfig(PreTrainedConfig):
     output_static_model_id: str | None = None
     output_static_model_revision: str | None = None
     output_static_model_sha256: str | None = None
+    score_masked_only: bool = False
+    classifier_pooling: str = 'mean'
+    classifier_dropout: float = 0.0
 
     def __post_init__(self, **kwargs: Any) -> None:
         # transformers would keep the removed keys as attributes, and with them a path of the machine that saved
@@ -174,6 +191,12 @@ class StaticLMConfig(PreTrainedConfig):
         small = sorted(name for name, s in OUTPUT_EMBEDDINGS.items() if s.small)
         fixed_rows = sorted(name for name, s in OUTPUT_EMBEDDINGS.items() if s.table is TableUse.READ)
         table_rows = sorted(name for name, s in OUTPUT_EMBEDDINGS.items() if s.table is not TableUse.NONE)
+        if self.classifier_pooling not in CLASSIFIER_POOLING:
+            raise ValueError(
+                f'classifier_pooling must be one of {CLASSIFIER_POOLING}, got {self.classifier_pooling!r}'
+            )
+        if not 0 <= self.classifier_dropout < 1:
+            raise ValueError(f'classifier_dropout must be in [0, 1), got {self.classifier_dropout}')
         for name in ('vocab_size', 'embedding_size'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
