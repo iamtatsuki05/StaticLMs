@@ -33,6 +33,7 @@ from staticlm.data import (
 )
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.training_args import autotp_size, load_deepspeed_config
+from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
@@ -171,6 +172,7 @@ def train(arguments: ParsedArguments) -> Path:
 
 def main(argv: list[str] | None = None) -> None:
     """Train from a flat YAML, JSON or TOML file plus flags, as `staticlm train` does."""
+    input_variants.register()
     try:
         arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
     except ArgumentsError as error:
