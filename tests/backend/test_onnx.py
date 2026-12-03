@@ -77,6 +77,18 @@ def sharpen(directory: Path) -> None:
     model.save_pretrained(directory)
 
 
+def shift_biases(directory: Path) -> None:
+    """Draw the biases of the model in `directory`, which transformers starts at 0, and save it again, so that a step
+    that leaves a bias out scores otherwise."""
+    model = StaticLMForCausalLM.from_pretrained(directory)
+    generator = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith('.bias'):
+                parameter.copy_(torch.randn(parameter.shape, generator=generator))
+    model.save_pretrained(directory)
+
+
 def step_logits(backend: Any, tokens: np.ndarray, prefill: int) -> np.ndarray:
     """`(B, T - prefill + 1, V)` scores along `tokens`: the first `prefill` tokens at once, then one at a time."""
     backend.reset()
@@ -123,6 +135,7 @@ def test_onnx_scores_as_torch_with_the_options_the_step_reads(
     monkeypatch.setitem(BODIES, 'other', BODIES[body] | options)
     save_model(tmp_path, 'other')
     sharpen(tmp_path)
+    shift_biases(tmp_path)
     export_onnx_model(str(tmp_path))
     ids = prompt().numpy()
     torch_generator = StaticLMGenerator.from_pretrained(str(tmp_path))

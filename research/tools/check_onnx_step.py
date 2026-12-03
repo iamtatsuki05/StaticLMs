@@ -28,7 +28,7 @@ import torch
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
-from staticlm.backend.onnx import OnnxBackend
+from staticlm.backend.onnx import OnnxBackend, QuantizedLayers
 
 BLOCK = 512
 TOLERANCE = 1e-4
@@ -97,7 +97,8 @@ def main() -> None:
             reference = np.mean(
                 [model(torch.from_numpy(b[None]), labels=torch.from_numpy(b[None])).loss.item() for b in blocks]
             )
-        for name, quantize in (('float', None), ('int8-output', 'output')):
+        graphs: tuple[tuple[str, QuantizedLayers | None], ...] = (('float', None), ('int8-output', 'output'))
+        for name, quantize in graphs:
             backend = OnnxBackend.from_pretrained(directory, quantize=quantize)
             ce = onnx_ce(backend, blocks)
             line = (

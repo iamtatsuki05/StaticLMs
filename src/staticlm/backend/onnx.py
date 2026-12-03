@@ -525,7 +525,7 @@ def _graph_states(names: list[str]) -> list[tuple[str, ...]] | None:
     states: list[tuple[str, ...]] = []
     for name in names:
         prefix, _, kind = name.rpartition('.')
-        if prefix == f'past.{len(states) - 1}' and states[-1] == ('key',) and kind == 'value':
+        if states and prefix == f'past.{len(states) - 1}' and states[-1] == ('key',) and kind == 'value':
             states[-1] = ('key', 'value')
         elif prefix == f'past.{len(states)}' and kind in ('key', 'conv'):
             states.append((kind,))
