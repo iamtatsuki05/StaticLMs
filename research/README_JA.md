@@ -355,9 +355,14 @@ research/staticlm_research/
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
-| `max_train_hours` | `null` | 学習がこの時間を超えたら、`output_dir` に checkpoint とファイル `incomplete` を残して止まる(モデルは保存しない)。同じ引数とコードで再び起動すると `output_dir` の最後の checkpoint から再開する(`output_dir/run_identity.json` に記録した commit や引数と違う chunk は、`resume_despite_changes` を指定しない限り再開しない)。終わった run は checkpoint を消す。時間制限のある job 用 |
-| `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
+| `max_train_hours` | `null` | 学習がこの時間を超えたら、`output_dir` に checkpoint とファイル `incomplete` を残して止まる(モデルは保存しない)。同じ引数とコードで再び起動すると `output_dir` の最新の完全な checkpoint から再開する(`output_dir/run_identity.json` に記録した commit や引数と違う chunk は、`resume_despite_changes` を指定しない限り再開しない)。checkpoint は、ファイルを fsync してファイル `checkpoint_complete` を書いた時点で完全とみなす。kill で書き込みが途中で切れた checkpoint からは再開しない。完全な checkpoint は新しい 2 つを残す。停止と `checkpoint_hours` の保存は記録の step で行い、DDP ではどれか 1 つの process が時間に達したら全 process が止まる。終わった run は checkpoint を消す。時間制限のある job 用 |
+| `checkpoint_hours` | `null` | `max_train_hours` と一緒に使い、この時間ごとにも checkpoint を保存する。予告なしに kill された job が失うのはこの時間まで |
+| `weight_snapshot_fractions` | `null` | run のこれらの割合の step(記録の step に切り下げ)で重みを `output_dir/snapshot-<step>` に保存する。checkpoint の整理では消さない |
+| `kept_checkpoint_fractions` | `null` | run のこれらの割合の step(記録の step に切り下げ)で checkpoint を保存し、その複製を `output_dir/kept-checkpoint-<step>` に残す。後の run は新しい `output_dir` で `--resume_from_checkpoint` にこれを指定して再開し、元の run と同じように続く |
+| `ddp_bf16_gradients` | `false` | DDP で勾配の all-reduce を bf16 で行う |
+| `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`、`training_wide`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
 | `downstream_eval_steps` | `null` | step がこの値の倍数になる評価のときだけ suite を採点する。未指定なら毎回の評価で採点する |
+| `downstream_eval_first_step` | `null` | `downstream_eval_steps` の代わりに、この step、その約 1.41 倍ずつの step(そこでは dev loss も評価する)、最後の step で採点する。点は log token の軸で等間隔になり、同じ step から始める run では同じ step に並ぶ |
 | `input_lr_multiplier` | `null` | 入力層のパラメータ(`model.input_embedding.*`)を `learning_rate` のこの倍で学習する。専用のパラメータ group に分け、schedule はほかの group と同じ割合で掛ける。対象は twin の表、`static_small` の入力では射影と学習する行も、`tied` では出力行列を兼ねる表なので両方の層。`use_muon` とは併用できず、パラメータ名が変わる FSDP では例外にする |
 
 `custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
@@ -411,6 +416,7 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 | `p1` | LAMBADA-OpenAI(acc、perplexity)、SciQ、ARC-Easy、PIQA、HellaSwag(acc、acc_norm)、BLiMP(acc)、WikiText-2(単語 perplexity、bits per byte)。すべて zero-shot |
 | `p1_fewshot` | LAMBADA-OpenAI と SciQ の 1-shot、ARC-Easy と PIQA の 1-shot と 5-shot(512 token を超えるプロンプトが 5% を超える K は外す。1-shot の SciQ は全件で 5.000% なので残し、5-shot の LAMBADA(28%)と SciQ(70%)は外した)。`lambada_openai` には test しかないので、LAMBADA の shot は元の LAMBADA の development set から取る(`lambada_openai_devshots`、`staticlm_research/lm_eval_tasks/`) |
 | `training` | LAMBADA-OpenAI(500 問)、SciQ と ARC-Easy(各 300 問)の zero-shot。`downstream_eval_suite` 用 |
+| `training_wide` | `training` に PIQA と HellaSwag(各先頭 500 問)と WikiText を足した zero-shot。長い run 用 |
 
 出力ファイルには、タスクごとの指標、その標準誤差、かかった秒数、`truncated_share`(harness がモデルの 512 位置に合わせて左から切った文脈の割合)が入ります。lm_eval の `hf` モデルは、そのままでは StaticLM を正しく採点できません。static モデルの BERT tokenizer には BOS も EOS もないので、harness の既定の符号化は文を `[CLS]` ... `[SEP]` で囲み、文脈と続きを間違った token で切ります。また、文だけを採点するときに前へ置く token もありません。`StaticLMHarnessModel` は特殊 token なしで符号化し、学習文書と同じく、どの文脈も `[CLS]` から始めます。`research/tests/test_downstream.py` は、harness を通した値がモデルの logits から直接計算した値と一致することを確かめます。`tools/check_blimp_by_hand.py MODEL` は、学習済みモデルの BLiMP の 1 paradigm で同じ照合をします。
 
