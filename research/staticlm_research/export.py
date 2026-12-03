@@ -5,10 +5,13 @@
 reads every `RUN_ROOT/outputs/<run>/` that matches `--runs` and has `eval.json` and writes
 `PAPER_DIR/data/<name>.csv`, one row per run: the run's flags that set its shape and recipe, its parameters by part
 (read from the saved weights), tokens seen, training time and rate, peak GPU memory, GPU, dev CE, every downstream
-score (`downstream*.json`, columns `<task>_<shots>shot/<metric>`), the W&B run id and the code commit.
+score (`downstream*.json`, columns `<task>_<shots>shot/<metric>`), the W&B run id, and the Slurm jobs and code
+commits of all its jobs. A run split into jobs by `max_train_hours` counts the training time and the rate over all
+of them.
 
 The run directory is the layout of the run root's runner: `run_record.txt` (`key=value` lines with `args`, `gpu`,
-`commit`), `run_stats.json`, `train.log`, `eval.json`, `model.safetensors`.
+`commit`, `job`; one block per job), `stages.txt` (`train_start` and `train_end` per job), `run_stats.json`, `train.log`
+(all jobs), `eval.json`, and `model.safetensors` or, when the weights were not kept, `params_by_part.json`.
 """
 
 import argparse
@@ -84,24 +87,52 @@ def downstream_scores(out: Path) -> dict[str, float]:
     return scores
 
 
+def chunks(out: Path) -> dict[str, Any]:
+    """The training time, rates and records of a run summed or listed over its jobs: a run split by
+    `max_train_hours` appends each job's lines to `stages.txt`, `train.log` and `run_record.txt`."""
+    stages = [line.split() for line in (out / 'stages.txt').read_text().splitlines() if len(line.split()) == 2]
+    starts = [float(time) for name, time in stages if name == 'train_start']
+    ends = [float(time) for name, time in stages if name == 'train_end']
+    logs = train_logs((out / 'train.log').read_text(errors='replace'))
+    rates: list[float] = []
+    first = True  # the first logged interval of each job holds torch.compile's warm-up
+    for entry in logs:
+        if 'train_runtime' in entry:
+            first = True
+        elif 'tokens_per_second' in entry:
+            if not first:
+                rates.append(float(entry['tokens_per_second']))
+            first = False
+    lines = (out / 'run_record.txt').read_text().splitlines()
+    commits = list(dict.fromkeys(line.split('=', 1)[1] for line in lines if line.startswith('commit=')))
+    jobs = [line.split('=', 1)[1] for line in lines if line.startswith('job=')]
+    memory = [float(entry['max_memory_allocated_gib']) for entry in logs if 'max_memory_allocated_gib' in entry]
+    return {
+        'jobs': len(jobs),
+        'train_wall_sec': sum(end - start for start, end in zip(starts, ends, strict=False)),
+        'train_runtime_sec': sum(float(entry['train_runtime']) for entry in logs if 'train_runtime' in entry),
+        'tokens_per_sec_steady': sum(rates) / len(rates) if rates else None,
+        'max_memory_allocated_gib': max(memory, default=None),
+        'slurm_job_ids': ';'.join(jobs),
+        'code_commits': ';'.join(commits),
+    }
+
+
 def row(out: Path) -> dict[str, Any]:
     record = dict(line.split('=', 1) for line in (out / 'run_record.txt').read_text().splitlines() if '=' in line)
     stats = json.loads((out / 'run_stats.json').read_text())
     dev = json.loads((out / 'eval.json').read_text())
-    logs = train_logs((out / 'train.log').read_text(errors='replace'))
-    rates = [float(entry['tokens_per_second']) for entry in logs if 'tokens_per_second' in entry]
-    memory = [float(entry['max_memory_allocated_gib']) for entry in logs if 'max_memory_allocated_gib' in entry]
+    weights = out / 'model.safetensors'
+    # A run whose weights were not kept leaves its counts in params_by_part.json.
+    params = parameters_by_part(weights) if weights.exists() else json.loads((out / 'params_by_part.json').read_text())
     return {
         'run': out.name,
         'group': record.get('group'),
         **flag_values(record.get('args', '')),
-        **parameters_by_part(out / 'model.safetensors'),
+        **params,
         'steps': stats.get('steps'),
         'tokens_seen': stats.get('tokens_seen'),
-        'train_runtime_sec': stats.get('train_runtime_sec'),
-        # Without the first logged interval, which holds torch.compile's warm-up.
-        'tokens_per_sec_steady': sum(rates[1:]) / len(rates[1:]) if len(rates) > 1 else None,
-        'max_memory_allocated_gib': max(memory, default=None),
+        **chunks(out),
         'gpu': record.get('gpu'),
         'dev_ce': dev['metrics']['ce']['mean'],
         'dev_ce_ci_low': dev['metrics']['ce']['ci_low'],
@@ -109,7 +140,6 @@ def row(out: Path) -> dict[str, Any]:
         'dev_tokens': dev['num_blocks'] * (dev['block_size'] - 1),
         **downstream_scores(out),
         'wandb_run_id': stats.get('wandb_run_id'),
-        'code_commit': record.get('commit'),
     }
 
 

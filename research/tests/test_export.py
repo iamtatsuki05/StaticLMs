@@ -6,7 +6,7 @@ import numpy as np
 from safetensors.numpy import save_file
 
 from staticlm import StaticLMForCausalLM
-from staticlm_research.export import export
+from staticlm_research.export import export, parameters_by_part
 from tests.text_data import save_tokenizer
 
 
@@ -26,7 +26,10 @@ def make_run(outputs: Path, name: str, tmp_path: Path) -> StaticLMForCausalLM:
     out = outputs / name
     model.save_pretrained(out)
     args = '--learning_rate 3e-3 --per_device_train_batch_size 128 --per_device_train_batch_size 32 --seed 1'
-    (out / 'run_record.txt').write_text(f'name={name}\ngroup=p1-pilot\nargs={args}\ngpu=NVIDIA A100\ncommit=abc\n')
+    (out / 'run_record.txt').write_text(
+        f'name={name}\ngroup=p1-pilot\nargs={args}\ngpu=NVIDIA A100\ncommit=abc\njob=11\n'
+    )
+    (out / 'stages.txt').write_text('job_start 0\ntrain_start 100\ntrain_end 160\n')
     (out / 'run_stats.json').write_text(json.dumps({'steps': 300, 'tokens_seen': 1000, 'wandb_run_id': 'v10j1'}))
     (out / 'eval.json').write_text(
         json.dumps(
@@ -37,6 +40,7 @@ def make_run(outputs: Path, name: str, tmp_path: Path) -> StaticLMForCausalLM:
         {'loss': 9.0, 'tokens_per_second': 100.0},
         {'loss': 8.0, 'tokens_per_second': 300.0, 'max_memory_allocated_gib': 2.5},
         {'loss': 7.0, 'tokens_per_second': 500.0},
+        {'train_runtime': 55.0},
     ]
     (out / 'train.log').write_text('INFO a line\n' + ''.join(f'{entry}\n' for entry in logs))
     (out / 'downstream_p1.json').write_text(
@@ -63,3 +67,40 @@ def test_the_table_has_a_row_per_finished_run_with_its_counts_and_scores(tmp_pat
     assert float(row['tokens_per_sec_steady']) == 400.0 and float(row['max_memory_allocated_gib']) == 2.5
     assert (row['dev_ce'], row['dev_tokens'], row['sciq_0shot/acc']) == ('4.2', '5110', '0.3')
     assert row['wandb_run_id'] == 'v10j1' and row['gpu'] == 'NVIDIA A100'
+
+
+def test_a_run_split_into_jobs_counts_every_job(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    make_run(outputs, 'p1_S0', tmp_path)
+    out = outputs / 'p1_S0'
+    # A second job resumed the run: run10 appends its stages, log and record.
+    with (out / 'stages.txt').open('a') as file:
+        file.write('job_start 1000\ntrain_start 1010\ntrain_end 1110\n')
+    with (out / 'train.log').open('a') as file:
+        for entry in (
+            {'loss': 6.0, 'tokens_per_second': 50.0},
+            {'loss': 5.0, 'tokens_per_second': 700.0},
+            {'train_runtime': 95.0},
+        ):
+            file.write(f'{entry}\n')
+    with (out / 'run_record.txt').open('a') as file:
+        file.write('name=p1_S0\ncommit=abc\njob=12\n')
+
+    [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
+
+    assert float(row['train_wall_sec']) == 60 + 100
+    assert float(row['train_runtime_sec']) == 55 + 95
+    # Each job's first interval (torch.compile's warm-up) is left out: 300, 500 and 700.
+    assert float(row['tokens_per_sec_steady']) == 500.0
+    assert (row['jobs'], row['slurm_job_ids'], row['code_commits']) == ('2', '11;12', 'abc')
+
+
+def test_a_run_without_its_weights_takes_its_counts_from_params_by_part(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    make_run(outputs, 'p1lr_S0', tmp_path)
+    out = outputs / 'p1lr_S0'
+    expected = parameters_by_part(out / 'model.safetensors')
+    (out / 'params_by_part.json').write_text(json.dumps(expected))
+    (out / 'model.safetensors').unlink()
+    [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
+    assert int(row['params_trainable']) == expected['params_trainable']
