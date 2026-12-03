@@ -73,10 +73,16 @@ SUITES: dict[str, tuple[TaskSpec, ...]] = {
         TaskSpec('hellaswag', 0, _CHOICE),
         TaskSpec('wikitext', 0, ('word_perplexity', 'bits_per_byte')),
     ),
-    # GPT-3's few-shot setting, as an ablation: contexts longer than the model's positions lose their start.
-    'p1_fewshot': (
-        TaskSpec('lambada_openai', 5, ('acc', 'perplexity')),
-        *(TaskSpec(task, 5, _CHOICE) for task in ('sciq', 'arc_easy', 'piqa')),
+    # GPT-3's few-shot setting, as an ablation, K = 1 and 5. Shots come from each task's training split, and for
+    # LAMBADA from the original development set (lambada_openai has only its test set). A context longer than the
+    # model's positions loses its start; `truncated_share` records how many did.
+    'p1_fewshot': tuple(
+        spec
+        for shots in (1, 5)
+        for spec in (
+            TaskSpec('lambada_openai_devshots', shots, ('acc', 'perplexity')),
+            *(TaskSpec(task, shots, _CHOICE) for task in ('sciq', 'arc_easy', 'piqa')),
+        )
     ),
     # Scored at the evaluation steps of training: fixed subsets, small enough to cost a few percent of training.
     'training': (
@@ -106,16 +112,27 @@ class StaticLMHarnessModel(HFLM):
             prefix_token_id=tokenizer.cls_token_id,
         )
 
+        self.pairs = 0
+        self.truncated = 0
+
     def _encode_pair(self, context: str, continuation: str) -> tuple[list[int], list[int]]:
         context_enc, continuation_enc = super()._encode_pair(context, continuation)
-        return [self.prefix_token_id, *context_enc], continuation_enc
+        context_enc = [self.prefix_token_id, *context_enc]
+        # lm_eval keeps the last max_length + 1 tokens of context and continuation and cuts the rest from the left.
+        self.pairs += 1
+        self.truncated += len(context_enc) + len(continuation_enc) > self.max_length + 1
+        return context_enc, continuation_enc
+
+
+TASKS = Path(__file__).parent / 'lm_eval_tasks'
+"""Task files of our own (`lambada_openai_devshots`), added to lm_eval's."""
 
 
 @cache
 def task_manager() -> TaskManager:
-    """lm_eval's index of its task files, built once: building it takes about 20 s, which `simple_evaluate` would
-    spend again for every task at every evaluation step."""
-    return TaskManager()
+    """lm_eval's index of its task files and ours, built once: building it takes about 20 s, which `simple_evaluate`
+    would spend again for every task at every evaluation step."""
+    return TaskManager(include_path=str(TASKS))
 
 
 def scores_of(results: Mapping[str, Any], spec: TaskSpec) -> dict[str, float]:
@@ -141,12 +158,14 @@ def evaluate(
     """Score `model` on each of `specs`, in eval mode; `limit`, when given, replaces each spec's own.
 
     Returns:
-        `{spec.name: {metric: value, metric_stderr: value, 'seconds': wall seconds}}`.
+        `{spec.name: {metric: value, metric_stderr: value, 'seconds': wall seconds, 'truncated_share': the share of
+        context and continuation pairs whose context lost its start to the model's length}}`.
     """
     harness = StaticLMHarnessModel(model, tokenizer, batch_size)
     scores = {}
     for spec in specs:
         start = time.perf_counter()
+        harness.pairs = harness.truncated = 0
         output = lm_eval.simple_evaluate(
             model=harness,
             tasks=[spec.task],
@@ -158,17 +177,22 @@ def evaluate(
             verbosity='WARNING',
         )
         assert output is not None  # None only on the ranks other than 0 of a distributed run
-        scores[spec.name] = scores_of(output['results'], spec) | {'seconds': time.perf_counter() - start}
+        truncated = harness.truncated / harness.pairs if harness.pairs else 0.0
+        scores[spec.name] = scores_of(output['results'], spec) | {
+            'seconds': time.perf_counter() - start,
+            'truncated_share': truncated,
+        }
     return scores
 
 
 def flat_scores(scores: Mapping[str, Mapping[str, float]]) -> dict[str, float]:
-    """`{'<spec name>/<metric>': value}` of `evaluate`'s scores, without the standard errors and the timings."""
+    """`{'<spec name>/<metric>': value}` of `evaluate`'s scores, without the standard errors, timings and truncation
+    shares."""
     return {
         f'{name}/{metric}': value
         for name, metrics in scores.items()
         for metric, value in metrics.items()
-        if metric != 'seconds' and not metric.endswith('_stderr')
+        if metric not in ('seconds', 'truncated_share') and not metric.endswith('_stderr')
     }
 
 

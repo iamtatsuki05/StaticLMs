@@ -162,3 +162,19 @@ def test_training_logs_the_suite_beside_the_dev_loss_at_its_steps(
 def test_an_unknown_suite_fails_before_training(train_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='unknown downstream_eval_suite'):
         build_trainer(parse(train_config | {'downstream_eval_suite': 'nope'}))
+
+
+def test_the_harness_counts_the_contexts_it_cuts_to_the_models_length(model_and_tokenizer: Pair) -> None:
+    model, tokenizer = model_and_tokenizer
+    harness = StaticLMHarnessModel(model, tokenizer, batch_size=4)
+    assert harness.max_length == 32
+    long_context = words(*([7] * 40))
+    loglikelihoods(harness, [(words(7, 8), ' ' + words(9)), (long_context, ' ' + words(9))])
+    assert (harness.pairs, harness.truncated) == (2, 1)
+
+
+def test_lambada_few_shot_examples_come_from_the_development_set() -> None:
+    assert 'lambada_openai_devshots' in downstream.task_manager().all_tasks
+    assert all(
+        spec.task == 'lambada_openai_devshots' for spec in downstream.SUITES['p1_fewshot'] if 'lambada' in spec.task
+    )
