@@ -284,6 +284,8 @@ def tokenize(data: datasets.Dataset, task: Task, tokenizer: PreTrainedTokenizerB
     return data.map(
         lambda batch: tokenizer(*(batch[column] for column in task.columns), truncation=True, max_length=MAX_LENGTH),
         batched=True,
+        # In memory: on disk every pass would add tokenized copies to the shared datasets cache.
+        keep_in_memory=True,
         remove_columns=[column for column in data.column_names if column != 'label'],
     )
 
