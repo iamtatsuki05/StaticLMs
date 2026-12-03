@@ -254,3 +254,27 @@ def test_the_twin_has_no_input_projection_in_its_flops() -> None:
     assert (
         s0.flops_per_token('lfm2', 'static') - s0.flops_per_token('lfm2', 'twin') == 6 * (STATIC_DIM + SMALL_DIM) * 128
     )
+
+
+def test_an_extended_sweep_adds_only_the_steps_asked_for_and_keeps_every_name() -> None:
+    plain = {run.name: run for run in expand(lr_sweep_grid())}
+    extended = {
+        run.name: run for run in expand(lr_sweep_grid(extend=('static:S2:high', 'static:S2:high', 'twin:S0:low')))
+    }
+    assert plain.items() <= extended.items()
+    added = sorted(set(extended) - set(plain))
+    assert added == sorted(
+        [
+            f'p1lr_d0.353_{T}_static_S2_x2.83_s0',
+            f'p1lr_d0.353_{T}_static_S2_x4_s0',
+            f'p1lr_d0.353_{T}_twin_S0_x0.354_s0',
+        ]
+    )
+
+    def rate(name: str) -> float:
+        return float(extended[name].flags.split('--learning_rate ')[1].split()[0])
+
+    centre = rate(f'p1lr_d0.353_{T}_static_S2_x1_s0')
+    assert rate(f'p1lr_d0.353_{T}_static_S2_x4_s0') == pytest.approx(4 * centre, rel=1e-3)
+    with pytest.raises(ValueError, match='extend item'):
+        lr_sweep_grid(extend=('static:S9:high',))

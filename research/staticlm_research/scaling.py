@@ -317,22 +317,57 @@ def _seed_rules() -> list[dict[str, Any]]:
     return [{'when': {'size': ['S7']}, 'tier': 1}]
 
 
-def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe()) -> dict[str, Any]:
-    """Pilot P1: every size, both families, five rates a factor of about sqrt(2) apart around the size's centre."""
+def extension_steps(extend: tuple[str, ...]) -> dict[str, float]:
+    """The rates beyond the sweep's ends that `extend` asks for (`<family>:<size>:<high|low>`, repeated for a further
+    step), as labels and multipliers: each step a factor of sqrt(2) past the last, `x2.83`, `x4`, ... or `x0.35`,
+    `x0.25`, ...; the labels of `LR_MULTIPLIERS` keep their runs' names."""
+    steps: dict[str, float] = {}
+    for side in ('high', 'low'):
+        most = max((extend.count(item) for item in extend if item.endswith(f':{side}')), default=0)
+        for step in range(1, most + 1):
+            multiplier = (2.0 if side == 'high' else 0.5) * (2**0.5 if side == 'high' else 2**-0.5) ** step
+            steps[f'x{multiplier:.3g}'] = multiplier
+    return steps
+
+
+def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe(), extend: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Pilot P1: every size, both families, five rates a factor of about sqrt(2) apart around the size's centre, and
+    the steps past either end that `extend` asks for (`<family>:<size>:<high|low>` once per step), where a size's best
+    rate sat at an end of its sweep.
+
+    Raises:
+        ValueError: An `extend` item names an unknown family, size or side.
+    """
+    for item in extend:
+        family, size_name, side = (item.split(':') + ['', '', ''])[:3]
+        if family not in FAMILIES or size_name not in {size.name for size in SIZES} or side not in ('high', 'low'):
+            raise ValueError(f'extend item {item!r} is not <family>:<size>:<high|low>')
+    extra = extension_steps(extend)
+    multipliers = LR_MULTIPLIERS | extra
     # The rate of a cell depends on its size, so the flags of each (size, rate) pair come from a rule.
     rules: list[dict[str, Any]] = []
     for size in SIZES:
-        for label, multiplier in LR_MULTIPLIERS.items():
+        for label, multiplier in multipliers.items():
             rules.append(
                 {
                     'when': {'size': [size.name], 'lr': [label]},
                     'flags': run_flags(size, budget, lr_centre(size, recipe.body) * multiplier, recipe),
                 }
             )
+    # An extension step runs only for the family and size that asked for it, as far as it asked.
+    for family in FAMILIES:
+        for size in SIZES:
+            for side in ('high', 'low'):
+                wanted = extend.count(f'{family}:{size.name}:{side}')
+                side_labels = [label for label, m in extra.items() if (m > 2) == (side == 'high')]
+                ordered = sorted(side_labels, key=lambda label: abs(math.log(extra[label])))
+                skipped = ordered[wanted:]
+                if skipped:
+                    rules.append({'when': {'family': [family], 'size': [size.name], 'lr': skipped}, 'skip': True})
     axes = {
         'family': _family_axis(),
         'size': {size.name: '' for size in SIZES},
-        'lr': dict.fromkeys(LR_MULTIPLIERS, ''),
+        'lr': dict.fromkeys(multipliers, ''),
         'seed': {'s0': '--seed 0'},
     }
     return _grid(f'p1lr_d{budget}_{recipe.tag}', 'p1-pilot', axes, rules + _seed_rules(), recipe)
@@ -480,6 +515,9 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--model_config', default='', help="A model config other than the body's ({size}: S0-S7).")
     grid.add_argument('--size_overrides', help="text_config_overrides of a size other than the body's.")
     grid.add_argument('--schedule', default=Recipe.schedule, help='cosine:<floor> or wsd:<decay share>.')
+    grid.add_argument(
+        '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
+    )
     table = commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
     table.add_argument('--body', choices=BODIES, default=Recipe.body)
     configs = commands.add_parser('configs', help='Write the model config of every size of the lfm2 body.')
@@ -516,7 +554,7 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as error:
         parser.error(str(error))
     if args.kind == 'lr_sweep':
-        out = lr_sweep_grid(args.budget, recipe)
+        out = lr_sweep_grid(args.budget, recipe, tuple(args.extend))
     else:
         if args.lr_fit is None:
             parser.error('a column needs --lr_fit')
