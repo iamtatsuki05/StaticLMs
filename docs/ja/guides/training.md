@@ -46,6 +46,31 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 以前の `staticlm-prepare` が書いた `.bin` は、もう読めません。同じデータを使うには、その元のコーパスを指定します。`wikitext103_potion8m` なら `dataset_name: Salesforce/wikitext`、`dataset_config_name: wikitext-103-raw-v1`、`add_special_tokens: false` を、`fineweb_potion8m` なら FineWeb の 2 つの parquet ファイルを `train_file` と `validation_file` に指定します(`examples/config/train/lm_baseline_fineweb.yaml` を参照)。以前の窓と同じなのは先頭のブロックだけで、1,000 テキストの最初の batch より後ろは、上で述べた余りの分だけすべてのブロックがずれます。そのため、以前の `.bin` の窓で測った validation の値は、新しいブロックで測った値とビット単位では比べられません。比べるモデルはすべて同じパイプラインで測り直してください。`staticlm eval` が同じ値を出すのは、同じブロックを採点したときだけです。引数で指定できるのはファイルと split で、文書の範囲は指定できません。`examples/config/eval/lm_fineweb.yaml` の `max_eval_samples: 4033` は以前の `valid` の split(validation のファイルの先頭 3,000 文書)にあたりますが、以前の `test` の split(3,000〜6,000 番目の文書)にあたる指定はありません。
 
+### トークンブロックのディレクトリ
+
+`staticlm tokenize` は、テキストのファイルを一度だけブロックに切ってディレクトリに書きます。`staticlm train` と `staticlm eval` は、テキストの代わりにこのディレクトリを読めます。
+
+```bash
+staticlm tokenize examples/config/tokenize/fineweb.yaml        # data/token_blocks/fineweb_000
+staticlm tokenize examples/config/tokenize/fineweb.yaml \
+  --text_file hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet \
+  --output_dir data/token_blocks/fineweb_007
+staticlm train examples/config/train/lm_baseline_fineweb_blocks.yaml
+```
+
+中身は、上の手順 1〜3 が同じ `static_model_name_or_path`、`block_size`、`add_special_tokens`、`keep_linebreaks`、`preprocessing_num_workers` でファイル全体から切るブロックです。ファイル全体を入れるのは、`validation_file` を指定したときに `staticlm train` が `train_file` を読むのと同じです。`validation_file` がなければ、`staticlm train` は先頭の 5% を validation に回します。ディレクトリの形は `datasets.Dataset.save_to_disk` が書くもので、`input_ids` の列が 1 つあり、各行が `block_size` 個の id を持ちます。id は語彙が収まる最小の符号なし整数型で保存します(potion の tokenizer の 29,528 トークンなら uint16)。最後に `token_blocks.json` を書きます。ここには、テキストのファイル、static なモデル、語彙の大きさとそのトークン列の SHA-256、設定、ブロック数を記録します。FineWeb の `000_00000.parquet` の先頭 19,990 文書(512 トークンのブロック 26,726 個、13.7M トークン)では、ディレクトリは 1 トークンあたり 2.0 バイトでした。テキストで学習したときに残る `datasets` のキャッシュは 12.6 バイトです。
+
+`cache_dir` には、`datasets` の Arrow ファイルとキャッシュ(この標本で 1 トークンあたり 14.6 バイト)と、static なモデルの tokenizer と `hf://` のファイルのダウンロード(`cache_dir/hub`)が入ります。インターネットにつながらないノードでは、先にそこへダウンロードしておいてください。`HF_DATASETS_CACHE` にも Hub のキャッシュにも書かず、`output_dir` には結果だけを書きます。`cache_dir` はノードのローカルディスクに置き、終わったら消してください。`output_dir` は存在しないか、空でなければなりません。
+
+`train_blocks` と `validation_blocks` には、ディレクトリを 1 つ以上指定します。指定した順に連結し、memory map で読みます。id は Python の int として出てくるので、batch はテキストから作るものと同じです。`max_train_samples` と `max_eval_samples` は、連結したものの先頭のブロックを残します。`staticlm eval` は `validation_blocks` を受け取り、出力の JSON に記録します。
+
+- テキストを読んだり切ったりする引数は、一緒に指定すると拒否します。`dataset_name`、`dataset_config_name`、`train_file`、`validation_file`、`validation_split_percentage`、`keep_linebreaks`、`streaming`、`preprocessing_num_workers`、`overwrite_cache`、`packing` です。packing には切る前のテキストが必要で、ブロックはもうそうではありません。streaming は、すでに memory map で読めるものを読み直すだけです。
+- `train_blocks` で学習し、学習中に評価する run には `validation_blocks` が必要です。
+- ディレクトリに `token_blocks.json` がないとき、記録と違う数のブロックがあるとき、run と違う語彙、`block_size`、`add_special_tokens` で作られたときは、学習や採点の前に止まります。`block_size` を指定しなければモデルの `max_position_embeddings` になるので、それより短いブロックのディレクトリには、その長さを `block_size` に指定してください。
+- 読むブロックに語彙の外の id があるときも止まります。調べるのは `max_train_samples` で残すブロックだけです。
+
+ファイルを 1 つずつ書いたものは、すべてのファイルを 1 回の run で読んだときのブロックとは一致しません。各ファイルが 1,000 テキストの最後の batch の余りを捨て、`preprocessing_num_workers` はファイル全体ではなく各ファイルを分けるからです。比べる run はどちらか一方の形にそろえてください。
+
 ### packing
 
 <p align="center" class="slm-figure">
@@ -312,11 +337,11 @@ trainer.train()
 }
 ```
 
-`metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。`backend` を指定すると、JSON の `metrics` のあとに `backend`、`backend_settings`(指定した backend の設定)、`backend_batch_size`、`backend_num_threads` が加わります。形は `staticlm.evaluation.EvaluationResult` が定めます(`EvaluationResult.model_json_schema()`)。
+`metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。`validation_blocks` を指定すると、JSON の `validation_file` のあとに `validation_blocks` が加わります。`backend` を指定すると、JSON の `metrics` のあとに `backend`、`backend_settings`(指定した backend の設定)、`backend_batch_size`、`backend_num_threads` が加わります。形は `staticlm.evaluation.EvaluationResult` が定めます(`EvaluationResult.model_json_schema()`)。
 
 ### Python から
 
-`staticlm.evaluation.evaluate_language_model(model, blocks)` は、`input_ids` を持つ行(dict の list や `datasets.Dataset`)でモデルを評価し、同じ `EvaluationResult` を返します。データの項目(`dataset_name`、`dataset_config_name`、`validation_file`、`packing_strategy`)は入りません。次の例は `examples/config/eval/lm.yaml` のブロックを評価します。
+`staticlm.evaluation.evaluate_language_model(model, blocks)` は、`input_ids` を持つ行(dict の list や `datasets.Dataset`)でモデルを評価し、同じ `EvaluationResult` を返します。データの項目(`dataset_name`、`dataset_config_name`、`validation_file`、`validation_blocks`、`packing_strategy`)は入りません。次の例は `examples/config/eval/lm.yaml` のブロックを評価します。
 
 ```python
 from itertools import chain

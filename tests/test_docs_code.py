@@ -29,7 +29,12 @@ import pytest
 from safetensors.numpy import save_file
 
 from staticlm.cli import main
-from staticlm.cli.arguments import parse_arguments, parse_eval_arguments, parse_serve_arguments
+from staticlm.cli.arguments import (
+    parse_arguments,
+    parse_eval_arguments,
+    parse_serve_arguments,
+    parse_tokenize_arguments,
+)
 from tests.text_data import save_tokenizer
 
 DOCS = Path(__file__).resolve().parents[1] / 'docs'
@@ -258,6 +263,8 @@ def test_the_staticlm_command_lines_parse(
         parse_eval_arguments(args)
     elif command == 'serve':
         parse_serve_arguments(args)  # parsed, not started
+    elif command == 'tokenize':
+        parse_tokenize_arguments(args)  # parsed, not run
     else:
         main([command, *args])
         assert json.loads(capsys.readouterr().out)['type'] == 'object'

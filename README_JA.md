@@ -69,7 +69,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev の CE
 ```
 
-transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/guides/training.md](docs/ja/guides/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
+transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/guides/training.md](docs/ja/guides/training.md#データ) を参照してください。`staticlm tokenize` はファイルのブロックを 1 トークンあたり 2 バイトで一度だけ保存し、`train_blocks` と `validation_blocks` はそれをテキストの代わりに読みます([トークンブロックのディレクトリ](docs/ja/guides/training.md#トークンブロックのディレクトリ))。ほかの設定も同じデータを読みます。
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
@@ -213,13 +213,13 @@ scripts/   build_docs.sh
 src/staticlm/
   models/            言語モデル(static_lm/)、入力と出力の埋め込み
   static_table.py    static 埋め込みの表
-  data.py            テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ。packing した行も作る
+  data.py            テキストからトークンのブロックを作る(datasets、group_texts)。transformers の run_clm.py と同じ。packing した行と、トークンブロックのディレクトリも扱う
   data_collator.py   packing した行の collator
   trainer.py         Trainer の派生
   optimization.py    Muon の optimizer
   evaluation.py      指標
-  cli/               引数、分散学習の検査、train()(staticlm train)、evaluate()(staticlm eval)、
-                     completions のサーバ(staticlm serve)
+  cli/               引数、分散学習の検査、tokenize()(staticlm tokenize)、train()(staticlm train)、
+                     evaluate()(staticlm eval)、completions のサーバ(staticlm serve)
 tests/     src/staticlm/ と同じ木構造。学習の run のテストは tests/cli/ の fixture を共有する
 docs/      文書。docs/en/ に英語版、docs/ja/ に日本語版
 research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コード

@@ -19,12 +19,7 @@ from staticlm.cli.arguments import (
     ModelArguments,
     ParsedArguments,
 )
-from staticlm.data import (
-    first_blocks,
-    load_raw_dataset,
-    resolve_block_size,
-    tokenize_into_blocks,
-)
+from staticlm.data import load_blocks, resolve_block_size
 from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, causal_lm_collator
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.models.static_lm.modeling_static_lm import (
@@ -152,17 +147,12 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     block_size = resolve_block_size(
         data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
     )
-    blocks = partial(
-        tokenize_into_blocks,
-        tokenizer=tokenizer,
-        block_size=block_size,
-        args=data_args,
-    )
+    blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
     with args.main_process_first(desc='tokenizing and grouping the texts'):
-        train_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'train')), data_args.max_train_samples)
+        train_dataset = blocks('train', count=data_args.max_train_samples)
         eval_dataset = None
         if args.do_eval:
-            eval_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'validation')), data_args.max_eval_samples)
+            eval_dataset = blocks('validation', count=data_args.max_eval_samples)
     if data_args.packing:
         # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
         args.remove_unused_columns = False

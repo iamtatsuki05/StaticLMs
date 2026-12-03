@@ -10,7 +10,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev の CE
 ```
 
-transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[学習と評価](guides/training.md#データ) を参照してください。ほかの設定も同じデータを読みます。
+transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[学習と評価](guides/training.md#データ) を参照してください。`staticlm tokenize` はファイルのブロックを 1 トークンあたり 2 バイトで一度だけ保存し、`train_blocks` と `validation_blocks` はそれをテキストの代わりに読みます([トークンブロックのディレクトリ](guides/training.md#トークンブロックのディレクトリ))。ほかの設定も同じデータを読みます。
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
