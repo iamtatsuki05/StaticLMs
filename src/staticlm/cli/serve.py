@@ -252,10 +252,6 @@ def _continuation(tokenizer: PreTrainedTokenizerBase, prompt: list[int], new: li
     return whole[len(before) :] if whole.startswith(before) else alone
 
 
-LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '[::1]'})
-"""The Host header names, without the port, that a server listening on a loopback address answers."""
-
-
 def _is_loopback(host: str) -> bool:
     try:
         return host == 'localhost' or ipaddress.ip_address(host).is_loopback
@@ -263,26 +259,27 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def _host_name(header: str) -> str:
-    """The host of a Host header, without the port: `[::1]` of `[::1]:8000`, `localhost` of `localhost:8000`."""
+def _names_loopback(header: str) -> bool:
+    """Whether a Host header names `localhost` or a loopback address, with or without a port: `localhost:8000`,
+    `127.0.0.1`, `[::1]:8000`."""
     name, _, port = header.rpartition(':') if not header.endswith(']') else (header, '', '')
-    return name.lower() if name and port.isdigit() else header.lower()
+    return _is_loopback((name if name and port.isdigit() else header).lower().strip('[]'))
 
 
 class _Guard:
     """ASGI middleware in front of the app. A body of more than `payload_limit` bytes is a 413 before it is parsed:
-    by its Content-Length, else as soon as more arrives. With `hosts`, a Host header that names another host is a
+    by its Content-Length, else as soon as more arrives. With `loopback`, a Host header that names another host is a
     400, so that a web page cannot reach a server on a loopback address through DNS rebinding."""
 
-    def __init__(self, app: ASGIApp, payload_limit: int, hosts: frozenset[str] | None) -> None:
-        self.app, self.payload_limit, self.hosts = app, payload_limit, hosts
+    def __init__(self, app: ASGIApp, payload_limit: int, loopback: bool) -> None:
+        self.app, self.payload_limit, self.loopback = app, payload_limit, loopback
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope['type'] != 'http':
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        if self.hosts is not None and _host_name(headers.get('host', '')) not in self.hosts:
+        if self.loopback and not _names_loopback(headers.get('host', '')):
             message = f'Host {headers.get("host")!r} is not a loopback host name, as the server listens on loopback'
             await _error(400, message, 'invalid_request_error')(scope, receive, send)
             return
@@ -324,9 +321,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
         title='staticlm serve',
         description=f'OpenAI-compatible completions with {model_id}. No authentication.',
     )
-    app.add_middleware(
-        _Guard, payload_limit=args.payload_limit, hosts=LOOPBACK_HOSTS if _is_loopback(args.host) else None
-    )
+    app.add_middleware(_Guard, payload_limit=args.payload_limit, loopback=_is_loopback(args.host))
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(request: Request, error: RequestValidationError) -> JSONResponse:
