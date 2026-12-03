@@ -134,11 +134,13 @@ class StaticLMGenerator:
             The backend that scores the next token.
         generation_config (`GenerationConfig`):
             The checkpoint's generation config, for its `eos_token_id`, `pad_token_id` and sampling settings.
-        max_positions (`int`):
-            The Transformer's `max_position_embeddings`.
+        max_positions (`int`, *optional*):
+            The Transformer's `max_position_embeddings`; `None` for a Transformer without one, which has no limit.
     """
 
-    def __init__(self, backend: GenerationBackend, generation_config: GenerationConfig, max_positions: int) -> None:
+    def __init__(
+        self, backend: GenerationBackend, generation_config: GenerationConfig, max_positions: int | None
+    ) -> None:
         self.backend = backend
         self.generation_config = generation_config
         self.max_positions = max_positions
@@ -202,7 +204,7 @@ class StaticLMGenerator:
         loaded = GENERATION_BACKENDS[backend].from_pretrained(
             model_name_or_path, revision=revision, token=token, **(model_kwargs or {})
         )
-        return cls(loaded, generation_config, config.get_text_config().max_position_embeddings)
+        return cls(loaded, generation_config, getattr(config.get_text_config(), 'max_position_embeddings', None))
 
     def _setting(self, name: str, value: Any) -> Any:
         """`value`, else the checkpoint's generation config's, else transformers' default."""
@@ -261,7 +263,7 @@ class StaticLMGenerator:
         Raises:
             ValueError: `input_ids` is not a non-empty 2-D array, `attention_mask` has a 0 (a padded batch),
                 `max_new_tokens` is below 1, a sampling setting is out of range, or the prompt and the new tokens need
-                more positions than the Transformer's `max_position_embeddings`.
+                more positions than the Transformer's `max_position_embeddings` (if it has one).
         """
         ids = np.asarray(input_ids, dtype=np.int64)
         if ids.ndim != 2 or ids.size == 0:
@@ -283,7 +285,7 @@ class StaticLMGenerator:
             )
         batch, length = ids.shape
         # The last new token is returned, not fed back, so it takes no position.
-        if length + max_new_tokens - 1 > self.max_positions:
+        if self.max_positions is not None and length + max_new_tokens - 1 > self.max_positions:
             raise ValueError(
                 f'{length} prompt tokens and {max_new_tokens} new tokens need {length + max_new_tokens - 1} '
                 f'positions, but the Transformer has max_position_embeddings={self.max_positions}'

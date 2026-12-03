@@ -129,7 +129,7 @@ def evaluate(
             raise ValueError(f'evaluator_name_or_path must hold a static_lm model, got {type(evaluator).__name__}')
         end = args.prefix_length + args.max_new_tokens
         evaluator_length = getattr(evaluator.config.get_text_config(), 'max_position_embeddings', None)
-        if end > min(block_size, evaluator_length or block_size):
+        if end > min(block_size, block_size if evaluator_length is None else evaluator_length):
             # The reference continuation comes from the same block, and the evaluator reads the whole of it.
             raise ValueError(
                 f'prefix_length + max_new_tokens is {end}, but the blocks hold {block_size} tokens and the evaluator '
