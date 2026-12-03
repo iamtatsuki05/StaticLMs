@@ -387,3 +387,19 @@ def test_an_unreachable_hub_is_an_error_not_an_export(tmp_path: Path, monkeypatc
 
     with pytest.raises(LocalEntryNotFoundError):
         export_dynamic_quantized_onnx_model('user/model', push_to_hub=True)
+
+
+def test_quantizing_a_local_directory_without_an_export_writes_the_float_export_too(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    before = {p.name for p in tmp_path.iterdir()}
+
+    export_dynamic_quantized_onnx_model(str(tmp_path), layers='output')
+
+    assert {p.name for p in tmp_path.iterdir()} == before | {'onnx'}
+    assert sorted(p.name for p in (tmp_path / 'onnx').iterdir()) == [
+        'export_config.json',
+        'model.onnx',
+        'model_qint8_output.onnx',
+    ]
+    config = json.loads((tmp_path / 'onnx' / 'export_config.json').read_text())
+    assert config['weights_sha256'] == hashlib.sha256((tmp_path / 'model.safetensors').read_bytes()).hexdigest()
