@@ -359,6 +359,32 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     return trainer
 
 
+ABSENT_CHECKS = 3
+ABSENT_WAIT = 10.0
+"""A run directory found absent is looked for this many times, this many seconds apart, before the run starts over: an
+automounted volume that does not answer for a moment must not be taken for a run with no checkpoint."""
+
+
+def settled_is_dir(path: Path) -> bool:
+    """Whether `path` is a directory, found absent `ABSENT_CHECKS` times in a row before it is said not to be one; a
+    filesystem error other than absence is retried as often and then raised."""
+    for attempt in range(ABSENT_CHECKS):
+        try:
+            if path.is_dir():
+                return True
+            path.stat()  # a dangling symlink or a file raises or returns here
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if attempt == ABSENT_CHECKS - 1:
+                raise
+        else:
+            return False
+        if attempt < ABSENT_CHECKS - 1:
+            time.sleep(ABSENT_WAIT)
+    return False
+
+
 def train(arguments: ParsedArguments) -> Path:
     """Train a model and save it at the root of `output_dir`, as `staticlm train` does.
 
@@ -370,12 +396,14 @@ def train(arguments: ParsedArguments) -> Path:
     Returns:
         `output_dir`, the directory of the saved model (or of the checkpoint of a stopped run).
     """
-    trainer = build_trainer(arguments)
-    args = trainer.args
+    args = arguments.training_args
     assert isinstance(args, ResearchTrainingArguments) and args.output_dir is not None
     output_dir = Path(args.output_dir)
+    # Looked for before the Trainer, which creates output_dir: an empty one would read as a run with no checkpoint.
+    existing = args.max_train_hours is not None and settled_is_dir(output_dir)
+    trainer = build_trainer(arguments)
     resume = args.resume_from_checkpoint
-    if args.max_train_hours is not None and output_dir.is_dir():
+    if existing:
         complete = complete_checkpoints(output_dir)
         unmarked = sorted(set(output_dir.glob('checkpoint-*')) - set(complete))
         if resume is None and not complete and any((path / TRAINER_STATE_NAME).exists() for path in unmarked):

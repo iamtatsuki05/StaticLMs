@@ -28,10 +28,11 @@ def run_resume_workers(config: dict[str, Any], out: Path, nproc: int, skewed: bo
 
 def main(config_path: str, out_dir: str, skewed: str) -> None:
     rank = int(os.environ['RANK'])
+    module.ABSENT_WAIT = 0.0  # as the tests' conftest sets it
     if skewed == '1':
         ticks = iter(range(10**6))
         clock = (lambda: float(next(ticks))) if rank == 0 else (lambda: 0.0)
-        module.time = SimpleNamespace(monotonic=clock)  # type: ignore[assignment]
+        module.time = SimpleNamespace(monotonic=clock, sleep=lambda s: None)  # type: ignore[assignment]
     logged: list[list[Any]] = []
     log = ResearchTrainer.log
 

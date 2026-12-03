@@ -55,7 +55,7 @@ def logs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, dict[str, float]]]:
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the time limit's clock tick one second each time it is read (the start, then each logging step)."""
     ticks: Iterator[int] = iter(range(10**6))
-    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: float(next(ticks))))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: float(next(ticks)), sleep=lambda s: None))
 
 
 def assert_same_weights(expected_dir: Path, got_dir: Path) -> None:
@@ -129,6 +129,56 @@ def test_a_kill_while_a_checkpoint_is_being_marked_leaves_the_one_before_it(
 
     monkeypatch.setattr(trainer_module, '_fsync', fsync)
     train(parse(config | {'max_train_hours': 1.0}))
+    assert_same_weights(unbroken, run)
+
+
+def test_a_run_directory_that_does_not_answer_for_a_moment_is_resumed_not_restarted(
+    config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    logs: list[tuple[int, dict[str, float]]],
+) -> None:
+    unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
+    run, away = tmp_path / 'run', tmp_path / 'away'
+    fake_clock(monkeypatch)
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 2.5 / 3600}))
+    run.rename(away)  # an automounted volume that does not answer: the directory looks absent
+
+    def sleep(seconds: float) -> None:
+        if away.exists():
+            away.rename(run)  # and answers again while the run waits
+
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    logs.clear()
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
+    assert logs[0][0] == 16  # resumed after the checkpoint of step 12, not from the start
+    assert_same_weights(unbroken, run)
+
+
+def test_a_checkpoint_that_cannot_be_written_costs_the_checkpoint_not_the_run(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import staticlm_research.trainer as trainer_module
+
+    unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
+    mark = trainer_module._mark_complete
+    failures = []
+
+    def failing_at_8(checkpoint: Path, step: int) -> None:
+        if step == 8:
+            failures.append(step)
+            raise OSError('Stale file handle')
+        mark(checkpoint, step)
+
+    monkeypatch.setattr(trainer_module, '_mark_complete', failing_at_8)
+    monkeypatch.setattr(trainer_module, 'SAVE_WAIT', 0.0)
+    run = tmp_path / 'run'
+    fake_clock(monkeypatch)  # saves at steps 8, 16 and 24, stops at 28
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 9.5 / 3600, 'checkpoint_hours': 1.5 / 3600}))
+    assert failures == [8] * trainer_module.SAVE_ATTEMPTS
+    assert [path.name for path in complete_checkpoints(run)] == ['checkpoint-24', 'checkpoint-28']
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
     assert_same_weights(unbroken, run)
 
 

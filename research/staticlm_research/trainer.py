@@ -1,6 +1,9 @@
 import dataclasses
+import logging
 import os
 import shutil
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,8 @@ from staticlm_research.objectives import mask_inputs, next_chunk_loss, next_chun
 from staticlm_research.schedulers import build_custom_scheduler
 from staticlm_research.training_args import ResearchTrainingArguments
 
+logger = logging.getLogger(__name__)
+
 INPUT_PREFIX = 'model.input_embedding.'
 """Parameter names of the input layer of a staticlm head model, which `input_lr_multiplier` scales."""
 
@@ -24,6 +29,19 @@ without it is a checkpoint whose write was cut off."""
 KEPT_CHECKPOINTS = 2
 """Complete checkpoints kept in output_dir; older ones and cut-off ones are deleted after each save. Two, so that a
 newest checkpoint the filesystem lost (a node crash before the server stored it) still leaves one to resume from."""
+
+
+SAVE_ATTEMPTS = 3
+SAVE_WAIT = 30.0
+"""Attempts at writing a checkpoint, this many seconds apart, before the run goes on without it."""
+
+
+def _mark_complete(checkpoint: Path, step: int) -> None:
+    for path in checkpoint.rglob('*'):
+        if path.is_file():
+            _fsync(path)
+    (checkpoint / COMPLETE).write_text(f'{step}\n')
+    _fsync(checkpoint / COMPLETE)
 
 
 def checkpoint_step(path: Path) -> int:
@@ -111,26 +129,36 @@ class ResearchTrainer(StaticLMTrainer):
         # leave no complete checkpoint; only the rotation after the marker deletes checkpoints.
         limit, self.args.save_total_limit = self.args.save_total_limit, None
         try:
-            super()._save_checkpoint(model, trial)
+            saved = self._try_to_save(lambda: super(ResearchTrainer, self)._save_checkpoint(model, trial))
         finally:
             self.args.save_total_limit = limit
         # Every process has written its files (its RNG state among them) before the marker says they are all there.
         self.accelerator.wait_for_everyone()
-        if not self.args.should_save:
+        if not saved or not self.args.should_save:
             return
         output_dir = Path(self._get_output_dir(trial))
         checkpoint = output_dir / f'checkpoint-{self.state.global_step}'
-        for path in checkpoint.rglob('*'):
-            if path.is_file():
-                _fsync(path)
-        (checkpoint / COMPLETE).write_text(f'{self.state.global_step}\n')
-        _fsync(checkpoint / COMPLETE)
+        if not self._try_to_save(lambda: _mark_complete(checkpoint, self.state.global_step)):
+            return
         keep = complete_checkpoints(output_dir)[-KEPT_CHECKPOINTS:]
         for path in output_dir.glob('checkpoint-*'):
             if path not in keep:
                 # The marker first: a deletion cut off midway leaves a checkpoint that is not taken for complete.
                 (path / COMPLETE).unlink(missing_ok=True)
                 shutil.rmtree(path, ignore_errors=True)
+
+    def _try_to_save(self, save: Callable[[], None]) -> bool:
+        """Run `save` up to `SAVE_ATTEMPTS` times; a filesystem that fails each time costs this checkpoint, not the run,
+        which resumes from its last complete one if it is killed before the next."""
+        for attempt in range(1, SAVE_ATTEMPTS + 1):
+            try:
+                save()
+                return True
+            except OSError as error:
+                logger.warning(f'checkpoint at step {self.state.global_step}, attempt {attempt}: {error}')
+                if attempt < SAVE_ATTEMPTS:
+                    time.sleep(SAVE_WAIT)
+        return False
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         created = self.optimizer is None
