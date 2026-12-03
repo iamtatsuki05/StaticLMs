@@ -7,14 +7,16 @@ import os
 import tempfile
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Self, get_args
+from typing import Any, Literal, Self, cast, get_args
 
 import httpx2
 import numpy as np
 import torch
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
-from transformers import DynamicCache
+from transformers import GPT2Model, LlamaModel
+from transformers.models.gpt2.modeling_gpt2 import GPT2Block
+from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
 from staticlm.models.static_lm import StaticLMForCausalLM
 
@@ -22,6 +24,9 @@ logger = logging.getLogger(__name__)
 
 ONNX_OPSET = 20
 """The opset of the exported graph: the dynamo exporter's own, which ONNX Runtime 1.20 and later run."""
+ONNX_FORMAT = 2
+"""The version of the inputs and outputs of an exported graph, which `export_config.json` records and `OnnxBackend`
+checks. A file without it is of format 1, whose graph took and returned the whole cache at every step."""
 ONNX_DIR = 'onnx'
 ONNX_FILE_NAME = 'model.onnx'
 EXPORT_CONFIG_NAME = 'export_config.json'
@@ -30,6 +35,7 @@ QUANTIZED_FROM_KEY = 'quantized_from_weights_sha256'
 """The metadata key of a quantized graph that records the SHA-256 of the weights it was quantized from."""
 QuantizedLayers = Literal['output', 'linear']
 """The matrices `export_dynamic_quantized_onnx_model` makes int8, and the `quantize` of the `onnx` backend."""
+_CACHE_CHUNK = 64
 _INSTALL = "pip install 'staticlm[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
@@ -59,21 +65,119 @@ def _intra_op_threads(num_threads: int | None) -> int:
     return num_threads
 
 
-class _WithCache(torch.nn.Module):
-    """The model's forward over flat tensors: the past keys and values in, the next-token scores of the last position
-    and the present keys and values (past and new) out, as an exported graph takes them."""
+def _heads(states: torch.Tensor, head_dim: int) -> torch.Tensor:
+    """`(B, T, heads * head_dim)` states as `(B, heads, T, head_dim)`."""
+    return states.unflatten(-1, (-1, head_dim)).transpose(1, 2)
+
+
+def _attend(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    past_key: torch.Tensor,
+    past_value: torch.Tensor,
+    past_bias: torch.Tensor,
+    new_bias: torch.Tensor,
+) -> torch.Tensor:
+    """Attention of the new positions over the past ones and themselves, without joining the past and new keys.
+
+    Args:
+        query: `(B, heads, T, head size)`, already scaled.
+        key, value: `(B, kv heads, T, head size)` of the new positions.
+        past_key, past_value: `(B, kv heads, C, head size)` cache buffers, of which the first positions are filled.
+        past_bias: `(B, 1, 1, C)`, or `(B, 1, 1, 1, C)` with fewer kv heads than heads: 0 where a row attends to
+            a position of the buffers and minus infinity where it does not.
+        new_bias: `(B, 1, T, T)`, or `(B, 1, 1, T, T)`: the same from each new position to each new position.
+
+    Returns:
+        `(B, T, heads * head size)` outputs.
+    """
+    groups = query.shape[1] // key.shape[1]
+    if groups > 1:
+        # Each kv head serves `groups` query heads in a row, as transformers' repeat_kv lays them out.
+        query = query.unflatten(1, (key.shape[1], groups))
+        past_key, past_value, key, value = (t.unsqueeze(2) for t in (past_key, past_value, key, value))
+    scores = torch.cat(
+        [query @ past_key.transpose(-1, -2) + past_bias, query @ key.transpose(-1, -2) + new_bias], dim=-1
+    )
+    probs = scores.softmax(dim=-1)
+    capacity = past_key.shape[-2]
+    out = probs[..., :capacity] @ past_value + probs[..., capacity:] @ value
+    if groups > 1:
+        out = out.flatten(1, 2)
+    return out.transpose(1, 2).flatten(2)
+
+
+def _conv1d(layer: Any, x: torch.Tensor) -> torch.Tensor:
+    """GPT-2's `Conv1D` as a product over the last axis, which exports without the reshapes to and from 2-D."""
+    return x @ layer.weight + layer.bias
+
+
+class _DecodeStep(torch.nn.Module):
+    """The model's forward over flat tensors, as an exported graph takes them: the next-token scores of the last
+    position and the keys and values of the new positions, attending over cache buffers that the caller fills.
+
+    Written out for the GPT-2 and Llama Transformers, from their own modules, so that the graph reads the past keys
+    and values where they lie: the traced transformers forward joins them with the new ones and transposes them, a
+    copy of the whole cache at every step.
+
+    Raises:
+        ValueError: The Transformer is neither GPT-2 nor Llama, or is a GPT-2 with cross-attention.
+    """
 
     def __init__(self, model: StaticLMForCausalLM) -> None:
         super().__init__()
+        text = model.model.text_model
+        if not isinstance(text, (GPT2Model, LlamaModel)) or getattr(text.config, 'add_cross_attention', False):
+            raise ValueError(
+                f'export_onnx_model exports a GPT-2 or Llama Transformer without cross-attention, not '
+                f'{type(text).__name__}; run this model with the torch backend'
+            )
         self.model = model
 
-    def forward(self, input_ids: torch.Tensor, position_ids: torch.Tensor, *past: torch.Tensor) -> tuple[Any, ...]:
-        cache = DynamicCache(config=self.model.config)
-        for layer in range(len(past) // 2):
-            cache.update(past[2 * layer], past[2 * layer + 1], layer)
-        out = self.model(input_ids, position_ids=position_ids, cache=cache, use_cache=True)
-        present = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
-        return (out.logits[:, -1], *present)
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        position_ids: torch.Tensor,
+        past_bias: torch.Tensor,
+        new_bias: torch.Tensor,
+        *past: torch.Tensor,
+    ) -> tuple[torch.Tensor, ...]:
+        body = self.model.model
+        x = body.input_embedding(input_ids, body.input_table)
+        text = body.text_model
+        new: list[torch.Tensor] = []
+        # Broadcast over the heads, and over the query heads of each kv head when there are fewer kv heads.
+        past_bias, new_bias = past_bias[:, None, None], new_bias[:, None]
+        if getattr(text.config, 'num_key_value_heads', None) not in (None, text.config.num_attention_heads):
+            past_bias, new_bias = past_bias[:, None], new_bias[:, None]
+        if isinstance(text, GPT2Model):
+            x = x + text.wpe(position_ids)
+            for block, past_key, past_value in zip(cast(list[GPT2Block], text.h), past[::2], past[1::2], strict=True):
+                attn = block.attn
+                query, key, value = (
+                    _heads(t, attn.head_dim) for t in _conv1d(attn.c_attn, block.ln_1(x)).split(attn.split_size, -1)
+                )
+                out = _attend(query * attn.scaling, key, value, past_key, past_value, past_bias, new_bias)
+                x = x + _conv1d(attn.c_proj, out)
+                mlp = block.mlp
+                x = x + _conv1d(mlp.c_proj, mlp.act(_conv1d(mlp.c_fc, block.ln_2(x))))
+                new += [key, value]
+            x = text.ln_f(x[:, -1:])
+        else:
+            cos, sin = text.rotary_emb(x, position_ids)
+            for layer, past_key, past_value in zip(text.layers, past[::2], past[1::2], strict=True):
+                attn = layer.self_attn
+                h = layer.input_layernorm(x)
+                query, key, value = (_heads(p(h), attn.head_dim) for p in (attn.q_proj, attn.k_proj, attn.v_proj))
+                query, key = apply_rotary_pos_emb(query, key, cos, sin)
+                x = x + attn.o_proj(
+                    _attend(query * attn.scaling, key, value, past_key, past_value, past_bias, new_bias)
+                )
+                x = x + layer.mlp(layer.post_attention_layernorm(x))
+                new += [key, value]
+            x = text.norm(x[:, -1:])
+        return (self.model.lm_head(x, self.model.output_table)[:, -1], *new)
 
 
 def _quantized_file(layers: QuantizedLayers) -> str:
@@ -101,23 +205,32 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
         except ImportError as e:
             raise ImportError(f'exporting to ONNX needs {module}: {_INSTALL}') from e
     model = model.float().eval()
+    step = _DecodeStep(model).eval()
     size = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
     if size >= _MAX_ONNX_BYTES:
         raise ValueError(f'the model has {size} bytes of weights, more than an ONNX file holds without external data')
-    # Example shapes of 2 and 3: torch.export fixes a dimension it sees as 0 or 1.
-    with torch.no_grad():
-        prefix = model(torch.zeros(2, 3, dtype=torch.long), cache=DynamicCache(config=model.config), use_cache=True)
-    past = [t for layer in prefix.cache.layers for t in (layer.keys, layer.values)]
-    layers = len(past) // 2
-    input_names = ['input_ids', 'position_ids', *_cache_names('past', layers)]
-    output_names = ['logits', *_cache_names('present', layers)]
-    batch, sequence, past_length = (torch.export.Dim(name) for name in ('batch', 'sequence', 'past'))
+    text_config = model.config.get_text_config()
+    layers = text_config.num_hidden_layers
+    kv_heads = getattr(text_config, 'num_key_value_heads', None) or text_config.num_attention_heads
+    head_dim = getattr(text_config, 'head_dim', None) or text_config.hidden_size // text_config.num_attention_heads
+    input_names = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *_cache_names('past', layers)]
+    output_names = ['logits', *_cache_names('new', layers)]
+    batch, sequence, capacity = (torch.export.Dim(name) for name in ('batch', 'sequence', 'capacity'))
     tokens = {0: batch, 1: sequence}
-    dynamic_shapes = (tokens, tokens, tuple({0: batch, 2: past_length} for _ in past))
-    example = (torch.zeros(2, 2, dtype=torch.long), torch.tensor([[3, 4], [3, 4]]), *past)
+    caches = tuple({0: batch, 2: capacity} for _ in range(2 * layers))
+    dynamic_shapes = (tokens, tokens, {0: batch, 1: capacity}, {0: batch, 1: sequence, 2: sequence}, caches)
+    # Example shapes of 2, 3 and 4: torch.export fixes a dimension it sees as 0 or 1, or equal to another.
+    past = [torch.zeros(2, kv_heads, 4, head_dim) for _ in range(2 * layers)]
+    example = (
+        torch.zeros(2, 3, dtype=torch.long),
+        torch.tensor([[2, 3, 4]] * 2),
+        torch.tensor([[0.0, 0.0, -torch.inf, -torch.inf]] * 2),
+        torch.full((2, 3, 3), -torch.inf).triu(1),
+        *past,
+    )
     with torch.no_grad():
         program = torch.onnx.export(
-            _WithCache(model),
+            step,
             example,
             dynamo=True,
             opset_version=ONNX_OPSET,
@@ -133,6 +246,7 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
     path = onnx_dir / ONNX_FILE_NAME
     program.save(str(path))
     export_config = {
+        'format': ONNX_FORMAT,
         'opset': ONNX_OPSET,
         'torch': torch.__version__,
         'onnx': version('onnx'),
@@ -255,6 +369,11 @@ def _check_export_config(
         raise
     except (FileNotFoundError, RemoteEntryNotFoundError):
         raise ValueError(f'{onnx_file!r} in {model_name_or_path!r} has no {config_file!r}; {redo}') from None
+    if config.get('format') != ONNX_FORMAT:
+        raise ValueError(
+            f'{onnx_file!r} in {model_name_or_path!r} has the graph format {config.get("format", 1)}, which this '
+            f'staticlm no longer runs (it runs format {ONNX_FORMAT}); {redo}'
+        )
     if config.get('opset') != ONNX_OPSET:
         raise ValueError(
             f'{onnx_file!r} in {model_name_or_path!r} is at opset {config.get("opset")}, not {ONNX_OPSET}; {redo}'
@@ -284,19 +403,20 @@ class OnnxBackend:
         inputs = session.get_inputs()
         names = [i.name for i in inputs]
         outputs = [o.name for o in session.get_outputs()]
-        layers = (len(names) - 2) // 2
-        if names != ['input_ids', 'position_ids', *_cache_names('past', layers)] or outputs != [
-            'logits',
-            *_cache_names('present', layers),
-        ]:
+        layers = (len(names) - 4) // 2
+        expected = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *_cache_names('past', layers)]
+        if names != expected or outputs != ['logits', *_cache_names('new', layers)]:
             raise ValueError(
                 f'the ONNX graph has the inputs {names} and the outputs {outputs}, not those of a graph that '
                 'export_onnx_model writes'
             )
-        self._past_names = names[2:]
-        # (heads, head size) of each past input, whose shape is (batch, heads, past, head size).
-        self._past_shapes = [(i.shape[1], i.shape[3]) for i in inputs[2:]]
+        self._past_names = names[4:]
+        # (kv heads, head size) of each cache buffer, whose shape is (batch, kv heads, capacity, head size).
+        self._past_shapes = [(i.shape[1], i.shape[3]) for i in inputs[4:]]
         self._past: list[np.ndarray] | None = None
+        # (batch, capacity): 0 where a row attends to a position of the buffers, minus infinity where it does not.
+        self._bias = np.zeros((0, 0), dtype=np.float32)
+        self._length = 0
 
     @classmethod
     def from_pretrained(
@@ -430,14 +550,40 @@ class OnnxBackend:
         )
         return cls(session)
 
-    def logits(self, input_ids: np.ndarray, position_ids: np.ndarray) -> np.ndarray:
+    def logits(
+        self, input_ids: np.ndarray, position_ids: np.ndarray, attention_mask: np.ndarray | None = None
+    ) -> np.ndarray:
+        """`(B, V)` float32 scores of the token after the last of `input_ids` `(B, T)` int64, at positions
+        `position_ids` `(B, T)` int64, given the tokens seen since the last `reset`.
+
+        `attention_mask` `(B, T)`, 1 for a token and 0 for padding, lets the rows of a batch hold histories of
+        different lengths: a padded position takes a place in the cache, but no position of its row attends to it,
+        and its scores are meaningless. Without it every position is a token.
+        """
+        batch, length = input_ids.shape
         if self._past is None:
-            self._past = [np.zeros((len(input_ids), h, 0, d), dtype=np.float32) for h, d in self._past_shapes]
-        out = self.session.run(
-            None, {'input_ids': input_ids, 'position_ids': position_ids, **dict(zip(self._past_names, self._past))}
-        )
-        self._past = out[1:]
+            self._past = [np.zeros((batch, h, 0, d), dtype=np.float32) for h, d in self._past_shapes]
+            self._bias = np.zeros((batch, 0), dtype=np.float32)
+        keep = np.ones((batch, length), dtype=bool) if attention_mask is None else np.asarray(attention_mask) == 1
+        # A position also attends to itself, so that a padded one has a score that is not minus infinity: an
+        # all-masked row would make the softmax NaN, and NaN keys and values would spoil the cache.
+        allowed = keep[:, None, :] & np.tri(length, dtype=bool) | np.eye(length, dtype=bool)
+        new_bias = np.where(allowed, np.float32(0), np.float32(-np.inf))
+        feed = {'input_ids': input_ids, 'position_ids': position_ids, 'past_bias': self._bias, 'new_bias': new_bias}
+        out = self.session.run(None, feed | dict(zip(self._past_names, self._past, strict=True)))
+        start, capacity = self._length, self._bias.shape[1]
+        end = start + length
+        if end > capacity:
+            # Grown by whole chunks, so that the buffers are copied once per chunk rather than at every step.
+            grow = -(-end // _CACHE_CHUNK) * _CACHE_CHUNK - capacity
+            self._past = [np.pad(p, ((0, 0), (0, 0), (0, grow), (0, 0))) for p in self._past]
+            self._bias = np.pad(self._bias, ((0, 0), (0, grow)), constant_values=-np.inf)
+        for buffer, rows in zip(self._past, out[1:], strict=True):
+            buffer[:, :, start:end] = rows
+        self._bias[:, start:end] = np.where(keep, np.float32(0), np.float32(-np.inf))
+        self._length = end
         return out[0]
 
     def reset(self) -> None:
         self._past = None
+        self._length = 0

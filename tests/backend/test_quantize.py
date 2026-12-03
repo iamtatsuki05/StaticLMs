@@ -149,13 +149,14 @@ def test_an_unknown_layers_value_is_an_error(tmp_path: Path) -> None:
 def test_a_selection_the_quantizer_shrinks_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from onnxruntime.quantization import quantize_dynamic
 
-    def by_float_names(model_input: Path, model_output: Path, **kwargs: Any) -> None:
-        # The mistake to guard against: naming the nodes of the float graph, whose Gemm nodes the quantizer renames.
+    def two_only(model_input: Path, model_output: Path, **kwargs: Any) -> None:
+        # A quantizer that leaves some selected matrices alone, as quantize_dynamic does with the nodes of a Gemm when
+        # they are named as in the float graph, which it renames.
         names = [n.name for n in onnx.load(model_input).graph.node if n.op_type in ('MatMul', 'Gemm')]
-        quantize_dynamic(model_input, model_output, **kwargs | {'nodes_to_quantize': names})
+        quantize_dynamic(model_input, model_output, **kwargs | {'nodes_to_quantize': names[:2]})
 
     save_model(tmp_path, 'gpt2')
-    monkeypatch.setattr('onnxruntime.quantization.quantize_dynamic', by_float_names)
+    monkeypatch.setattr('onnxruntime.quantization.quantize_dynamic', two_only)
 
     with pytest.raises(ValueError, match=r'the quantizer made 2 of the 10 selected matrices int8 \(layers=.linear.\)'):
         export_dynamic_quantized_onnx_model(str(tmp_path), layers='linear')
