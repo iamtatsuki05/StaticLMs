@@ -16,12 +16,14 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import lm_eval
 import torch
 from lm_eval.models.huggingface import HFLM
+from lm_eval.tasks import TaskManager
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
@@ -109,6 +111,13 @@ class StaticLMHarnessModel(HFLM):
         return [self.prefix_token_id, *context_enc], continuation_enc
 
 
+@cache
+def task_manager() -> TaskManager:
+    """lm_eval's index of its task files, built once: building it takes about 20 s, which `simple_evaluate` would
+    spend again for every task at every evaluation step."""
+    return TaskManager()
+
+
 def scores_of(results: Mapping[str, Any], spec: TaskSpec) -> dict[str, float]:
     """The metrics of `spec` (and their standard errors where lm_eval gives one) from lm_eval's `results` entry."""
     entry = results[spec.task]
@@ -141,6 +150,7 @@ def evaluate(
         output = lm_eval.simple_evaluate(
             model=harness,
             tasks=[spec.task],
+            task_manager=task_manager(),
             num_fewshot=spec.num_fewshot,
             limit=limit if limit is not None else spec.limit,
             bootstrap_iters=bootstrap_iters,
