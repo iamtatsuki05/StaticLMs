@@ -268,8 +268,9 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
 
     def tensor_parallel_size(self) -> int:
         """`tensor_parallel.autotp_size`, after `check_autotp_config`: the AutoTP ranks span all processes and read
-        one batch."""
+        one batch. Without DeepSpeed, StaticLM's `parallelism_config.tp_size`."""
         deepspeed_config = load_deepspeed_config(self.deepspeed)
-        if deepspeed_config is not None:
-            check_autotp_config(deepspeed_config)
+        if deepspeed_config is None:
+            return super().tensor_parallel_size()
+        check_autotp_config(deepspeed_config)
         return autotp_size(deepspeed_config)

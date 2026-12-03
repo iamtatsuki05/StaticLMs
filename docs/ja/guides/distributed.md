@@ -1,6 +1,6 @@
 # 複数 GPU での学習
 
-StaticLM は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。StaticLM 独自の分散処理のコードはありません。StaticLM が足すのは、`global_batch_size` のキーと、run を黙って変えてしまう設定を止める検査の 2 つです。DeepSpeed AutoTP(Tensor Parallel)は StaticLM のモデルで確かめていないので、`tensor_parallel.autotp_size` が 1 以外の設定は StaticLM が拒否します。研究用のコードはこれを使います([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#deepspeed-autotp) を参照)。
+StaticLM は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。Tensor Parallel は transformers の tensor parallel の plan で、`parallelism_config.tp_size` で指定します([Tensor Parallel](#tensor-parallel) を参照)。StaticLM が足すのは、`global_batch_size` のキー、StaticLM のモデルの plan、run を黙って変えてしまう設定を止める検査です。DeepSpeed AutoTP(`tensor_parallel.autotp_size` が 1 以外)は StaticLM が拒否します。研究用のコードはこれを使います([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#deepspeed-autotp) を参照)。
 
 ## 全体の batch を固定して GPU を増やす
 
@@ -46,6 +46,41 @@ accelerate launch --num_processes=4 --no_python staticlm train examples/config/t
 
 このリポジトリには、StaticLM 自身のモデルを複数の GPU で動かした速度の実測はありません。あるのは研究用の ReScan デコーダの run で、このデコーダでは 1 step の時間の大半を出力層が占めます。DDP、ZeRO-1、AutoTP、`torch_compile` を比べた結果は、条件とともに [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。選ぶ前に、自分のモデルで測ってください。
 
+## Tensor Parallel
+
+全体の batch を固定したまま DDP で速くなるのは、GPU ごとの batch の分け前で GPU が埋まっている間だけです。Tensor Parallel は代わりに各層を分けます。グループ内のプロセスは同じ batch を読み、attention と feed-forward の各層の一部ずつを計算します。Trainer の `parallelism_config`(accelerate の `ParallelismConfig`)に、プロセス数と同じ `tp_size` を指定します。
+
+```yaml
+parallelism_config:
+  tp_size: 2
+global_batch_size: 64
+```
+
+```bash
+torchrun --standalone --nproc_per_node=2 --no-python staticlm train path/to/tensor_parallel.yaml
+```
+
+モデルを組み立てたあと、`staticlm.tensor_parallel.shard_model` が `BODY_PLANS` の plan で分けます。
+
+| 部分 | 分け方 |
+|---|---|
+| attention(`llama`、`lfm2`) | query・key・value の射影は head ごと、出力の射影は入力側で分ける。`lfm2` の head ごとの query・key の norm は分けず、勾配をグループで足す |
+| feed-forward | gate と up の射影は列、down の射影は行で分ける |
+| `lfm2` の短い畳み込み | 入力の射影の B・C・x の各部分と畳み込みのチャネル。出力の射影は行で分ける |
+| `learned` の出力層とその loss | 語彙で分ける。loss は logits を集めずに、分けたまま softmax を求める |
+| ほか(入力層、norm、rotary の表、ほかの出力層) | 全プロセスが丸ごと持つ |
+
+結果は、同じ `global_batch_size` の 1 プロセスの run と丸め誤差の範囲で一致します。テストでは、2 種類の本体と、分ける出力層・分けない出力層のそれぞれを、勾配累積・clipping・評価つきで CPU の 2 プロセスと 1 プロセスで学習し、loss、勾配の norm、optimizer の統計、トークン数、保存した重みを比べています。保存したモデルは分かれておらず、1 プロセスで読めます。
+
+制約(満たさないとエラー):
+
+- モデルは `StaticLMForCausalLM` で、Transformer は `llama` か `lfm2`。attention の head 数と key/value の head 数(`lfm2` では hidden size も)が `tp_size` で割り切れること。
+- `tp_size` はプロセス数と同じ。1 つのグループが 1 つの batch を読み、データ並列との併用には対応していません。`dp_replicate_size`、`dp_shard_size`、`cp_size`、`sp_size` は 1 のままにします。
+- `use_muon`(Muon は重み行列全体を直交化する)、`deepspeed`、`torch_compile`(分けたモデルでは確かめていない)とは併用できません。accelerate 1.12 以降が必要です。
+- 学習専用です。分けたモデルは各プロセスの分の logits を返すので、生成と評価は保存したモデルで行います。
+
+accelerate が `parallelism_config` を受け付けるのは GPU のときだけで、CPU のプロセスでは accelerate のエラーになります。GPU での速度はまだ測っていません。
+
 ## DeepSpeed
 
 extra を入れます(Linux と CUDA が必要です。DeepSpeed は macOS には入りません)。
@@ -83,5 +118,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 | ZeRO、保存時の重みの集約 | `TrainingArguments.deepspeed` 経由の DeepSpeed |
 | コンパイル | Trainer の `torch_compile` |
 | `global_batch_size` | StaticLM: Trainer に全体の batch の設定がないため |
+| Tensor Parallel の層とデバイスの mesh | transformers の tensor parallel の plan と style、accelerate の `ParallelismConfig` |
+| `llama` と `lfm2` の本体の plan、語彙で分けた loss、グループで 1 回だけ数える評価 | StaticLM(`staticlm.tensor_parallel`、`StaticLMTrainer.evaluation_loop`): transformers の `lfm2` の plan はトークンの表しか分けず、accelerate の `gather_for_metrics` はグループの各プロセスの分を別々に数えるため |
 | DeepSpeed の `optimizer` / `scheduler` の節、DeepSpeed の未導入を止める | StaticLM: 止めないと黙って無視されるか、遅れて失敗するため |
 | 同じ batch を読む Tensor Parallel の rank を 1 回だけ数える throughput の指標 | StaticLM: Trainer のトークン数は全 rank を足すため |
