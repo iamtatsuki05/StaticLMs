@@ -137,3 +137,26 @@ def test_a_later_tier_waits_while_a_lower_run_waits_for_a_slot(root: Path) -> No
     assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
     finish(root, slurm, 'g_S0_s0')
     assert start(root, slurm, max_jobs=1) == ['g_S0_s1']  # not g_S7_s0
+
+
+def test_with_a_share_the_cap_is_what_the_other_workers_leave(root: Path) -> None:
+    slurm = FakeSlurm()
+
+    def start_shared(others_queued: int) -> list[str]:
+        return launch(
+            root / 'grid.yaml',
+            root,
+            'slm-x',
+            8,
+            'run.sbatch',
+            '',
+            share=4,
+            others=('slm-a', 'slm-b'),
+            min_jobs=1,
+            queued=lambda: [*slurm.jobs, *['slm-a-task'] * others_queued, 'slm-unrelated'],
+            submit=slurm.submit,
+        )
+
+    assert start_shared(3) == ['g_S0_s0']  # 4 - 3
+    assert start_shared(9) == []  # at the floor of 1, which this launcher already holds
+    assert start_shared(1) == ['g_S0_s1', 'g_S7_s0']  # 4 - 1 = 3, one already queued
