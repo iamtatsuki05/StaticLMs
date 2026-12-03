@@ -362,6 +362,76 @@ def test_concurrent_requests_get_the_answers_of_single_ones(model: Path, backend
     assert [response.json()['choices'] for response in responses] == expected
 
 
+@pytest.mark.parametrize('max_batch_size', [32, 4], ids=['all fit', 'rows wait'])
+def test_continuous_batching_gives_the_answers_of_single_requests(model: Path, max_batch_size: int) -> None:
+    _needs('onnx')
+    # Prompts of several lengths in one request, n above 1, sampled and greedy, short and long max_tokens: the
+    # requests' rows join and leave the batch at different steps.
+    bodies = [
+        {
+            'prompt': [PROMPTS[i % 4], PROMPTS[(i + 1) % 4]] if i % 3 == 0 else PROMPTS[i % 4],
+            'max_tokens': 3 + 7 * (i % 4),
+            'n': 2 if i % 5 == 0 else 1,
+            **({'temperature': 0.9, 'seed': i} if i % 2 else {}),
+        }
+        for i in range(16)
+    ]
+    single = _client(_app(model, 'onnx'))
+    expected = [single.post('/v1/completions', json=body).json() for body in bodies]
+    fields: dict[str, Any] = {
+        'continuous_batching': True,
+        'max_batch_size': max_batch_size,
+        'max_client_batch_size': 4,
+    }
+
+    responses = asyncio.run(_post_all(_app(model, 'onnx', **fields), bodies))
+
+    assert [r.json()['choices'] for r in responses] == [e['choices'] for e in expected]
+    assert [r.json()['usage'] for r in responses] == [e['usage'] for e in expected]
+
+
+def test_a_step_that_fails_fails_its_requests_and_the_next_ones_are_served(
+    model: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _needs('onnx')
+    from staticlm.backend.onnx import DecodeBatch
+
+    step = DecodeBatch.step
+    calls = 0
+
+    def fail_once(self: DecodeBatch, tokens: np.ndarray) -> np.ndarray:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError('a broken step')
+        return step(self, tokens)
+
+    monkeypatch.setattr(DecodeBatch, 'step', fail_once)
+    client = TestClient(
+        _app(model, 'onnx', continuous_batching=True), base_url='http://localhost', raise_server_exceptions=False
+    )
+
+    failed = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 4})
+    served = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 4})
+
+    assert failed.status_code == 500
+    assert served.json()['choices'][0]['text'] == _expected(model, PROMPTS[0], 4, 'onnx')
+
+
+@pytest.mark.parametrize(
+    ('fields', 'match'),
+    [
+        ({'backend': 'torch'}, 'needs backend onnx'),
+        ({'max_running_requests': 2}, 'leave it at 1'),
+        ({'max_batch_size': 8}, r'max_batch_size \(8\) must be at least max_client_batch_size \(32\)'),
+    ],
+)
+def test_continuous_batching_refuses_settings_it_cannot_honour(fields: dict[str, Any], match: str) -> None:
+    settings: dict[str, Any] = {'backend': 'onnx', 'continuous_batching': True} | fields
+    with pytest.raises(ValueError, match=match):
+        ServeArguments(model_name_or_path='m', **settings)
+
+
 class _Gate:
     """A backend whose `logits` wait for `opened`, shared by the copies of the engine's threads."""
 

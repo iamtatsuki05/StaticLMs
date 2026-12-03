@@ -1,5 +1,6 @@
 """The `onnx` backend and `export_onnx_model`: the same greedy tokens and scores as PyTorch, and where the files go."""
 
+import copy
 import hashlib
 import json
 import logging
@@ -19,7 +20,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 
 import staticlm.backend.onnx as onnx_backend
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
-from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, OnnxBackend
+from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend
 from staticlm.generator import TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.backend.models import BODIES, MAX_POSITIONS, OUTPUTS, prompt, save_model
@@ -704,3 +705,57 @@ def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
 
     assert not (tmp_path / 'onnx').exists()
     assert session_threads(generator) == 2
+
+
+@pytest.mark.parametrize('body', list(BODIES))
+def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(tmp_path: Path, body: str) -> None:
+    save_model(tmp_path, body)
+    loaded = OnnxBackend.from_pretrained(str(tmp_path))
+    rng = np.random.default_rng(0)
+    # Prompts of different lengths, so that the rows' histories differ, and a cache past one chunk of 64.
+    prompts = [rng.integers(0, 60, (1, length)) for length in (3, 70, 9, 1)]
+    feeds = [rng.integers(0, 60, 12) for _ in prompts]
+
+    def alone(row: int, steps: int) -> list[np.ndarray]:
+        backend = copy.copy(loaded)
+        backend.reset()
+        ids = prompts[row]
+        scores = [backend.logits(ids, np.arange(ids.shape[1])[None])]
+        for step, token in enumerate(feeds[row][:steps]):
+            scores.append(backend.logits(np.array([[token]]), np.array([[ids.shape[1] + step]])))
+        return scores
+
+    batch = DecodeBatch(loaded)
+    rows: list[int] = []  # the prompt of each row of the batch, in order
+    fed = {row: 0 for row in range(len(prompts))}
+    got: dict[int, list[np.ndarray]] = {row: [] for row in range(len(prompts))}
+
+    def join(row: int) -> None:
+        backend = copy.copy(loaded)
+        backend.reset()
+        got[row].append(backend.logits(prompts[row], np.arange(prompts[row].shape[1])[None]))
+        batch.add(backend)
+        rows.append(row)
+
+    def step() -> None:
+        scores = batch.step(np.array([feeds[row][fed[row]] for row in rows]))
+        for index, row in enumerate(rows):
+            fed[row] += 1
+            got[row].append(scores[index : index + 1])
+
+    join(0)
+    join(1)
+    step()
+    join(2)
+    step()
+    step()
+    batch.remove(np.array([1]))  # the long row leaves between the others
+    rows.remove(1)
+    join(3)
+    for _ in range(4):
+        step()
+    for row, scores in got.items():
+        expected = alone(row, fed[row])
+        assert len(scores) == len(expected)
+        for got_scores, want in zip(scores, expected):
+            np.testing.assert_allclose(got_scores, want, rtol=1e-5, atol=1e-5)
