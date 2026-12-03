@@ -36,6 +36,7 @@ jobs:
               tests/cli/test_train.py::test_the_card_usage_runs_against_the_saved_directory
               tests/test_examples.py::test_generate_onnx_gives_the_tokens_of_torch
               tests/test_docs_code.py::test_the_python_blocks_run[guides/generation.md]
+              research/tests/test_analyses.py
           # The server's tests, which skip without the serve extra; with onnx for those of the onnx backend.
           - toxenv: py
             python-version: "3.12"
