@@ -4,10 +4,12 @@ from typing import Any
 import pytest
 import torch
 from torch import nn
+from transformers import get_linear_schedule_with_warmup
+from transformers.pytorch_utils import Conv1D
 
 from staticlm.cli.arguments import ParsedArguments
 from staticlm.cli.train import build_trainer
-from staticlm.optimization import ChainedOptimizer, muon_parameter_names
+from staticlm.optimization import ChainedOptimizer, build_muon_optimizer, muon_parameter_names
 from staticlm.trainer import optimizer_state_metrics
 from tests.cli.conftest import Parse
 
@@ -114,6 +116,65 @@ def test_muon_resumes_from_a_checkpoint(train_config: dict[str, Any], parse: Par
     resumed.train(resume_from_checkpoint=f'{train_config["output_dir"]}/checkpoint-3')
     losses = [[e['loss'] for e in t.state.log_history if 'loss' in e] for t in (full, resumed)]
     assert losses[1] == pytest.approx(losses[0], rel=1e-4)
+
+
+class _Conv1DAndLinear(nn.Module):
+    """GPT-2's `mlp.c_fc` of width 16, stored `(in, out)` by `Conv1D`, and the same matrix as an `nn.Linear`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.conv, self.linear = Conv1D(64, 16), nn.Linear(16, 64, bias=False)
+        with torch.no_grad():
+            self.linear.weight.copy_(self.conv.weight.T)
+
+
+def _muon_steps(
+    model: _Conv1DAndLinear, gradients: list[torch.Tensor], state: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Step Muon under a warm-up and decay schedule with each gradient, given to both layers, after loading `state`.
+
+    Returns:
+        The state of the optimizer and the scheduler after the steps.
+    """
+    optimizer = build_muon_optimizer(model, torch.optim.AdamW, {'lr': 1e-3}, [], 0.01, 0.02, 0.95)
+    scheduler = get_linear_schedule_with_warmup(optimizer, num_warmup_steps=2, num_training_steps=8)
+    if state is not None:
+        optimizer.load_state_dict(state['optimizer'])
+        scheduler.load_state_dict(state['scheduler'])
+    for gradient in gradients:
+        model.conv.weight.grad, model.linear.weight.grad = gradient.clone(), gradient.T.clone()
+        optimizer.step()
+        scheduler.step()
+    return {'optimizer': optimizer.state_dict(), 'scheduler': scheduler.state_dict()}
+
+
+def test_muon_updates_a_conv1d_weight_as_the_same_linear_layer() -> None:
+    # Muon scales an update by sqrt(max(1, rows / cols)) of the stored matrix: x1 for Conv1D's (16, 64) as stored,
+    # x2 for the layer's (64, 16) as nn.Linear stores it.
+    model = _Conv1DAndLinear()
+    start = model.linear.weight.detach().clone()
+    gradients = list(torch.randn(8, 16, 64))
+
+    _muon_steps(model, gradients)
+
+    torch.testing.assert_close(model.conv.weight.T, model.linear.weight, rtol=0, atol=0)
+    assert not torch.equal(model.linear.weight, start)
+
+
+def test_muon_continues_a_conv1d_weight_identically_after_loading_its_state() -> None:
+    gradients = list(torch.randn(8, 16, 64))
+    full = _Conv1DAndLinear()
+    _muon_steps(full, gradients)
+
+    resumed = _Conv1DAndLinear()
+    state = _muon_steps(resumed, gradients[:4])
+    restarted = _Conv1DAndLinear()
+    restarted.load_state_dict(resumed.state_dict())
+    _muon_steps(restarted, gradients[4:], state)
+
+    for name, p in full.state_dict().items():
+        torch.testing.assert_close(restarted.state_dict()[name], p, rtol=0, atol=0)
 
 
 def test_muon_rejects_deepspeed(train_config: dict[str, Any], parse: Parse, tmp_path: Any) -> None:

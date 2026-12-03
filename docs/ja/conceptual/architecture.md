@@ -6,7 +6,7 @@ staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCaus
 
 | 名前 | 形 | 意味 |
 |---|---|---|
-| static 埋め込みの表 `E` | `(V, D)` | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。方式がこの表を読むとき、モデルの buffer `static_table`(学習しない。`num_parameters()` に数えない)として持ち、重みと一緒に保存する([registry](#registry) を参照)。dtype はモデルのほかの部分と同じで、作ったときは float32、`from_pretrained` に `dtype` を渡せばその dtype。DeepSpeed の bf16 と fp16 はパラメータだけを変換し、表は float32 のまま残すので、モジュールは読んだ行を自分が計算する dtype に変換する。そうして学習した checkpoint は float32 の表と bfloat16 のパラメータを持ち、ほかの checkpoint と同じく読み込める |
+| static 埋め込みの表 `E` | `(V, D)` | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。行 `t` は model2vec のモデルがトークン `t` に与えるベクトルで、`model.safetensors` の `embeddings[mapping[t]] * weights[t]`。`mapping`(語彙の量子化)と `weights` は file にあるときだけ使い、ほかの tensor を持つ file は拒否する。方式がこの表を読むとき、モデルの buffer `static_table`(学習しない。`num_parameters()` に数えない)として持ち、重みと一緒に保存する([registry](#registry) を参照)。dtype はモデルのほかの部分と同じで、作ったときは float32、`from_pretrained` に `dtype` を渡せばその dtype。DeepSpeed の bf16 と fp16 はパラメータだけを変換し、表は float32 のまま残すので、モジュールは読んだ行を自分が計算する dtype に変換する。そうして学習した checkpoint は float32 の表と bfloat16 のパラメータを持ち、ほかの checkpoint と同じく読み込める |
 | `input_ids` | `(B, T)` long | トークンのブロック |
 | `labels` | `(B, T)` long | ふつうは `input_ids` と同じ。`-100` は loss で無視する |
 | `logits` | `(B, T, V)` | `logits[:, t]` がトークン `t + 1` を予測する(masked language model ではトークン `t`) |
@@ -37,7 +37,7 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 
 モデルは 2 つのクラスに分かれていて、名前は transformers にならっています。`StaticLMModel` は出力層のないモデルで、static 埋め込みの表、`input_embedding`、Transformer の `text_model` を持ち、`last_hidden_state` が `(B, T, H)` の `BaseModelOutputWithPast` を返します。`StaticLMForCausalLM` はこれを `model` として持ち、`lm_head` を足します。そのため、前者のパラメータは後者では `model.*` という名前になり、言語モデルの checkpoint の本体を `StaticLMModel.from_pretrained` で読めます。`StaticLMForMaskedLM` も同じ形で `StaticLMModel` の上に作っていて、別の head も同じように作れます([extending.md](../guides/extending.md))。
 
-`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。ステップの間では Transformer の key と value のキャッシュを使い、キャッシュの有無で出るトークンは変わりません。プロンプトと新しいトークンの合計は Transformer の位置の数(GPT-2 では `n_positions`)に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm eval` は `top_k=0` を渡すので、各トークンをその温度の softmax 全体からサンプルします。生成の設定には終わりのトークンがないので、`generate` はいつも `max_new_tokens` 個のトークンを足します。プロンプトは `add_special_tokens=False` で作ってください。既定のままだと tokenizer が末尾に `[SEP]` を付け、学習データではそれが新しい文書の始まりを表します。
+`StaticLMForCausalLM` は transformers の `GenerationMixin` を継承しているので、`model.generate(input_ids, max_new_tokens=..., do_sample=..., temperature=...)` でプロンプトの続きを生成できます。ステップの間では Transformer の key と value のキャッシュを使い、キャッシュの有無で出るトークンは変わりません。プロンプトと新しいトークンの合計は Transformer の位置の数(GPT-2 では `n_positions`)に収まる必要があります。`do_sample=True` のとき、`top_k=0` を渡さなければ transformers は確率の高い 50 トークンだけからサンプルします。`staticlm eval` は `top_k=0` を渡すので、各トークンをその温度の softmax 全体からサンプルします。行は生成の設定の `eos_token_id` で終わります。`staticlm train` は、`add_special_tokens: true`(既定)ではこれを `[SEP]` にし、`false` では設定しません。設定がなければ、`generate` はいつも `max_new_tokens` 個のトークンを足します。`staticlm eval` は `eos_token_id=None` を渡すので、そのサンプルはいつも `max_new_tokens` 個のトークンです。プロンプトは `add_special_tokens=False` で作ってください。既定のままだと tokenizer が末尾に `[SEP]` を付け、学習データではそれが新しい文書の始まりを表します。
 
 `input_embedding` は、ある位置で読んだトークンを何に変えるかを決めます。
 

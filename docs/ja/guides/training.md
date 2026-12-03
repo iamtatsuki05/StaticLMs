@@ -164,7 +164,7 @@ lr_scheduler_kwargs: {}
 
 既定は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。予備実験と同じく全パラメータに weight decay をかける `decay_all_parameters` は、研究用の入口にあります([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 
-`use_muon: true` にすると、2 つの optimizer で学習します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)は、語彙への射影を除くすべての `nn.Linear` と、GPT-2 の Transformer のすべての `Conv1D` の重みを更新します。attention と MLP の行列、入力の射影、`learned` 以外の `output_embedding` の写像 `lm_head.proj` です。残りは `optim` で指定した optimizer が更新します。埋め込みの表、語彙への射影、出力層の語彙と同じ行数の表(`lm_head.small`、`lm_head.rows_table`)、再帰層の重み、bias、LayerNorm の重みです。`muon_learning_rate`(既定 0.02)と `muon_momentum`(既定 0.95)は Muon の設定で、`weight_decay` は Muon の行列と、もう一方の optimizer で decay をかけるパラメータに使います。Muon は行列を 1 step ごとに `1 - muon_learning_rate x weight_decay` 倍するので、同じ `weight_decay` でも、Muon の行列にはもう一方の optimizer の `muon_learning_rate / learning_rate` 倍(0.02 と 1e-3 なら 20 倍)の強さでかかります。torch は Muon の学習率を、保存されている重みの行列ごとに `sqrt(max(1, 行数 / 列数))` 倍します。`muon_learning_rate` と log される値は、この補正をかける前のものです。GPT-2 の `Conv1D` は行列を転置して(入力 x 出力で)持つので、同じ形の `nn.Linear` とは倍率が違います。attention の `c_attn` は 1(`qkv` では `sqrt(3)`)、MLP の 1 つ目の行列は 1、2 つ目は 2 です(`nn.Linear` ではそれぞれ 2 と 1)。`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のどれかにしてください。1 つの schedule が両方の学習率を同じ係数で動かし(`reduce_lr_on_plateau` も使えますが、その場合 `muon_learning_rate` は log されません)、checkpoint は両方の状態を保存・復元します。`deepspeed` と一緒に指定するとエラーになり、`use_muon` の設定を変えて checkpoint から再開することもできません。
+`use_muon: true` にすると、2 つの optimizer で学習します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)は、語彙への射影を除くすべての `nn.Linear` と、GPT-2 の Transformer のすべての `Conv1D` の重みを更新します。attention と MLP の行列、入力の射影、`learned` 以外の `output_embedding` の写像 `lm_head.proj` です。残りは `optim` で指定した optimizer が更新します。埋め込みの表、語彙への射影、出力層の語彙と同じ行数の表(`lm_head.small`、`lm_head.rows_table`)、再帰層の重み、bias、LayerNorm の重みです。`muon_learning_rate`(既定 0.02)と `muon_momentum`(既定 0.95)は Muon の設定で、`weight_decay` は Muon の行列と、もう一方の optimizer で decay をかけるパラメータに使います。Muon は行列を 1 step ごとに `1 - muon_learning_rate x weight_decay` 倍するので、同じ `weight_decay` でも、Muon の行列にはもう一方の optimizer の `muon_learning_rate / learning_rate` 倍(0.02 と 1e-3 なら 20 倍)の強さでかかります。torch は Muon の学習率を、層ごとに `sqrt(max(1, 出力の数 / 入力の数))` 倍します。`muon_learning_rate` と log される値は、この補正をかける前のものです。GPT-2 の `Conv1D` は行列を転置して(入力 x 出力で)持ちますが、staticlm は同じ層を `nn.Linear` で書いたときの倍率をかけます。attention の `c_attn` は `sqrt(3)`、その `c_proj` は 1、MLP の 1 つ目の行列 `c_fc` は 2、2 つ目の `c_proj` は 1 です(MLP の幅が既定の 4 倍のとき)。`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のどれかにしてください。1 つの schedule が両方の学習率を同じ係数で動かし(`reduce_lr_on_plateau` も使えますが、その場合 `muon_learning_rate` は log されません)、checkpoint は両方の状態を保存・復元します。`deepspeed` と一緒に指定するとエラーになり、`use_muon` の設定を変えて checkpoint から再開することもできません。
 
 ## GPU を待つ step
 
@@ -202,7 +202,7 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 | `consumed_samples` | そこまでに学習したブロックの数。`global_step x batch_size`。batch の大きさ、accumulation の step 数、プロセス数を変えて再開した後は正しくない |
 | `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}` | optimizer が Adam の状態を持つすべてのパラメータにわたる 12 個の値。二次モーメントの推定(`exp_avg_sq`)、その平方根、一次モーメントの推定(`exp_avg`)、重みのそれぞれについて、L2 ノルム、L1 ノルム、絶対値の最大。llm-jp 版 Megatron-LM が `optimizer/...` として log する値で、W&B では `train/optimizer/...` と表示される。これらの状態を持たないパラメータは含めない。DeepSpeed の ZeRO では、このプロセスが持つ分のパラメータだけの値になる |
 | `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}` | `use_muon` のとき。Muon の momentum buffer と、Muon が更新する行列についての同じ 3 つのノルム。このとき上の `variance`、`momentum`、`weight` は、もう一方の optimizer のパラメータだけの値になる |
-| `muon_learning_rate` | `use_muon` のとき。Trainer の `learning_rate`(もう一方の optimizer のもの)と同じ step での Muon の学習率。torch が行列ごとにかける `sqrt(max(1, 行数 / 列数))` 倍の補正の前の値 |
+| `muon_learning_rate` | `use_muon` のとき。Trainer の `learning_rate`(もう一方の optimizer のもの)と同じ step での Muon の学習率。層ごとにかける `sqrt(max(1, 出力の数 / 入力の数))` 倍の補正(上の説明を参照)の前の値 |
 | `seconds_per_step` | log の間隔での、optimizer の 1 step あたりの経過時間。データの読み込みは含め、評価と checkpoint の保存は含めない。計時は各起動の最初の step から始めるので、起動の準備と、再開時に checkpoint より前に読んだ batch を読み飛ばす時間は含めない(その最初の step のデータの読み込みも含めない) |
 | `samples_per_second` | 間隔内の 1 秒あたりのブロックの数。全プロセスの合計で、Trainer の全体の batch(`per_device_train_batch_size x データ並列のプロセス数 x gradient_accumulation_steps`)/ `seconds_per_step` |
 | `tokens_per_second` | 間隔内の 1 秒あたりの入力トークン数。全プロセスの合計。`num_input_tokens_seen` と同じ数え方 |
@@ -280,7 +280,7 @@ trainer.train()
 
 ### 生成の質
 
-`evaluator_name_or_path` を指定すると、`staticlm eval` は予備実験の `flow.py` と同じく、各ブロックの続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `max_new_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。`examples/config/eval/lm_generation.yaml` はブロック 256 個、prompt 256 トークン、新しいトークン 64 個です。
+`evaluator_name_or_path` を指定すると、`staticlm eval` は予備実験の `flow.py` と同じく、各ブロックの続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `max_new_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。試作と同じく、サンプルは checkpoint の `eos_token_id`(`add_special_tokens: true` で学習したときは `[SEP]`)で止まりません。正解の続きはブロックの中で次のテキストへ続くので、どのサンプルも `max_new_tokens` トークンです。`examples/config/eval/lm_generation.yaml` はブロック 256 個、prompt 256 トークン、新しいトークン 64 個です。
 
 | 指標 | 意味 |
 |---|---|
