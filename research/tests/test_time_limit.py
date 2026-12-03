@@ -255,15 +255,32 @@ def test_a_ddp_run_stops_when_one_process_reaches_the_limit_and_resumes_as_an_un
     del config['validation_file']  # the dev loss under DDP is not what this checks
     config = {key: value for key, value in config.items() if not key.startswith('eval_')}
     unbroken = config | {'output_dir': str(tmp_path / 'unbroken'), 'max_train_hours': 1.0}
-    expected = run_resume_workers(unbroken, tmp_path / 'w0', nproc=2, skewed=False)[0]['logs']
+    expected = run_resume_workers(unbroken, tmp_path / 'w0', nproc=2, clock=0)[0]['logs']
 
     run = config | {'output_dir': str(tmp_path / 'run')}
     # Only rank 0's clock passes 1.5 s (at its second logging step, 8); a rank that stopped alone would hang the other.
-    stopped = run_resume_workers(run | {'max_train_hours': 1.5 / 3600}, tmp_path / 'w1', nproc=2, skewed=True)
+    stopped = run_resume_workers(run | {'max_train_hours': 1.5 / 3600}, tmp_path / 'w1', nproc=2, clock=1)
     assert (tmp_path / 'run' / INCOMPLETE).read_text() == '8\n'
-    resumed = run_resume_workers(run | {'max_train_hours': 1.0}, tmp_path / 'w2', nproc=2, skewed=False)
+    resumed = run_resume_workers(run | {'max_train_hours': 1.0}, tmp_path / 'w2', nproc=2, clock=0)
     assert stopped[0]['logs'] + resumed[0]['logs'] == expected
     assert_same_weights(tmp_path / 'unbroken', tmp_path / 'run')
+
+
+@pytest.mark.timeout(300)
+def test_a_ddp_run_saves_every_checkpoint_hours_as_one_process_does(
+    config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from research_resume_worker import run_resume_workers
+
+    monkeypatch.delenv('WORLD_SIZE', raising=False)
+    del config['validation_file']
+    config = {key: value for key, value in config.items() if not key.startswith('eval_')}
+    run = config | {'output_dir': str(tmp_path / 'run'), 'max_train_hours': 9.5 / 3600, 'checkpoint_hours': 1.5 / 3600}
+    ranks = run_resume_workers(run, tmp_path / 'w', nproc=2, clock=2)
+    # As in one process (see test_a_run_saves_every_checkpoint_hours_and_keeps_the_newest_two): a process that
+    # judged the save by the marker on disk, which only the main process writes, would ask for one at every
+    # logging step.
+    assert [rank['saves'] for rank in ranks] == [[8, 16, 24, 28]] * 2
 
 
 def test_checkpoint_hours_needs_max_train_hours(config: dict[str, Any], parse: Parse) -> None:

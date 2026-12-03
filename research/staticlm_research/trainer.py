@@ -100,6 +100,8 @@ class ResearchTrainer(StaticLMTrainer):
         self.next_chunk_head: nn.Linear | None = None
         self._last_hidden: torch.Tensor | None = None
         self._next_chunk_losses: list[torch.Tensor] = []
+        self.checkpoint_complete = False
+        """Whether the last checkpoint written was marked complete, the same in every process."""
         if self.args.next_chunk_loss_weight is not None:
             model = self.model
             if not isinstance(model, StaticLMHeadModel) or model.static_table is None:
@@ -170,12 +172,20 @@ class ResearchTrainer(StaticLMTrainer):
             self.args.save_total_limit = limit
         # Every process has written its files (its RNG state among them) before the marker says they are all there.
         self.accelerator.wait_for_everyone()
-        if not saved or not self.args.should_save:
-            return
-        output_dir = Path(self._get_output_dir(trial))
+        complete = saved and self.args.should_save and self._mark_and_rotate(Path(self._get_output_dir(trial)))
+        if self.args.world_size > 1:
+            # The main process's outcome for all: another process could not see the marker yet.
+            outcome = [complete]
+            torch.distributed.broadcast_object_list(outcome, src=0)
+            complete = bool(outcome[0])
+        self.checkpoint_complete = complete
+
+    def _mark_and_rotate(self, output_dir: Path) -> bool:
+        """Mark the checkpoint just written complete, record its step in `incomplete` and delete all but the newest
+        `KEPT_CHECKPOINTS` complete checkpoints; whether it was marked."""
         checkpoint = output_dir / f'checkpoint-{self.state.global_step}'
         if not self._try_to_save(lambda: _mark_complete(checkpoint, self.state.global_step)):
-            return
+            return False
         if self.args.max_train_hours is not None:
             # The step a job killed from now on has reached, for a launcher that counts progress.
             self._try_to_save(lambda: (output_dir / INCOMPLETE).write_text(f'{self.state.global_step}\n'))
@@ -185,6 +195,7 @@ class ResearchTrainer(StaticLMTrainer):
                 # The marker first: a deletion cut off midway leaves a checkpoint that is not taken for complete.
                 (path / COMPLETE).unlink(missing_ok=True)
                 shutil.rmtree(path, ignore_errors=True)
+        return True
 
     def _try_to_save(self, save: Callable[[], object]) -> bool:
         """Run `save` up to `SAVE_ATTEMPTS` times; a filesystem that fails each time costs this checkpoint, not the run,

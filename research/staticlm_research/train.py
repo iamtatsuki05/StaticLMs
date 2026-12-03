@@ -115,7 +115,8 @@ class TimeLimitCallback(TrainerCallback):
     that saves or stops alone leaves the others waiting at their next collective operation.
     """
 
-    def __init__(self, hours: float, checkpoint_hours: float | None = None) -> None:
+    def __init__(self, trainer: ResearchTrainer, hours: float, checkpoint_hours: float | None = None) -> None:
+        self.trainer = trainer
         self.seconds = hours * 3600
         self.checkpoint_seconds = None if checkpoint_hours is None else checkpoint_hours * 3600
         self.start = self.saved = time.monotonic()
@@ -146,11 +147,7 @@ class TimeLimitCallback(TrainerCallback):
             control.should_training_stop = True
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
-        # Only a save that left a complete checkpoint restarts the interval; after a failed one the next is due now.
-        if (
-            args.output_dir is not None
-            and (Path(args.output_dir) / f'checkpoint-{state.global_step}' / COMPLETE).exists()
-        ):
+        if self.trainer.checkpoint_complete:  # a failed save leaves the next one due at once
             self.saved = time.monotonic()
 
 
@@ -335,7 +332,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         processing_class=tokenizer,
     )
     if args.max_train_hours is not None:
-        trainer.add_callback(TimeLimitCallback(args.max_train_hours, args.checkpoint_hours))
+        trainer.add_callback(TimeLimitCallback(trainer, args.max_train_hours, args.checkpoint_hours))
     if args.weight_snapshot_fractions or args.kept_checkpoint_fractions:
         trainer.add_callback(KeepCallback(trainer))
     if args.encoder_probe_steps is not None:
@@ -453,13 +450,13 @@ def train(arguments: ParsedArguments) -> Path:
         elif args.should_save:  # the main process writes the run's files, under DDP too
             output_dir.mkdir(parents=True, exist_ok=True)
             (output_dir / IDENTITY).write_text(json.dumps(identity, indent=2) + '\n')
-        if args.should_save:
-            # Written before training, so that a job killed before it stops on its own still leaves a resumable run.
+        # Written before training, so that a job killed before it stops on its own still leaves a resumable run; a
+        # later chunk keeps the step of the last complete checkpoint there.
+        if args.should_save and not (output_dir / INCOMPLETE).exists():
             (output_dir / INCOMPLETE).write_text('started\n')
     trainer.train(resume_from_checkpoint=resume)
     if trainer.state.global_step < trainer.state.max_steps:
-        if args.should_save:
-            (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
+        # incomplete holds the step of the stop's checkpoint, written once it was complete.
         logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
         return output_dir
     saved = save_final_model(trainer)
