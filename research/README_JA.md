@@ -6,7 +6,7 @@
 - `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
 - `prelim/`: 予備実験の試作(`sd.py`、`flow.py`)。照合の基準です。
 - `tools/check_prelim_parity.py`: 試作との照合(下の 1 節)。
-- `staticlm_research/sweep.py` と `config/sweep/`: 実験の格子とその launcher([sweep](#sweep))。`staticlm_research/export.py`: 終わった run を論文用の表にまとめる。
+- `staticlm_research/sweep.py` と `config/sweep/`: 実験の格子とその launcher([sweep](#sweep))。`staticlm_research/export.py`: 終わった run を論文用の表にまとめる。`staticlm_research/scaling.py`: scaling の論文の格子と学習率の fit。
 - `staticlm_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスクの評価([下流タスクの評価](#下流タスクの評価))。
 - `tests/`: 以上のテスト。
 
@@ -426,6 +426,8 @@ python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x
 `launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します。`--max_attempts` 回失敗した run(`outputs/<run>.failed-*` の directory、または queue に job がないのに終わっていない `outputs/<run>`)は諦めます。後の tier の run は、それより下の tier に投入を待つ run がないときだけ投入します。下の tier が使わない枠だけを使います。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。 `max_train_hours` で止まった run(終わっておらず `outputs/<run>/incomplete` がある)は失敗に数えず、再投入して checkpoint から再開します。Trainer は重み、optimizer、schedule、乱数の状態、データの位置を戻すので、CPU では再開した run が中断のない run と同じ重みで終わります(`research/tests/test_time_limit.py`)。GPU では `torch.compile` と bf16 の kernel がビット単位で決定的ではないため、近い重みで終わります。
 
 `python -m staticlm_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']` は `PAPER_DIR/data/p1_grid.csv` を書きます。終わった run(`outputs/<run>/eval.json` がある)ごとに 1 行で、形と recipe を決める flag、保存した重みから数えた部分ごとのパラメータ数(`params_input`、`params_position`、`params_body`、`params_output`、`params_trainable`、`params_frozen`)、学習した token 数、学習時間、各 job の最初の記録区間(torch.compile の warm-up)を除いた tokens/s、GPU メモリの最大値、GPU、dev CE とその区間、すべての下流タスクの値(`outputs/<run>/downstream*.json`)、W&B の run id、Slurm の job と commit が入ります。`max_train_hours` で複数の job に分かれた run は、時間と速度をすべての job について数えます。重みを残さない run は、パラメータ数を `outputs/<run>/params_by_part.json` から読みます。
+
+`staticlm_research.scaling` は、scaling の論文(P1)の設計から格子を書き出します。8 段の Llama の body(`config/model/lm_llama.json` に `text_config_overrides`。head の次元 64、d_model / n_layer = 64、FFN round(8d/3))、7 段のデータ量(FineWeb の 1/8 から 8 ファイル。学習ファイルの先頭の block を使うので、小さいデータ量は大きいデータ量の先頭部分になる)、batch 128 x 512、ピークの 10% までの cosine、warmup min(N_trainable token、データ量の 20%)、`max_train_hours 3.5`、dev CE を 1 run に 20 回、`training` の下流タスクをおよそ 4 回、です。`table` はパラメータ数と FLOP 数の表、`grid lr_sweep` は学習率の sweep(サイズと family ごとに 3e-3 x (N_trainable / 12.85M)^-0.36 の周りの 5 点)を出します。`fit TABLE.csv` はその sweep の export から、サイズごとの最良の学習率を log 学習率の放物線の最小点で求め、family ごとに log LR* を log N_trainable に直線で fit します。`grid column --budget B --lr_fit FIT.json` は fit した学習率で 1 つのデータ量の格子を出します。どの格子でも最大のサイズは tier 1 です。
 
 ## DeepSpeed AutoTP
 

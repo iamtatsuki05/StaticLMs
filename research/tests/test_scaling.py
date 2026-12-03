@@ -1,0 +1,64 @@
+import math
+
+import pytest
+from transformers import LlamaConfig, LlamaModel
+
+from staticlm_research.scaling import SIZES, fit_lr, lr_centre, lr_sweep_grid, steps, warmup_steps
+from staticlm_research.sweep import expand
+
+
+@pytest.mark.parametrize('size', [SIZES[0], SIZES[2]], ids=lambda size: size.name)
+def test_the_body_count_is_the_llama_models_without_its_token_table(size) -> None:  # type: ignore[no-untyped-def]
+    config = LlamaConfig(
+        hidden_size=size.d_model,
+        num_hidden_layers=size.n_layer,
+        num_attention_heads=size.heads,
+        num_key_value_heads=size.heads,
+        intermediate_size=size.intermediate,
+        max_position_embeddings=512,
+        vocab_size=1,
+    )
+    model = LlamaModel(config)
+    assert size.body() == sum(p.numel() for p in model.parameters()) - model.embed_tokens.weight.numel()
+
+
+def test_budgets_warmup_and_rates_follow_the_design() -> None:
+    s2 = SIZES[2]
+    assert [steps(b) for b in ('0.088', '0.706', '5.65')] == [1346, 10766, 86128]
+    # min(N_trainable tokens, 20% of the budget), in steps of 65,536 tokens
+    assert warmup_steps(s2, '0.353') == round(s2.trainable_static() / 65536)
+    assert warmup_steps(SIZES[7], '0.088') == round(0.2 * 1346)
+    assert lr_centre(s2) == pytest.approx(3e-3 * (s2.trainable_static() / 12.85e6) ** -0.36)
+
+
+def test_the_lr_sweep_has_five_rates_per_size_and_family_and_holds_s7_back() -> None:
+    runs = expand(lr_sweep_grid())
+    assert len(runs) == 2 * 8 * 5
+    s3 = [run for run in runs if run.name.startswith('p1lr_d0.353_static_S3_')]
+    rates = sorted(float(run.flags.split('--learning_rate ')[1].split()[0]) for run in s3)
+    assert rates == pytest.approx([lr_centre(SIZES[3]) * m for m in (0.5, 0.71, 1, 1.41, 2)], rel=1e-3)
+    assert {run.tier for run in runs if '_S7_' in run.name} == {1}
+    assert {run.tier for run in runs if '_S7_' not in run.name} == {0}
+    assert all('input_embedding=learned' in run.flags for run in runs if '_twin_' in run.name)
+
+
+def test_the_fit_recovers_a_power_law_of_the_best_rates() -> None:
+    rows = []
+    for size in SIZES[:5]:
+        n = size.trainable_static()
+        best = math.exp(-1.0 - 0.4 * math.log(n))
+        for m in (0.5, 0.71, 1, 1.41, 2):
+            lr = best * m * 1.1  # the true best is off the centre
+            loss = 4.0 + 0.3 * math.log(lr / best) ** 2
+            rows.append(
+                {
+                    'run': f'p1lr_d0.353_static_{size.name}_x{m}_s0',
+                    'learning_rate': str(lr),
+                    'dev_ce': str(loss),
+                    'params_trainable': str(n),
+                }
+            )
+    fit = fit_lr(rows)['static']
+    assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
+    assert fit['intercept'] == pytest.approx(-1.0, abs=1e-5)
+    assert not any(best['at_edge'] for best in fit['best'].values())

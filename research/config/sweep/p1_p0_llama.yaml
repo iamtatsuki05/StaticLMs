@@ -1,0 +1,29 @@
+# P1 pilot P0 for the Llama body (decision of 2026-12-03): one size per class (S0, S3, S5, S7) on the A6000, to show
+# that its step costs what the GPT-2 body's does at the same size and GPU (p1_p0_throughput.yaml), so that the GPT-2
+# throughputs of P0 carry over. Same recipe as p1_p0_throughput.yaml.
+name: p0llama
+group: p1-pilot
+entry: research
+evals: '512'
+train_config: code/examples/config/train/lm_baseline_fineweb.yaml
+flags: >-
+  --config_name code/research/config/model/lm_llama.json
+  --config_overrides input_embedding=static_small,output_embedding=learned
+  --block_size 512 --per_device_train_batch_size 128 --dataloader_drop_last true --max_steps 300
+  --lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1} --warmup_steps 60
+  --adam_beta2 0.95 --weight_decay 0.01 --max_grad_norm 1.0 --bf16 true --torch_compile true
+  --eval_strategy no --max_eval_samples 256 --per_device_eval_batch_size 64
+  --logging_steps 25 --dataloader_num_workers 2 --seed 0
+axes:
+  size:
+    S0: --text_config_overrides hidden_size=128,num_hidden_layers=2,num_attention_heads=2,num_key_value_heads=2,intermediate_size=341 --learning_rate 3.92e-03
+    S3: --text_config_overrides hidden_size=320,num_hidden_layers=5,num_attention_heads=5,num_key_value_heads=5,intermediate_size=853 --learning_rate 2.68e-03
+    S5: --text_config_overrides hidden_size=512,num_hidden_layers=8,num_attention_heads=8,num_key_value_heads=8,intermediate_size=1365 --learning_rate 1.95e-03
+    S7: --text_config_overrides hidden_size=768,num_hidden_layers=12,num_attention_heads=12,num_key_value_heads=12,intermediate_size=2048 --learning_rate 1.39e-03
+  gpu:
+    a6000: ''
+rules:
+  - when: {gpu: [a6000]}
+    sbatch: --gres=gpu:a6000:1
+  - when: {size: [S7], gpu: [a6000]}
+    flags: --per_device_train_batch_size 64 --gradient_accumulation_steps 2
