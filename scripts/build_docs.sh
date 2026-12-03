@@ -23,7 +23,7 @@ cat > docs/_build/html/index.html <<'EOF'
 <!doctype html>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="0; url=en/">
-<title>staticlm</title>
-<a href="en/">staticlm documentation</a>
+<title>StaticLM</title>
+<a href="en/">StaticLM documentation</a>
 EOF
 echo "docs built at docs/_build/html/en/index.html and docs/_build/html/ja/index.html"

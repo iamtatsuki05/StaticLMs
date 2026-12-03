@@ -17,9 +17,9 @@ from sphinx.config import Config
 from sphinx.errors import ConfigError
 from sphinx.pycode import ModuleAnalyzer
 
-project = 'staticlm'
-author = 'The staticlm authors'
-copyright = '2026, The staticlm authors'
+project = 'StaticLM'
+author = 'The StaticLM authors'
+copyright = '2026, The StaticLM authors'
 
 # No intersphinx: it downloads inventories at build time, and with --fail-on-warning a network
 # failure would fail an otherwise good build.
@@ -45,7 +45,7 @@ myst_heading_anchors = 3
 toc_object_entries = False
 
 html_theme = 'furo'
-html_title = 'staticlm'
+html_title = 'StaticLM'
 html_static_path = ['_static']
 html_css_files = ['brand.css']
 templates_path = ['_templates']

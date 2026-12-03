@@ -3,7 +3,7 @@ name = "staticlm"
 version = "0.1.0"
 description = "Small text generation models built on static embeddings, for fast CPU inference."
 readme = "README.md"
-authors = [{ name = "The staticlm authors" }]
+authors = [{ name = "The StaticLM authors" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"

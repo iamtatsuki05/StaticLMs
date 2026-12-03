@@ -1,10 +1,10 @@
-# Extending staticlm
+# Extending StaticLM
 
 Each extension point is a registry: write one class or function, add one dict entry, and the name becomes valid in configs. No other file needs a new branch.
 
 ## Use another Transformer in the language model
 
-The language model's Transformer is whatever `text_config` describes, so a new one needs no staticlm code: write its config, with its `model_type` and every dropout rate whose default is not 0, as `text_config`. The model must accept `inputs_embeds`, and for `generate` with a cache also `cache` and `use_cache`. Its type decides whether attention is causal. A bidirectional model (for example `bert` without `is_decoder: true`) belongs in `StaticLMForMaskedLM`. Under `StaticLMForCausalLM` it sees the token each position is scored on: the loss falls toward zero, the result is not a language model, and the model logs a warning if the attention modules declare `is_causal = False`. A Transformer whose class takes `add_pooling_layer` is built without its pooler. A model that transformers does not ship is registered the transformers way, with `AutoConfig.register` and `AutoModel.register`, before the config is read.
+The language model's Transformer is whatever `text_config` describes, so a new one needs no StaticLM code: write its config, with its `model_type` and every dropout rate whose default is not 0, as `text_config`. The model must accept `inputs_embeds`, and for `generate` with a cache also `cache` and `use_cache`. Its type decides whether attention is causal. A bidirectional model (for example `bert` without `is_decoder: true`) belongs in `StaticLMForMaskedLM`. Under `StaticLMForCausalLM` it sees the token each position is scored on: the loss falls toward zero, the result is not a language model, and the model logs a warning if the attention modules declare `is_causal = False`. A Transformer whose class takes `add_pooling_layer` is built without its pooler. A model that transformers does not ship is registered the transformers way, with `AutoConfig.register` and `AutoModel.register`, before the config is read.
 
 A Transformer whose config has no `max_position_embeddings` (Bloom, Mamba, xLSTM, MPT) has no position limit: the forward checks none, and `staticlm train` and `staticlm eval` need `block_size` set, which then takes no upper bound. Checked on a CPU with tiny bodies, `staticlm train` for a few steps and `staticlm eval` work for `bloom`, `mamba`, `xlstm` and `mpt`, and `generate` works for `bloom` and `mpt`. `mamba` and `xlstm` keep a recurrent state in a cache of their own that `generate` does not build, so `generate` refuses them with a `ValueError`; `xlstm` also needs `mode: train`, `return_last_states: true` and a `chunk_size` that divides `block_size`, and no `use_cache` when scoring or training (`staticlm train` and `staticlm eval` set it).
 
@@ -19,7 +19,7 @@ A Transformer whose config has no `max_position_embeddings` (Bloom, Mamba, xLSTM
    INPUT_EMBEDDINGS['mine'] = InputSpec(TableUse.READ, MyInput)
    ```
 
-   With `TableUse.READ` the model holds the table, saves it and passes it to `forward`. With `TableUse.INIT` the module has a trained `rows_table` parameter of shape `(V, D)`, which the model fills from the table when it is built; it holds no table. With `TableUse.NONE` the model holds no table for the input. The name is now valid in configs. A mode added to staticlm itself goes into the `INPUT_EMBEDDINGS` literal in `src/staticlm/models/static_lm/modeling_static_lm.py`; the model tests are parametrized over the registries and pick it up.
+   With `TableUse.READ` the model holds the table, saves it and passes it to `forward`. With `TableUse.INIT` the module has a trained `rows_table` parameter of shape `(V, D)`, which the model fills from the table when it is built; it holds no table. With `TableUse.NONE` the model holds no table for the input. The name is now valid in configs. A mode added to StaticLM itself goes into the `INPUT_EMBEDDINGS` literal in `src/staticlm/models/static_lm/modeling_static_lm.py`; the model tests are parametrized over the registries and pick it up.
 
 A process that loads a saved model with the new name needs the same entry. `to_static_model` exports the module's output for each token alone as that token's row (see [training.md](training.md#export-the-token-rows-to-model2vec)).
 
@@ -34,7 +34,7 @@ A process that loads a saved model with the new name needs the same entry. `to_s
    OUTPUT_EMBEDDINGS['scaled'] = OutputSpec(TableUse.READ, small=False, build=ScaledOutput)
    ```
 
-   The config then accepts `output_embedding='scaled'`, takes from the entry whether `output_small_size`, `output_static_unit` (`READ` only) and a separate output table (`READ` or `INIT`) apply, and the head models hold, save and pass the table as for the input. A mode added to staticlm itself goes into the `OUTPUT_EMBEDDINGS` literal in `src/staticlm/models/static_lm/modeling_static_lm.py`.
+   The config then accepts `output_embedding='scaled'`, takes from the entry whether `output_small_size`, `output_static_unit` (`READ` only) and a separate output table (`READ` or `INIT`) apply, and the head models hold, save and pass the table as for the input. A mode added to StaticLM itself goes into the `OUTPUT_EMBEDDINGS` literal in `src/staticlm/models/static_lm/modeling_static_lm.py`.
 
 ## Add a head to the language model
 

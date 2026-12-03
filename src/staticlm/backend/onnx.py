@@ -580,7 +580,7 @@ def _check_export_config(
     if config.get('format') != ONNX_FORMAT:
         raise ValueError(
             f'{onnx_file!r} in {model_name_or_path!r} has the graph format {config.get("format", 1)}, which this '
-            f'staticlm does not run (it runs format {ONNX_FORMAT}); {redo}'
+            f'version of StaticLM does not run (it runs format {ONNX_FORMAT}); {redo}'
         )
     if config.get('opset') != ONNX_OPSET:
         raise ValueError(
@@ -689,7 +689,7 @@ class OnnxBackend:
             provider_options (`dict[str, Any]`, *optional*):
                 The options of `provider`, passed to ONNX Runtime with it.
             session_options (`onnxruntime.SessionOptions`, *optional*):
-                The options the session is opened with, as given: staticlm does not change them, so its default
+                The options the session is opened with, as given: StaticLM does not change them, so its default
                 thread count does not apply, and the session takes ONNX Runtime's own unless they set
                 `intra_op_num_threads`.
             export (`bool`, *optional*, defaults to `False`):

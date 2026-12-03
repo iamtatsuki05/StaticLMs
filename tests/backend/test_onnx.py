@@ -504,7 +504,7 @@ def test_an_onnx_file_without_its_export_config_is_refused(tmp_path: Path, chang
         # As staticlm 0.1.0 wrote it, whose graph took and returned the whole cache.
         config = json.loads(config_file.read_text())
         config_file.write_text(json.dumps({k: v for k, v in config.items() if k != 'format'}))
-        match = 'has the graph format 1, which this staticlm does not run .*export it again'
+        match = 'has the graph format 1, which this version of StaticLM does not run .*export it again'
     else:
         config_file.write_text(json.dumps(json.loads(config_file.read_text()) | {'opset': 17}))
         match = 'is at opset 17, not 20'

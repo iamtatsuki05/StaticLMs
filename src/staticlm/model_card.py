@@ -21,7 +21,7 @@ INSTALL_ONNX = "pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki0
 
 MARKER = '<!-- Written by staticlm, which rewrites this card when it saves the model here. Remove this line to keep '
 MARKER += 'your edits. -->'
-"""The first line of a card staticlm wrote. staticlm replaces only such a card; a `README.md` without it is kept."""
+"""The first line of a card StaticLM wrote. StaticLM replaces only such a card; a `README.md` without it is kept."""
 
 PLACEHOLDER = '<hub id or directory>'
 """The model id in the usage examples when the card does not know the Hub id."""
@@ -82,11 +82,11 @@ def write_model_card(
     results: dict[str, tuple[float, int]] | None = None,
     best_step: int | None = None,
 ) -> None:
-    """Write `README.md`, the Hub model card, of a saved staticlm model into `directory`, which holds its weights.
+    """Write `README.md`, the Hub model card, of a saved StaticLM model into `directory`, which holds its weights.
 
-    The metadata names staticlm as the library and the task, so that the Hub shows the library and the usage. The
+    The metadata names `staticlm` as the library and the task, so that the Hub shows the library and the usage. The
     card states the trained parameters (`num_parameters()`) and the values in the weight files, which the Hub shows
-    as the model's size and which also count the fixed static tables. A `README.md` that staticlm did not write (one
+    as the model's size and which also count the fixed static tables. A `README.md` that StaticLM did not write (one
     without `MARKER`) is kept, and the card is not written.
 
     Args:
@@ -106,7 +106,7 @@ def write_model_card(
     """
     readme = Path(directory) / 'README.md'
     if readme.exists() and MARKER not in readme.read_text(encoding='utf-8'):
-        logger.info(f'kept the README.md in {Path(directory).name}, which staticlm did not write')
+        logger.info(f'kept the README.md in {Path(directory).name}, which StaticLM did not write')
         return
     config = model.config
     pipeline_tag = model.card_pipeline_tag
@@ -132,7 +132,7 @@ def write_model_card(
         card_data,
         template_path=str(TEMPLATE),
         marker=MARKER,
-        model_name=model_id or (name if name not in ('', '.', '..') else 'staticlm model'),
+        model_name=model_id or (name if name not in ('', '.', '..') else 'StaticLM model'),
         model_id=model_id or PLACEHOLDER,
         placeholder=PLACEHOLDER,
         architecture=type(model).__name__,

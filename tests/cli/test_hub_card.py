@@ -48,7 +48,7 @@ def test_a_hand_written_hub_card_stays_through_every_push(
     assert hub.repos['user/tiny']['README.md'] == HAND_WRITTEN and _uploaded_cards(hub) == 0
     assert 'model.safetensors' in hub.files('user/tiny')
     assert MARKER in (output_dir / 'README.md').read_text()
-    kept = [r.message for r in caplog.records if 'was not written by staticlm' in r.message]
+    kept = [r.message for r in caplog.records if 'was not written by StaticLM' in r.message]
     assert len(kept) == 1 and f'{output_dir}/README.md' in kept[0]
 
 

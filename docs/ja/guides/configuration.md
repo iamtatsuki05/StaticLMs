@@ -61,7 +61,7 @@ decay_type = "linear"
 staticlm train examples/config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
 ```
 
-logging は `run_clm.py` に揃えています。主プロセスでは staticlm と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
+logging は `run_clm.py` に揃えています。主プロセスでは StaticLM と transformers の INFO を出し(`--log_level` で変えられます)、ほかのプロセスでは WARNING 以上だけを出します。ライブラリとして import したときは、利用者の logging の設定を変えません。
 
 同梱の設定は `examples/config/train/` にあります。言語モデルは `lm_baseline.yaml`、`lm_static.yaml`、`lm_static_tied.yaml`、masked language model は `mlm_static.yaml`、packing は `lm_baseline_fineweb_packed.yaml` と `mlm_static_fineweb_packed.yaml`、複数 GPU は `lm_static_distributed.yaml` です。研究用のモデルの設定は `research/config/` にあります([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md) を参照)。
 
@@ -111,7 +111,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 ## 評価(`staticlm eval`)
 
-`staticlm eval` は `staticlm train` と同じく `[CONFIG] [--flag value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。ログは `staticlm train` と同じく、INFO か `--log_level` で指定した level で出し、staticlm のものは標準出力に、transformers のものは標準エラーに出します。
+`staticlm eval` は `staticlm train` と同じく `[CONFIG] [--flag value ...]` を受け取ります。省略できる平坦な YAML、JSON、TOML のファイルを読み、フラグがその値を上書きし、引数にないキーやフラグはエラーです。ログは `staticlm train` と同じく、INFO か `--log_level` で指定した level で出し、StaticLM のものは標準出力に、transformers のものは標準エラーに出します。
 
 言語モデルは `examples/config/eval/lm.yaml`、生成の質は `examples/config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `examples/config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
@@ -143,4 +143,4 @@ staticlm schema train > train.schema.json
 static_model_name_or_path: minishlab/potion-base-8M
 ```
 
-schema は型を厳密に検査します。YAML の文字列 `1e-3` を float の引数に書くと、コマンドは変換して受け付けますが、エディタは誤りとして示します。`1.0e-3` と書いてください。逆に、`lr_scheduler_type` や `optim` のように名前か任意の文字列を受け取る引数は、schema ではどんな文字列も通り、知らない名前はコマンドが拒否します。schema が扱うのは staticlm の引数だけで、研究用の入口に固有の引数は未知のキーになります。
+schema は型を厳密に検査します。YAML の文字列 `1e-3` を float の引数に書くと、コマンドは変換して受け付けますが、エディタは誤りとして示します。`1.0e-3` と書いてください。逆に、`lr_scheduler_type` や `optim` のように名前か任意の文字列を受け取る引数は、schema ではどんな文字列も通り、知らない名前はコマンドが拒否します。schema が扱うのは StaticLM の引数だけで、研究用の入口に固有の引数は未知のキーになります。

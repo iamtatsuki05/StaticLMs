@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from staticlm.training_args import StaticLMTrainingArguments
 
 __version__ = version('staticlm')
-"""The installed version of staticlm."""
+"""The installed version of `staticlm`."""
 
 AutoConfig.register(StaticLMConfig.model_type, StaticLMConfig)
 AutoModel.register(StaticLMConfig, StaticLMModel)

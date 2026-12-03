@@ -73,7 +73,7 @@ def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tenso
     others = sorted(tensors.keys() - {'embeddings', 'weights', 'mapping'})
     if others:
         raise ValueError(
-            f'{file} holds {others}, which staticlm does not read; it reads a model2vec table from embeddings, '
+            f'{file} holds {others}, which StaticLM does not read; it reads a model2vec table from embeddings, '
             'weights and mapping'
         )
     rows = tensors['embeddings'].astype(np.float32)

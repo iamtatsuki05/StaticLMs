@@ -1,6 +1,6 @@
 # Distributed training
 
-staticlm trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. staticlm adds no distributed code of its own. It adds the `global_batch_size` key and checks that reject settings which would silently change a run. staticlm refuses DeepSpeed AutoTP tensor parallelism (`tensor_parallel.autotp_size` other than 1), which has not been checked with its models; the research code uses it, see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#deepspeed-autotp).
+StaticLM trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. StaticLM adds no distributed code of its own. It adds the `global_batch_size` key and checks that reject settings which would silently change a run. StaticLM refuses DeepSpeed AutoTP tensor parallelism (`tensor_parallel.autotp_size` other than 1), which has not been checked with its models; the research code uses it, see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#deepspeed-autotp).
 
 ## Keep the batch, add GPUs
 
@@ -11,9 +11,9 @@ global_batch_size: 1024          # in place of per_device_train_batch_size
 gradient_accumulation_steps: 1
 ```
 
-staticlm sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `examples/config/train/lm_static_distributed.yaml` is `lm_static.yaml` with `global_batch_size: 64`.
+StaticLM sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `examples/config/train/lm_static_distributed.yaml` is `lm_static.yaml` with `global_batch_size: 64`.
 
-The data-parallel processes are the processes that read different batches. staticlm reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm train` run is one process. After building the Trainer, staticlm checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
+The data-parallel processes are the processes that read different batches. StaticLM reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm train` run is one process. After building the Trainer, StaticLM checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
 
 Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the shipped configs, on any number of GPUs.
 
@@ -44,7 +44,7 @@ Either way every rank gets different blocks and no block goes to two ranks; a te
 | DDP | The batch. Every GPU holds the whole model and optimizer state | The model fits on one GPU. The default choice |
 | DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
 
-This repository has no speed measurements of staticlm's own models on several GPUs. The multi-GPU runs it has were made with the research ReScan decoder, whose step is dominated by its output layer; they compare DDP, ZeRO-1, AutoTP and `torch_compile` under stated conditions in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements). Measure your own model before you choose.
+This repository has no speed measurements of StaticLM's own models on several GPUs. The multi-GPU runs it has were made with the research ReScan decoder, whose step is dominated by its output layer; they compare DDP, ZeRO-1, AutoTP and `torch_compile` under stated conditions in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements). Measure your own model before you choose.
 
 ## DeepSpeed
 
@@ -74,7 +74,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 
 - The DeepSpeed tests (`tests/cli/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
 
-## The libraries' part and staticlm's
+## The libraries' part and StaticLM's
 
 | Part | Where |
 |---|---|
@@ -82,6 +82,6 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 | Tokenizing once per node, splitting the blocks over ranks | transformers (`main_process_first`), accelerate (sampler sharding; `DataLoaderDispatcher` or `IterableDatasetShard` with `streaming`) |
 | ZeRO, gathering weights on save | DeepSpeed through `TrainingArguments.deepspeed` |
 | Compilation | the Trainer's `torch_compile` |
-| `global_batch_size` | staticlm: the Trainer has no global batch setting |
-| Rejecting DeepSpeed `optimizer` / `scheduler` sections, missing DeepSpeed | staticlm: these would otherwise be silently ignored or fail late |
-| Throughput metrics that count the tensor-parallel ranks of one batch once | staticlm: the Trainer's token count adds every rank |
+| `global_batch_size` | StaticLM: the Trainer has no global batch setting |
+| Rejecting DeepSpeed `optimizer` / `scheduler` sections, missing DeepSpeed | StaticLM: these would otherwise be silently ignored or fail late |
+| Throughput metrics that count the tensor-parallel ranks of one batch once | StaticLM: the Trainer's token count adds every rank |

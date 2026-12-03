@@ -4,7 +4,7 @@
 
 ## 言語モデルで別の Transformer を使う
 
-言語モデルの Transformer は `text_config` に書いたものなので、新しいものに staticlm のコードは要りません。その config を、`model_type` と、既定値が 0 でない dropout の率もすべて含めて `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。双方向のモデル(たとえば `is_decoder: true` を付けない `bert`)は `StaticLMForMaskedLM` で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られます。loss はほぼ 0 まで下がって言語モデルにはならず、attention のモジュールが `is_causal = False` を宣言していれば、モデルが警告を出します。クラスが `add_pooling_layer` を受け取る Transformer は pooler なしで作ります。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
+言語モデルの Transformer は `text_config` に書いたものなので、新しいものに StaticLM のコードは要りません。その config を、`model_type` と、既定値が 0 でない dropout の率もすべて含めて `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。双方向のモデル(たとえば `is_decoder: true` を付けない `bert`)は `StaticLMForMaskedLM` で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られます。loss はほぼ 0 まで下がって言語モデルにはならず、attention のモジュールが `is_causal = False` を宣言していれば、モデルが警告を出します。クラスが `add_pooling_layer` を受け取る Transformer は pooler なしで作ります。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
 
 `max_position_embeddings` を持たない config の Transformer(Bloom、Mamba、xLSTM、MPT)には位置の上限がなく、forward は長さを検査しません。`staticlm train` と `staticlm eval` では `block_size` の指定が必要で、上限との比較は行われません。小さなモデルを CPU で確認した結果、`staticlm train`(数ステップ)と `staticlm eval` は `bloom`、`mamba`、`xlstm`、`mpt` で動き、`generate` は `bloom` と `mpt` で動きます。`mamba` と `xlstm` は再帰状態を独自のキャッシュに持ち、`generate` はそれを作らないため、`generate` は `ValueError` で拒否します。`xlstm` には、`mode: train`、`return_last_states: true`、`block_size` を割り切る `chunk_size` も必要で、学習と評価では `use_cache` を指定しません(`staticlm train` と `staticlm eval` はそのように呼びます)。
 
@@ -19,7 +19,7 @@
    INPUT_EMBEDDINGS['mine'] = InputSpec(TableUse.READ, MyInput)
    ```
 
-   `TableUse.READ` なら、モデルは表を持って保存し、`forward` に渡す。`TableUse.INIT` なら、モジュールは学習するパラメータ `rows_table`(形は `(V, D)`)を持ち、モデルを作るときにモデルが表から写す。表は持たない。`TableUse.NONE` なら、モデルは入力のための表を持たない。これでその名前を設定で使えるようになる。staticlm 自体に足す方式は、`src/staticlm/models/static_lm/modeling_static_lm.py` の `INPUT_EMBEDDINGS` の定義に書く。モデルのテストは registry についてパラメータ化してあるので、自動で対象になる。
+   `TableUse.READ` なら、モデルは表を持って保存し、`forward` に渡す。`TableUse.INIT` なら、モジュールは学習するパラメータ `rows_table`(形は `(V, D)`)を持ち、モデルを作るときにモデルが表から写す。表は持たない。`TableUse.NONE` なら、モデルは入力のための表を持たない。これでその名前を設定で使えるようになる。StaticLM 自体に足す方式は、`src/staticlm/models/static_lm/modeling_static_lm.py` の `INPUT_EMBEDDINGS` の定義に書く。モデルのテストは registry についてパラメータ化してあるので、自動で対象になる。
 
 新しい名前のモデルを保存したものを読むプロセスでも、同じ登録が必要です。`to_static_model` は、トークン 1 つだけを入れたときのモジュールの出力を、そのトークンの行として書き出します([training.md](training.md#トークンの行を-model2vec-に書き出す))。
 
@@ -34,7 +34,7 @@
    OUTPUT_EMBEDDINGS['scaled'] = OutputSpec(TableUse.READ, small=False, build=ScaledOutput)
    ```
 
-   これで config は `output_embedding='scaled'` を受け付け、`output_small_size`、`output_static_unit`(`READ` だけ)、出力用の別の表(`READ` か `INIT`)を使えるかを登録から決める。head のモデルは、入力と同じように表を持ち、保存し、渡す。staticlm 自体に足す方式は、`src/staticlm/models/static_lm/modeling_static_lm.py` の `OUTPUT_EMBEDDINGS` の定義に書く。
+   これで config は `output_embedding='scaled'` を受け付け、`output_small_size`、`output_static_unit`(`READ` だけ)、出力用の別の表(`READ` か `INIT`)を使えるかを登録から決める。head のモデルは、入力と同じように表を持ち、保存し、渡す。StaticLM 自体に足す方式は、`src/staticlm/models/static_lm/modeling_static_lm.py` の `OUTPUT_EMBEDDINGS` の定義に書く。
 
 ## 言語モデルに head を足す
 

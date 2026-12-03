@@ -56,7 +56,7 @@ class EvaluationResult(BaseModel):
         device (`str`):
             The GPU name, or the device type.
         staticlm_version (`str`):
-            The staticlm version that scored the model.
+            The `staticlm` version that scored the model.
         metrics (`dict[str, dict[str, float]]`):
             Each metric by name, such as `ce`: its `mean` over the blocks and 95% bootstrap interval (`ci_low`,
             `ci_high`). With `backend`, `decode_step_ms`, the time of one step of a batch, has its mean and interval

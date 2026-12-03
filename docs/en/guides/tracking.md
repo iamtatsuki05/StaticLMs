@@ -1,6 +1,6 @@
 # Experiment tracking
 
-W&B and TensorBoard logging is the Trainer's `report_to` with transformers' integrations. staticlm adds its extra metrics, which reach both trackers under the same names.
+W&B and TensorBoard logging is the Trainer's `report_to` with transformers' integrations. StaticLM adds its extra metrics, which reach both trackers under the same names.
 
 ## Install
 
@@ -30,7 +30,7 @@ staticlm train examples/config/train/lm_static.yaml --report_to wandb
 
 ## W&B settings
 
-staticlm does not call `wandb.init` and sets no environment variable. Set the variables that W&B reads yourself:
+StaticLM does not call `wandb.init` and sets no environment variable. Set the variables that W&B reads yourself:
 
 | Variable | Meaning |
 |---|---|
@@ -45,7 +45,7 @@ transformers' W&B integration starts a run only when none is open. Calling `stat
 
 ### Offline and not logged in
 
-`WANDB_MODE=offline` logs to `./wandb/offline-run-*` (or under `WANDB_DIR`) without a network or a login; upload later with `wandb sync`. In the default online mode without a login, `wandb.init` raises `UsageError: No API key configured` when training starts, before the first step, and training stops. staticlm does not switch to offline mode on its own, so a run never silently goes unlogged. This differs from the design of this feature (design v2), which asked that training go on without a login; set `WANDB_MODE=offline` for that.
+`WANDB_MODE=offline` logs to `./wandb/offline-run-*` (or under `WANDB_DIR`) without a network or a login; upload later with `wandb sync`. In the default online mode without a login, `wandb.init` raises `UsageError: No API key configured` when training starts, before the first step, and training stops. StaticLM does not switch to offline mode on its own, so a run never silently goes unlogged. This differs from the design of this feature (design v2), which asked that training go on without a login; set `WANDB_MODE=offline` for that.
 
 W&B records its own system metadata as well: host, user name, git state and the command line exactly as typed, so a token passed as an option (`--hub_token ...`) is uploaded in that metadata. Pass tokens through environment variables instead, and see the W&B documentation to turn the metadata off.
 
@@ -54,7 +54,7 @@ W&B records its own system metadata as well: host, user name, git state and the 
 | Item | W&B | TensorBoard |
 |---|---|---|
 | Trainer metrics (`loss`, `grad_norm`, `learning_rate`, `eval_loss`, ...) | `train/<name>`, `eval/<name>` | same names |
-| staticlm metrics (`perplexity`, `param_norm`, `seconds_per_step`, `samples_per_second`, `tokens_per_second`, `num_input_tokens_seen`, `max_memory_allocated_gib`, `batch_size`, `consumed_samples`, `optimizer/*`, `muon_learning_rate`, `eval_perplexity`) | `train/<name>`, `eval/perplexity` | same names |
+| StaticLM metrics (`perplexity`, `param_norm`, `seconds_per_step`, `samples_per_second`, `tokens_per_second`, `num_input_tokens_seen`, `max_memory_allocated_gib`, `batch_size`, `consumed_samples`, `optimizer/*`, `muon_learning_rate`, `eval_perplexity`) | `train/<name>`, `eval/perplexity` | same names |
 | `TrainingArguments` | run config | text `args` |
 | Model config | run config | text `model_config` |
 

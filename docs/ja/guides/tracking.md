@@ -1,6 +1,6 @@
 # 実験の追跡
 
-W&B と TensorBoard への記録は、Trainer の `report_to` と transformers の integration に任せています。staticlm が足すのは追加の指標で、両方の tracker に同じ名前で載ります。
+W&B と TensorBoard への記録は、Trainer の `report_to` と transformers の integration に任せています。StaticLM が足すのは追加の指標で、両方の tracker に同じ名前で載ります。
 
 ## インストール
 
@@ -30,7 +30,7 @@ staticlm train examples/config/train/lm_static.yaml --report_to wandb
 
 ## W&B の指定
 
-staticlm は `wandb.init` を自分では呼ばず、環境変数も設定しません。W&B が読む次の環境変数を自分で設定してください。
+StaticLM は `wandb.init` を自分では呼ばず、環境変数も設定しません。W&B が読む次の環境変数を自分で設定してください。
 
 | 環境変数 | 意味 |
 |---|---|
@@ -45,7 +45,7 @@ transformers の W&B の integration は、開いている run がないとき�
 
 ### オフラインと未ログイン
 
-`WANDB_MODE=offline` にすると、ネットワークにもログインにも頼らず `./wandb/offline-run-*`(`WANDB_DIR` を設定していればその下)に記録します。あとで `wandb sync` で送れます。既定のオンラインのままログインしていないと、学習の開始時(最初の step の前)に `wandb.init` が `UsageError: No API key configured` を出し、学習は止まります。staticlm が勝手にオフラインに切り替えることはしないので、記録されないまま run が進むことはありません。この機能の設計(設計 v2)では、ログインしていなくても学習を続けることになっていましたが、それとは違う挙動です。続けたいときは `WANDB_MODE=offline` を指定してください。
+`WANDB_MODE=offline` にすると、ネットワークにもログインにも頼らず `./wandb/offline-run-*`(`WANDB_DIR` を設定していればその下)に記録します。あとで `wandb sync` で送れます。既定のオンラインのままログインしていないと、学習の開始時(最初の step の前)に `wandb.init` が `UsageError: No API key configured` を出し、学習は止まります。StaticLM が勝手にオフラインに切り替えることはしないので、記録されないまま run が進むことはありません。この機能の設計(設計 v2)では、ログインしていなくても学習を続けることになっていましたが、それとは違う挙動です。続けたいときは `WANDB_MODE=offline` を指定してください。
 
 W&B は自分でもシステムの情報(ホスト、ユーザー名、git の状態、入力したとおりのコマンドライン)を記録するので、オプションで渡した token(`--hub_token ...`)はその情報に入ってアップロードされます。token は環境変数で渡し、情報の記録を止める方法は W&B の文書を参照してください。
 
@@ -54,7 +54,7 @@ W&B は自分でもシステムの情報(ホスト、ユーザー名、git の�
 | 項目 | W&B | TensorBoard |
 |---|---|---|
 | Trainer の指標(`loss`、`grad_norm`、`learning_rate`、`eval_loss` など) | `train/<名前>`、`eval/<名前>` | 同じ名前 |
-| staticlm の指標(`perplexity`、`param_norm`、`seconds_per_step`、`samples_per_second`、`tokens_per_second`、`num_input_tokens_seen`、`max_memory_allocated_gib`、`batch_size`、`consumed_samples`、`optimizer/*`、`muon_learning_rate`、`eval_perplexity`) | `train/<名前>`、`eval/perplexity` | 同じ名前 |
+| StaticLM の指標(`perplexity`、`param_norm`、`seconds_per_step`、`samples_per_second`、`tokens_per_second`、`num_input_tokens_seen`、`max_memory_allocated_gib`、`batch_size`、`consumed_samples`、`optimizer/*`、`muon_learning_rate`、`eval_perplexity`) | `train/<名前>`、`eval/perplexity` | 同じ名前 |
 | `TrainingArguments` | run の config | テキスト `args` |
 | モデルの config | run の config | テキスト `model_config` |
 
