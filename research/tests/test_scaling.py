@@ -3,7 +3,16 @@ import math
 import pytest
 from transformers import LlamaConfig, LlamaModel
 
-from staticlm_research.scaling import SIZES, fit_lr, lr_centre, lr_sweep_grid, steps, warmup_steps
+from staticlm_research.scaling import (
+    SIZES,
+    best_lr,
+    column_grid,
+    fit_lr,
+    lr_centre,
+    lr_sweep_grid,
+    steps,
+    warmup_steps,
+)
 from staticlm_research.sweep import expand
 
 
@@ -62,3 +71,24 @@ def test_the_fit_recovers_a_power_law_of_the_best_rates() -> None:
     assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
     assert fit['intercept'] == pytest.approx(-1.0, abs=1e-5)
     assert not any(best['at_edge'] for best in fit['best'].values())
+
+
+def test_each_familys_column_reads_its_law_at_its_own_parameter_count() -> None:
+    fit = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
+    runs = {run.name: run for run in expand(column_grid('0.706', fit))}
+    s2 = SIZES[2]
+
+    def rate(name: str) -> float:
+        return float(runs[name].flags.split('--learning_rate ')[1].split()[0])
+
+    assert rate('p1_d0.706_static_S2_s0') == pytest.approx(
+        math.exp(-1.0 - 0.36 * math.log(s2.trainable_static())), rel=1e-3
+    )
+    assert rate('p1_d0.706_twin_S2_s0') == pytest.approx(
+        math.exp(-1.0 - 0.36 * math.log(s2.trainable_twin())), rel=1e-3
+    )
+
+
+def test_a_best_rate_at_the_end_of_the_sweep_is_flagged() -> None:
+    assert best_lr([(1e-3, 4.5), (2e-3, 4.4), (4e-3, 4.3)])[1]
+    assert not best_lr([(1e-3, 4.5), (2e-3, 4.3), (4e-3, 4.4)])[1]

@@ -106,7 +106,7 @@ COMMON = (
     '--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1} '
     '--adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 --max_grad_norm 1.0 --bf16 true --torch_compile true '
     '--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 --downstream_eval_suite training '
-    '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.5'
+    '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
 )
 
 
@@ -173,7 +173,9 @@ def column_grid(budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int,
     rules: list[dict[str, Any]] = []
     for size in SIZES:
         for family in FAMILIES:
-            lr = fitted_lr(fit[family], size.trainable_static())
+            # Each family's law is fitted on its own runs' trainable parameters, so it is read at its own count.
+            trainable = size.trainable_static() if family == 'static' else size.trainable_twin()
+            lr = fitted_lr(fit[family], trainable)
             rules.append({'when': {'size': [size.name], 'family': [family]}, 'flags': run_flags(size, budget, lr)})
     if budget == '5.65':
         rules.append({'when': {'size': ['S7']}, 'skip': True})  # left out of the grid (design 2.3)
@@ -190,16 +192,17 @@ def fitted_lr(fit: dict[str, float], trainable: int) -> float:
 
 
 def best_lr(points: list[tuple[float, float]]) -> tuple[float, bool]:
-    """The rate at the minimum of a parabola fitted to (log rate, loss), and whether the minimum lies outside the
-    swept range (then the swept argmin is returned, and the sweep needs a step further out)."""
+    """The rate at the minimum of a parabola fitted to (log rate, loss) (the swept argmin when the parabola has no
+    minimum inside the range), and whether the swept argmin is an end of the range: then the sweep needs a step
+    further out before its fit is read."""
     x = np.log([lr for lr, _ in points])
     y = np.array([loss for _, loss in points])
+    argmin = int(np.argmin(y))
+    at_edge = argmin in (0, len(y) - 1)
     a, b, _ = np.polyfit(x, y, 2)
-    if a > 0:
-        vertex = -b / (2 * a)
-        if x.min() <= vertex <= x.max():
-            return float(math.exp(vertex)), False
-    return float(math.exp(x[int(np.argmin(y))])), True
+    if a > 0 and x.min() <= -b / (2 * a) <= x.max():
+        return float(math.exp(-b / (2 * a))), at_edge
+    return float(math.exp(x[argmin])), at_edge
 
 
 def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
@@ -264,7 +267,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.lr_fit is None:
             parser.error('a column needs --lr_fit')
         out = column_grid(args.budget, json.loads(args.lr_fit.read_text()), tuple(args.seeds))
-    print(f'# Written by python -m staticlm_research.scaling {" ".join(sys.argv[1:] if argv is None else argv)}')
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind} --budget {args.budget}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
 
