@@ -40,6 +40,7 @@ jobs:
               research/tests/test_block_call_bench.py
               research/tests/test_block_sampler.py
               research/tests/test_p3_cpu_bench.py
+              research/tests/test_spec_heads.py
           # The server's tests, which skip without the serve extra; with onnx for those of the onnx backend.
           - toxenv: py
             python-version: "3.12"
