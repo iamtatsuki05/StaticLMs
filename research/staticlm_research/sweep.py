@@ -135,9 +135,9 @@ class RunState:
 
 
 def progress(out: Path) -> str:
-    """What a job of a run can advance: `trained` once the run has its `eval.json`; before that the step in
-    `incomplete` that a stop at the time limit wrote; empty for none (no run yet, or a job that did not stop on its
-    own: `started`)."""
+    """What a job of a run can advance: `trained` once the run has its `eval.json`; before that the step of the run's
+    last complete checkpoint, which every save writes to `incomplete`; empty for none (no run yet, or no checkpoint
+    yet: `started`)."""
     if (out / 'eval.json').exists():
         return 'trained'
     marker = out / INCOMPLETE
