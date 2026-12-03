@@ -114,6 +114,8 @@ staticlm train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --tex
 
 `examples/config/train/mlm_static.yaml` は、幅 256 の BERT の層 1 つ(`examples/config/model/mlm_static.json`)を static な入力で学習します。幅、ブロック、トークン数、schedule は `lm_static.yaml` と同じです。BERT の config には、言語モデルと同じく `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 と書き(BERT の既定値は 0.1)、`type_vocab_size: 1` にしています。staticlm は `token_type_ids` を読まないので、BERT はどの位置にも 1 行目の token type を足し、2 行目は学習されないからです。
 
+model の config に `score_masked_only: true`(または `--config_overrides score_masked_only=true`)と書くと、学習の step は transform と出力層を、マスクした位置だけで計算します。loss と勾配は変わりません。小さいモデルの step で最も大きい出力層が、すべての位置ではなく `mlm_probability` の割合の位置だけを計算します。このときモデルは、`labels` を受け取ると、マスクした位置だけの logits を `(B, T, V)` ではなく `(N, V)` で返します。`labels` がなければ、これまでどおりすべての位置を計算します。
+
 ### 文埋め込みモデルとして使う
 
 学習した masked language model の本体は、[sentence-transformers](https://sbert.net) の文埋め込みモデルとして使えます。`staticlm train` は tokenizer を重みと同じディレクトリに保存し、sentence-transformers の `Transformer` モジュールは本体を `AutoModel` で読むので、`import staticlm` さえすれば `trust_remote_code` は要りません。
@@ -134,6 +136,20 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(こ�
 本体を読むとき、transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして報告しますが、本体はすべて読み込まれます。mean pooling は padding を除き、双方向の Transformer も padding には attention を向けないので、文の埋め込みは単独でも padding のある batch の中でも同じです。sentence-transformers は staticlm の依存には入っていないので、別に入れてください。このコード例のモジュールと padding を確かめるテストは、sentence-transformers があるときだけ動き(6.3.0 で確認)、ないときは skip されます。対照学習で埋め込みモデルをさらに学習する機能は、まだありません。
 
 [examples/train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py) は masked language model を学習して、この形で埋め込みモデルを保存します。[examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) は埋め込みモデルを STS-B で評価します。
+
+### 分類のタスクで fine-tuning する
+
+`StaticLMForSequenceClassification` は、学習した masked language model の本体に分類器を載せます。padding 以外のトークンの hidden state の平均(`classifier_pooling: mean`、既定)か先頭のトークンの state(`cls`)を取り、dropout(`classifier_dropout`、既定 0.0)と線形層 1 つを通します。`num_labels` が 1 なら STS-B のような回帰で、loss は平均二乗誤差です。それ以外ではクラスの cross-entropy です。`AutoModelForSequenceClassification` は masked language model のディレクトリから本体を読み、分類器はランダムに初期化します。このとき transformers は masked language model の head(`transform.*`、`lm_head.*`)を想定外の重みとして、分類器を新しく初期化したものとして報告します。文のペアは tokenizer がつなぐとおり `[CLS] A [SEP] B [SEP]` で渡します。staticlm は `token_type_ids` を読みません。
+
+```python
+import staticlm  # static_lm を Auto クラスに登録する
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+model = AutoModelForSequenceClassification.from_pretrained('outputs/mlm_static', num_labels=2, classifier_dropout=0.1)
+tokenizer = AutoTokenizer.from_pretrained('outputs/mlm_static')
+batch = tokenizer(['a fine film', 'a dull film'], padding=True, return_tensors='pt')
+logits = model(**batch).logits  # (2, 2)。ほかの分類器と同じく transformers.Trainer で学習する
+```
 
 ### トークンの行を model2vec に書き出す
 

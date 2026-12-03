@@ -5,7 +5,13 @@ import pytest
 import torch
 from huggingface_hub import ModelCard
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
+from staticlm import (
+    StaticLMConfig,
+    StaticLMForCausalLM,
+    StaticLMForMaskedLM,
+    StaticLMForSequenceClassification,
+    StaticLMModel,
+)
 from staticlm.model_card import MARKER, PLACEHOLDER, write_model_card
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.hub import FakeHub
@@ -14,9 +20,9 @@ V, D = 11, 4
 COMMIT, SHA256 = 'c' * 40, 'd' * 64
 
 
-def _model(model_class: type[StaticLMModel | StaticLMForCausalLM | StaticLMForMaskedLM], **fields: Any) -> Any:
+def _model(model_class: type[Any], **fields: Any) -> Any:
     text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16}
-    if model_class is StaticLMForMaskedLM:
+    if model_class in (StaticLMForMaskedLM, StaticLMForSequenceClassification):
         text_config = {
             'model_type': 'bert',
             'hidden_size': 8,
@@ -41,6 +47,7 @@ def _model(model_class: type[StaticLMModel | StaticLMForCausalLM | StaticLMForMa
         (StaticLMForCausalLM, 'text-generation'),
         (StaticLMForMaskedLM, 'fill-mask'),
         (StaticLMModel, 'feature-extraction'),
+        (StaticLMForSequenceClassification, 'text-classification'),
     ],
 )
 def test_save_pretrained_writes_a_card_that_names_staticlm(tmp_path: Path, model_class: Any, task: str) -> None:
@@ -57,6 +64,7 @@ def test_save_pretrained_writes_a_card_that_names_staticlm(tmp_path: Path, model
     assert ("StaticLMGenerator.from_pretrained('<hub id or directory>', backend='onnx')" in card.text) == (
         model_class is StaticLMForCausalLM
     )
+    assert ('output layer:' in card.text) == (task in ('text-generation', 'fill-mask'))
 
 
 def test_the_card_of_a_language_model_the_onnx_export_refuses_leaves_out_the_onnx_backend(tmp_path: Path) -> None:
