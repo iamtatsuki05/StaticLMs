@@ -406,10 +406,10 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 | Suite | Tasks |
 |---|---|
 | `p1` | LAMBADA-OpenAI (acc, perplexity), SciQ, ARC-Easy, PIQA, HellaSwag (acc, acc_norm), BLiMP (acc), WikiText-2 (word perplexity, bits per byte); zero-shot |
-| `p1_fewshot` | LAMBADA-OpenAI, SciQ, ARC-Easy, PIQA at 5 shots |
+| `p1_fewshot` | LAMBADA-OpenAI, SciQ, ARC-Easy, PIQA at 1 and 5 shots; LAMBADA's shots come from the original LAMBADA development set (`lambada_openai_devshots`, `staticlm_research/lm_eval_tasks/`), since `lambada_openai` has only its test set |
 | `training` | LAMBADA-OpenAI (500 items), SciQ and ARC-Easy (300 each), zero-shot; for `downstream_eval_suite` |
 
-The output file holds each task's metrics, their standard errors and the seconds it took. lm_eval's `hf` model does not score a StaticLM correctly as it is: the BERT tokenizer of the static models has no BOS or EOS token, so the harness's default encoding wraps text in `[CLS]` ... `[SEP]` and cuts the continuation at the wrong token, and it has no token to put before a sentence scored alone. `StaticLMHarnessModel` encodes without special tokens and opens every context with `[CLS]`, as every training document opens. `research/tests/test_downstream.py` checks scores through the harness against the same scores computed from the model's logits; `tools/check_blimp_by_hand.py MODEL` does the same for one BLiMP paradigm of a trained model.
+The output file holds each task's metrics, their standard errors, the seconds it took and `truncated_share`, the share of contexts the harness cut from the left to the model's 512 positions. lm_eval's `hf` model does not score a StaticLM correctly as it is: the BERT tokenizer of the static models has no BOS or EOS token, so the harness's default encoding wraps text in `[CLS]` ... `[SEP]` and cuts the continuation at the wrong token, and it has no token to put before a sentence scored alone. `StaticLMHarnessModel` encodes without special tokens and opens every context with `[CLS]`, as every training document opens. `research/tests/test_downstream.py` checks scores through the harness against the same scores computed from the model's logits; `tools/check_blimp_by_hand.py MODEL` does the same for one BLiMP paradigm of a trained model.
 
 ## DeepSpeed AutoTP
 
