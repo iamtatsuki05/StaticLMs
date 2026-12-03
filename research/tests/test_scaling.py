@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 import pytest
+import yaml
 from transformers import LlamaConfig, LlamaModel
 
 from staticlm_research.export import flag_values
@@ -389,6 +390,10 @@ def test_the_sweep_centre_is_part_of_the_recipe() -> None:
     flat = Recipe(body='llama', lr_centre=4e-3, lr_exponent=0.0)
     assert Recipe().tag == 'r78fb0b'  # the first sweep keeps its names
     assert flat.tag != Recipe(body='llama').tag
+    assert Recipe(lr_exponent=0.0).tag != Recipe().tag != Recipe(lr_centre=4e-3).tag
+    # The cluster's cosine sweep; 0 and -0.0 are the same exponent.
+    assert Recipe(body='llama', schedule='cosine:0.1', lr_centre=4e-3, lr_exponent=0).tag == 'rd13373'
+    assert Recipe(body='llama', schedule='cosine:0.1', lr_centre=4e-3, lr_exponent=-0.0).tag == 'rd13373'
 
     def rate(recipe: Recipe, size: str) -> float:
         run = next(r for r in expand(lr_sweep_grid(recipe=recipe)) if r.name.endswith(f'_static_{size}_x1_s0'))
@@ -398,3 +403,10 @@ def test_the_sweep_centre_is_part_of_the_recipe() -> None:
     assert rate(Recipe(body='llama'), 'S0') > rate(Recipe(body='llama'), 'S7')
     objective = next(iter(expand(objective_grid(recipe=flat))))
     assert float(objective.flags.split('--learning_rate ')[1].split()[0]) == pytest.approx(4e-3)
+
+
+def test_the_command_line_centre_reaches_a_canary(capsys: pytest.CaptureFixture[str]) -> None:
+    main(['grid', 'canary', '--families', 'tied', '--lr_centre', '4e-3', '--lr_exponent', '0'])
+    grid = yaml.safe_load(capsys.readouterr().out)
+    run = next(iter(expand(grid)))
+    assert float(run.flags.split('--learning_rate ')[1].split()[0]) == pytest.approx(4e-3)

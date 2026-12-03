@@ -380,6 +380,9 @@ class Recipe:
         if path.parts[1:3] != ('research', 'config'):
             # The checkout, the first part, also gives the train config and the families' own model configs.
             raise ValueError(f'model_config must lie in a checkout: <checkout>/research/config/..., not {path}')
+        for name, first in OPTIMISATION_DEFAULTS.items():
+            # The tag hashes the printed value: 0 and -0.0 written for 0.0 would name the same sweep twice.
+            object.__setattr__(self, name, type(first)(getattr(self, name)) + 0)
 
     @property
     def tag(self) -> str:
@@ -596,7 +599,10 @@ def _fitted_rate(fit: dict[str, Any], recipe: Recipe) -> Callable[[Size, str], f
         ValueError: `fit` was fitted on a sweep of another recipe.
     """
     if fit.get('recipe_tag') not in (None, recipe.tag):
-        raise ValueError(f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}')
+        raise ValueError(
+            f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}; give the '
+            "sweep's body, schedule, lr_centre and lr_exponent too"
+        )
 
     def rate(size: Size, name: str) -> float:
         family = FAMILIES[name]
