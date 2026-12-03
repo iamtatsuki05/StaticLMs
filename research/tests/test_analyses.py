@@ -13,7 +13,15 @@ from staticlm import StaticLMForCausalLM
 from staticlm.data import TokenBlocksInfo, save_token_blocks, vocabulary_sha256
 from staticlm.models.static_lm.modeling_static_lm import ProjectedInput
 from staticlm_research import analyses
-from staticlm_research.analyses import BLOCK, main, profile_shares, table_metrics, token_losses, tokens_metrics
+from staticlm_research.analyses import (
+    BLOCK,
+    main,
+    profile_shares,
+    range_medians,
+    table_metrics,
+    token_losses,
+    tokens_metrics,
+)
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V, D, UNK = 40, 8, 1
@@ -133,6 +141,17 @@ def test_the_profile_shares_count_the_timed_pass_and_the_vocabulary_wide_nodes()
         'share_MatMul': 0.75,
         'share_Add': 0.25,
     }
+
+
+def test_each_range_averages_the_steps_of_its_context_lengths() -> None:
+    # Step t (0-based) reads a context of t tokens and takes t ms in the first pass, t + 2 in the second, t + 1 in the third.
+    passes = [[t / 1000 + extra / 1000 for t in range(BLOCK - 1)] for extra in (0, 2, 1)]
+
+    medians = range_medians(passes)
+
+    assert medians['ctx1-64'] == pytest.approx((32.5 + 1, 2 / 33.5))
+    assert medians['ctx65-272'] == pytest.approx((168.5 + 1, 2 / 169.5))
+    assert medians['ctx448-510'] == pytest.approx((479 + 1, 2 / 480))
 
 
 def write_blocks(tmp_path: Path, run: Path, rows: list[list[int]]) -> Path:

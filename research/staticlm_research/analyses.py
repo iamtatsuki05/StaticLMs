@@ -8,7 +8,8 @@
 Each writes `RUN_DIR/analysis_<name>.json` (`{"analysis", "applies", "metrics", "conditions"}`), which
 `staticlm_research.export` joins to the run's row as columns `<name>/<metric>`. An analysis that does not apply to the
 run (`table` and the norm share of `tokens` on a model without a static table) writes `applies: false` and no metric,
-so that one command runs on every cell of a grid.
+so that one command runs on every cell of a grid. `latency` and `profile` stop with the export's error on a body
+whose decode step the ONNX export does not write (the position and recurrent ablations).
 
 - `latency` (E8): the CPU decode step in ONNX Runtime, timed as the earlier CPU jobs timed it: one dev text of 512
   tokens fed one token at a time from an empty cache, batch 1, a warm-up pass and `REPS` timed passes, the median over
@@ -17,7 +18,8 @@ so that one command runs on every cell of a grid.
   the dev texts' UTF-8 bytes per token (the original text, before the uncased tokenizer normalises it; special
   tokens not counted). Also each graph's file size.
 - `profile` (E8): ONNX Runtime's profile of the same timed pass, one thread, fp32 and int8 output layer: the share of
-  kernel time by operator type, and of the nodes that write a vocabulary-wide output (the output layer).
+  kernel time by operator type, and of the nodes that write a vocabulary-wide output (the output layer's products
+  and bias; the quantization of its input is not counted).
 - `table` (E8): the frozen static table stored in fp16 and in int8 (symmetric, one fp32 scale per row): the size of
   `model.safetensors` with the table so stored, and the change of dev cross-entropy when the model reads the table
   after that round trip, with a 95% bootstrap interval over the blocks.
@@ -48,8 +50,7 @@ from typing import Any
 import numpy as np
 import pyarrow.compute as pc
 import torch
-from safetensors.numpy import save_file
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 import staticlm
@@ -195,16 +196,16 @@ def tokens_metrics(
 # --- the frozen table -------------------------------------------------------------------------------------------
 
 
-def stored_table(table: torch.Tensor, kind: str) -> tuple[dict[str, np.ndarray], torch.Tensor]:
+def stored_table(table: torch.Tensor, kind: str) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """The tensors that store `table` as `kind` (`fp16`, or `int8` with one fp32 scale per row), and the table the
     model reads back from them."""
     if kind == 'fp16':
         half = table.half()
-        return {TABLE_KEY: half.numpy()}, half.float()
+        return {TABLE_KEY: half}, half.float()
     if kind == 'int8':
         scale = (table.abs().amax(dim=1, keepdim=True) / 127).clamp_min(torch.finfo(torch.float32).tiny)
         values = torch.round(table / scale).to(torch.int8)
-        return {TABLE_KEY: values.numpy(), f'{TABLE_KEY}_scale': scale[:, 0].numpy()}, values.float() * scale
+        return {TABLE_KEY: values, f'{TABLE_KEY}_scale': scale[:, 0].contiguous()}, values.float() * scale
     raise ValueError(f'kind must be fp16 or int8, got {kind!r}')
 
 
@@ -214,7 +215,9 @@ def table_metrics(
     """File sizes and the loss change of the table stored as fp16 and int8; `reference` are the fp32 losses."""
     table = model.model.static_table
     assert table is not None
-    saved = {key: value.numpy() for key, value in load_file(weights).items()}
+    saved = load_file(weights)
+    if saved.get(TABLE_KEY, torch.empty(0)).dtype != torch.float32:
+        raise ValueError(f'{weights} holds no float32 {TABLE_KEY} to store smaller')
     metrics = {'file_mb_fp32': weights.stat().st_size / 1e6, 'ce_fp32': reference.mean().item()}
     with tempfile.TemporaryDirectory() as directory:
         for kind in ('fp16', 'int8'):
@@ -282,14 +285,23 @@ def latency_metrics(directory: Path, ids: np.ndarray, per_token_bytes: float, re
             )
             assert isinstance(generator.backend, OnnxBackend)
             passes = timed_passes(generator.backend, ids, reps)
-            for low, high in STEP_RANGES:
-                per_pass = [1000 * statistics.fmean(times[low:high]) for times in passes]
-                median = statistics.median(per_pass)
-                key = f'{graph}_t{threads}_ctx{low}-{high - 1}'
+            for label, (median, spread) in range_medians(passes).items():
+                key = f'{graph}_t{threads}_{label}'
                 metrics[f'{key}_ms_per_token'] = median
                 metrics[f'{key}_ms_per_byte'] = median / per_token_bytes
-                metrics[f'{key}_spread'] = (max(per_pass) - min(per_pass)) / median
+                metrics[f'{key}_spread'] = spread
     return metrics
+
+
+def range_medians(passes: list[list[float]]) -> dict[str, tuple[float, float]]:
+    """For each of `STEP_RANGES`, labelled `ctx<first>-<last>` (the step at index `t` reads a context of `t` tokens):
+    the median over passes of the mean step time in milliseconds, and the passes' range over that median."""
+    medians = {}
+    for low, high in STEP_RANGES:
+        per_pass = [1000 * statistics.fmean(times[low:high]) for times in passes]
+        median = statistics.median(per_pass)
+        medians[f'ctx{low}-{high - 1}'] = (median, (max(per_pass) - min(per_pass)) / median)
+    return medians
 
 
 def profile_metrics(directory: Path, ids: np.ndarray, vocab_size: int) -> dict[str, float]:
@@ -365,17 +377,26 @@ def run(analysis: str, run_dir: Path, validation_file: str, train_blocks: str | 
     if analysis in ('latency', 'profile'):
         import onnxruntime as ort
 
-        conditions |= {'onnxruntime_version': ort.__version__, 'batch': 1, 'tokens_fed': BLOCK}
+        conditions |= {'onnxruntime_version': ort.__version__, 'batch': 1, 'tokens_fed': BLOCK - 1}
+        if analysis == 'latency' and conditions['usable_cpus'] < max(THREADS):
+            raise ValueError(
+                f'{analysis} times {max(THREADS)} threads, but the process may use {conditions["usable_cpus"]} CPUs'
+            )
         texts = dev_texts(validation_file)
         ids = timing_text(texts, tokenizer)
         with tempfile.TemporaryDirectory() as directory:
             export_graphs(run_dir, Path(directory))
             if analysis == 'latency':
-                conditions |= {'threads': list(THREADS), 'reps': REPS, 'step_ranges': STEP_RANGES}
+                conditions |= {
+                    'threads': list(THREADS),
+                    'reps': REPS,
+                    'step_ranges': [f'{low}-{high - 1}' for low, high in STEP_RANGES],
+                }
                 metrics = latency_metrics(Path(directory), ids, bytes_per_token(texts, tokenizer))
             else:
                 conditions |= {'threads': [1], 'reps': 1}
-                metrics = profile_metrics(Path(directory), ids, len(tokenizer))
+                vocab_size = json.loads((run_dir / 'config.json').read_text())['vocab_size']
+                metrics = profile_metrics(Path(directory), ids, vocab_size)
     else:
         model = StaticLMForCausalLM.from_pretrained(run_dir).float().eval()
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
