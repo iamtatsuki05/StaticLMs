@@ -5,9 +5,6 @@ import tempfile
 from pathlib import Path
 from typing import Any, get_args
 
-from huggingface_hub import HfApi
-from huggingface_hub.errors import LocalEntryNotFoundError, RemoteEntryNotFoundError
-
 from staticlm.backend.onnx import (
     _INSTALL,
     EXPORT_CONFIG_NAME,
@@ -16,14 +13,13 @@ from staticlm.backend.onnx import (
     ONNX_FORMAT,
     QUANTIZED_FORMAT_KEY,
     QUANTIZED_FROM_KEY,
-    WEIGHTS_NAME,
     QuantizedLayers,
     _check_export_config,
-    _download,
     _export,
+    _optional_file,
     _quantized_file,
-    _sha256,
-    export_onnx_model,
+    _weights_sha256,
+    _write_or_push,
 )
 from staticlm.models.static_lm import StaticLMForCausalLM
 
@@ -134,17 +130,9 @@ def _quantize_model(
             cache, so whether it exists is unknown.
     """
     float_file = f'{ONNX_DIR}/{ONNX_FILE_NAME}'
-    float_path = None
-    if not export:
-        try:
-            float_path = _download(model_name_or_path, float_file, revision, token)
-        # First: LocalEntryNotFoundError is also a FileNotFoundError.
-        except LocalEntryNotFoundError:
-            raise
-        except (FileNotFoundError, RemoteEntryNotFoundError):
-            pass
+    float_path = None if export else _optional_file(model_name_or_path, float_file, revision, token)
     if float_path is None:
-        weights_sha256 = _sha256(_download(model_name_or_path, WEIGHTS_NAME, revision, token))
+        weights_sha256 = _weights_sha256(model_name_or_path, revision, token)
         model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
         float_path = _export(model, directory, weights_sha256)
     else:
@@ -193,26 +181,10 @@ def export_dynamic_quantized_onnx_model(
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
-    float_file = f'{ONNX_DIR}/{ONNX_FILE_NAME}'
-    if not push_to_hub:
-        if create_pr:
-            raise ValueError('create_pr needs push_to_hub=True')
-        directory = Path(model_name_or_path)
-        if not directory.is_dir():
-            raise ValueError(
-                f'{model_name_or_path!r} is not a local directory; to export a Hub model, pass push_to_hub=True'
-            )
-        if not (directory / float_file).is_file():
-            export_onnx_model(model_name_or_path)
-        weights_sha256 = _check_export_config(model_name_or_path, float_file, None, None).get('weights_sha256')
-        _quantize(directory / float_file, directory / _quantized_file(layers), layers, weights_sha256)
-        return
-    with tempfile.TemporaryDirectory() as upload:
-        _quantize_model(model_name_or_path, Path(upload), layers, None, None, export=False)
-        HfApi().upload_folder(
-            repo_id=model_name_or_path,
-            folder_path=Path(upload) / ONNX_DIR,
-            path_in_repo=ONNX_DIR,
-            commit_message=f'Add the model exported to ONNX with int8 weights ({layers})',
-            create_pr=create_pr,
-        )
+    _write_or_push(
+        model_name_or_path,
+        push_to_hub,
+        create_pr,
+        lambda directory: _quantize_model(model_name_or_path, directory, layers, None, None, export=False),
+        f'Add the model exported to ONNX with int8 weights ({layers})',
+    )

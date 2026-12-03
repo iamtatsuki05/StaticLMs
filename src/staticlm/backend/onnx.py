@@ -1,11 +1,11 @@
 """The `onnx` generation backend: a `StaticLMForCausalLM` exported to ONNX and run in ONNX Runtime."""
 
-import hashlib
 import json
 import logging
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Self, cast, get_args
@@ -20,6 +20,7 @@ from transformers.models.gpt2.modeling_gpt2 import GPT2Block
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
 from staticlm.models.static_lm import StaticLMForCausalLM
+from staticlm.static_table import file_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -363,11 +364,6 @@ def _cache_names(prefix: str, states: list[tuple[str, ...]]) -> list[str]:
     return [f'{prefix}.{layer}.{kind}' for layer, kinds in enumerate(states) for kind in kinds]
 
 
-def _sha256(path: Path) -> str:
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
-
-
 def _export(
     model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None, scores: ScoredPositions = 'last'
 ) -> Path:
@@ -485,6 +481,23 @@ def export_onnx_model(
     """
     if scores not in get_args(ScoredPositions):
         raise ValueError(f"scores must be 'last' or 'chosen', not {scores!r}")
+
+    def write(directory: Path) -> None:
+        weights_sha256 = _weights_sha256(model_name_or_path, None, None)
+        _export(StaticLMForCausalLM.from_pretrained(model_name_or_path), directory, weights_sha256, scores)
+
+    _write_or_push(model_name_or_path, push_to_hub, create_pr, write, 'Add the model exported to ONNX')
+
+
+def _write_or_push(
+    model_name_or_path: str, push_to_hub: bool, create_pr: bool, write: Callable[[Path], object], commit_message: str
+) -> None:
+    """Have `write` write `onnx/` under the model's local directory, or, with `push_to_hub`, under a temporary directory
+    whose `onnx/` is uploaded to the Hub repository.
+
+    Raises:
+        ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set.
+    """
     if not push_to_hub:
         if create_pr:
             raise ValueError('create_pr needs push_to_hub=True')
@@ -492,22 +505,15 @@ def export_onnx_model(
             raise ValueError(
                 f'{model_name_or_path!r} is not a local directory; to export a Hub model, pass push_to_hub=True'
             )
-        weights = Path(model_name_or_path) / WEIGHTS_NAME
-        if not weights.is_file():
-            raise ValueError(f'{model_name_or_path!r} has no {WEIGHTS_NAME}, whose hash the export records')
-        model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
-        _export(model, Path(model_name_or_path), _sha256(weights), scores)
+        write(Path(model_name_or_path))
         return
-    model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
-    # The file from_pretrained has just downloaded, read from the cache.
-    weights_sha256 = _sha256(Path(hf_hub_download(model_name_or_path, WEIGHTS_NAME)))
     with tempfile.TemporaryDirectory() as directory:
-        _export(model, Path(directory), weights_sha256, scores)
+        write(Path(directory))
         HfApi().upload_folder(
             repo_id=model_name_or_path,
             folder_path=Path(directory) / ONNX_DIR,
             path_in_repo=ONNX_DIR,
-            commit_message='Add the model exported to ONNX',
+            commit_message=commit_message,
             create_pr=create_pr,
         )
 
@@ -519,6 +525,36 @@ def _download(model_name_or_path: str, file_name: str, revision: str | None, tok
             raise FileNotFoundError(path)
         return path
     return Path(hf_hub_download(model_name_or_path, file_name, revision=revision, token=token))
+
+
+def _optional_file(
+    model_name_or_path: str, file_name: str, revision: str | None, token: str | bool | None
+) -> Path | None:
+    """`_download`, or `None` when the model has no such file.
+
+    Raises:
+        LocalEntryNotFoundError: The file is not in the Hub cache and the Hub cannot be reached, so whether it exists is
+            unknown.
+    """
+    try:
+        return _download(model_name_or_path, file_name, revision, token)
+    # First: LocalEntryNotFoundError is also a FileNotFoundError.
+    except LocalEntryNotFoundError:
+        raise
+    except (FileNotFoundError, RemoteEntryNotFoundError):
+        return None
+
+
+def _weights_sha256(model_name_or_path: str, revision: str | None, token: str | bool | None) -> str:
+    """The SHA-256 of the model's `model.safetensors`, read from the Hub cache for a Hub repository.
+
+    Raises:
+        ValueError: The model has no `model.safetensors`.
+    """
+    weights = _optional_file(model_name_or_path, WEIGHTS_NAME, revision, token)
+    if weights is None:
+        raise ValueError(f'{model_name_or_path!r} has no {WEIGHTS_NAME}, whose hash the export records')
+    return file_sha256(weights)
 
 
 def _find_onnx_file(
@@ -534,13 +570,10 @@ def _find_onnx_file(
     unreachable: LocalEntryNotFoundError | None = None
     for candidate in (file_name, f'{ONNX_DIR}/{file_name}'):
         try:
-            _download(model_name_or_path, candidate, revision, token)
-            return candidate
-        # First: LocalEntryNotFoundError is also a FileNotFoundError.
+            if _optional_file(model_name_or_path, candidate, revision, token) is not None:
+                return candidate
         except LocalEntryNotFoundError as e:
             unreachable = e
-        except (FileNotFoundError, RemoteEntryNotFoundError):
-            continue
     if unreachable is not None:
         raise unreachable
     return None
@@ -571,12 +604,10 @@ def _check_export_config(
         'is a quantized file; or pass model_kwargs={"export": True} to export the float model in memory'
     )
     config_file = str(PurePosixPath(onnx_file).parent / EXPORT_CONFIG_NAME)
-    try:
-        config = json.loads(_download(model_name_or_path, config_file, revision, token).read_text())
-    except LocalEntryNotFoundError:
-        raise
-    except (FileNotFoundError, RemoteEntryNotFoundError):
-        raise ValueError(f'{onnx_file!r} in {model_name_or_path!r} has no {config_file!r}; {redo}') from None
+    config_path = _optional_file(model_name_or_path, config_file, revision, token)
+    if config_path is None:
+        raise ValueError(f'{onnx_file!r} in {model_name_or_path!r} has no {config_file!r}; {redo}')
+    config = json.loads(config_path.read_text())
     if config.get('format') != ONNX_FORMAT:
         raise ValueError(
             f'{onnx_file!r} in {model_name_or_path!r} has the graph format {config.get("format", 1)}, which this '
@@ -588,7 +619,7 @@ def _check_export_config(
         )
     if Path(model_name_or_path).is_dir():
         weights = Path(model_name_or_path) / WEIGHTS_NAME
-        current = _sha256(weights) if weights.is_file() else None
+        current = file_sha256(weights) if weights.is_file() else None
     else:
         current = _hub_weights_sha256(model_name_or_path, revision, token)
     if current is not None and current != config.get('weights_sha256'):

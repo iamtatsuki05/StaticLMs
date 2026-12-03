@@ -790,3 +790,19 @@ def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(tmp_
     for row in (0, 1, 2):
         alone = scored([row], steps=7 if row == 0 else 12)
         np.testing.assert_allclose(np.stack(together[row]), np.stack(alone[row]), rtol=1e-5, atol=1e-5)
+
+
+def test_export_without_model_safetensors_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match='has no model.safetensors, whose hash the export records'):
+        export_onnx_model(str(tmp_path))
+
+
+def test_export_without_create_pr_uploads_a_plain_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    save_model(tmp_path)
+    serve_as_hub(monkeypatch, tmp_path, None)
+    uploads: list[dict[str, Any]] = []
+    monkeypatch.setattr('huggingface_hub.HfApi.upload_folder', lambda self, **kwargs: uploads.append(kwargs))
+
+    export_onnx_model(str(tmp_path), push_to_hub=True)
+
+    assert [u['create_pr'] for u in uploads] == [False]
