@@ -20,7 +20,7 @@ from staticlm.static_table import read_static_table
 from staticlm_research import input_variants
 from staticlm_research.export import RUN_FAMILY, parameters_by_part
 from staticlm_research.input_variants import INPUT_NORM_GAIN
-from staticlm_research.scaling import FAMILIES, SIZE, VOCAB, Recipe, column_grid
+from staticlm_research.scaling import ARCH2_FAMILIES, ARCH2_PROBES, FAMILIES, SIZE, VOCAB, Recipe, column_grid
 from staticlm_research.stratified_table import strata, stratified_permutation, write
 from staticlm_research.sweep import expand
 from staticlm_research.train import build_trainer
@@ -89,6 +89,9 @@ FROZEN = {
     # A training-only objective leaves StaticLM's model.
     'nextchunk': {'model.static_table'},
     'meap': {'model.static_table'},
+    # The round-2 bodies and probes, and the Llama body's twin.
+    'llama-twin': set(),
+    **{name: set() if name.endswith('-twin') else {'model.static_table'} for name in ARCH2_FAMILIES + ARCH2_PROBES},
 }
 """The frozen tables each family holds, from its definition in the review's experiments."""
 TRAINED_INPUT = {

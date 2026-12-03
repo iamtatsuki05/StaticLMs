@@ -70,6 +70,9 @@ mixers by depth and this FFN, at the Llama body's count: `cd` our own (LFM2's al
 place of attention), `rwkv7` RWKV-7, `mlstm` xLSTM's mLSTM block, `hymba` attention and delta-rule heads in parallel.
 Research bodies of families only, not of a recipe."""
 ARCH2_CONFIG = 'research/config/model/arch2/lm_{body}_{{size}}.json'
+ARCH2_PROBE_KERNELS = {'llama-conv4': 4, 'llama-conv1': 1}
+"""The probe bodies of round 2 and their kernels: the Llama body after one residual causal convolution of its inputs
+(`staticlm_research.front_conv`), of kernel 4, and of kernel 1 as the control that sees no neighbour."""
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,9 @@ class Size:
             return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
         if body == 'lstm':
             return self.lstm_layers() * self._lstm_layer() + 2 * d
+        if body in ARCH2_PROBE_KERNELS:
+            # The Llama body and the depthwise convolution's kernel and bias (`staticlm_research.front_conv`).
+            return self.body('llama') + d * ARCH2_PROBE_KERNELS[body] + d
         if body in ARCH2_BODIES:
             from staticlm_research.mixer_body import MixerBodyConfig, body_parameters
 
@@ -338,14 +344,12 @@ FAMILIES = {
     'meap': Family('static_small', objective='--input_mask_rate 0.15'),
     # The twin of the Llama body: a reference of the round-2 pilots (the grid's controlled comparison runs on it).
     'llama-twin': Family('learned', law='twin', body='llama', config='research/config/model/lm_llama.json'),
-    # The round-2 probe: the Llama body after one residual causal convolution of its inputs, of kernel 4 or (the
-    # control: same layer, no neighbours) 1 (`staticlm_research.front_conv`); its count is the Llama body's, the
-    # convolution's 1,280 or 512 parameters at S2 aside.
+    # The round-2 probe bodies (ARCH2_PROBE_KERNELS), each with StaticLM's input and the twin's.
     **{
-        f'llama-conv{k}{suffix}': Family(
-            layer, law=law, body='llama', config=f'research/config/model/arch2/lm_llama_conv{k}.json'
+        f'{body}{suffix}': Family(
+            layer, law=law, body=body, config=f'research/config/model/arch2/lm_{body.replace("-", "_")}.json'
         )
-        for k in (4, 1)
+        for body in ARCH2_PROBE_KERNELS
         for suffix, layer, law in (('', 'static_small', 'static'), ('-twin', 'learned', 'twin'))
     },
     # The round-2 bodies (ARCH2_BODIES), each with StaticLM's input and the twin's.
@@ -401,6 +405,10 @@ BODY_DEFAULTS = {
     'llama': ('code/research/config/model/lm_llama.json', LLAMA_OVERRIDES),
     'lstm': ('code/research/config/model/lm_lstm6.json', 'hidden_size={d},num_hidden_layers={lstm_layers}'),
     **{body: (f'code/{ARCH2_CONFIG.format(body=body)}', '') for body in ARCH2_BODIES},
+    **{
+        body: (f'code/research/config/model/arch2/lm_{body.replace("-", "_")}.json', LLAMA_OVERRIDES)
+        for body in ARCH2_PROBE_KERNELS
+    },
 }
 """Per body: the model config (run-root relative; `{size}` is the size's name) and the `text_config_overrides` of a
 size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3), `{lstm_layers}`); `lstm` is a family's body only, not a
