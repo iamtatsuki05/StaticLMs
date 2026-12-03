@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Self
 import numpy as np
 import pytest
 import torch
+from transformers import GenerationConfig
 from transformers.generation.logits_process import TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper
 
 from staticlm import GENERATION_BACKENDS, StaticLMGenerator
@@ -374,3 +375,10 @@ def test_sampling_a_batch_draws_the_tokens_it_drew_before() -> None:
         sample_rng = np.random.default_rng(1)
         tokens = np.concatenate([_sample(scores, *setting, sample_rng) for _ in range(3)])
         np.testing.assert_array_equal(tokens, expected, err_msg=str(setting))
+
+
+def test_a_generator_without_a_position_limit_checks_no_length() -> None:
+
+    generator = StaticLMGenerator(CountingBackend(), GenerationConfig(), None)
+
+    assert generator.generate([[0]], max_new_tokens=3 * MAX_POSITIONS).shape == (1, 1 + 3 * MAX_POSITIONS)

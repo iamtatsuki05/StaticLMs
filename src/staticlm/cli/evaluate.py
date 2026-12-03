@@ -117,7 +117,9 @@ def evaluate(
         )
     check_arguments, per_block_metrics = metrics[type(model)]
     check_arguments(args)
-    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
+    block_size = resolve_block_size(
+        data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
+    )
     generation_metrics = None
     if args.evaluator_name_or_path is not None:
         if type(model) not in generators:
@@ -126,8 +128,8 @@ def evaluate(
         if not isinstance(evaluator, StaticLMForCausalLM):
             raise ValueError(f'evaluator_name_or_path must hold a static_lm model, got {type(evaluator).__name__}')
         end = args.prefix_length + args.max_new_tokens
-        evaluator_length = evaluator.config.get_text_config().max_position_embeddings
-        if end > min(block_size, evaluator_length):
+        evaluator_length = getattr(evaluator.config.get_text_config(), 'max_position_embeddings', None)
+        if end > min(block_size, block_size if evaluator_length is None else evaluator_length):
             # The reference continuation comes from the same block, and the evaluator reads the whole of it.
             raise ValueError(
                 f'prefix_length + max_new_tokens is {end}, but the blocks hold {block_size} tokens and the evaluator '

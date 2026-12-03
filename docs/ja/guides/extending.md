@@ -6,6 +6,8 @@
 
 言語モデルの Transformer は `text_config` に書いたものなので、新しいものに staticlm のコードは要りません。その config を、`model_type` と、既定値が 0 でない dropout の率もすべて含めて `text_config` に書きます。モデルは `inputs_embeds` を受け取る必要があり、キャッシュを使う `generate` には `cache` と `use_cache` も必要です。attention が因果かどうかはモデルの種類で決まります。双方向のモデル(たとえば `is_decoder: true` を付けない `bert`)は `StaticLMForMaskedLM` で使います。`StaticLMForCausalLM` で使うと、各位置が採点されるトークンをその位置から見られます。loss はほぼ 0 まで下がって言語モデルにはならず、attention のモジュールが `is_causal = False` を宣言していれば、モデルが警告を出します。クラスが `add_pooling_layer` を受け取る Transformer は pooler なしで作ります。transformers にないモデルは、config を読む前に transformers の方法(`AutoConfig.register` と `AutoModel.register`)で登録します。
 
+`max_position_embeddings` を持たない config の Transformer(Bloom、Mamba、xLSTM、MPT)には位置の上限がなく、forward は長さを検査しません。`staticlm train` と `staticlm eval` では `block_size` の指定が必要で、上限との比較は行われません。小さなモデルを CPU で確認した結果、`staticlm train`(数ステップ)と `staticlm eval` は `bloom`、`mamba`、`xlstm`、`mpt` で動き、`generate` は `bloom` と `mpt` で動きます。`mamba` と `xlstm` は再帰状態を独自のキャッシュに持ち、`generate` はそれを作らないため、`generate` は `ValueError` で拒否します。`xlstm` には、`mode: train`、`return_last_states: true`、`block_size` を割り切る `chunk_size` も必要で、学習と評価では `use_cache` を指定しません(`staticlm train` と `staticlm eval` はそのように呼びます)。
+
 ## 言語モデルに入力の埋め込みを足す
 
 1. `__init__(self, vocab_size, embedding_size, hidden_size)` と `forward(self, input_ids, static_table) -> (B, T, H)` を持つ `nn.Module` を書く。出力が Transformer の `inputs_embeds` になる。`static_table` は、方式が表を読むときは `(V, D)` の static 埋め込みの表、それ以外は `None`。

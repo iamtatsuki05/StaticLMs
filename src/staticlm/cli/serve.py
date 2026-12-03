@@ -378,11 +378,12 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
             if not row:
                 raise _RequestError(400, f'prompt {number} has no tokens')
             # The last new token is returned, not fed back, so it takes no position.
-            if len(row) + request.max_tokens - 1 > generator.max_positions:
+            limit = generator.max_positions
+            if limit is not None and len(row) + request.max_tokens - 1 > limit:
                 raise _RequestError(
                     400,
                     f'prompt {number} has {len(row)} tokens; with max_tokens={request.max_tokens} they need '
-                    f'{len(row) + request.max_tokens - 1} positions, but the model has {generator.max_positions}',
+                    f'{len(row) + request.max_tokens - 1} positions, but the model has {limit}',
                 )
         rows = [row for row in ids for _ in range(request.n)]
         new = await engine.submit(
