@@ -3,6 +3,8 @@
     PYTHONPATH=research python research/tools/recurrent_step_onnx.py <model dir> <parquet with a 'text' column> \
         [--check_blocks 100] [--threads 1 4] [--reps 3]
 
+`--check_blocks 0` skips step 2.
+
 1. Exports the step (token ids and states in, next-token scores and states out, the model's own input and output
    layers) to ONNX in float32, to a temporary directory: the model directory is only read.
 2. Checks it: the cross-entropy of the first `--check_blocks` blocks of 512 tokens of the data, cut as `staticlm eval`
@@ -29,7 +31,7 @@ import onnxruntime as ort
 import pyarrow.parquet as pq
 import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic
-from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
+from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
 import staticlm_research  # noqa: F401 (registers the recurrent body)
 from staticlm.backend.onnx import ONNX_OPSET
@@ -125,6 +127,23 @@ def time_steps(sess: ort.InferenceSession, ids: np.ndarray, states: np.ndarray, 
     return passes
 
 
+def check(model: PreTrainedModel, step: RecurrentStep, blocks: np.ndarray, graphs: dict[str, Path]) -> int:
+    """Print the dev CE of each graph beside the PyTorch model's; return 1 if the float graph is off by more than
+    `TOLERANCE`."""
+    with torch.no_grad():
+        reference = sum(model(torch.from_numpy(b[None]), labels=torch.from_numpy(b[None])).loss.item() for b in blocks)
+    reference /= len(blocks)
+    status = 0
+    for name, path in graphs.items():
+        ce = onnx_ce(session(path, 4), blocks, step.initial_states(len(blocks)).numpy())
+        line = f'{name}\tdev ce of {len(blocks)} blocks {ce:.6f}\tpytorch {reference:.6f}\tdiff {ce - reference:+.2e}'
+        if name == 'float' and abs(ce - reference) > TOLERANCE:
+            line += f'\tFAIL (tolerance {TOLERANCE})'
+            status = 1
+        print(line, flush=True)
+    return status
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('model')
@@ -138,11 +157,6 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     step = RecurrentStep(model).eval()
     texts = pq.read_table(args.data, columns=['text']).column('text').to_pylist()
-    blocks = dev_blocks(tokenizer, texts, args.check_blocks)
-    with torch.no_grad():
-        reference = sum(model(torch.from_numpy(b[None]), labels=torch.from_numpy(b[None])).loss.item() for b in blocks)
-    reference /= len(blocks)
-    zeros = step.initial_states(len(blocks)).numpy()
 
     status = 0
     with tempfile.TemporaryDirectory() as directory:
@@ -150,15 +164,8 @@ def main() -> None:
         export(step, float_path)
         quantize_output(float_path, int8_path, model.config.vocab_size)
         graphs = {'float': float_path, 'int8-output': int8_path}
-        for name, path in graphs.items():
-            ce = onnx_ce(session(path, 4), blocks, zeros)
-            line = (
-                f'{name}\tdev ce of {len(blocks)} blocks {ce:.6f}\tpytorch {reference:.6f}\tdiff {ce - reference:+.2e}'
-            )
-            if name == 'float' and abs(ce - reference) > TOLERANCE:
-                line += f'\tFAIL (tolerance {TOLERANCE})'
-                status = 1
-            print(line, flush=True)
+        if args.check_blocks:
+            status = check(model, step, dev_blocks(tokenizer, texts, args.check_blocks), graphs)
         row = next(
             ids[:BLOCK]
             for ids in (tokenizer(t, add_special_tokens=False)['input_ids'] for t in texts)
