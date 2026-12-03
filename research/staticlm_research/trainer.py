@@ -1,3 +1,6 @@
+import os
+import shutil
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -13,6 +16,32 @@ from staticlm_research.training_args import ResearchTrainingArguments
 INPUT_PREFIX = 'model.input_embedding.'
 """Parameter names of the input layer of a staticlm head model, which `input_lr_multiplier` scales."""
 
+COMPLETE = 'checkpoint_complete'
+"""The file the trainer writes into a checkpoint directory once every file of it is on disk (fsynced): a directory
+without it is a checkpoint whose write was cut off."""
+KEPT_CHECKPOINTS = 2
+"""Complete checkpoints kept in output_dir; older ones and cut-off ones are deleted after each save. Two, so that a
+newest checkpoint the filesystem lost (a node crash before the server stored it) still leaves one to resume from."""
+
+
+def checkpoint_step(path: Path) -> int:
+    return int(path.name.removeprefix('checkpoint-'))
+
+
+def complete_checkpoints(output_dir: Path) -> list[Path]:
+    """The complete checkpoints of `output_dir`, oldest first."""
+    return sorted(
+        (path for path in output_dir.glob('checkpoint-*') if (path / COMPLETE).exists()), key=checkpoint_step
+    )
+
+
+def _fsync(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
 
 class ResearchTrainer(StaticLMTrainer):
     """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters`, `input_lr_multiplier` and the
@@ -22,6 +51,9 @@ class ResearchTrainer(StaticLMTrainer):
     model and of checkpoints, so a run with it cannot resume. Its gradient is clipped with the model's and cleared
     after every optimizer step, as it would be if it were part of the model. Its mean loss is logged as
     `next_chunk_loss`.
+
+    Each checkpoint is marked complete (`COMPLETE`) once its files are on disk, and only the newest
+    `KEPT_CHECKPOINTS` complete ones are kept.
 
     Raises:
         ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
@@ -64,6 +96,24 @@ class ResearchTrainer(StaticLMTrainer):
         if resume and self.next_chunk_head is not None:
             raise ValueError('the next-chunk head is not saved in checkpoints, so a run with it cannot resume')
         return super().train(*args, **kwargs)
+
+    def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
+        super()._save_checkpoint(model, trial)
+        # Every process has written its files (its RNG state among them) before the marker says they are all there.
+        self.accelerator.wait_for_everyone()
+        if not self.args.should_save:
+            return
+        output_dir = Path(self._get_output_dir(trial))
+        checkpoint = output_dir / f'checkpoint-{self.state.global_step}'
+        for path in checkpoint.rglob('*'):
+            if path.is_file():
+                _fsync(path)
+        (checkpoint / COMPLETE).write_text(f'{self.state.global_step}\n')
+        _fsync(checkpoint / COMPLETE)
+        keep = complete_checkpoints(output_dir)[-KEPT_CHECKPOINTS:]
+        for path in output_dir.glob('checkpoint-*'):
+            if path not in keep:
+                shutil.rmtree(path)
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         created = self.optimizer is None

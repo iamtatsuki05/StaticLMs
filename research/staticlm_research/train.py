@@ -28,7 +28,7 @@ from transformers import (
     TrainingArguments,
     set_seed,
 )
-from transformers.trainer_utils import get_last_checkpoint
+from transformers.trainer_utils import IntervalStrategy
 
 from staticlm.cli import set_up_logging
 from staticlm.cli.arguments import (
@@ -45,7 +45,7 @@ from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
-from staticlm_research.trainer import ResearchTrainer
+from staticlm_research.trainer import ResearchTrainer, complete_checkpoints
 from staticlm_research.training_args import ResearchTrainingArguments
 
 # Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
@@ -60,8 +60,9 @@ INCOMPLETE = 'incomplete'
 IDENTITY = 'run_identity.json'
 """The file in `output_dir` that records the code commit and the arguments a chunked run started with."""
 
-UNRECORDED = ('max_train_hours', 'resume_despite_changes', 'resume_from_checkpoint')
-"""Training arguments a resumed chunk may change: the time limit is the job's, not the run's."""
+UNRECORDED = ('max_train_hours', 'checkpoint_hours', 'resume_despite_changes', 'resume_from_checkpoint')
+"""Training arguments a resumed chunk may change: the time limit and the checkpoint interval are the job's, not the
+run's."""
 
 
 def code_commit() -> str | None:
@@ -106,23 +107,40 @@ def check_same_run(recorded: dict[str, Any], current: dict[str, Any]) -> None:
 
 
 class TimeLimitCallback(TrainerCallback):
-    """Save a checkpoint and stop once training has run `hours`, before its last step."""
+    """Save a checkpoint and stop once training has run `hours`, before its last step, and save one after every
+    `checkpoint_hours` before that.
 
-    def __init__(self, hours: float) -> None:
+    Both happen only at a step the Trainer logs at: a run resumed from a checkpoint between two logging steps would
+    log the mean loss of the steps since the resume in place of the mean over `logging_steps`, and the steps before it
+    nowhere.
+    """
+
+    def __init__(self, hours: float, checkpoint_hours: float | None = None) -> None:
         self.seconds = hours * 3600
-        self.start = time.monotonic()
+        self.checkpoint_seconds = None if checkpoint_hours is None else checkpoint_hours * 3600
+        self.start = self.saved = time.monotonic()
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        self.start = time.monotonic()
+        self.start = self.saved = time.monotonic()
 
     def on_step_end(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        if time.monotonic() - self.start > self.seconds and state.global_step < state.max_steps:
+        if state.global_step >= state.max_steps:
+            return
+        if args.logging_strategy == IntervalStrategy.STEPS and state.global_step % state.logging_steps:
+            return
+        now = time.monotonic()
+        if now - self.start > self.seconds:
             control.should_save = True
             control.should_training_stop = True
+        elif self.checkpoint_seconds is not None and now - self.saved > self.checkpoint_seconds:
+            control.should_save = True
+
+    def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
+        self.saved = time.monotonic()
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
@@ -239,7 +257,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         processing_class=tokenizer,
     )
     if args.max_train_hours is not None:
-        trainer.add_callback(TimeLimitCallback(args.max_train_hours))
+        trainer.add_callback(TimeLimitCallback(args.max_train_hours, args.checkpoint_hours))
     if args.encoder_probe_steps is not None:
         if not isinstance(model, StaticLMForMaskedLM):
             raise ValueError(
@@ -281,9 +299,13 @@ def train(arguments: ParsedArguments) -> Path:
     output_dir = Path(args.output_dir)
     resume = args.resume_from_checkpoint
     if args.max_train_hours is not None and resume is None and output_dir.is_dir():
-        resume = get_last_checkpoint(str(output_dir))
-        if resume is not None:
+        complete = complete_checkpoints(output_dir)
+        if complete:
+            resume = str(complete[-1])
             logger.info(f'resuming from {resume}')
+        cut_off = sorted(set(output_dir.glob('checkpoint-*')) - set(complete))
+        if cut_off:
+            logger.warning(f'not resuming from checkpoints whose write was cut off: {[str(p) for p in cut_off]}')
     if args.max_train_hours is not None:
         identity = run_identity(arguments)
         if resume is not None and (output_dir / IDENTITY).exists():

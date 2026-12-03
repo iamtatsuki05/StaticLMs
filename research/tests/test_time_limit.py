@@ -1,34 +1,125 @@
-"""`max_train_hours`: a run stopped by the time limit resumes from its checkpoint to the same end as an unbroken run."""
+"""`max_train_hours`: a run stopped by the time limit, or killed, resumes from its checkpoint and continues exactly as an
+unbroken run."""
 
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from safetensors.torch import load_file
 
+import staticlm_research.train as module
 from staticlm_research.train import INCOMPLETE, train
+from staticlm_research.trainer import COMPLETE, ResearchTrainer
 from tests.cli.conftest import Parse
+from tests.text_data import FIRST_WORD_ID, write_text
+
+KEYS = ('loss', 'learning_rate', 'grad_norm', 'eval_loss')
 
 
-def test_a_stopped_run_resumes_to_the_weights_of_an_unbroken_run(
-    train_config: dict[str, Any], parse: Parse, tmp_path: Path
-) -> None:
-    unbroken = train(parse(train_config | {'output_dir': str(tmp_path / 'unbroken')}))
+@pytest.fixture
+def config(train_config: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    """40 steps over shuffled lines of random words, a cosine schedule with a floor, a mean loss every 4 steps and the
+    dev loss every 10, so that a resume that reads other blocks, restarts the schedule or the window of a logged mean
+    shows in the logs."""
+    rng = np.random.default_rng(1)
+    write_text(tmp_path / 'train.txt', [rng.integers(FIRST_WORD_ID, 40, size=rng.integers(5, 30)) for _ in range(400)])
+    return {key: value for key, value in train_config.items() if key != 'custom_lr_scheduler'} | {
+        'lr_scheduler_type': 'cosine_with_min_lr',
+        'lr_scheduler_kwargs': '{"min_lr_rate":0.1}',
+        'logging_steps': 4,
+        'eval_strategy': 'steps',
+        'eval_steps': 10,
+    }
 
-    config = train_config | {'output_dir': str(tmp_path / 'broken')}
-    stopped = train(parse(config | {'max_train_hours': 1e-9}))  # stops after the first step
-    assert (stopped / INCOMPLETE).read_text() == '1\n'
-    assert not (stopped / 'model.safetensors').exists()
-    assert [path.name for path in stopped.glob('checkpoint-*')] == ['checkpoint-1']
 
-    resumed = train(parse(config | {'max_train_hours': 1.0}))
-    assert not (resumed / INCOMPLETE).exists()
-    assert not list(resumed.glob('checkpoint-*'))  # only kept to resume
-    expected, got = load_file(unbroken / 'model.safetensors'), load_file(resumed / 'model.safetensors')
+@pytest.fixture
+def logs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, dict[str, float]]]:
+    """The loss, rate, gradient norm and dev loss the Trainer logs, with their steps, over all the runs of a test."""
+    logged: list[tuple[int, dict[str, float]]] = []
+    log = ResearchTrainer.log
+
+    def recording(self: ResearchTrainer, entry: dict[str, float], start_time: float | None = None) -> None:
+        if picked := {key: entry[key] for key in KEYS if key in entry}:
+            logged.append((self.state.global_step, picked))
+        log(self, entry, start_time)
+
+    monkeypatch.setattr(ResearchTrainer, 'log', recording)
+    return logged
+
+
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the time limit's clock tick one second each time it is read (the start, then each logging step)."""
+    ticks: Iterator[int] = iter(range(10**6))
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: float(next(ticks))))
+
+
+def assert_same_weights(expected_dir: Path, got_dir: Path) -> None:
+    expected, got = load_file(expected_dir / 'model.safetensors'), load_file(got_dir / 'model.safetensors')
     assert expected.keys() == got.keys()
     for name in expected:
-        torch.testing.assert_close(got[name], expected[name], rtol=1e-5, atol=1e-6, msg=name)
+        torch.testing.assert_close(got[name], expected[name], rtol=0, atol=0, msg=name)
+
+
+def test_a_run_stopped_twice_logs_every_step_of_an_unbroken_run(
+    config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    logs: list[tuple[int, dict[str, float]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
+    expected = list(logs)
+    logs.clear()
+
+    broken = tmp_path / 'broken'
+    stops = []
+    for hours in (2.5 / 3600, 2.5 / 3600, 1.0):  # the clock passes 2.5 s at the third logging step of a job
+        fake_clock(monkeypatch)
+        train(parse(config | {'output_dir': str(broken), 'max_train_hours': hours}))
+        if (broken / INCOMPLETE).exists():
+            stops.append((broken / INCOMPLETE).read_text())
+    assert stops == ['12\n', '24\n']  # at logging steps, not between them
+    assert logs == expected  # the same data, schedule, logged means and dev losses at every step
+    assert not list(broken.glob('checkpoint-*'))  # only kept to resume
+    assert_same_weights(unbroken, broken)
+
+
+def test_a_run_resumes_from_its_last_complete_checkpoint_not_from_one_cut_off(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
+    run = tmp_path / 'run'
+    fake_clock(monkeypatch)
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 2.5 / 3600}))
+    # A job killed while it wrote checkpoint-20: the weights are there, the rest and the marker are not.
+    (run / 'checkpoint-20').mkdir()
+    shutil.copy(run / 'checkpoint-12' / 'model.safetensors', run / 'checkpoint-20')
+    assert (run / 'checkpoint-12' / COMPLETE).exists()
+
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
+    assert_same_weights(unbroken, run)
+
+
+def test_a_run_saves_every_checkpoint_hours_and_keeps_the_newest_two(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = tmp_path / 'run'
+    fake_clock(monkeypatch)
+    # Clock reads: 0 at the start, then one per logging step and one per save; a save after more than 1.5 s, at steps
+    # 8, 16 and 24, and the stop after more than 9.5 s, at step 28.
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 9.5 / 3600, 'checkpoint_hours': 1.5 / 3600}))
+    assert (run / INCOMPLETE).read_text() == '28\n'
+    assert sorted(path.name for path in run.glob('checkpoint-*')) == ['checkpoint-24', 'checkpoint-28']
+
+
+def test_checkpoint_hours_needs_max_train_hours(config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='checkpoint_hours'):
+        parse(config | {'checkpoint_hours': 0.5})
 
 
 def test_max_train_hours_must_be_positive(train_config: dict[str, Any], parse: Parse) -> None:

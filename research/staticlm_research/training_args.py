@@ -50,7 +50,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set), and
     `encoder_probe_steps` runs the probes of `staticlm_research.probes` on a masked language model.
     `next_chunk_loss_weight` and `input_mask_rate` add the training-only objectives of `staticlm_research.objectives`.
-    `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
+    `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`), with a checkpoint
+    every `checkpoint_hours` against a job killed without warning. A DeepSpeed config with `tensor_parallel.autotp_size`
     above 1 splits the Transformer blocks over that many processes, which then read one batch.
     """
 
@@ -84,6 +85,13 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             'help': 'Stop after this many hours of training, with a checkpoint and the file incomplete in '
             'output_dir, and resume from the last checkpoint of output_dir when started again: for jobs with a time '
             'limit. Without a checkpoint in output_dir the run starts from the beginning.'
+        },
+    )
+    checkpoint_hours: float | None = field(
+        default=None,
+        metadata={
+            'help': 'With max_train_hours, also save a checkpoint after every this many hours of training, so that a '
+            'job killed without warning loses at most that much. The newest two complete checkpoints are kept.'
         },
     )
     input_lr_multiplier: float | None = field(
@@ -137,6 +145,11 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             raise ValueError(f'input_mask_rate must lie between 0 and 1, got {self.input_mask_rate}')
         if self.max_train_hours is not None and self.max_train_hours <= 0:
             raise ValueError(f'max_train_hours must be positive, got {self.max_train_hours}')
+        if self.checkpoint_hours is not None:
+            if self.max_train_hours is None:
+                raise ValueError('checkpoint_hours saves checkpoints to resume from, which needs max_train_hours')
+            if self.checkpoint_hours <= 0:
+                raise ValueError(f'checkpoint_hours must be positive, got {self.checkpoint_hours}')
         if self.input_lr_multiplier is not None:
             if self.input_lr_multiplier <= 0:
                 raise ValueError(f'input_lr_multiplier must be positive, got {self.input_lr_multiplier}')
