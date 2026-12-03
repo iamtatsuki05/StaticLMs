@@ -22,6 +22,7 @@ from staticlm.static_table import load_static_table
 
 if TYPE_CHECKING:
     from staticlm.backend.onnx import export_onnx_model
+    from staticlm.backend.quantize import export_dynamic_quantized_onnx_model
     from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
     from staticlm.evaluation import EvaluationResult, evaluate_language_model
     from staticlm.generator import GENERATION_BACKENDS, StaticLMGenerator
@@ -38,6 +39,7 @@ AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 
 # Imported on first access, so that `import staticlm` does not load datasets, pyarrow, pydantic or the ONNX packages.
 _LAZY_IMPORTS = {
+    'export_dynamic_quantized_onnx_model': 'staticlm.backend.quantize',
     'export_onnx_model': 'staticlm.backend.onnx',
     'PackedCausalLMCollator': 'staticlm.data_collator',
     'PackedMaskedLMCollator': 'staticlm.data_collator',
@@ -83,6 +85,7 @@ __all__ = [
     'TableUse',
     '__version__',
     'evaluate_language_model',
+    'export_dynamic_quantized_onnx_model',
     'export_onnx_model',
     'load_static_table',
 ]

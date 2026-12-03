@@ -26,6 +26,8 @@ ONNX_DIR = 'onnx'
 ONNX_FILE_NAME = 'model.onnx'
 EXPORT_CONFIG_NAME = 'export_config.json'
 WEIGHTS_NAME = 'model.safetensors'
+QUANTIZED_FROM_KEY = 'quantized_from_weights_sha256'
+"""The metadata key of a quantized graph that records the SHA-256 of the weights it was quantized from."""
 _INSTALL = "pip install 'staticlm[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
@@ -229,14 +231,17 @@ def _hub_weights_sha256(model_name_or_path: str, revision: str | None, token: st
 
 def _check_export_config(
     model_name_or_path: str, onnx_file: str, revision: str | None, token: str | bool | None
-) -> None:
+) -> dict[str, Any]:
     """Refuse an ONNX file whose `export_config.json` is missing, names another opset, or records other weights than
-    the model's `model.safetensors`.
+    the model's `model.safetensors`; return the config.
 
     Raises:
         ValueError: As above.
     """
-    redo = 'export it again with export_onnx_model, or pass model_kwargs={"export": True}'
+    redo = (
+        'export it again with export_onnx_model, and quantize it again with export_dynamic_quantized_onnx_model if it '
+        'is a quantized file; or pass model_kwargs={"export": True} to export the float model in memory'
+    )
     config_file = str(PurePosixPath(onnx_file).parent / EXPORT_CONFIG_NAME)
     try:
         config = json.loads(_download(model_name_or_path, config_file, revision, token).read_text())
@@ -258,6 +263,7 @@ def _check_export_config(
             f'{onnx_file!r} in {model_name_or_path!r} was exported from other weights than its {WEIGHTS_NAME} '
             f'(SHA-256 {config.get("weights_sha256")}, now {current}); {redo}'
         )
+    return config
 
 
 class OnnxBackend:
@@ -306,7 +312,8 @@ class OnnxBackend:
             token: The Hub token.
             file_name: The ONNX file, looked up under the root and then under `onnx/`.
             provider: The ONNX Runtime execution provider.
-            export: Export from the PyTorch weights even if the ONNX file exists.
+            export: Export from the PyTorch weights even if the ONNX file exists. Without it, a missing
+                `onnx/model.onnx` is exported with a warning, and any other missing `file_name` is an error.
             num_threads: ONNX Runtime's `intra_op_num_threads`. `None` uses the smaller of 4 and the CPUs this
                 process may use; `0` uses ONNX Runtime's default, a thread per physical core, each pinned to a core.
 
@@ -316,7 +323,10 @@ class OnnxBackend:
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
                 `export_config.json` is missing or names another opset, it was exported from other weights than the
                 model's `model.safetensors` (checked on a Hub repository only when the Hub can be reached), or its
-                inputs and outputs are not those of an exported graph.
+                inputs and outputs are not those of an exported graph; or a file written by
+                `export_dynamic_quantized_onnx_model` was quantized from other weights than `export_config.json`
+                records.
+            FileNotFoundError: `file_name` is not `model.onnx`, `export` is not set, and the file is not found.
             huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and the ONNX file is not in
                 the cache.
         """
@@ -325,9 +335,25 @@ class OnnxBackend:
         options.intra_op_num_threads = _intra_op_threads(num_threads)
         onnx_file = None if export else _find_onnx_file(model_name_or_path, file_name, revision, token)
         if onnx_file is not None:
-            _check_export_config(model_name_or_path, onnx_file, revision, token)
+            config = _check_export_config(model_name_or_path, onnx_file, revision, token)
             path = _download(model_name_or_path, onnx_file, revision, token)
-            return cls(ort.InferenceSession(str(path), options, providers=[provider]))
+            session = ort.InferenceSession(str(path), options, providers=[provider])
+            # Exporting model.onnx again rewrites export_config.json but leaves a quantized file as it was.
+            quantized_from = session.get_modelmeta().custom_metadata_map.get(QUANTIZED_FROM_KEY)
+            if quantized_from is not None and quantized_from != config.get('weights_sha256'):
+                config_file = str(PurePosixPath(onnx_file).parent / EXPORT_CONFIG_NAME)
+                raise ValueError(
+                    f'{onnx_file!r} in {model_name_or_path!r} was quantized from other weights than {config_file!r} '
+                    f'records (SHA-256 {quantized_from}, recorded {config.get("weights_sha256")}); quantize it again '
+                    'with export_dynamic_quantized_onnx_model'
+                )
+            return cls(session)
+        if not export and file_name != ONNX_FILE_NAME:
+            # Exporting would return the float model in place of the file asked for, such as a quantized one.
+            raise FileNotFoundError(
+                f'No {file_name!r} found in {model_name_or_path!r}; write it with export_dynamic_quantized_onnx_model '
+                'for a quantized file, or check file_name'
+            )
         if not export:
             logger.warning(f'No {file_name!r} found in {model_name_or_path!r}. Exporting the model to ONNX.')
         model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)

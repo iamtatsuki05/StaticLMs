@@ -152,6 +152,14 @@ def test_file_name_picks_another_onnx_file(tmp_path: Path, caplog: pytest.LogCap
     assert generator.backend.session.get_session_options().intra_op_num_threads == 2
 
 
+def test_a_missing_file_other_than_model_onnx_is_an_error(tmp_path: Path) -> None:
+    save_model(tmp_path)
+
+    with pytest.raises(FileNotFoundError, match='write it with export_dynamic_quantized_onnx_model'):
+        OnnxBackend.from_pretrained(str(tmp_path), file_name='onnx/model_qint8_output.onnx')
+    assert not (tmp_path / 'onnx').exists()
+
+
 def test_a_hub_file_that_is_missing_is_exported_but_an_unreachable_hub_is_an_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

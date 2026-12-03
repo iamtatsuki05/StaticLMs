@@ -64,7 +64,7 @@ export_onnx_model('path/to/model')
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` は Hugging Face Hub のモデルを書き出し、そのリポジトリに `onnx/` を upload します。`create_pr` を付けると pull request になります。
 
-`StaticLMGenerator.from_pretrained(..., backend='onnx')` は、sentence-transformers と同じく、ONNX のファイルをモデルの root、次に `onnx/` の下で探します。無ければメモリ上で書き出して warning を出し、次に読むときに書き出し直さないよう `export_onnx_model` で保存するよう案内します。重みが 2 GiB 以上のモデルは書き出せません(ONNX の external data が要り、書き出しはそれを書きません)。
+`StaticLMGenerator.from_pretrained(..., backend='onnx')` は、sentence-transformers と同じく、ONNX のファイルをモデルの root、次に `onnx/` の下で探します。`model.onnx` が無ければメモリ上で書き出して warning を出し、次に読むときに書き出し直さないよう `export_onnx_model` で保存するよう案内します。それ以外の `file_name`(量子化したファイルなど)が見つからないときは、float のモデルを代わりに書き出さず、`FileNotFoundError` を出します。重みが 2 GiB 以上のモデルは書き出せません(ONNX の external data が要り、書き出しはそれを書きません)。
 
 次の ONNX のファイルは `ValueError` で断ります。メッセージは、書き出し直すか `model_kwargs={'export': True}` を渡すよう案内します。
 
@@ -75,6 +75,91 @@ export_onnx_model('path/to/model')
 インターネットに出られない計算機では `HF_HUB_OFFLINE=1` を立ててください。立てないと、huggingface_hub が cache を読む前に Hub への最初の問い合わせを retry し、cache にあるモデルの読み込みが 1 回の計測で約 23 秒待たされました。
 
 extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 の時点で onnxruntime には Python 3.15 の wheel がありません。この backend には Python 3.12〜3.14 を使ってください。
+
+## int8 への量子化
+
+`export_dynamic_quantized_onnx_model` は、`onnx/model.onnx` の行列の重みを int8 にした複製を書きます(ディレクトリに `onnx/model.onnx` が無ければ先に書き出します)。量子化の方式は ONNX Runtime の動的量子化(`onnxruntime.quantization.quantize_dynamic`)です。重みは符号付き int8 で scale は行列ごとに 1 つ、活性は実行時に量子化されます。複製は `file_name` で読みます。
+
+```python
+from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model
+
+export_dynamic_quantized_onnx_model('path/to/model')  # onnx/model_qint8_output.onnx を書く
+generator = StaticLMGenerator.from_pretrained(
+    'path/to/model', backend='onnx', model_kwargs={'file_name': 'onnx/model_qint8_output.onnx'}
+)
+```
+
+`layers` で量子化する行列を選びます。
+
+- `'output'`(既定): 出力層の行列だけ。積の後に層を挟まずに scores になる行列で、1 つ(`static_small` では 2 つ)です。`onnx/model_qint8_output.onnx` を書きます。
+- `'linear'`: すべての線形層。入力の射影、Transformer の層、出力層です。`onnx/model_qint8_linear.onnx` を書きます。
+
+どちらでも埋め込みの表は float32 のままです。下と同じ計測で表だけを量子化しても、step は変わりませんでした(`learned`、1 スレッドで 1.73 ms に対して 1.70 ms)。`push_to_hub=True` と `create_pr=True` は `export_onnx_model` と同じく upload します。リポジトリに `onnx/model.onnx` と `onnx/export_config.json` が無ければ、それらも一緒に upload します。
+
+量子化したモデルは、loss がほとんど変わらなくても、PyTorch と同じ greedy のトークン列を出しません。計測は x86 の CPU 1 台(AMD EPYC 7313P、process を 4 コアに固定、load average 8〜12)、onnxruntime 1.32.0、上の方式で、学習済みの重み(FineWeb を 1 周、入力 `static_small`、幅 256 の GPT-2 の層 4 つ)を使いました。dev の交差エントロピーは 512 トークンの block 100 個(採点したトークン 51,100 個)で測り、同じトークンでの PyTorch の forward からの変化で示します。「同じ列」は、200 個の prompt(16 トークン、新しいトークン 64 個)のうち `generate` の greedy の列とちょうど一致した数です。step は decode 1 step の ms で、prompt 16 トークン、256 step、交互に回した 5 回の中央値です。`num_threads` は 1 と 4 に設定しました(process が使える CPU は 4 つだったので、4 はそこでの既定値でもあります)。
+
+| 出力層 | ファイル | MB | dev の交差エントロピーの変化 | 200 個中の同じ列 | step、1 スレッド | step、4 スレッド |
+|---|---|---|---|---|---|---|
+| `learned` | `model.onnx` | 82.2 | 0.0000 | 200 | 1.73 | 0.88 |
+| | `layers='output'` | 59.4 | +0.0043 | 64 | 0.71 | 0.45 |
+| | `layers='linear'` | 49.8 | +0.0238 | 26 | 0.46 | 0.40 |
+| `small_only`、学習する列 128 | `model.onnx` | 67.2 | 0.0000 | 200 | 1.00 | 0.57 |
+| | `layers='output'` | 55.8 | +0.0095 | 49 | 0.61 | 0.43 |
+| | `layers='linear'` | 46.0 | +0.0361 | 19 | 0.42 | 0.39 |
+| `small_only`、学習する列 64 | `model.onnx` | 59.6 | 0.0000 | 200 | 0.72 | 0.46 |
+| | `layers='output'` | 53.8 | +0.0055 | 62 | 0.58 | 0.43 |
+| | `layers='linear'` | 44.1 | +0.0261 | 21 | 0.41 | 0.39 |
+| `static`、potion-base-2M の行を長さ 1 にしたもの | `model.onnx` | 59.6 | 0.0000 | 200 | 0.71 | 0.46 |
+| | `layers='output'` | 53.8 | +0.0005 | 172 | 0.56 | 0.42 |
+| | `layers='linear'` | 44.1 | +0.0156 | 80 | 0.40 | 0.39 |
+
+この表はすべて seed 0 の run です。表の中では、`'output'` は loss を 0.0005〜0.0095 上げ、1 スレッドの step を 1.2〜2.4 倍速くしました。ただし、この範囲は上限ではありません。seed か層の数だけを変えて同じ手順で学習した run をさらに 6 本、同じ方法(process を 1 つの L3 group のコアに固定)で測ると、次のようになりました。
+
+- 出力層 `learned`: `'output'` は、測った 5 本すべて(4 層の seed 0・1・2、6 層、8 層)で loss を 0.004〜0.006 上げました。1 スレッドの step は、4 層で 1.68〜1.72 → 0.73〜0.75 ms、6 層で 2.13 → 1.26 ms、8 層で 2.58 → 1.78 ms でした。
+- 学習する列が 64 の `small_only`: `'output'` は seed 0 では loss を 0.0055 上げただけでしたが、seed 1 と 2 では 0.058 と 0.045 上げました。step は 0.69〜0.74 → 0.59 ms でした。
+- `'linear'` は、これらのモデルで loss を 0.016〜0.16 上げ、step は 0.40〜0.85 ms でした。6 層のモデルでは、+0.16 のほぼすべてが 1 つの attention block の 2 つの行列から来ていました。行列を 1 つずつ量子化すると(40 block で採点)、その 2 つは +0.041 と +0.071、ほかはどれも +0.005 以下で、その 2 つ以外のすべての線形層を量子化すると +0.017 でした。4 層と 8 層のモデルには、そのような行列はありませんでした。
+
+そのため、量子化したファイルを使う前に、下の snippet で自分のモデルの loss を測ってください。`'linear'` はモデルによって損失が大きく変わるので必ず測ります。`'output'` は既定のままですが、上のモデルのうち 2 本では +0.045 と +0.058 だったので、これも測ってください。
+
+これらは x86 の CPU と 1 つの量子化の方式での値です。古い x86(Intel Xeon E5-2620 v4、node 全体、process を 4 コアに固定)でも、試した seed 0 の 2 本は上と同じ loss と greedy の一致数で、1 スレッドの step は 4.40 → 2.07 ms(`learned`)と 2.08 → 1.43 ms(学習する列 64)でした。Apple M1 Max(Arm)でも、同じ学習済みの重みと指標で測りました。ただしスレッドは固定しておらず、machine にほかの負荷もあったので、step の時間は同じ回の中での比として読んでください。`'output'` は loss を 0.0043(`learned`)と 0.0055(`small_only`、学習する列 64)上げ、1 スレッドの step は 1.44 → 0.89 ms と 0.83 → 0.74 ms でした。`'linear'` は loss を 0.021 と 0.023 上げ、step は 0.65 ms と 0.47 ms でした。per-channel の量子化(列ごとに scale を持つもの)は、これらのモデルの 1 つで loss を 0.76 上げたので、選べるようにしていません。
+
+手元の held-out のテキストを float のファイルと量子化したファイルで採点し、比べます。
+
+```python
+import numpy as np
+
+from staticlm import StaticLMGenerator
+
+
+def cross_entropy(path: str, file_name: str, blocks: list[np.ndarray]) -> float:
+    """Mean next-token cross-entropy over `blocks`, each a (1, T) int64 array of token ids."""
+    backend = StaticLMGenerator.from_pretrained(path, backend='onnx', model_kwargs={'file_name': file_name}).backend
+    total, count = 0.0, 0
+    for block in blocks:
+        backend.reset()
+        for t in range(block.shape[1] - 1):
+            logits = backend.logits(block[:, t : t + 1], np.array([[t]]))[0].astype(np.float64)
+            total += np.logaddexp.reduce(logits) - logits[block[0, t + 1]]
+            count += 1
+    return total / count
+
+
+from pathlib import Path
+
+from transformers import AutoTokenizer
+
+from staticlm import export_dynamic_quantized_onnx_model
+
+# 学習に使っていない held-out のテキスト。512 トークンの block が 100 個以上あれば比較が安定します。
+tokenizer = AutoTokenizer.from_pretrained('path/to/model')
+ids = tokenizer(Path('held_out.txt').read_text(), add_special_tokens=False, return_tensors='np')['input_ids']
+blocks = [ids[:, i : i + 512] for i in range(0, ids.shape[1] - 511, 512)]
+export_dynamic_quantized_onnx_model('path/to/model', layers='linear')
+for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx', 'onnx/model_qint8_linear.onnx'):
+    print(file_name, cross_entropy('path/to/model', file_name, blocks))
+```
+
+量子化したファイルも `onnx/model.onnx` と同じく確かめます。横の `export_config.json` を共有し、さらに量子化元の重みの SHA-256 を自身の metadata に記録します。それが `export_config.json` の記録と違えば `ValueError` で断ります。学習を続けて `onnx/model.onnx` を書き出し直したときがそうです。そのときは量子化し直してください。
 
 ## onnx の backend の設定
 

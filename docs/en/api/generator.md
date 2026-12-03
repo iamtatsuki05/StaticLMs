@@ -19,3 +19,9 @@
 ```{eval-rst}
 .. autofunction:: staticlm.export_onnx_model
 ```
+
+## export_dynamic_quantized_onnx_model
+
+```{eval-rst}
+.. autofunction:: staticlm.export_dynamic_quantized_onnx_model
+```
