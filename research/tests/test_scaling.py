@@ -124,6 +124,9 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
     assert blocks('0.706') == ['data/token_blocks/fineweb_000']
     assert blocks('1.41') == ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']
     assert blocks('5.65')[-2:] == ['data/token_blocks/fineweb_006', 'data/token_blocks/fineweb_008']  # not 007
+    assert blocks('22.6')[7:9] == ['data/token_blocks/fineweb_008', 'data/token_blocks/fineweb_100bt_000']
+    assert len(blocks('45.2')) == 64
+    assert blocks('45.2')[-1] == 'data/token_blocks/fineweb_100bt_055'
     assert '--validation_blocks data/token_blocks/fineweb_007' in next(iter(expand(column_grid('0.088', fit)))).flags
 
 
@@ -410,3 +413,9 @@ def test_the_command_line_centre_reaches_a_canary(capsys: pytest.CaptureFixture[
     grid = yaml.safe_load(capsys.readouterr().out)
     run = next(iter(expand(grid)))
     assert float(run.flags.split('--learning_rate ')[1].split()[0]) == pytest.approx(4e-3)
+
+
+def test_the_largest_body_has_every_budget_of_the_ladder() -> None:
+    fit = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
+    for budget in ('5.65', '45.2'):
+        assert any('_S7_' in run.name for run in expand(column_grid(budget, fit)))
