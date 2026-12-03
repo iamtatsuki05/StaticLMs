@@ -1,14 +1,17 @@
 import contextlib
 import json
 import logging
+import time
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
+from staticlm.backend.onnx import OnnxBackend
 from staticlm.cli.arguments import EvalArguments
 from staticlm.data import (
     DataArguments,
@@ -22,10 +25,15 @@ from staticlm.evaluation import (
     EvaluationResult,
     NoBlocksError,
     PerBlockMetrics,
+    Rows,
+    _score_blocks,
     causal_lm_metrics,
     continuation_metrics,
     evaluate_language_model,
+    token_cross_entropy,
 )
+from staticlm.generator import GenerationBackend, StaticLMGenerator, TorchBackend
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 logger = logging.getLogger(__name__)
@@ -79,6 +87,11 @@ def evaluate(
     them, and scored with `staticlm.evaluation.evaluate_language_model`. See `docs/en/guides/training.md` for the
     schema.
 
+    With `args.backend`, the model is loaded with `StaticLMGenerator.from_pretrained` and the blocks are scored by
+    `_backend_metrics` instead: `args` get the check of `metrics[StaticLMForCausalLM]`, the class every backend runs,
+    and `generators` do not apply. `decode_step_ms` has one value per batch, and a last batch smaller than the others
+    is left out of it.
+
     Args:
         args: Model and metric settings.
         data_args: The validation data and its blocks.
@@ -88,6 +101,8 @@ def evaluate(
     Returns:
         The result that was written to `args.output_file`.
     """
+    if args.backend is not None:
+        return _evaluate_backend(args.backend, args, data_args, metrics[StaticLMForCausalLM][0])
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     # StaticLMForCausalLM.from_pretrained refuses a masked language model's checkpoint by its weights.
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, device_map=device).eval()
@@ -131,13 +146,9 @@ def evaluate(
         if generation_metrics is not None:
             yield from generation_metrics(batch)
 
-    raw = load_raw_dataset(data_args, 'validation')
-    dataset = first_blocks(
-        tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
-    )
-    try:
+    def score(dataset: Rows) -> EvaluationResult:
         with _autocast(device, args.bf16):
-            result = evaluate_language_model(
+            return evaluate_language_model(
                 model,
                 dataset,
                 batch_size=args.per_device_eval_batch_size,
@@ -146,6 +157,109 @@ def evaluate(
                 data_collator=data_collator,
                 metrics=None if data_args.packing else block_metrics,
             )
+
+    return _score_and_write(score, args, data_args, tokenizer, block_size)
+
+
+def _backend_metrics(backend: GenerationBackend, input_ids: torch.Tensor) -> PerBlockMetrics:
+    """The metrics of blocks `(B, T)` scored by `backend`, fed one token at a time with its cache as
+    `StaticLMGenerator` feeds it, the next token being the block's own.
+
+    Yields `ce` `(B,)`, defined as by `staticlm.evaluation.causal_lm_metrics`, and `decode_step_ms` `(1,)`, one value
+    for the batch: the mean wall time of a `backend.logits` call over the steps after the first, whose contexts are 2
+    to `T - 1` tokens. The first step, on an empty cache, is left out.
+    """
+    ids = input_ids.numpy()
+    batch, length = ids.shape
+    backend.reset()
+    losses = torch.zeros(batch)
+    seconds = []
+    for t in range(length - 1):
+        start = time.perf_counter()
+        scores = backend.logits(ids[:, t : t + 1], np.full((batch, 1), t, dtype=np.int64))
+        seconds.append(time.perf_counter() - start)
+        losses += token_cross_entropy(torch.from_numpy(scores)[:, None], input_ids[:, t + 1 : t + 2])[:, 0]
+    yield 'ce', losses / (length - 1)
+    yield 'decode_step_ms', torch.tensor([1000 * float(np.mean(seconds[1:]))])
+
+
+THREAD_COUNTS: dict[type[GenerationBackend], Callable[[Any], int]] = {
+    TorchBackend: lambda backend: torch.get_num_threads(),
+    OnnxBackend: lambda backend: backend.session.get_session_options().intra_op_num_threads,
+}
+"""Backend class -> the thread count a loaded backend runs with, which `staticlm eval --backend` records."""
+
+
+def _evaluate_backend(
+    backend: str, args: EvalArguments, data_args: DataArguments, check_arguments: Callable[[EvalArguments], None]
+) -> EvaluationResult:
+    if data_args.packing:
+        raise ValueError('backend scores blocks, not packed rows; unset packing')
+    model_type = AutoConfig.from_pretrained(args.model_name_or_path).model_type
+    if model_type != StaticLMConfig.model_type:
+        raise ValueError(
+            f'{args.model_name_or_path} holds a {model_type} model, but staticlm eval --backend scores '
+            f'{StaticLMConfig.model_type} causal language models (StaticLMForCausalLM)'
+        )
+    check_arguments(args)
+    settings = args.backend_settings()
+    # Refuses a masked language model, and a generation config it does not apply, with its own message.
+    generator = StaticLMGenerator.from_pretrained(args.model_name_or_path, backend=backend, model_kwargs=settings)
+    block_size = resolve_block_size(data_args.block_size, generator.max_positions)
+    if block_size < 3:
+        raise ValueError(
+            f'backend times the steps after the first of a block, so needs block_size 3 or more, got {block_size}'
+        )
+
+    batches = 0
+
+    def batch_metrics(batch: dict[str, torch.Tensor]) -> PerBlockMetrics:
+        nonlocal batches
+        batches += 1
+        # A last batch smaller than the others times fewer rows per step; the only batch is kept.
+        smaller = batches > 1 and len(batch['input_ids']) < args.per_device_eval_batch_size
+        for name, values in _backend_metrics(generator.backend, batch['input_ids']):
+            if not (name == 'decode_step_ms' and smaller):
+                yield name, values
+
+    threads = THREAD_COUNTS.get(type(generator.backend))
+
+    def score(dataset: Rows) -> EvaluationResult:
+        result = _score_blocks(
+            dataset,
+            batch_metrics,
+            model_name_or_path=args.model_name_or_path,
+            device=torch.device('cpu'),
+            batch_size=args.per_device_eval_batch_size,
+            bootstrap_samples=args.bootstrap_samples,
+            seed=args.seed,
+        )
+        return result.model_copy(
+            update={
+                'backend': backend,
+                'backend_settings': settings,
+                'backend_batch_size': args.per_device_eval_batch_size,
+                'backend_num_threads': None if threads is None else threads(generator.backend),
+            }
+        )
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
+    return _score_and_write(score, args, data_args, tokenizer, block_size)
+
+
+def _score_and_write(
+    score: Callable[[Rows], EvaluationResult],
+    args: EvalArguments,
+    data_args: DataArguments,
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+) -> EvaluationResult:
+    raw = load_raw_dataset(data_args, 'validation')
+    dataset = first_blocks(
+        tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
+    )
+    try:
+        result = score(dataset)
     except NoBlocksError as error:
         raise ValueError(f'the validation data holds no block of {block_size} tokens') from error
     result = EvaluationResult.model_validate(

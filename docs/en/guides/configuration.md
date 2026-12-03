@@ -113,13 +113,14 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 See `examples/config/eval/lm.yaml` for the language models, `examples/config/eval/lm_generation.yaml` for generation quality and `examples/config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
-`staticlm eval --help` lists the arguments in two groups: Eval (`model_name_or_path` and `output_file`, which are required, the batch size, the bootstrap, and generation) and Data, the data arguments of `staticlm train` without `train_file`, `max_train_samples`, `mlm` and `mlm_probability`. `staticlm schema eval` gives the same as a JSON Schema. What the help does not state:
+`staticlm eval --help` lists the arguments in two groups: Eval (`model_name_or_path` and `output_file`, which are required, the batch size, the bootstrap, generation, and the backend with its settings) and Data, the data arguments of `staticlm train` without `train_file`, `max_train_samples`, `mlm` and `mlm_probability`. `staticlm schema eval` gives the same as a JSON Schema. What the help does not state:
 
 - `dataset_name` or `validation_file` is required.
 - A language model also generates when `evaluator_name_or_path` names a saved `static_lm` model that scores the continuations (see [training.md](training.md#generation-quality)). `prefix_length`, `max_new_tokens` and `temperatures` without it are an error.
 - With `packing`, `ce` is the mean of the packed rows' means and is not comparable with the `ce` of blocks; `packing` does not combine with `streaming` or generation (see [training.md](training.md#packing)).
 - `temperatures` takes several values after one flag (`--temperatures 1.0 0.7`), and they must be distinct.
 - `prefix_length + max_new_tokens` must fit in the blocks and in the evaluator's positions. Otherwise the command stops after loading the evaluator: `prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`.
+- `backend` scores the blocks through a generation backend (see [generation.md](generation.md#measure-a-backend-from-the-command-line)). `num_threads`, `quantize`, `file_name`, `provider` and `export` are settings of `backend: onnx`, and an error without it; `backend: torch` takes none. A setting given at its default value is accepted without `backend`. `packing` and `evaluator_name_or_path` are an error with `backend`, even at their defaults; `bf16` is ignored with it, as on a CPU.
 
 The research models' arguments and metrics (`noise_ratios`, `greedy`, `flow_steps`) belong to the research entry point; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
 

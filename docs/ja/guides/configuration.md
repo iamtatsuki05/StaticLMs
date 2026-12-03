@@ -113,13 +113,14 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 言語モデルは `examples/config/eval/lm.yaml`、生成の質は `examples/config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `examples/config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
-`staticlm eval --help` は引数を 2 つのグループに分けて一覧にします。Eval(必須の `model_name_or_path` と `output_file`、batch の大きさ、bootstrap、生成)と、Data(`staticlm train` のデータの引数から `train_file`、`max_train_samples`、`mlm`、`mlm_probability` を除いたもの)です。`staticlm schema eval` は同じものを JSON Schema で出力します。help に書いていないことは次のとおりです。
+`staticlm eval --help` は引数を 2 つのグループに分けて一覧にします。Eval(必須の `model_name_or_path` と `output_file`、batch の大きさ、bootstrap、生成、backend とその設定)と、Data(`staticlm train` のデータの引数から `train_file`、`max_train_samples`、`mlm`、`mlm_probability` を除いたもの)です。`staticlm schema eval` は同じものを JSON Schema で出力します。help に書いていないことは次のとおりです。
 
 - `dataset_name` か `validation_file` のどちらかが必要です。
 - `evaluator_name_or_path` に、続きを採点する保存した `static_lm` のモデルを指定すると、言語モデルは続きも生成します([training.md](training.md#生成の質) を参照)。これを指定せずに `prefix_length`、`max_new_tokens`、`temperatures` を指定するとエラーです。
 - `packing` では `ce` が詰めた行ごとの平均の平均になり、ブロックの `ce` とは比べられません。`packing` は `streaming` とも生成とも併用できません([training.md](training.md#packing) を参照)。
 - `temperatures` は 1 つのフラグのあとに値を並べ(`--temperatures 1.0 0.7`)、同じ値を 2 回書くことはできません。
 - `prefix_length + max_new_tokens` は、ブロックの長さにも、評価に使うモデルの位置の数にも収まる必要があります。収まらないときは、評価に使うモデルを読んだあとで止まります(`prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`)。
+- `backend` を指定すると、ブロックを生成の backend で採点します([generation.md](generation.md#コマンドラインで-backend-を測る) を参照)。`num_threads`、`quantize`、`file_name`、`provider`、`export` は `backend: onnx` の設定で、`backend` なしではエラーです。`backend: torch` に設定はありません。既定値と同じ値の設定は `backend` なしでも受け付けます。`backend` と一緒に `packing`、`evaluator_name_or_path` を指定するとエラーになり、既定値と同じ値でも同じです。`bf16` は CPU のときと同じく無視されます。
 
 研究用のモデルの引数と指標(`noise_ratios`、`greedy`、`flow_steps`)は研究用の入口のものです([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 

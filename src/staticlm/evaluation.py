@@ -56,11 +56,24 @@ class EvaluationResult(BaseModel):
             The staticlm version that scored the model.
         metrics (`dict[str, dict[str, float]]`):
             Each metric by name, such as `ce`: its `mean` over the blocks and 95% bootstrap interval (`ci_low`,
-            `ci_high`).
+            `ci_high`). With `backend`, `decode_step_ms`, the time of one step of a batch, has its mean and interval
+            over the batches instead.
         packing_strategy (`str`, *optional*):
             How the texts were packed into rows; left out of the JSON for blocks.
         packing_mask_document_starts (`bool`, *optional*):
             Set for packed rows, whose `ce` is scored within each text and not comparable with that of blocks.
+        backend (`str`, *optional*):
+            The generation backend that scored the blocks, one token at a time with its cache (`staticlm eval
+            --backend`); left out of the JSON for the model's full forward.
+        backend_settings (`dict[str, int | str | bool]`, *optional*):
+            The backend's settings that were given, such as `num_threads` and `quantize`; left out of the JSON
+            without `backend`.
+        backend_batch_size (`int`, *optional*):
+            Blocks per batch, whose step `decode_step_ms` times; left out of the JSON without `backend`.
+        backend_num_threads (`int`, *optional*):
+            The thread count the backend ran with: `torch.get_num_threads()` for `torch`, the session's
+            `intra_op_num_threads` for `onnx` (0 for ONNX Runtime's own default); left out of the JSON without
+            `backend`, or for a backend that does not report one.
     """
 
     model_config = ConfigDict(frozen=True, extra='forbid')
@@ -78,7 +91,8 @@ class EvaluationResult(BaseModel):
     device: str = Field(description='The GPU name, or the device type.')
     staticlm_version: str = Field(description='The staticlm version that scored the model.')
     metrics: dict[str, Interval] = Field(
-        description='Each metric by name, such as ce: its mean over the blocks and 95% bootstrap interval.'
+        description='Each metric by name, such as ce: its mean over the blocks and 95% bootstrap interval. With '
+        'backend, decode_step_ms, the time of one step of a batch, has its mean and interval over the batches.'
     )
     packing_strategy: str | None = Field(
         default=None,
@@ -89,6 +103,29 @@ class EvaluationResult(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
         description='Set for packed rows, whose ce is scored within each text and not comparable with that of blocks.',
+    )
+    backend: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='The generation backend that scored the blocks, one token at a time with its cache; left out of '
+        "the JSON for the model's full forward.",
+    )
+    backend_settings: dict[str, int | str | bool] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The backend's settings that were given, such as num_threads and quantize; left out of the JSON "
+        'without backend.',
+    )
+    backend_batch_size: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='Blocks per batch, whose step decode_step_ms times; left out of the JSON without backend.',
+    )
+    backend_num_threads: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='The thread count the backend ran with: torch.get_num_threads() for torch, the session '
+        "intra_op_num_threads for onnx (0 for ONNX Runtime's own default); left out of the JSON without backend.",
     )
 
 
@@ -305,26 +342,54 @@ def evaluate_language_model(
                 raise ValueError('packed rows are scored with a PackedCausalLMCollator as data_collator')
             return block_metrics(batch['input_ids'])
 
+    with _evaluation_state(model, seed):
+        return _score_blocks(
+            dataset,
+            score,
+            model_name_or_path=model.name_or_path or None,
+            device=model.device,
+            batch_size=batch_size,
+            bootstrap_samples=bootstrap_samples,
+            seed=seed,
+            data_collator=data_collator,
+        )
+
+
+@torch.no_grad()
+def _score_blocks(
+    dataset: Rows,
+    score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics],
+    *,
+    model_name_or_path: str | None,
+    device: torch.device,
+    batch_size: int,
+    bootstrap_samples: int,
+    seed: int,
+    data_collator: Callable[[list[Any]], dict[str, torch.Tensor]] | None = None,
+) -> EvaluationResult:
+    """The result of the metrics that `score` yields for each batch of `dataset`, moved to `device`: the part of
+    `evaluate_language_model` that needs no model, which `staticlm eval` also runs to score through a generation
+    backend."""
+    packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
     collate = _checked_rows(data_collator or default_data_collator, packed=packer is not None)
     # DataLoader reads any sequence or iterable of rows, but its annotation names torch's Dataset alone.
     loader = DataLoader(cast('TorchDataset[Any]', dataset), batch_size=batch_size, collate_fn=collate)
     num_blocks, block_size = 0, 0
     per_block: dict[str, list[torch.Tensor]] = {}
-    with _evaluation_state(model, seed):
-        for batch in loader:
-            batch = {name: values.to(model.device) for name, values in batch.items()}
-            input_ids = batch['input_ids']
-            num_blocks += int(_scored_rows(batch).sum()) if packer is not None else len(input_ids)
-            block_size = max(block_size, input_ids.shape[1])
-            for name, values in score(batch):
-                per_block.setdefault(name, []).append(values.float().cpu())
+    for batch in loader:
+        batch = {name: values.to(device) for name, values in batch.items()}
+        input_ids = batch['input_ids']
+        num_blocks += int(_scored_rows(batch).sum()) if packer is not None else len(input_ids)
+        block_size = max(block_size, input_ids.shape[1])
+        for name, values in score(batch):
+            per_block.setdefault(name, []).append(values.float().cpu())
     if not num_blocks:
         raise NoBlocksError('the dataset holds no block to score')
     return EvaluationResult(
-        model_name_or_path=model.name_or_path or None,
+        model_name_or_path=model_name_or_path,
         num_blocks=num_blocks,
         block_size=block_size,
-        device=_device_name(model.device),
+        device=_device_name(device),
         staticlm_version=__version__,
         metrics={
             name: bootstrap_interval(torch.cat(chunks).numpy(), bootstrap_samples, seed)
