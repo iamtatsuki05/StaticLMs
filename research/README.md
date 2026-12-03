@@ -6,6 +6,7 @@ This directory holds the research models and tools that staticlm was built with.
 - `config/`: the model JSON files, training and evaluation YAML files of these models, and the AutoTP DeepSpeed config `train/ds_config/ds_zero0_tp.json`.
 - `prelim/`: the preliminary prototype (`sd.py`, `flow.py`), the reference of the parity check.
 - `tools/check_prelim_parity.py`: the parity check against the prototype (section 1 below).
+- `staticlm_research/downstream.py` and `tools/check_blimp_by_hand.py`: downstream evaluation through lm-evaluation-harness ([Downstream evaluation](#downstream-evaluation)).
 - `tests/`: the tests of all of the above.
 
 ## Running
@@ -353,6 +354,8 @@ The shipped training configs are in `research/config/train/`: `default.yaml` and
 |---|---|---|
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
+| `downstream_eval_suite` | `null` | A suite of `staticlm_research.downstream.SUITES` (`training`) scored after the dev-loss evaluation and logged beside it as `eval_<task>_<shots>shot/<metric>` (`eval/...` in W&B), with `eval_downstream_seconds`. Needs the `downstream` extra |
+| `downstream_eval_steps` | `null` | Score the suite only at the evaluations whose step is a multiple of this; at every evaluation when unset |
 
 `custom_lr_scheduler: prelim_cosine` reproduces the preliminary experiment: the factor at step `s` is `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))`. Unlike transformers' `cosine`, the cosine starts at step 0 instead of after warmup. `custom_lr_scheduler` replaces `lr_scheduler_type`, so leave `lr_scheduler_type` and `lr_scheduler_kwargs` unset; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` raises an error. To go back to a transformers schedule from `prelim_repro.yaml`, remove its `custom_lr_scheduler` line. A flag cannot set it back to `null`: `--custom_lr_scheduler None` passes the string `None`, which is an error.
 
@@ -390,6 +393,23 @@ With `evaluator_name_or_path`, a `span_lm` with `plan: flow` also generates (see
 | `flow<N>/recode_cos_c`, `recode_cos_o` | Cosine between each sampled vector and the vectors of the span decoded from it (content and order parts) |
 
 Differences from the prototype: the prototype's labels `flow` and `flow8` are `flow32` and `flow8` here; `cos_to_gold_code` is averaged over spans per block before the bootstrap (the prototype resampled (window, span) pairs; the mean is the same, the interval differs); with `target: content` there is no `recode_cos_o` (the prototype still reported one, computed from the reference's order vector).
+
+## Downstream evaluation
+
+`staticlm_research.downstream` scores a causal model on a fixed suite of lm-evaluation-harness (`lm_eval`) tasks. Install the extra first (`uv sync --extra downstream`).
+
+```bash
+PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downstream outputs/<run> \
+  --suite p1 --output_file outputs/<run>/downstream.json
+```
+
+| Suite | Tasks |
+|---|---|
+| `p1` | LAMBADA-OpenAI (acc, perplexity), SciQ, ARC-Easy, PIQA, HellaSwag (acc, acc_norm), BLiMP (acc), WikiText-2 (word perplexity, bits per byte); zero-shot |
+| `p1_fewshot` | LAMBADA-OpenAI, SciQ, ARC-Easy, PIQA at 1 and 5 shots; LAMBADA's shots come from the original LAMBADA development set (`lambada_openai_devshots`, `staticlm_research/lm_eval_tasks/`), since `lambada_openai` has only its test set |
+| `training` | LAMBADA-OpenAI (500 items), SciQ and ARC-Easy (300 each), zero-shot; for `downstream_eval_suite` |
+
+The output file holds each task's metrics, their standard errors, the seconds it took and `truncated_share`, the share of contexts the harness cut from the left to the model's 512 positions. lm_eval's `hf` model does not score a StaticLM correctly as it is: the BERT tokenizer of the static models has no BOS or EOS token, so the harness's default encoding wraps text in `[CLS]` ... `[SEP]` and cuts the continuation at the wrong token, and it has no token to put before a sentence scored alone. `StaticLMHarnessModel` encodes without special tokens and opens every context with `[CLS]`, as every training document opens. `research/tests/test_downstream.py` checks scores through the harness against the same scores computed from the model's logits; `tools/check_blimp_by_hand.py MODEL` does the same for one BLiMP paradigm of a trained model.
 
 ## DeepSpeed AutoTP
 

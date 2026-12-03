@@ -76,6 +76,10 @@ serve = [
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
 ]
+# lm-evaluation-harness, for staticlm_research.downstream (research/, not the library).
+downstream = [
+    "lm-eval>=0.4.13",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/staticlm"]
