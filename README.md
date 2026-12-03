@@ -228,7 +228,7 @@ The paper on staticlm is not published yet. Until it is, cite the software with 
 
 ```bibtex
 @misc{staticlm2026,
-  title  = {staticlm: Decoding a Sentence from the Sum of Its Static Token Embeddings},
+  title  = {staticlm},
   author = {{The staticlm authors}},
   year   = {2026},
   note   = {Software. The accompanying paper is not published yet.},
