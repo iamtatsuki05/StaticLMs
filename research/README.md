@@ -6,7 +6,7 @@ This directory holds the research models and tools that staticlm was built with.
 - `config/`: the model JSON files, training and evaluation YAML files of these models, and the AutoTP DeepSpeed config `train/ds_config/ds_zero0_tp.json`.
 - `prelim/`: the preliminary prototype (`sd.py`, `flow.py`), the reference of the parity check.
 - `tools/check_prelim_parity.py`: the parity check against the prototype (section 1 below).
-- `staticlm_research/sweep.py` and `config/sweep/`: grids of runs and their launcher ([Sweeps](#sweeps)).
+- `staticlm_research/sweep.py` and `config/sweep/`: grids of runs and their launcher ([Sweeps](#sweeps)); `staticlm_research/export.py`: the table of finished runs for a paper.
 - `staticlm_research/downstream.py` and `tools/check_blimp_by_hand.py`: downstream evaluation through lm-evaluation-harness ([Downstream evaluation](#downstream-evaluation)).
 - `tests/`: the tests of all of the above.
 
@@ -424,6 +424,8 @@ python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x
 ```
 
 `launch` writes each run as one line (`name|wandb group|entry|eval block sizes|train config file|flags`) to `RUN_ROOT/runs/<grid name>/<run>.txt`, and submits `--script` with `W` and `RUNS` in its environment, as job `<job_prefix>-<run>`. It skips a run whose `outputs/<run>/eval.json` exists or whose job is queued, submits the rest in tier and grid order until `--max_jobs` jobs with the prefix are queued (with `--share N --others PREFIX ...`, until as many as the other workers' queued jobs leave of N, never below `--min_jobs`), and gives a run up after `--max_attempts` failures (an `outputs/<run>.failed-*` directory, or an unfinished `outputs/<run>` with no queued job). A run of a later tier is submitted only when no run of a lower tier waits to be submitted, so it takes only the slots the lower tiers leave free. It is safe to run at any time; running it at the end of each job keeps the queue full. A run stopped by `max_train_hours` (unfinished, with `outputs/<run>/incomplete`) is no failure: it is submitted again and resumes from its checkpoint. The Trainer restores the weights, the optimizer, the schedule, the RNG states and the position in the data, so on a CPU the resumed run ends at the weights of an unbroken run (`research/tests/test_time_limit.py`); on a GPU, `torch.compile` and bf16 kernels are not bitwise deterministic, so it ends near them.
+
+`python -m staticlm_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']` writes `PAPER_DIR/data/p1_grid.csv`, one row per finished run (`outputs/<run>/eval.json`): the data path it read (`token_blocks` or `text`), the flags that set its shape and recipe, its parameters by part read from the saved weights (`params_input`, `params_position`, `params_body`, `params_output`, `params_trainable`, `params_frozen`), tokens seen, training time, the steady tokens/s without each job's first logged interval (torch.compile's warm-up), peak GPU memory, GPU, dev CE with its interval, every downstream score (`outputs/<run>/downstream*.json`), the W&B run id, and the Slurm jobs and commits. A run split into jobs by `max_train_hours` counts time and rate over all its jobs. A run whose weights were not kept takes its counts from `outputs/<run>/params_by_part.json`.
 
 ## DeepSpeed AutoTP
 
