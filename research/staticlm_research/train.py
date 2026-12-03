@@ -224,12 +224,16 @@ def train(arguments: ParsedArguments) -> Path:
         resume = get_last_checkpoint(str(output_dir))
         if resume is not None:
             logger.info(f'resuming from {resume}')
-    (output_dir / INCOMPLETE).unlink(missing_ok=True)
+    if args.max_train_hours is not None:
+        # Written before training, so that a job killed before it stops on its own still leaves a resumable run.
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / INCOMPLETE).write_text('started\n')
     trainer.train(resume_from_checkpoint=resume)
     if trainer.state.global_step < trainer.state.max_steps:
         (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
         logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
         return output_dir
+    (output_dir / INCOMPLETE).unlink(missing_ok=True)
     return save_final_model(trainer)
 
 

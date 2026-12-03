@@ -33,3 +33,18 @@ def test_a_stopped_run_resumes_to_the_weights_of_an_unbroken_run(
 def test_max_train_hours_must_be_positive(train_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='max_train_hours'):
         parse(train_config | {'max_train_hours': 0})
+
+
+def test_a_run_killed_before_its_time_limit_is_left_resumable(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from transformers import Trainer
+
+    def killed(self: Trainer, *args: Any, **kwargs: Any) -> None:
+        raise KeyboardInterrupt  # as the job's time limit ends the process
+
+    monkeypatch.setattr(Trainer, 'train', killed)
+    config = train_config | {'output_dir': str(tmp_path / 'killed'), 'max_train_hours': 1.0}
+    with pytest.raises(KeyboardInterrupt):
+        train(parse(config))
+    assert (tmp_path / 'killed' / INCOMPLETE).exists()
