@@ -26,6 +26,7 @@ from transformers import (
 )
 from transformers.modelcard import extract_hyperparameters_from_trainer
 from transformers.trainer import TRAINING_ARGS_NAME
+from transformers.trainer_utils import EvalLoopOutput
 
 from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
@@ -485,6 +486,18 @@ class StaticLMTrainer(Trainer):
         # trainer_state.json, saved with the checkpoint, holds the count a resume continues from.
         self._read_token_count()
         super()._save_checkpoint(model, trial)
+
+    def evaluation_loop(self, *args: Any, **kwargs: Any) -> EvalLoopOutput:
+        if self.get_tp_size() > 1:
+            # The processes of a tensor-parallel group score the same blocks, so each holds every loss already;
+            # gathering them would count each block once per process.
+            self.gather_function = self._within_group
+        return super().evaluation_loop(*args, **kwargs)
+
+    def _within_group(self, tensor: torch.Tensor) -> torch.Tensor:
+        """`gather_for_metrics` of one process: the last batch cut to the blocks it holds."""
+        state = self.accelerator.gradient_state
+        return tensor[: state.remainder] if state.end_of_dataloader and state.remainder > 0 else tensor
 
     def _read_token_count(self) -> None:
         readers_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()

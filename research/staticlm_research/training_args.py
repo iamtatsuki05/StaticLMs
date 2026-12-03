@@ -268,7 +268,12 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
 
     def tensor_parallel_size(self) -> int:
         """`tensor_parallel.autotp_size`, after `check_autotp_config`: the AutoTP ranks span all processes and read
-        one batch."""
+        one batch. `parallelism_config.tp_size` is refused: the research entry point does not split models that way."""
+        if self.parallelism_config is not None and self.parallelism_config.tp_size != 1:
+            # Only staticlm train splits a model with parallelism_config.
+            raise ValueError(
+                'parallelism_config.tp_size is for staticlm train; the research runs use DeepSpeed AutoTP'
+            )
         deepspeed_config = load_deepspeed_config(self.deepspeed)
         if deepspeed_config is not None:
             check_autotp_config(deepspeed_config)

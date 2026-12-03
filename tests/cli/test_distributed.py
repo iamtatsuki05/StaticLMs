@@ -49,7 +49,9 @@ def test_deepspeed_autotp_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyP
         'zero_optimization': {'stage': 0, 'stage3_gather_16bit_weights_on_model_save': True},
         'tensor_parallel': {'autotp_size': autotp_size},
     }
-    with pytest.raises(ValueError, match='AutoTP .* has not been checked with StaticLM models; use DDP or ZeRO'):
+    with pytest.raises(
+        ValueError, match='AutoTP .* is not supported by StaticLM models; set parallelism_config.tp_size'
+    ):
         StaticLMTrainingArguments(output_dir=str(tmp_path), use_cpu=True, deepspeed=deepspeed)
 
 
