@@ -5,12 +5,13 @@
     python -m staticlm_research.encoder_grid grid pp2 > p2pp2.yaml        # PP2: learning-rate centre, three bodies
     python -m staticlm_research.encoder_grid grid pp1 --lr eurobert=3e-3 modernbert=2e-3 bert=1e-3 twin=3e-3
     python -m staticlm_research.encoder_grid grid lr_sweep > p2lr.yaml    # B1a: five rates per size, both families
+    python -m staticlm_research.encoder_grid grid schedule --lr eurobert=3e-3 --schedule wsd:0.3  # PP2's cell, P1's WSD
 
 The rules come from the P2 design (sections 2, 4 and 8.2). The ladder is P1's eight sizes (`scaling.SIZES`) with a
 bidirectional Llama-type body (`eurobert`: RoPE, RMSNorm, SwiGLU, no biases), so N_body is P1's (P1's own ladder body
 became the `lfm2` type on 2026-12-03; the encoder keeps the Llama type, which has a bidirectional twin in
 transformers). The data, budgets and batch are P1's; the schedule is a cosine to 10% of the peak; the warmup is
-min(N_trainable tokens of the StaticLM masked LM, 20% of the budget); the rate centre is P1's law
+min(N_trainable tokens of the StaticLM masked LM, 20% of the budget) (`--schedule wsd:0.3` gives P1's instead); the rate centre is P1's law
 3e-3 x (N_trainable / 12.85M)^-0.36 read at the masked LM's trainable count. `modernbert` and `bert` are PP1's
 alternative bodies, at S2 only. Every run trains with `score_masked_only` unless a grid says otherwise, is scored at
 the end on the masked dev CE with a fixed mask (`staticlm_research.evaluate`), and runs the cheap probes
@@ -45,8 +46,26 @@ from staticlm_research.scaling import (
 )
 
 GROUP = 'p2-pilot'
-SCHEDULE = '--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1}'
-"""A cosine to 10% of the peak (design 4.4)."""
+SCHEDULES = ('cosine', 'wsd:0.3')
+"""`cosine`: a cosine to 10% of the peak (design 4.4). `wsd:<share>`: warmup_stable_decay with a linear decay to 0
+over that share of the steps, P1's schedule (2026-12-03), checked against cosine for the masked LM in PP2."""
+
+
+def schedule_flags(schedule: str, total_steps: int) -> str:
+    if schedule == 'cosine':
+        return '--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1}'
+    kind, _, share = schedule.partition(':')
+    if kind != 'wsd':
+        raise ValueError(f'schedule must be cosine or wsd:<share>, got {schedule!r}')
+    kwargs = f'{{"num_decay_steps":{round(float(share) * total_steps)},"decay_type":"linear","min_lr_ratio":0.0}}'
+    return f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {kwargs}'
+
+
+def schedule_tag(schedule: str) -> str:
+    """The schedule in a grid name: nothing for cosine, the default, so that the PP2 names stay as they ran."""
+    return '' if schedule == 'cosine' else '_' + schedule.replace(':', '')
+
+
 FAMILIES = {'static': 'static_small', 'twin': 'learned'}
 """Family -> input_embedding: StaticLM and its twin with a learned input table, both with an untied learned output."""
 
@@ -116,7 +135,7 @@ def warmup_steps(size: Size, budget: str) -> int:
     return max(1, round(tokens / TOKENS_PER_STEP))
 
 
-def run_flags(size: Size, budget: str, lr: float, body: str = 'eurobert') -> str:
+def run_flags(size: Size, budget: str, lr: float, body: str = 'eurobert', schedule: str = 'cosine') -> str:
     """Flags of one run but its input (`overrides`): body and size, data budget (the first blocks of the training
     files, one epoch), schedule, warmup, rate, dev CE 20 times, and the probes every fifth evaluation (about 25, 50,
     75 and 100%). The 20 in-training dev CEs are evenly spaced and drawn with the training collator's random masks
@@ -131,7 +150,7 @@ def run_flags(size: Size, budget: str, lr: float, body: str = 'eurobert') -> str
     micro = MICRO_BATCH.get(size.name, BATCH)
     flags = [
         f'--config_name {spec.config} --train_blocks {" ".join(BLOCKS.format(file) for file in files)}',
-        f'--text_config_overrides {spec.overrides(size)} {SCHEDULE}',
+        f'--text_config_overrides {spec.overrides(size)} {schedule_flags(schedule, total)}',
         f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget)} --learning_rate {lr:.3e}',
         f'--per_device_train_batch_size {micro} --eval_steps {eval_steps}',
     ]
@@ -162,9 +181,11 @@ def overrides(family: str, masked_only: bool) -> str:
     return f'--config_overrides {",".join(fields)}'
 
 
-def cell_flags(size: Size, budget: str, lr: float, body: str, family: str, masked_only: bool = True) -> str:
+def cell_flags(
+    size: Size, budget: str, lr: float, body: str, family: str, masked_only: bool = True, schedule: str = 'cosine'
+) -> str:
     """`run_flags` of a cell and its `overrides`."""
-    return f'{run_flags(size, budget, lr, body)} {overrides(family, masked_only)}'
+    return f'{run_flags(size, budget, lr, body, schedule)} {overrides(family, masked_only)}'
 
 
 S2 = next(size for size in SIZES if size.name == 'S2')
@@ -206,33 +227,44 @@ def pp2_grid(budget: str = '0.353') -> dict[str, Any]:
     return _grid(f'p2pp2_d{budget}', axes, rules)
 
 
-def pp1_grid(rates: dict[str, float], budget: str = '0.706') -> dict[str, Any]:
+def pp1_grid(rates: dict[str, float], budget: str = '0.706', schedule: str = 'cosine') -> dict[str, Any]:
     """PP1: S2 at 0.706B, StaticLM with each body at its PP2 rate (`rates[body]`) and the twin (`rates['twin']`)."""
     rules = [
         {
             'when': {'cell': [f'{body}-{family}']},
-            'flags': cell_flags(S2, budget, rates['twin' if family == 'twin' else body], body, family),
+            'flags': cell_flags(
+                S2, budget, rates['twin' if family == 'twin' else body], body, family, schedule=schedule
+            ),
         }
         for body, family in _body_family_cells()
     ]
     axes = {'cell': {f'{body}-{family}': '' for body, family in _body_family_cells()}, 'seed': {'s0': '--seed 0'}}
     # The rates are in the name, so a grid with other rates never takes these runs' outputs as its own.
     tag = hashlib.sha256(json.dumps(rates, sort_keys=True).encode()).hexdigest()[:6]
-    return _grid(f'p2pp1_d{budget}_r{tag}', axes, rules)
+    return _grid(f'p2pp1_d{budget}_r{tag}{schedule_tag(schedule)}', axes, rules)
+
+
+def schedule_grid(lr: float, schedule: str, budget: str = '0.353') -> dict[str, Any]:
+    """One PP2 cell, S2 `eurobert` StaticLM at `lr`, under another schedule, to set beside PP2's cosine run."""
+    axes = {'cell': {'eurobert-static': ''}, 'lr': {f'{lr:g}': ''}, 'seed': {'s0': '--seed 0'}}
+    rules = [{'when': {}, 'flags': cell_flags(S2, budget, lr, 'eurobert', 'static', schedule=schedule)}]
+    return _grid(f'p2sched_d{budget}{schedule_tag(schedule)}', axes, rules)
 
 
 SIZE_NAMES = tuple(size.name for size in SIZES)
 LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
 
 
-def lr_sweep_grid(budget: str = '0.353', sizes: tuple[str, ...] = SIZE_NAMES) -> dict[str, Any]:
+def lr_sweep_grid(
+    budget: str = '0.353', sizes: tuple[str, ...] = SIZE_NAMES, schedule: str = 'cosine'
+) -> dict[str, Any]:
     """B1a: five rates a factor of about sqrt(2) apart around each size's centre, StaticLM and twin, `eurobert`."""
     chosen = [size for size in SIZES if size.name in sizes]
     rules: list[dict[str, Any]] = []
     for size in chosen:
         for family in FAMILIES:
             for label, multiplier in LR_MULTIPLIERS.items():
-                flags = cell_flags(size, budget, lr_centre(size) * multiplier, 'eurobert', family)
+                flags = cell_flags(size, budget, lr_centre(size) * multiplier, 'eurobert', family, schedule=schedule)
                 rules.append({'when': {'size': [size.name], 'family': [family], 'lr': [label]}, 'flags': flags})
     if 'S7' in sizes:
         rules.append({'when': {'size': ['S7']}, 'tier': 1})  # the largest body last, as in P1
@@ -242,7 +274,7 @@ def lr_sweep_grid(budget: str = '0.353', sizes: tuple[str, ...] = SIZE_NAMES) ->
         'lr': dict.fromkeys(LR_MULTIPLIERS, ''),
         'seed': {'s0': '--seed 0'},
     }
-    return _grid(f'p2lr_d{budget}', axes, rules)
+    return _grid(f'p2lr_d{budget}{schedule_tag(schedule)}', axes, rules)
 
 
 def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
@@ -294,13 +326,12 @@ def in_checkout(grid: dict[str, Any], code: str) -> dict[str, Any]:
     return yaml.safe_load(re.sub(r'(?<![\w/])code/', f'{code}/', text))
 
 
-def _rates(pairs: list[str]) -> dict[str, float]:
+def _rates(pairs: list[str], needed: tuple[str, ...] = (*BODIES, 'twin')) -> dict[str, float]:
     rates = {}
     for pair in pairs:
         name, _, value = pair.partition('=')
         rates[name] = float(value)
-    needed = {*BODIES, 'twin'}
-    if set(rates) != needed:
+    if set(rates) != set(needed):
         raise SystemExit(f'--lr needs one rate for each of {sorted(needed)}, got {sorted(rates)}')
     return rates
 
@@ -309,9 +340,12 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
-    grid.add_argument('kind', choices=('canary', 'pp2', 'pp1', 'lr_sweep'))
+    grid.add_argument('kind', choices=('canary', 'pp2', 'pp1', 'schedule', 'lr_sweep'))
     grid.add_argument('--budget', choices=sorted(BUDGETS))
-    grid.add_argument('--lr', nargs='+', default=[], help='pp1: body=rate for each body and twin=rate.')
+    grid.add_argument(
+        '--lr', nargs='+', default=[], help='pp1: body=rate for each body and twin=rate; schedule: eurobert=rate.'
+    )
+    grid.add_argument('--schedule', default='cosine', help='pp1, schedule, lr_sweep: cosine or wsd:<share>.')
     grid.add_argument('--sizes', nargs='+', default=list(SIZE_NAMES), help='lr_sweep: the sizes.')
     grid.add_argument(
         '--code', default='code', help="The run root's link to the checkout the runs read their configs from."
@@ -342,9 +376,11 @@ def main(argv: list[str] | None = None) -> None:
     elif args.kind == 'pp2':
         out = pp2_grid(args.budget or '0.353')
     elif args.kind == 'pp1':
-        out = pp1_grid(_rates(args.lr), args.budget or '0.706')
+        out = pp1_grid(_rates(args.lr), args.budget or '0.706', args.schedule)
+    elif args.kind == 'schedule':
+        out = schedule_grid(_rates(args.lr, ('eurobert',))['eurobert'], args.schedule, args.budget or '0.353')
     else:
-        out = lr_sweep_grid(args.budget or '0.353', tuple(args.sizes))
+        out = lr_sweep_grid(args.budget or '0.353', tuple(args.sizes), args.schedule)
     print(f'# Written by python -m staticlm_research.encoder_grid {" ".join(sys.argv[1:] if argv is None else argv)}')
     print(yaml.safe_dump(in_checkout(out, args.code), sort_keys=False, width=1000), end='')
 

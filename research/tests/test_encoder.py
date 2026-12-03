@@ -225,3 +225,20 @@ def test_the_probes_need_a_masked_language_model(train_config: dict[str, Any], p
         build_trainer(parse(train_config | {'encoder_probe_steps': 2}))
     with pytest.raises(ValueError, match='encoder_probe_steps must be at least 1'):
         parse(train_config | {'encoder_probe_steps': 0})
+
+
+def test_the_schedule_check_is_pp2s_eurobert_cell_under_wsd() -> None:
+    cosine = next(run for run in expand(pp2_grid()) if run.name == 'p2pp2_d0.353_eurobert-static_3e-3_s0')
+    (wsd,) = expand(encoder_grid.schedule_grid(3e-3, 'wsd:0.3'))
+
+    assert wsd.name == 'p2sched_d0.353_wsd0.3_eurobert-static_0.003_s0'
+    assert _flag(wsd.flags, '--lr_scheduler_type') == ['warmup_stable_decay']
+    assert _flag(wsd.flags, '--lr_scheduler_kwargs') == [
+        '{"num_decay_steps":1615,"decay_type":"linear","min_lr_ratio":0.0}'
+    ]
+    # Everything else is the cosine run's.
+    for flag in ('--warmup_steps', '--learning_rate', '--max_train_samples', '--config_overrides', '--eval_steps'):
+        assert _flag(wsd.flags, flag) == _flag(cosine.flags, flag)
+    assert pp1_grid({'eurobert': 3e-3, 'modernbert': 2e-3, 'bert': 1e-3, 'twin': 4e-3}, schedule='wsd:0.3')[
+        'name'
+    ].endswith('_wsd0.3')
