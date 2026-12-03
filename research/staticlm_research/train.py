@@ -121,13 +121,11 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
     if isinstance(model, SpanLM):
         check_whole_spans(data_args.block_size, model.config.span_length)
-    # labels as in run_clm.py; for run_mlm.py's masked language model and for packed rows the collator makes them.
     blocks = partial(
         tokenize_into_blocks,
         tokenizer=tokenizer,
         block_size=block_size,
         args=data_args,
-        labels=not (data_args.mlm or data_args.packing),
     )
     with args.main_process_first(desc='tokenizing and grouping the texts'):
         train_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'train')), data_args.max_train_samples)

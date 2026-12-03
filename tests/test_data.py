@@ -31,19 +31,14 @@ def tokenizer(tmp_path: Path) -> BertTokenizer:
     return save_tokenizer(tmp_path / 'tokenizer', V)
 
 
-def _blocks(
-    args: DataArguments, tokenizer: BertTokenizer, block_size: int, labels: bool = True
-) -> list[dict[str, Any]]:
-    return list(tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, block_size, args, labels))
+def _blocks(args: DataArguments, tokenizer: BertTokenizer, block_size: int) -> list[dict[str, Any]]:
+    return list(tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, block_size, args))
 
 
 def test_group_texts_concatenates_a_batch_and_drops_its_remainder() -> None:
-    examples = {'input_ids': [[1, 2, 3], [4, 5], [6, 7, 8, 9]]}
-    assert group_texts(examples, 4, labels=True) == {
-        'input_ids': [[1, 2, 3, 4], [5, 6, 7, 8]],
-        'labels': [[1, 2, 3, 4], [5, 6, 7, 8]],
-    }
-    assert group_texts(examples, 10, labels=False) == {'input_ids': []}
+    texts = pa.table({'input_ids': pa.chunked_array([[[1, 2, 3]], [[4, 5], [6, 7, 8, 9]]])})
+    assert group_texts(texts, 4).to_pydict() == {'input_ids': [[1, 2, 3, 4], [5, 6, 7, 8]]}
+    assert group_texts(texts, 10).to_pydict() == {'input_ids': []}
 
 
 def test_blocks_are_the_tokens_of_the_non_empty_lines_in_order(tmp_path: Path, tokenizer: BertTokenizer) -> None:
@@ -55,13 +50,13 @@ def test_blocks_are_the_tokens_of_the_non_empty_lines_in_order(tmp_path: Path, t
     blocks = _blocks(DataArguments(validation_file=str(tmp_path / 'valid.txt')), tokenizer, 4)
 
     assert [block['input_ids'] for block in blocks] == [tokens[i : i + 4] for i in range(0, len(tokens) - 3, 4)]
-    assert all(block['labels'] == block['input_ids'] for block in blocks)
+    assert all(block.keys() == {'input_ids'} for block in blocks)
 
 
 def test_add_special_tokens_false_keeps_the_text_tokens_only(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     write_text(tmp_path / 'valid.txt', [[5, 6, 7], [8, 9, 10, 11, 12]])
     args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), add_special_tokens=False)
-    assert [block['input_ids'] for block in _blocks(args, tokenizer, 4, labels=False)] == [
+    assert [block['input_ids'] for block in _blocks(args, tokenizer, 4)] == [
         [5, 6, 7, 8],
         [9, 10, 11, 12],
     ]
@@ -70,8 +65,8 @@ def test_add_special_tokens_false_keeps_the_text_tokens_only(tmp_path: Path, tok
 def test_blocks_declare_their_length(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     write_text(tmp_path / 'valid.txt', [[5, 6, 7]] * 10)
     args = DataArguments(validation_file=str(tmp_path / 'valid.txt'))
-    blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 8, args, labels=True)
-    assert blocks.features == {'input_ids': List(Value('int32'), length=8), 'labels': List(Value('int32'), length=8)}
+    blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 8, args)
+    assert blocks.features == {'input_ids': List(Value('int32'), length=8)}
 
 
 def test_each_batch_of_1000_texts_drops_its_own_remainder(tmp_path: Path, tokenizer: BertTokenizer) -> None:
@@ -81,7 +76,7 @@ def test_each_batch_of_1000_texts_drops_its_own_remainder(tmp_path: Path, tokeni
     tokens = list(chain(*tokenizer(['w0'] * 1500)['input_ids']))
     kept = tokens[: 428 * 7] + tokens[3000 : 3000 + 214 * 7]
 
-    blocks = _blocks(DataArguments(validation_file=str(tmp_path / 'valid.txt')), tokenizer, 7, labels=False)
+    blocks = _blocks(DataArguments(validation_file=str(tmp_path / 'valid.txt')), tokenizer, 7)
 
     assert [block['input_ids'] for block in blocks] == [kept[i : i + 7] for i in range(0, len(kept), 7)]
 
@@ -103,9 +98,9 @@ def test_a_streamed_parquet_file_gives_the_same_blocks(tmp_path: Path, tokenizer
         for start, stop in pairwise([0, 300, 1300, 1307, 1971, 2501]):
             writer.write_table(pa.table({'text': texts[start:stop]}))
     args = DataArguments(validation_file=str(path))
-    expected = _blocks(args, tokenizer, 16, labels=False)
+    expected = _blocks(args, tokenizer, 16)
     args.streaming = True
-    assert _blocks(args, tokenizer, 16, labels=False) == expected
+    assert _blocks(args, tokenizer, 16) == expected
 
 
 def test_a_process_exits_cleanly_after_reading_part_of_a_parquet_stream(tmp_path: Path) -> None:
@@ -118,7 +113,7 @@ from transformers import AutoTokenizer
 from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
 args = DataArguments(validation_file='slow://{path}', streaming=True)
 tokenizer = AutoTokenizer.from_pretrained({str(tmp_path / 'tokenizer')!r})
-blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 16, args, labels=False)
+blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 16, args)
 print(sum(1 for _ in first_blocks(blocks, 1800)))
 """
     # A separate process: the abort this guards against happens when the interpreter exits.
@@ -162,7 +157,7 @@ def test_the_cache_is_reused_when_only_other_arguments_change(tmp_path: Path, to
 
     def cache_files(**fields: Any) -> list[str]:
         args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), **fields)
-        blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 4, args, labels=True)
+        blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 4, args)
         return [entry['filename'] for entry in blocks.cache_files]
 
     first = cache_files()
@@ -180,7 +175,7 @@ def test_a_dataset_directory_with_a_validation_split_keeps_it(tmp_path: Path) ->
 def test_the_text_column_or_else_the_first_column_is_read(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     path = tmp_path / 'valid.parquet'
     pq.write_table(pa.table({'body': ['w0 w1 w2'], 'other': ['w9']}), path)
-    blocks = _blocks(DataArguments(validation_file=str(path)), tokenizer, 5, labels=False)
+    blocks = _blocks(DataArguments(validation_file=str(path)), tokenizer, 5)
     assert blocks == [{'input_ids': [2, 5, 6, 7, 3]}]
 
 

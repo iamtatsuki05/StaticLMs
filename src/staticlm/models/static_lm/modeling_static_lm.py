@@ -199,7 +199,8 @@ class ProjectedOutput(nn.Module):
     `E` `(V, D)` are the static rows of the output table, fixed (read from the model) or, with `trainable_rows`, a
     trained copy that the model fills from them when it is built. `S` `(V, small_size)` is a learned table. `P` maps the
     model width to the width of the rows, `D + small_size`, and `b` is a per-token bias. `[E | S] z` is computed as
-    `E z_E + S z_S`, so no `(V, D + small_size)` table is built at every step.
+    `E z_E + S z_S`, so no `(V, D + small_size)` table is built at every step, and the second product is added in
+    place, so the sum takes no third `(B, T, V)` tensor.
 
     Every row a mode scores against has expected length 1 at initialization, the median row length of the static
     table, so the logits start at the same scale whatever rows a mode reads. With both parts (`static_small`), each
@@ -256,7 +257,9 @@ class ProjectedOutput(nn.Module):
             return F.linear(z, rows, self.bias)
         z_rows, z_small = z.split([rows.shape[1], self.small.shape[1]], dim=-1)
         # Scaling the (B, T, D) states rather than the (V, D) rows leaves the frozen table as it is and costs D per token.
-        return F.linear(z_rows * self.row_scale, rows, self.bias) + F.linear(z_small, self.small)
+        logits = F.linear(z_rows * self.row_scale, rows, self.bias)
+        logits += F.linear(z_small, self.small)
+        return logits
 
     def cost(self) -> OutputCost:
         """Parameters and per-token multiply-accumulates; see `OutputCost`."""
@@ -1032,7 +1035,8 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             cache (`Cache`, *optional*):
                 The Transformer's key and value cache, when it has one.
             use_cache (`bool`, *optional*):
-                Return the cache.
+                Return the cache. Unset, the Transformer's `use_cache` decides, except with `labels`: a training or
+                scoring step builds no cache unless `use_cache=True` asks for it.
             labels (`torch.Tensor`, *optional*):
                 `(B, T)` ids, usually `input_ids`. The loss shifts them: `logits[:, t]` is scored against
                 `labels[:, t + 1]`. `-100` is ignored.
@@ -1046,6 +1050,8 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             `CausalLMOutputWithPast`: `(B, T, V)` `logits` and, if `labels` is given, the mean token cross-entropy
             `loss`.
         """
+        if labels is not None and use_cache is None:
+            use_cache = False
         out = self.model(
             input_ids,
             attention_mask=attention_mask,

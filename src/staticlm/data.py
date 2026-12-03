@@ -9,9 +9,9 @@ batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF
 
 import logging
 from functools import partial
-from itertools import chain
 from typing import Annotated, Any, ClassVar, Literal
 
+import pyarrow as pa
 import pyarrow.compute as pc
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
 from pydantic import ConfigDict, Field
@@ -218,20 +218,16 @@ def resolve_block_size(block_size: int | None, max_position_embeddings: int) -> 
     return block_size
 
 
-def group_texts(examples: dict[str, list[list[int]]], block_size: int, labels: bool) -> dict[str, list[list[int]]]:
-    """`run_clm.py`'s `group_texts`: concatenate the texts of a batch and cut them into blocks of `block_size`.
+def group_texts(texts: pa.Table, block_size: int) -> pa.Table:
+    """`run_clm.py`'s `group_texts` on Arrow: concatenate the `input_ids` of a batch of texts and cut them into
+    blocks of `block_size`, without turning the ids into Python lists.
 
-    The tokens after the last full block of the batch are dropped. With `labels`, each block's labels are a copy of
-    its `input_ids` (the causal language model shifts them itself).
+    The tokens after the last full block of the batch are dropped. Unlike `run_clm.py`'s, the blocks hold no `labels`:
+    `staticlm.data_collator.causal_lm_collator` copies them from `input_ids` in each batch.
     """
-    concatenated = {key: list(chain(*values)) for key, values in examples.items()}
-    total_length = len(concatenated['input_ids']) // block_size * block_size
-    result = {
-        key: [ids[i : i + block_size] for i in range(0, total_length, block_size)] for key, ids in concatenated.items()
-    }
-    if labels:
-        result['labels'] = result['input_ids'].copy()
-    return result
+    ids = texts['input_ids'].combine_chunks().flatten()
+    blocks = pa.FixedSizeListArray.from_arrays(ids.slice(0, len(ids) // block_size * block_size), block_size)
+    return pa.table({'input_ids': blocks})
 
 
 def _token_count(rows: Dataset) -> int:
@@ -258,16 +254,13 @@ def pack_documents(documents: Dataset, block_size: int, strategy: str, map_kwarg
 
 
 def tokenize_into_blocks(
-    raw: TextDataset, tokenizer: PreTrainedTokenizerBase, block_size: int, args: DataArguments, labels: bool
+    raw: TextDataset, tokenizer: PreTrainedTokenizerBase, block_size: int, args: DataArguments
 ) -> TextDataset:
     """Tokenize every non-empty text of `raw` and cut the tokens into blocks of `block_size` (`group_texts`).
 
-    Each block holds `input_ids` and, with `labels`, `labels`, both declared as lists of exactly `block_size` ids.
-    With `args.packing`, the texts are packed instead (`pack_documents`): each row holds
-    `input_ids` and `seq_lengths`, and the packed collators make the labels.
+    Each block holds `input_ids`, declared as a list of exactly `block_size` ids; the collators make the labels. With
+    `args.packing`, the texts are packed instead (`pack_documents`): each row holds `input_ids` and `seq_lengths`.
     """
-    if args.packing and labels:
-        raise ValueError('packed rows hold no labels: the packed collators make the labels')
     # A stream may learn its columns only from its first row.
     column_names = list(raw.features or next(iter(raw)))
     text_column_name = 'text' if 'text' in column_names else column_names[0]
@@ -275,8 +268,8 @@ def tokenize_into_blocks(
     add_special_tokens = args.add_special_tokens
 
     def tokenize_function(examples: dict[str, list[str]]) -> dict[str, list[list[int]]]:
-        # An empty or blank line would add a block of special tokens only. The model reads input_ids and labels, so
-        # the tokenizer's attention_mask and token_type_ids are not kept.
+        # An empty or blank line would add a block of special tokens only. The model reads input_ids, so the
+        # tokenizer's attention_mask and token_type_ids are not kept.
         texts = [text for text in examples[text_column_name] if text.strip()]
         return dict(
             tokenizer(
@@ -287,8 +280,7 @@ def tokenize_into_blocks(
             )
         )
 
-    block = List(Value('int32'), length=block_size)
-    features = Features({'input_ids': block, 'labels': block} if labels else {'input_ids': block})
+    features = Features({'input_ids': List(Value('int32'), length=block_size)})
     map_kwargs: dict[str, Any] = {}
     if not args.streaming:
         map_kwargs = {'num_proc': args.preprocessing_num_workers, 'load_from_cache_file': not args.overwrite_cache}
@@ -296,9 +288,10 @@ def tokenize_into_blocks(
     if args.packing:
         assert isinstance(tokenized, Dataset)  # packing refuses streaming
         return pack_documents(tokenized, block_size, args.packing_strategy, map_kwargs)
-    return tokenized.map(
-        partial(group_texts, block_size=block_size, labels=labels), batched=True, features=features, **map_kwargs
+    blocks = tokenized.with_format('arrow').map(
+        partial(group_texts, block_size=block_size), batched=True, features=features, **map_kwargs
     )
+    return blocks.with_format(None)
 
 
 def first_blocks(blocks: TextDataset, count: int | None) -> TextDataset:

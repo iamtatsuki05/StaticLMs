@@ -190,6 +190,27 @@ def test_a_model_built_in_memory_is_scored_on_rows_of_input_ids() -> None:
     assert result.staticlm_version == staticlm.__version__
 
 
+def test_the_cross_entropy_is_that_of_each_position_against_the_next_token_to_the_bit(tmp_path: Path) -> None:
+    model, rows = _model(), _rows()
+    blocks = torch.tensor([row['input_ids'] for row in rows])
+    packed = [{'input_ids': row['input_ids'][:13], 'seq_lengths': [5, 1, 7]} for row in rows]
+    packer = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
+    batch = packer(packed)
+    with torch.no_grad():
+        ce = token_cross_entropy(model(blocks).logits[:, :-1], blocks[:, 1:]).mean(dim=1)
+        labels = batch['labels'][:, 1:]
+        losses = token_cross_entropy(
+            model(batch['input_ids'], document_ids=batch['document_ids']).logits[:, :-1], labels
+        )
+        packed_ce = losses.sum(dim=1) / (labels != -100).sum(dim=1)
+
+    assert torch.equal(next(causal_lm_metrics(model, blocks))[1], ce)
+    result = evaluate_language_model(model, rows, batch_size=len(rows), bootstrap_samples=50)
+    assert result.metrics['ce'] == bootstrap_interval(ce.numpy(), 50)
+    result = evaluate_language_model(model, packed, batch_size=len(rows), bootstrap_samples=50, data_collator=packer)
+    assert result.metrics['ce'] == bootstrap_interval(packed_ce.numpy(), 50)
+
+
 def test_metrics_replace_the_cross_entropy_or_add_to_it() -> None:
     model, rows = _model(), _rows()
 

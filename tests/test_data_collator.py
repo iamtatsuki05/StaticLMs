@@ -11,12 +11,12 @@ import pytest
 import torch
 import torch.nn.functional as F
 from datasets import Dataset
-from transformers import BertTokenizer, DynamicCache, PreTrainedModel
+from transformers import BertTokenizer, DynamicCache, PreTrainedModel, default_data_collator
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import DataTrainingArguments
 from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
-from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
+from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, causal_lm_collator
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
 
@@ -38,7 +38,7 @@ def _documents(path: Path, count: int = 300, longest: int = 12) -> list[list[int
 
 
 def _rows(args: DataArguments, tokenizer: BertTokenizer, block_size: int) -> Dataset:
-    rows = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, block_size, args, labels=False)
+    rows = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, block_size, args)
     assert isinstance(rows, Dataset)
     return rows
 
@@ -50,6 +50,20 @@ def _segments(row: dict[str, Any]) -> list[list[int]]:
         start += length
     assert start == len(ids)
     return segments
+
+
+def test_the_causal_batch_of_blocks_is_that_of_blocks_with_a_labels_column(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    _documents(tmp_path / 'valid.txt')
+    blocks = list(_rows(DataArguments(validation_file=str(tmp_path / 'valid.txt')), tokenizer, 8))[:4]
+
+    batch = causal_lm_collator(blocks)
+
+    expected = default_data_collator([{**block, 'labels': block['input_ids']} for block in blocks])
+    assert batch.keys() == expected.keys() == {'input_ids', 'labels'}
+    assert all(torch.equal(batch[key], expected[key]) and batch[key].dtype == expected[key].dtype for key in batch)
+    assert batch['labels'].data_ptr() != batch['input_ids'].data_ptr()
 
 
 def test_bfd_puts_each_document_whole_in_one_row(tmp_path: Path, tokenizer: BertTokenizer) -> None:
@@ -100,7 +114,7 @@ def test_rows_are_cached_apart_from_blocks_and_by_strategy(tmp_path: Path, token
 
     def cache_files(**fields: Any) -> list[str]:
         args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), **fields)
-        rows = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 8, args, labels=False)
+        rows = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 8, args)
         return [entry['filename'] for entry in rows.cache_files]
 
     blocks = cache_files()
@@ -113,13 +127,6 @@ def test_rows_are_cached_apart_from_blocks_and_by_strategy(tmp_path: Path, token
         'input_ids'
     ]
     assert _rows(DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True), tokenizer, 8)['seq_lengths']
-
-
-def test_packed_rows_take_no_labels(tmp_path: Path, tokenizer: BertTokenizer) -> None:
-    _documents(tmp_path / 'valid.txt')
-    args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True)
-    with pytest.raises(ValueError, match='the packed collators make the labels'):
-        tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 8, args, labels=True)
 
 
 @pytest.mark.parametrize(

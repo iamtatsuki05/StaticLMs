@@ -441,6 +441,19 @@ def test_cache_gives_the_logits_of_a_full_pass() -> None:
     torch.testing.assert_close(step[:, -1], logits(model, x)[:, -1])
 
 
+def test_a_forward_with_labels_builds_no_cache_unless_asked() -> None:
+    model = make_model(num_hidden_layers=2).train()
+    x = torch.randint(0, V, (2, T))
+    assert model.config.get_text_config().use_cache
+
+    trained, cached = model(x, labels=x), model(x, labels=x, use_cache=True)
+
+    assert trained.cache is None and cached.cache is not None and model(x).cache is not None
+    assert torch.equal(trained.logits, cached.logits) and torch.equal(trained.loss, cached.loss)
+    params = [p for p in model.parameters() if p.requires_grad]
+    assert all(map(torch.equal, torch.autograd.grad(trained.loss, params), torch.autograd.grad(cached.loss, params)))
+
+
 @pytest.mark.parametrize('output_embedding', sorted(OUTPUTS))
 @pytest.mark.parametrize('do_sample', [False, True])
 def test_generate_gives_the_same_tokens_with_and_without_the_cache(do_sample: bool, output_embedding: str) -> None:
@@ -897,6 +910,27 @@ def test_static_small_scores_against_the_fixed_rows_beside_a_learned_table(outpu
     torch.testing.assert_close(logits(model, x), expected)
     train_steps(model)
     assert not torch.allclose(rows[:, -S:], head.small)  # the learned table trains
+
+
+@pytest.mark.parametrize('autocast', [False, True])
+def test_static_small_logits_and_gradients_are_those_of_the_two_products_added(autocast: bool) -> None:
+    model = make_output_model('static_small').train()
+    x = torch.randint(0, V, (4, T))
+    head = model.lm_head
+    assert isinstance(head, ProjectedOutput) and head.small is not None
+    with torch.no_grad():
+        head.bias.normal_()
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=autocast):
+        hidden = model.model(x).last_hidden_state
+        actual = head(hidden, model.output_table)
+        z_rows, z_small = head.proj(hidden).split([D, S], dim=-1)
+        rows = model.output_table.to(z_rows.dtype)
+        expected = F.linear(z_rows * 2**-0.5, rows, head.bias) + F.linear(z_small, head.small)
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    gradients = torch.autograd.grad(actual.float().square().mean(), params, retain_graph=True)
+    assert torch.equal(actual, expected)
+    assert all(map(torch.equal, gradients, torch.autograd.grad(expected.float().square().mean(), params)))
 
 
 @pytest.mark.parametrize('output_embedding', UNIT_OUTPUTS)

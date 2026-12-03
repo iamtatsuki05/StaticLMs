@@ -258,9 +258,7 @@ def _score_and_write(
     block_size: int,
 ) -> EvaluationResult:
     raw = load_raw_dataset(data_args, 'validation')
-    dataset = first_blocks(
-        tokenize_into_blocks(raw, tokenizer, block_size, data_args, labels=False), data_args.max_eval_samples
-    )
+    dataset = first_blocks(tokenize_into_blocks(raw, tokenizer, block_size, data_args), data_args.max_eval_samples)
     try:
         result = score(dataset)
     except NoBlocksError as error:

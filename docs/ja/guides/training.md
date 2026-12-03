@@ -17,13 +17,13 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 3. `group_texts` が 1,000 テキストずつの batch ごとにトークンを連結し、`block_size` トークン(既定値かつ上限は、モデルの Transformer の `max_position_embeddings`)のブロックに切ります。ブロックは 2 つのテキストの境目をまたぐことがあります。各 batch の最後の完全なブロックより後ろのトークンは捨てます。
 4. Trainer はブロックを epoch ごとに新しいランダムな順(`seed` で決まる)で読みます。epoch 数は `num_train_epochs` で決まります。`max_steps` を指定するとそちらが優先され、ブロックを読み切ると Trainer が次の epoch を始めます。`max_train_samples` と `max_eval_samples` は先頭のブロックだけを残します。
 
-各ブロックは `input_ids` を持ち、因果言語モデルでは `input_ids` のコピーである `labels` も持ちます(ずらすのはモデルの側です)。masked language model のブロックは `input_ids` だけで、ラベルは collator が作ります([masked language model](#masked-language-model) を参照)。
+各ブロックが持つのは `input_ids` だけです。ラベルは collator が作ります。因果言語モデルでは batch ごとに `input_ids` をコピーし(ずらすのはモデルの側です)、masked language model ではマスクしたトークンをラベルにします([masked language model](#masked-language-model) を参照)。
 
 `run_clm.py` と `run_mlm.py` との違いは次のとおりです。
 
 - 空のテキストと空白だけのテキストは飛ばします。`run_clm.py` ならそれぞれを `[CLS] [SEP]` にトークン化します。wikitext-2 の validation の split では、3,760 行のうち 1,299 行が空白です。
 - `add_special_tokens: false` にすると本文のトークンだけを残します。同梱の WikiText-103 の設定はこれを使い、ブロックを予備実験で学習した窓と同じにしています。
-- ブロックに残すのは `input_ids`(と `labels`)だけで、tokenizer の `attention_mask` と `token_type_ids` は残しません。どのブロックも埋まっているので mask はすべて 1 になり、GPT-2 の Transformer は `token_type_ids` を渡すと token type の埋め込みを足してしまうためです。
+- ブロックに残すのは `input_ids` だけで、tokenizer の `attention_mask` と `token_type_ids` は残しません。どのブロックも埋まっているので mask はすべて 1 になり、GPT-2 の Transformer は `token_type_ids` を渡すと token type の埋め込みを足してしまうためです。`run_clm.py` のブロックは `input_ids` のコピーである `labels` も持ちますが、staticlm では collator が batch ごとにそのコピーを作るので、キャッシュにはブロックを 1 回だけ書きます。
 - `block_size` の既定値はモデルの Transformer の `max_position_embeddings`(同梱の言語モデルでは 512)で、これを超える値は指定できません。`run_clm.py` は tokenizer の `model_max_length` を使い、1,024 で頭打ちにします。
 - ファイルは `.parquet`(FineWeb)でも構いません。`dataset_name` とファイルを一緒に指定すると、ファイルを無視するのではなくエラーにします。`train_file` と `validation_file` は別々に読むので、評価しない run は validation のファイルを読みません。
 - `streaming` には validation の split がある data(`validation_file`、またはその split を持つ dataset)が必要で、ないときはエラーにします。`run_clm.py` は stream の行を番号で振り分けますが、dataloader の worker はそれぞれ自分の shard の行を 0 から数えるので、学習と `staticlm eval` で別の行を取り分けることになるためです。
@@ -36,7 +36,7 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 
 ### キャッシュとオフラインのノード
 
-`datasets.map` の 2 つの段(トークン化と連結・分割)は、`datasets` のキャッシュ `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)に Arrow のファイルを書きます。テキスト、tokenizer、`add_special_tokens`、`block_size` が同じなら、次の run はトークン化し直さずにそれを読みます(ほかの引数はキャッシュに影響しません)(`overwrite_cache: true` ならトークン化し直します)。最初の run では、生のテキストもそこで Arrow に変換し、Hub のデータもその下にダウンロードします。FineWeb の 20,000 文書で測ると、1 トークンあたり生のテキストの列が 4.6 バイト、トークン化したテキストが 4.0 バイト、ブロックが 8.0 バイト(int32 の input_ids と labels)でした。706M トークンの FineWeb のファイルなら、ダウンロードの 2.15 GB に加えて約 12 GB を使います。そのトークン化には、Apple M シリーズのノート PC の 1 プロセスで約 5 分かかります(標本の 13.7M トークンで 6 秒)。`preprocessing_num_workers` を指定すれば複数のプロセスに分けられます。キャッシュはノードのローカルディスクか scratch に置いてください。ほかの job が書き込んで埋まる共有のディスクは避けます。
+`datasets.map` の 2 つの段(トークン化と連結・分割)は、`datasets` のキャッシュ `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)に Arrow のファイルを書きます。テキスト、tokenizer、`add_special_tokens`、`block_size` が同じなら、次の run はトークン化し直さずにそれを読みます(ほかの引数はキャッシュに影響しません)(`overwrite_cache: true` ならトークン化し直します)。最初の run では、生のテキストもそこで Arrow に変換し、Hub のデータもその下にダウンロードします。FineWeb の 20,000 文書で測ると、1 トークンあたり生のテキストの列が 4.6 バイト、トークン化したテキストが 4.0 バイト、ブロックが 4.0 バイト(int32 の input_ids)でした。706M トークンの FineWeb のファイルなら、ダウンロードの 2.15 GB に加えて約 9 GB を使います。そのトークン化には、Apple M シリーズのノート PC の 1 プロセスで約 5 分かかります(標本の 13.7M トークンで 6 秒)。`preprocessing_num_workers` を指定すれば複数のプロセスに分けられます。キャッシュはノードのローカルディスクか scratch に置いてください。ほかの job が書き込んで埋まる共有のディスクは避けます。
 
 ```bash
 export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
@@ -85,7 +85,7 @@ staticlm train examples/config/train/mlm_static.yaml
 staticlm train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
 ```
 
-ブロックは、言語モデルのブロックから `labels` を除いたものです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。ブロックには `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。`run_mlm.py` は代わりに tokenizer の `special_tokens_mask` を残しますが、これが印を付けるのは tokenizer が足した `[CLS]` と `[SEP]` だけなので、`[UNK]`(wikitext-2 の validation の split の 243,578 トークンのうち 107 個)や本文に書かれた `[MASK]` をマスクすることがあります。マスクはブロックを読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。因果言語モデルを採点する `staticlm eval` は、masked language model の checkpoint を指標の計算前に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。
+ブロックは言語モデルのブロックと同じです。transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` が batch ごとにマスクします。トークンの `mlm_probability`(既定 0.15)を選び、選んだもののうち 80% を `[MASK]` に、10% をランダムなトークンに置き換え、10% はそのまま残します。選ばなかった位置のラベルは -100 です。ブロックには `special_tokens_mask` がないので、collator はどの id が特殊トークンかを tokenizer に問い合わせ、`[CLS]`、`[SEP]`、`[PAD]`、`[UNK]`、`[MASK]` を選びません。`run_mlm.py` は代わりに tokenizer の `special_tokens_mask` を残しますが、これが印を付けるのは tokenizer が足した `[CLS]` と `[SEP]` だけなので、`[UNK]`(wikitext-2 の validation の split の 243,578 トークンのうち 107 個)や本文に書かれた `[MASK]` をマスクすることがあります。マスクはブロックを読むたびに引き直すので(評価でも同じ)、同じ checkpoint を 2 回評価すると値が少し変わります。log される `perplexity` はマスクしたトークンの loss の指数で、言語モデルの perplexity ではありません。因果言語モデルを採点する `staticlm eval` は、masked language model の checkpoint を指標の計算前に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。
 
 `examples/config/train/mlm_static.yaml` は、幅 256 の BERT の層 1 つ(`examples/config/model/mlm_static.json`)を static な入力で学習します。幅、ブロック、トークン数、schedule は `lm_static.yaml` と同じです。BERT の config には、言語モデルと同じく `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 と書き(BERT の既定値は 0.1)、`type_vocab_size: 1` にしています。staticlm は `token_type_ids` を読まないので、BERT はどの位置にも 1 行目の token type を足し、2 行目は学習されないからです。
 
@@ -334,7 +334,7 @@ data_args = DataArguments(
     dataset_name='Salesforce/wikitext', dataset_config_name='wikitext-103-raw-v1', add_special_tokens=False
 )
 raw = load_raw_dataset(data_args, 'validation')
-blocks = first_blocks(tokenize_into_blocks(raw, tokenizer, 512, data_args, labels=False), 480)
+blocks = first_blocks(tokenize_into_blocks(raw, tokenizer, 512, data_args), 480)
 result = evaluate_language_model(model, blocks)
 print(result.metrics['ce'])  # {'mean': ..., 'ci_low': ..., 'ci_high': ...}
 
@@ -353,7 +353,7 @@ packed_args = DataArguments(
     add_special_tokens=False,
     packing=True,
 )
-rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokenizer, 512, packed_args, labels=False)
+rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokenizer, 512, packed_args)
 result = evaluate_language_model(model, rows, data_collator=PackedCausalLMCollator(tokenizer))
 ```
 

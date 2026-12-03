@@ -1,6 +1,7 @@
-"""Packing: whole documents in rows of at most `block_size` tokens, kept apart in attention.
+"""Collators: `causal_lm_collator` for the blocks of `staticlm.data.tokenize_into_blocks`, and the packed collators.
 
-Adapted from MIREI's `packing.py` (https://github.com/iamtatsuki05/MIREI, MIT License).
+Packing puts whole documents in rows of at most `block_size` tokens, kept apart in attention. Adapted from MIREI's
+`packing.py` (https://github.com/iamtatsuki05/MIREI, MIT License).
 
 `trl.data_utils.pack_dataset` packs the tokenized documents by best fit decreasing and records each row's document
 lengths in `seq_lengths`. The collators turn those lengths into `document_ids`, each token's document within its row,
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import torch
-from transformers import DataCollatorForLanguageModeling, PreTrainedTokenizerBase
+from transformers import DataCollatorForLanguageModeling, PreTrainedTokenizerBase, default_data_collator
 
 TRL_REQUIREMENT = 'trl>=1.19.0'
 """The trl of the `packing` extra in pyproject.toml."""
@@ -29,6 +30,17 @@ PACKING_STRATEGIES = ('bfd_split', 'bfd')
 """`trl.data_utils.pack_dataset` strategies that keep the documents apart: `bfd_split` packs the rest of a document
 longer than a row as further documents, `bfd` cuts it off. trl's third, `wrapped`, cuts the concatenation as
 `group_texts` does without packing."""
+
+
+def causal_lm_collator(features: list[Any]) -> dict[str, Any]:
+    """`transformers.default_data_collator`, with `labels` a copy of `input_ids`: the batch of `run_clm.py`'s blocks,
+    whose `labels` column is a copy of `input_ids`. The causal language model shifts the labels itself.
+
+    The blocks hold no labels, which would double the size of their cache.
+    """
+    batch = default_data_collator(features)
+    batch['labels'] = batch['input_ids'].clone()
+    return batch
 
 
 def _segment_lengths(example: Mapping[str, Any]) -> list[int]:
