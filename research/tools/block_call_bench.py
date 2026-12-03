@@ -10,8 +10,9 @@ default) with `export_onnx_model` and `export_dynamic_quantized_onnx_model(layer
 opened with `OnnxBackend.from_pretrained(..., num_threads=...)`. Per model, int8 setting and thread count:
 
 - `step`: one call of the graph with L new positions after a cache of C, as a tuned decoder runs it: every input and
-  output bound once with IOBinding to preallocated arrays, the cache buffers holding the C positions and room for L, and
-  the call's keys, values and convolution states copied into place after it. The graph scores the last position only.
+  output bound once with IOBinding to preallocated arrays, the cache buffers holding the C positions and room for
+  L, and the call's keys, values and convolution states copied into place after it. The graph scores the last
+  position only.
 - `output`: the model's own output layer, quantized as `export_dynamic_quantized_onnx_model` quantizes it, on L rows,
   run alone with IOBinding. A call that scores all L positions costs about step(L) - output(1) + output(L).
 - `library`: one step of `OnnxBackend.logits` (the library's loop) after a prompt of C tokens: the mean over 64 steps,
@@ -25,7 +26,8 @@ call's scores are checked against `OnnxBackend.logits` on the same tokens; the t
 
 Writes OUT/blockcall.csv (`model,quantize,threads,what,context,positions,round,ms`), OUT/profile.csv (ONNX Runtime's
 profile of `step` at the largest context, `calls` calls per L: kernel ms per call by operator type, and `run` for the
-whole call inside ONNX Runtime) and OUT/run.json (versions, CPU, affinity, load, arguments).
+whole call inside ONNX Runtime) and OUT/run.json (versions, machine type, affinity, load, arguments). The buffers
+of `step` are exactly C + L long and C is the same on every call, so u is a lower bound for a loop whose cache grows.
 """
 
 import argparse
@@ -275,6 +277,9 @@ def bench(
             backend = OnnxBackend.from_pretrained(str(model_dir), quantize=quantize, num_threads=threads)
             options = ort.SessionOptions()
             options.intra_op_num_threads = threads
+            # Its idle threads would otherwise spin on the cores the step's own pool runs on (round times of one
+            # step value fell into two clusters 2x apart at 4 threads).
+            options.add_session_config_entry('session.intra_op.allow_spinning', '0')
             output = ort.InferenceSession(str(output_path), options, providers=['CPUExecutionProvider'])
             states = {c: prefill(backend.session, ids) for c, ids in contexts.items()}
             first = Step(backend.session, states[args.contexts[0]], args.contexts[0], max(args.positions), vocab)

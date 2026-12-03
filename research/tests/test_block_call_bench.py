@@ -9,11 +9,12 @@ import numpy as np
 import pytest
 import torch
 
-from tests.backend.models import save_model
+from tests.backend.models import V, save_model
 
-pytest.importorskip('onnx')
-pytest.importorskip('onnxruntime')
+onnx = pytest.importorskip('onnx')
+ort = pytest.importorskip('onnxruntime')
 pytest.importorskip('onnxscript')
+OnnxBackend = pytest.importorskip('staticlm.backend.onnx').OnnxBackend
 
 
 def load_tool() -> ModuleType:
@@ -74,3 +75,26 @@ def test_sampling_draws_the_token_whose_cumulative_probability_first_exceeds_the
     logits = np.concatenate([logits, np.full((4, 1), -np.inf, np.float32)], axis=1)
     draws = tool.sample(logits, np.array([0.2, 0.3, 0.999, 0.6]))
     assert draws.tolist() == [0, 1, 1, 1]
+
+
+def test_the_output_layer_scores_every_row_with_int8_weights(tmp_path: Path) -> None:
+    model = save_model(tmp_path / 'saved', body='lfm2')
+    tool.output_layer(tmp_path / 'saved', tmp_path / 'output.onnx')
+    assert any(t.data_type == onnx.TensorProto.INT8 for t in onnx.load(tmp_path / 'output.onnx').graph.initializer)
+    output = tool.Output(ort.InferenceSession(str(tmp_path / 'output.onnx')), 3, V)
+    output()
+    weight, bias = model.lm_head.weight.detach().numpy(), model.lm_head.bias.detach().numpy()
+    expected = output.x @ weight.T + bias
+    assert output.y.shape == (3, V)
+    np.testing.assert_allclose(output.y, expected, atol=0.02 * np.abs(expected).max())
+
+
+def test_a_tuned_call_leaves_the_cache_that_reading_its_tokens_leaves(tmp_path: Path) -> None:
+    save_model(tmp_path / 'saved', body='lfm2')
+    session = OnnxBackend.from_pretrained(str(tmp_path / 'saved'), quantize='output', export=True).session
+    ids = np.random.default_rng(0).integers(0, V, (1, 4))
+    step = tool.Step(session, tool.prefill(session, ids), 4, 3, V)
+    step()
+    expected = tool.prefill(session, np.concatenate([ids, step.input_ids], axis=1))
+    for past, state, conv in zip(step.past, expected, step.conv, strict=True):
+        np.testing.assert_allclose(past if conv else past[:, :, 4:7], state if conv else state[:, :, 4:7], atol=1e-5)
