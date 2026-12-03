@@ -55,7 +55,7 @@ class ResearchTrainer(StaticLMTrainer):
     `next_chunk_loss`.
 
     Each checkpoint is marked complete (`COMPLETE`) once its files are on disk, and only the newest
-    `KEPT_CHECKPOINTS` complete ones are kept.
+    `KEPT_CHECKPOINTS` complete ones are kept, whatever `save_total_limit` says.
 
     Raises:
         ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
@@ -107,7 +107,13 @@ class ResearchTrainer(StaticLMTrainer):
         return super().train(*args, **kwargs)
 
     def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
-        super()._save_checkpoint(model, trial)
+        # The Trainer's own rotation (save_total_limit) runs before the marker below, so a kill between the two would
+        # leave no complete checkpoint; only the rotation after the marker deletes checkpoints.
+        limit, self.args.save_total_limit = self.args.save_total_limit, None
+        try:
+            super()._save_checkpoint(model, trial)
+        finally:
+            self.args.save_total_limit = limit
         # Every process has written its files (its RNG state among them) before the marker says they are all there.
         self.accelerator.wait_for_everyone()
         if not self.args.should_save:
@@ -122,7 +128,9 @@ class ResearchTrainer(StaticLMTrainer):
         keep = complete_checkpoints(output_dir)[-KEPT_CHECKPOINTS:]
         for path in output_dir.glob('checkpoint-*'):
             if path not in keep:
-                shutil.rmtree(path)
+                # The marker first: a deletion cut off midway leaves a checkpoint that is not taken for complete.
+                (path / COMPLETE).unlink(missing_ok=True)
+                shutil.rmtree(path, ignore_errors=True)
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         created = self.optimizer is None

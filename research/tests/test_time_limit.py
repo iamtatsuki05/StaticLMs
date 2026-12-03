@@ -14,7 +14,7 @@ from safetensors.torch import load_file
 
 import staticlm_research.train as module
 from staticlm_research.train import INCOMPLETE, train
-from staticlm_research.trainer import COMPLETE, ResearchTrainer
+from staticlm_research.trainer import COMPLETE, ResearchTrainer, complete_checkpoints
 from tests.cli.conftest import Parse
 from tests.text_data import FIRST_WORD_ID, write_text
 
@@ -103,6 +103,44 @@ def test_a_run_resumes_from_its_last_complete_checkpoint_not_from_one_cut_off(
 
     train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
     assert_same_weights(unbroken, run)
+
+
+def test_a_kill_while_a_checkpoint_is_being_marked_leaves_the_one_before_it(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import staticlm_research.trainer as trainer_module
+
+    unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
+    run = tmp_path / 'run'
+    config |= {'output_dir': str(run), 'save_total_limit': 1}  # as the shipped train configs set it
+    fsync = trainer_module._fsync
+
+    def killed_at_16(path: Path) -> None:
+        if path.parent.name == 'checkpoint-16':
+            raise KeyboardInterrupt  # as SIGKILL ends the job while the checkpoint of step 16 is fsynced
+        fsync(path)
+
+    monkeypatch.setattr(trainer_module, '_fsync', killed_at_16)
+    fake_clock(monkeypatch)  # saves at steps 8 and 16 (see the test below)
+    with pytest.raises(KeyboardInterrupt):
+        train(parse(config | {'max_train_hours': 9.5 / 3600, 'checkpoint_hours': 1.5 / 3600}))
+    assert [path.name for path in complete_checkpoints(run)] == ['checkpoint-8']
+    assert (run / INCOMPLETE).read_text() == '8\n'  # the step a launcher sees the run reached
+
+    monkeypatch.setattr(trainer_module, '_fsync', fsync)
+    train(parse(config | {'max_train_hours': 1.0}))
+    assert_same_weights(unbroken, run)
+
+
+def test_checkpoints_of_older_code_stop_the_run_instead_of_restarting_it(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = tmp_path / 'run'
+    fake_clock(monkeypatch)
+    train(parse(config | {'output_dir': str(run), 'max_train_hours': 2.5 / 3600}))
+    (run / 'checkpoint-12' / COMPLETE).unlink()  # as code without the marker left it
+    with pytest.raises(ValueError, match='without the mark of a complete one'):
+        train(parse(config | {'output_dir': str(run), 'max_train_hours': 1.0}))
 
 
 def test_a_run_saves_every_checkpoint_hours_and_keeps_the_newest_two(

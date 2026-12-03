@@ -222,7 +222,7 @@ class DownstreamEvalCallback(TrainerCallback):
     the scores as `eval_<spec name>/<metric>` (W&B: `eval/...`), with `eval_downstream_seconds`, the wall time they
     took. The steps depend on the step alone, so a resumed run scores the steps an unbroken run scores.
 
-    Only the main process scores; the others wait at the next collective operation.
+    Only the main process scores; the others wait for it in the log that follows.
     """
 
     def __init__(
@@ -253,17 +253,20 @@ class DownstreamEvalCallback(TrainerCallback):
     def on_evaluate(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        if not state.is_world_process_zero or not self.scores_at(state):
+        if not self.scores_at(state):
             return
-        model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
-        tokenizer = self.trainer.processing_class
-        assert isinstance(tokenizer, PreTrainedTokenizerBase)
         start = time.perf_counter()
-        try:
-            scores = evaluate(model, tokenizer, self.specs, self.batch_size, bootstrap_iters=0)
-        finally:
-            model.train()
-        logs = {f'eval_{key}': value for key, value in flat_scores(scores).items()}
+        logs: dict[str, float] = {}
+        if state.is_world_process_zero:
+            model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
+            tokenizer = self.trainer.processing_class
+            assert isinstance(tokenizer, PreTrainedTokenizerBase)
+            try:
+                scores = evaluate(model, tokenizer, self.specs, self.batch_size, bootstrap_iters=0)
+            finally:
+                model.train()
+            logs = {f'eval_{key}': value for key, value in flat_scores(scores).items()}
+        # Every process logs: the Trainer's log sums the token count over processes, a collective operation.
         self.trainer.log(logs | {'eval_downstream_seconds': time.perf_counter() - start})
 
 

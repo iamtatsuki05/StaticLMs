@@ -28,6 +28,7 @@ from transformers import (
     TrainingArguments,
     set_seed,
 )
+from transformers.trainer import TRAINER_STATE_NAME
 from transformers.trainer_utils import IntervalStrategy
 
 from staticlm.cli import set_up_logging
@@ -148,6 +149,9 @@ class TimeLimitCallback(TrainerCallback):
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
         self.saved = time.monotonic()
+        if state.is_world_process_zero and args.output_dir is not None:
+            # The step a job killed from now on has reached, for a launcher that counts progress.
+            (Path(args.output_dir) / INCOMPLETE).write_text(f'{state.global_step}\n')
 
 
 SNAPSHOT = 'snapshot-{}'
@@ -372,17 +376,25 @@ def train(arguments: ParsedArguments) -> Path:
     output_dir = Path(args.output_dir)
     resume = args.resume_from_checkpoint
     if args.max_train_hours is not None and output_dir.is_dir():
-        # A later chunk of a run started from resume_from_checkpoint (a kept state) resumes from its own checkpoint.
         complete = complete_checkpoints(output_dir)
+        unmarked = sorted(set(output_dir.glob('checkpoint-*')) - set(complete))
+        if resume is None and not complete and any((path / TRAINER_STATE_NAME).exists() for path in unmarked):
+            raise ValueError(
+                f'{output_dir} holds checkpoints without the mark of a complete one ({COMPLETE}) and none with it: '
+                'written by older code, or cut off just before the mark. Check one and resume it with '
+                '--resume_from_checkpoint, or move output_dir away to start over'
+            )
         if complete:
+            # A later chunk of a run started from resume_from_checkpoint (a kept state) resumes from its own checkpoint.
+            if resume is not None and Path(resume) != complete[-1]:
+                logger.warning(f'resuming from {complete[-1]}, the newest complete checkpoint, not from {resume}')
             resume = str(complete[-1])
             logger.info(f'resuming from {resume}')
-        cut_off = sorted(set(output_dir.glob('checkpoint-*')) - set(complete))
-        if cut_off:
-            logger.warning(f'not resuming from checkpoints whose write was cut off: {[str(p) for p in cut_off]}')
+        if unmarked:
+            logger.warning(f'not resuming from checkpoints whose write was cut off: {[str(p) for p in unmarked]}')
     if args.max_train_hours is not None:
         identity = run_identity(arguments)
-        if resume is not None and (output_dir / IDENTITY).exists():
+        if (output_dir / IDENTITY).exists():
             recorded = json.loads((output_dir / IDENTITY).read_text())
             if args.resume_despite_changes:
                 logger.warning('resuming with --resume_despite_changes; the run started with %s', recorded)
