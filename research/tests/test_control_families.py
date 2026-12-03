@@ -325,3 +325,5 @@ def test_a_familys_flags_name_its_layers_and_tables() -> None:
         for run in expand(column_grid('0.706', FIT | {'recipe_tag': recipe.tag}, recipe=recipe, families=['llama']))
     )
     assert '--config_name code-x/research/config/model/lm_llama.json ' in flags  # the recipe's checkout
+    train_config = column_grid('0.706', FIT | {'recipe_tag': recipe.tag}, recipe=recipe)['train_config']
+    assert train_config == 'code-x/examples/config/train/lm_baseline_fineweb_blocks.yaml'

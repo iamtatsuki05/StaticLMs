@@ -351,10 +351,15 @@ class Recipe:
             f'--max_grad_norm {self.max_grad_norm}'
         )
 
+    @property
+    def checkout(self) -> str:
+        """The checkout in the run root that the model config lies in, from which a run also reads its train config
+        and a family its own model config."""
+        return Path(self.model_config).parts[0]
+
     def config(self, size: Size, family: Family = FAMILIES['static']) -> str:
         if family.config:
-            # A family's own config is read from the checkout the recipe's config lies in.
-            return f'{Path(self.model_config).parts[0]}/{family.config.format(size=size.name)}'
+            return f'{self.checkout}/{family.config.format(size=size.name)}'
         return self.model_config.format(size=size.name)
 
     def overrides(self, size: Size, family: Family = FAMILIES['static']) -> str:
@@ -466,7 +471,7 @@ def _cell_grid(
         'group': group,
         'entry': 'research',
         'evals': '512',
-        'train_config': 'code/examples/config/train/lm_baseline_fineweb_blocks.yaml',
+        'train_config': f'{recipe.checkout}/examples/config/train/lm_baseline_fineweb_blocks.yaml',
         'flags': COMMON,
         'axes': axes,
         'rules': rules,
@@ -809,7 +814,8 @@ def main(argv: list[str] | None = None) -> None:
                 args.data_seeds,
             )
     # The arguments, not the command line: --lr_fit names a file of the machine.
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind} --budget {args.budget} {recipe}')
+    budget = '' if args.kind in ('canary', 'ablation') else f' --budget {args.budget}'
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget} {recipe}')
     print(f'# families {" ".join(families)}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
