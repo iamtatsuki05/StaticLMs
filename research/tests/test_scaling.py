@@ -1,3 +1,4 @@
+import itertools
 import json
 import math
 from pathlib import Path
@@ -7,13 +8,17 @@ from transformers import LlamaConfig, LlamaModel
 
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
+    ABLATION_FAMILIES,
+    FAMILIES,
     SIZES,
     SMALL_DIM,
     STATIC_DIM,
     VOCAB,
     Recipe,
     Size,
+    ablation_grid,
     best_lr,
+    canary_grid,
     column_grid,
     fit_lr,
     lr_centre,
@@ -46,9 +51,10 @@ def test_budgets_warmup_and_rates_follow_the_design() -> None:
     s2 = SIZES[2]
     assert [steps(b) for b in ('0.088', '0.706', '5.65')] == [1346, 10766, 86128]
     # min(N_trainable tokens, 20% of the budget), in steps of 65,536 tokens
-    assert warmup_steps(s2, '0.353') == round(s2.trainable_static() / 65536)
-    assert warmup_steps(SIZES[7], '0.088') == round(0.2 * 1346)
-    assert lr_centre(s2) == pytest.approx(3e-3 * (s2.trainable_static() / 12.85e6) ** -0.36)
+    static = FAMILIES['static'].trainable(s2)
+    assert warmup_steps(s2, steps('0.353')) == round(static / 65536)
+    assert warmup_steps(SIZES[7], steps('0.088')) == round(0.2 * 1346)
+    assert lr_centre(s2) == pytest.approx(3e-3 * (static / 12.85e6) ** -0.36)
 
 
 def test_the_lr_sweep_has_five_rates_per_size_and_family_and_holds_s7_back() -> None:
@@ -71,10 +77,10 @@ def test_each_familys_column_reads_its_law_at_its_own_parameter_count() -> None:
         return float(runs[name].flags.split('--learning_rate ')[1].split()[0])
 
     assert rate(f'p1_d0.706_{T}_static_S2_s0') == pytest.approx(
-        math.exp(-1.0 - 0.36 * math.log(s2.trainable_static())), rel=1e-3
+        math.exp(-1.0 - 0.36 * math.log(FAMILIES['static'].trainable(s2))), rel=1e-3
     )
     assert rate(f'p1_d0.706_{T}_twin_S2_s0') == pytest.approx(
-        math.exp(-1.0 - 0.36 * math.log(s2.trainable_twin())), rel=1e-3
+        math.exp(-1.0 - 0.36 * math.log(FAMILIES['twin'].trainable(s2))), rel=1e-3
     )
 
 
@@ -122,14 +128,14 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
 def test_the_body_and_the_schedule_are_arguments() -> None:
     recipe = Recipe(
         body='llama',
-        model_config='configs/other.json',
+        model_config='code/research/config/other.json',
         size_overrides='hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads}',
         schedule='wsd:0.3',
     )
     run = next(
         run for run in expand(lr_sweep_grid(recipe=recipe)) if run.name == f'p1lr_d0.353_{recipe.tag}_static_S2_x1_s0'
     )
-    assert '--config_name configs/other.json' in run.flags
+    assert '--config_name code/research/config/other.json' in run.flags
     assert '--text_config_overrides hidden_size=256,num_hidden_layers=4,num_attention_heads=4 ' in run.flags
     decay = round(0.3 * steps('0.353'))
     assert f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{decay},' in run.flags
@@ -151,6 +157,8 @@ def test_an_absolute_model_config_is_refused() -> None:
     for path in ('/home/someone/configs/body.json', '../../../home/someone/body.json', '~someone/body.json'):
         with pytest.raises(ValueError, match='inside the run root'):
             Recipe(model_config=path)
+    with pytest.raises(ValueError, match='lie in a checkout'):
+        Recipe(model_config='lm.json')  # the train config would be looked for in lm.json/examples/
     with pytest.raises(SystemExit):
         main(['grid', 'lr_sweep', '--model_config', '/home/someone/configs/body.json'])
 
@@ -179,6 +187,9 @@ def test_the_lfm2_config_files_are_the_generators() -> None:
     directory = Path(__file__).parents[1] / 'config' / 'model' / 'lfm2'
     for size in SIZES:
         assert json.loads((directory / f'lm_lfm2_{size.name}.json').read_text()) == size.lfm2_config()
+        for variant in ('norope', 'sinusoidal'):
+            written = json.loads((directory / f'lm_lfm2_{variant}_{size.name}.json').read_text())
+            assert written == size.lfm2_config(f'lfm2_{variant}')
     assert SIZES[2].lfm2_config()['text_config']['layer_types'] == ['conv', 'full_attention'] * 2
 
 
@@ -192,7 +203,7 @@ def sweep_table(recipe: Recipe, sizes: list[Size], lost: tuple[str, ...] = ()) -
         if size is None or run.name in lost:
             continue
         flags = flag_values(run.flags)
-        n = size.trainable_static(recipe.body)
+        n = FAMILIES['static'].trainable(size, recipe.body)
         best = math.exp(-1.0 - 0.4 * math.log(n))
         multiplier = float(run.name.split('_x')[1].split('_')[0])
         lr = best * multiplier * 1.1
@@ -278,3 +289,85 @@ def test_an_extended_sweep_adds_only_the_steps_asked_for_and_keeps_every_name() 
     assert rate(f'p1lr_d0.353_{T}_static_S2_x4_s0') == pytest.approx(4 * centre, rel=1e-3)
     with pytest.raises(ValueError, match='extend item'):
         lr_sweep_grid(extend=('static:S9:high',))
+
+
+FIT = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin', 'tied')}
+
+
+def _rate(flags: str) -> float:
+    return float(flags.split('--learning_rate ')[1].split()[0])
+
+
+def test_a_control_family_reads_the_law_it_borrows_at_its_own_count() -> None:
+    runs = {run.name: run for run in expand(column_grid('0.706', FIT, families=['trained', 'factored', 'tied']))}
+    s2 = SIZES[2]
+    for family in ('trained', 'factored', 'tied'):
+        expected = math.exp(-1.0 - 0.36 * math.log(FAMILIES[family].trainable(s2)))
+        assert _rate(runs[f'p1_d0.706_{T}_{family}_S2_s0'].flags) == pytest.approx(expected, rel=1e-3)
+    with pytest.raises(ValueError, match='sweep tied first'):
+        column_grid('0.706', {'static': FIT['static'], 'twin': FIT['twin']}, families=['tied'])
+    with pytest.raises(ValueError, match='unknown families'):
+        column_grid('0.706', FIT, families=['static_small'])
+
+
+def test_the_tied_twin_has_a_sweep_of_its_own_that_the_fit_reads() -> None:
+    names = {run.name for run in expand(lr_sweep_grid(families=['tied']))}
+    assert len(names) == 8 * 5 and f'p1lr_d0.353_{T}_tied_S2_x1_s0' in names
+    rows = [row | {'run': row['run'].replace('_static_', '_tied_')} for row in sweep_table(Recipe(), SIZES[:4])]
+    assert fit_lr(rows)['tied']['slope'] == pytest.approx(-0.4, abs=1e-6)
+
+
+def test_the_optional_axes_add_the_rate_and_seed_checks_to_named_cells() -> None:
+    grid = column_grid(
+        '0.353',
+        FIT,
+        families=['twin'],
+        sizes=[SIZES[2], SIZES[5]],
+        lr_multipliers=['x0.71', 'x1.41'],
+        input_lr_multipliers=[4, 16],
+        data_seeds=[1],
+    )
+    runs = {run.name: run.flags for run in expand(grid)}
+    assert len(runs) == 2 * 2 * 2
+    flags = runs[f'p1_d0.353_{T}_twin_S5_x1.41_in16_d1_s0']
+    centre = math.exp(-1.0 - 0.36 * math.log(FAMILIES['twin'].trainable(SIZES[5])))
+    assert _rate(flags) == pytest.approx(1.41 * centre, rel=1e-3)
+    assert {'--input_lr_multiplier 16', '--data_seed 1', '--seed 0'} <= set(flag_pairs(flags))
+
+
+def test_a_canary_is_the_start_of_a_run_with_its_schedule_shortened() -> None:
+    runs = {run.name: run for run in expand(canary_grid(['trained', 'tied'], 300, input_lr_multipliers=[4]))}
+    assert set(runs) == {f'p1canary300_{T}_{family}_S2_in4_s0' for family in ('trained', 'tied')}
+    run = runs[f'p1canary300_{T}_tied_S2_in4_s0']
+    assert run.group == 'p1-controls-canary'
+    assert '--max_train_samples 38400 ' in run.flags and '--warmup_steps 60 ' in run.flags
+    assert '"num_decay_steps":90,' in run.flags and '--eval_steps 15 ' in run.flags
+    assert _rate(run.flags) == pytest.approx(lr_centre(SIZES[2]), rel=1e-3)
+
+
+def test_the_ablation_table_runs_every_ablation_at_s2_with_three_seeds() -> None:
+    runs = expand(ablation_grid(FIT))
+    assert len(runs) == len(ABLATION_FAMILIES) * 3
+    assert {run.group for run in runs} == {'p1-ablation'}
+    assert all('_S2_' in run.name and '--max_train_samples 1378048 ' in run.flags for run in runs)
+    assert {'static', 'twin', 'factored', 'lfm2-nope', 'llama-nope'} <= set(ABLATION_FAMILIES)
+
+
+def flag_pairs(flags: str) -> list[str]:
+    """`--name value` of each flag with one value."""
+    tokens = flags.split()
+    return [f'{a} {b}' for a, b in itertools.pairwise(tokens) if a.startswith('--') and not b.startswith('--')]
+
+
+def test_a_grid_kind_refuses_the_options_it_does_not_take(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps(FIT))
+    for argv in (
+        ['ablation', '--lr_fit', str(fit), '--sizes', 'S5'],
+        ['canary', '--families', 'tied', '--seeds', '1'],
+    ):
+        with pytest.raises(SystemExit):
+            main(['grid', *argv])
+        assert 'does not take' in capsys.readouterr().err
+    main(['grid', 'ablation', '--lr_fit', str(fit)])
+    assert '# families static twin factored static-init' in capsys.readouterr().out

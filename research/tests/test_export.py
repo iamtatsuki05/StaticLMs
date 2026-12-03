@@ -6,7 +6,7 @@ import numpy as np
 from safetensors.numpy import save_file
 
 from staticlm import StaticLMForCausalLM
-from staticlm_research.export import export, parameters_by_part
+from staticlm_research.export import export, flag_values, parameters_by_part
 from tests.text_data import save_tokenizer
 
 
@@ -165,3 +165,15 @@ def test_a_run_whose_config_file_names_the_blocks_reads_token_blocks(tmp_path: P
     record.write_text(record.read_text() + 'train_config=blocks.yaml\n')
     [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
     assert row['data'] == 'token_blocks'
+
+
+def test_a_rows_flags_tell_the_control_families_apart() -> None:
+    args = (
+        '--config_overrides input_embedding=static_small,output_embedding=learned --static_model_name_or_path '
+        'data/static_tables/potion-base-8M-normperm20-s0 --input_lr_multiplier 4 --data_seed 1 --seed 0 '
+        '--output_static_model_name_or_path minishlab/potion-base-2M'
+    )
+    values = flag_values(args)
+    assert values['static_model_name_or_path'] == 'data/static_tables/potion-base-8M-normperm20-s0'
+    assert values['output_static_model_name_or_path'] == 'minishlab/potion-base-2M'
+    assert (values['input_lr_multiplier'], values['data_seed'], values['seed']) == ('4', '1', '0')

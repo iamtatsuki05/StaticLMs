@@ -10,6 +10,14 @@ model calls it first.
 | `static_small_top_1000` | the 1,000 most frequent tokens of the training file | 64 |
 | `static_small_row_ge_0.5` | every token except those of `row_lt_0.5` | 64 |
 
+And the inputs of the scaling paper's controls and ablations, built from staticlm's `ProjectedInput`:
+
+| name | what it reads |
+|---|---|
+| `static_small_trained` | `static_small` with the static rows trained, a copy of the table made when the model is built |
+| `small_only_norm` | `small_only` (the learned 64-d rows and the projection), then `InputNorm` |
+| `static_norm` | `static` (the frozen rows and the projection), then `InputNorm` |
+
 The subsets are the token ids of `input_subsets.json`, written by `research/tools/input_subsets.py` for
 potion-base-8M and FineWeb `sample/10BT/000_00000.parquet`.
 """
@@ -18,12 +26,19 @@ import json
 from collections.abc import Sequence
 from functools import cache, partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, SMALL_EMBEDDING_DIM, InputSpec, TableUse
+from staticlm.models.static_lm.modeling_static_lm import (
+    INPUT_EMBEDDINGS,
+    SMALL_EMBEDDING_DIM,
+    InputSpec,
+    ProjectedInput,
+    TableUse,
+)
 
 SUBSETS_FILE = Path(__file__).with_name('input_subsets.json')
 WIDTHS = (16, 32, 128)
@@ -79,6 +94,39 @@ class PartlyLearnedInput(nn.Module):
         return self.proj(torch.cat([rows, learned], dim=-1))
 
 
+INPUT_NORM_GAIN = 0.02
+"""The starting gain of `InputNorm`: the standard deviation of a learned input table's rows at initialization."""
+
+
+class InputNorm(nn.Module):
+    """A LayerNorm over the model width whose gain starts at `INPUT_NORM_GAIN`, so the normalized inputs start at the
+    scale of a learned table's rows rather than 1. Its name keeps it out of transformers' initialization of norms (which
+    would set the gain to 1) and, through the attribute name `norm`, out of weight decay."""
+
+    def __init__(self, hidden_size: int) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.full((hidden_size,), INPUT_NORM_GAIN))
+        self.bias = nn.Parameter(torch.zeros(hidden_size))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.layer_norm(x, self.weight.shape, self.weight, self.bias)
+
+
+class NormedInput(ProjectedInput):
+    """`ProjectedInput` followed by `InputNorm`: the norm after the projection that keeps an input without a fixed
+    scale (the learned rows alone, or the frozen rows alone) from diverging under AdamW at the grid's rates."""
+
+    def __init__(
+        self, vocab_size: int, embedding_size: int, hidden_size: int, rows: Literal['scaled'] | None, small: bool
+    ) -> None:
+        super().__init__(vocab_size, embedding_size, hidden_size, rows=rows, small=small)
+        self.norm = InputNorm(hidden_size)
+
+    def forward(self, input_ids: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        """`(B, T, H)` normalized inputs of the `(B, T)` token ids."""
+        return self.norm(super().forward(input_ids, static_table))
+
+
 @cache
 def _subsets() -> dict[str, Any]:
     """`input_subsets.json`: `vocab_size` and `static_model`, the vocabulary its token ids belong to, and `subsets`."""
@@ -114,6 +162,11 @@ INPUT_VARIANTS: dict[str, InputSpec] = {
         for subset in ('row_lt_0.5', 'row_lt_0.9', 'top_1000')
     },
     'static_small_row_ge_0.5': InputSpec(TableUse.READ, partial(_subset_input, subset='row_lt_0.5', complement=True)),
+    'static_small_trained': InputSpec(
+        TableUse.INIT, partial(ProjectedInput, rows='scaled', small=True, trainable_rows=True)
+    ),
+    'small_only_norm': InputSpec(TableUse.NONE, partial(NormedInput, rows=None, small=True)),
+    'static_norm': InputSpec(TableUse.READ, partial(NormedInput, rows='scaled', small=False)),
 }
 """The input variants, by the name `config.input_embedding` gives."""
 

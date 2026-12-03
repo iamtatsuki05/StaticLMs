@@ -3,6 +3,10 @@
     python -m staticlm_research.scaling grid lr_sweep > p1_lr.yaml        # pilot P1: 5 learning rates per size
     python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json > p1_d0.706.yaml
     python -m staticlm_research.scaling fit TABLE.csv --budget 0.353 > fit.json
+    python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json --families trained factored \
+        --seeds 0 1 2 > p1_controls.yaml                                 # control families (FAMILIES)
+    python -m staticlm_research.scaling grid ablation --lr_fit fit.json --seeds 0 1 2 > p1_ablation.yaml
+    python -m staticlm_research.scaling grid canary --families trained tied > canary.yaml   # 300 steps at S2
 
 The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
 dimension 64 and d_model / n_layer = 64, the lfm2 body (decided 2026-12-03; the Llama body is an ablation); seven data
@@ -21,6 +25,7 @@ import json
 import math
 import re
 import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,8 +40,6 @@ FILE_STEPS = 10766
 BUDGETS = {'0.088': 1 / 8, '0.176': 1 / 4, '0.353': 1 / 2, '0.706': 1, '1.41': 2, '2.82': 4, '5.65': 8}
 """Budget label (billions of tokens) -> FineWeb files."""
 LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
-FAMILIES = {'static': 'static_small', 'twin': 'learned'}
-"""Family -> input_embedding: StaticLM and its twin with a learned input table."""
 BLOCKS = 'data/token_blocks/fineweb_{}'
 """Token block directories (`staticlm tokenize`) of the sample/10BT files, relative to the run root."""
 TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008')
@@ -47,6 +50,8 @@ MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every size fits an A100, A6000 or 3090."""
 
 
+LFM2_TYPES = ('lfm2', 'lfm2_norope', 'lfm2_sinusoidal')
+"""The lfm2 body and its position variants (`staticlm_research.position_bodies`), a model config per size each."""
 BODIES = ('lfm2', 'llama')
 """The bodies of the ladder. `lfm2` (the decision of 2026-12-03): LFM2's gated short convolutions (kernel 3) and full
 attention, alternating from a convolution, SwiGLU FFN, its width chosen so that the body holds as many parameters as
@@ -95,17 +100,6 @@ class Size:
             return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
         return self._lfm2_body(self.lfm2_intermediate())
 
-    def trainable_static(self, body: str = 'lfm2') -> int:
-        """Trainable parameters of the StaticLM of this body: the body, the 64-d learned table with the projection
-        of the static and learned rows, the output layer with its bias."""
-        d = self.d_model
-        return self.body(body) + VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d + d * VOCAB + VOCAB
-
-    def trainable_twin(self, body: str = 'lfm2') -> int:
-        """The learned-input twin: a trainable V x d input table in place of the 64-d table and the projection."""
-        d = self.d_model
-        return self.body(body) + VOCAB * d + d * VOCAB + VOCAB
-
     def flops_per_token(self, body: str = 'lfm2', family: str = 'static') -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
@@ -122,9 +116,10 @@ class Size:
         matrices = blocks + projection + d * VOCAB
         return 6 * matrices + 6 * attention * CONTEXT * d
 
-    def lfm2_config(self) -> dict[str, Any]:
+    def lfm2_config(self, model_type: str = 'lfm2') -> dict[str, Any]:
         """The StaticLM model config of the lfm2 body at this size (`packing` stays off: LFM2's convolution reads
-        across a packed row's document boundary)."""
+        across a packed row's document boundary), or of one of its position variants (`lfm2_norope`,
+        `lfm2_sinusoidal` of `staticlm_research.position_bodies`)."""
         return {
             'model_type': 'static_lm',
             'vocab_size': VOCAB,
@@ -132,7 +127,7 @@ class Size:
             'input_embedding': 'static_small',
             'output_embedding': 'learned',
             'text_config': {
-                'model_type': 'lfm2',
+                'model_type': model_type,
                 'hidden_size': self.d_model,
                 'num_hidden_layers': self.n_layer,
                 'num_attention_heads': self.heads,
@@ -152,22 +147,146 @@ class Size:
 
 
 SIZES = [Size(f'S{i}', d, d // 64) for i, d in enumerate((128, 192, 256, 320, 384, 512, 640, 768))]
+SIZE = {size.name: size for size in SIZES}
 TOKENS_PER_STEP = BATCH * CONTEXT
+
+
+@dataclass(frozen=True)
+class Layer:
+    """An input or output layer of a family: its `config_overrides`, its trained parameters at model width `d`, and
+    the flags it needs besides (a static table of its own)."""
+
+    overrides: str
+    params: Callable[[int], int]
+    flags: str = ''
+
+
+NORMPERM_TABLE = 'data/static_tables/potion-base-8M-normperm20-s0'
+"""The norm-stratified permuted table (run-root relative): potion-base-8M at the runner's revision, its rows permuted
+within 20 strata of row length with seed 0, written by `python -m staticlm_research.stratified_table`."""
+POTION_2M = (
+    '--output_static_model_name_or_path minishlab/potion-base-2M '
+    '--output_static_model_revision 389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da'
+)
+"""The 64-wide output table of the output ablations, at the revision of the earlier output runs."""
+
+INPUTS = {
+    'static_small': Layer(
+        'input_embedding=static_small', lambda d: VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d
+    ),
+    'learned': Layer('input_embedding=learned', lambda d: VOCAB * d),
+    'static_small_trained': Layer(
+        'input_embedding=static_small_trained',
+        lambda d: VOCAB * (STATIC_DIM + SMALL_DIM) + (STATIC_DIM + SMALL_DIM + 1) * d,
+    ),
+    'static_small_normperm': Layer(
+        'input_embedding=static_small',
+        lambda d: VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d,
+        f'--static_model_name_or_path {NORMPERM_TABLE}',
+    ),
+    'small_only': Layer('input_embedding=small_only', lambda d: VOCAB * SMALL_DIM + (SMALL_DIM + 1) * d),
+    # The norm after the projection adds a gain and a bias of width d.
+    'small_only_norm': Layer('input_embedding=small_only_norm', lambda d: VOCAB * SMALL_DIM + (SMALL_DIM + 3) * d),
+    'static_init': Layer('input_embedding=static_init', lambda d: VOCAB * STATIC_DIM + (STATIC_DIM + 1) * d),
+    'static': Layer('input_embedding=static', lambda d: (STATIC_DIM + 1) * d),
+    'static_unit': Layer('input_embedding=static_unit', lambda d: (STATIC_DIM + 1) * d),
+    'static_norm': Layer('input_embedding=static_norm', lambda d: (STATIC_DIM + 3) * d),
+}
+"""Input layers by label: a mode of staticlm or `staticlm_research.input_variants`, or one with a table of its own."""
+
+OUTPUTS = {
+    'learned': Layer('output_embedding=learned', lambda d: d * VOCAB + VOCAB),
+    'tied': Layer('output_embedding=tied', lambda d: VOCAB),
+    'small_only64': Layer('output_embedding=small_only,output_small_size=64', lambda d: (d + 1) * 64 + 65 * VOCAB),
+    'static_init_2m': Layer('output_embedding=static_init', lambda d: (d + 1) * 64 + 65 * VOCAB, POTION_2M),
+    'static_small_2m': Layer(
+        'output_embedding=static_small,output_small_size=64', lambda d: (d + 1) * 128 + 65 * VOCAB, POTION_2M
+    ),
+    'static_unit_2m': Layer(
+        'output_embedding=static,output_static_unit=true', lambda d: (d + 1) * 64 + VOCAB, POTION_2M
+    ),
+}
+"""Output layers by label; the `_2m` ones score against potion-base-2M's 64-wide rows."""
+
+
+@dataclass(frozen=True)
+class Family:
+    """A model family of the grid: its input and output layers, the family whose fitted rate law it reads (its own
+    name when it has a sweep of its own), and, for a body other than the recipe's, the body and the model config
+    (relative to the recipe's checkout, `{size}` the size's name). `note` says how the family departs from what its
+    name promises; the export writes it beside each of its runs."""
+
+    input: str
+    output: str = 'learned'
+    law: str = 'static'
+    body: str | None = None
+    config: str = ''
+    note: str = ''
+
+    def trainable(self, size: Size, body: str = 'lfm2') -> int:
+        """Trained parameters: the body (this family's, else `body`), the input layer and the output layer."""
+        d = size.d_model
+        return size.body(self.body or body) + INPUTS[self.input].params(d) + OUTPUTS[self.output].params(d)
+
+    def flags(self) -> str:
+        layers = INPUTS[self.input], OUTPUTS[self.output]
+        extra = ' '.join(layer.flags for layer in layers if layer.flags)
+        return f'--config_overrides {layers[0].overrides},{layers[1].overrides}' + (f' {extra}' if extra else '')
+
+
+FAMILIES = {
+    'static': Family('static_small', law='static'),
+    'twin': Family('learned', law='twin'),
+    # The controls of the round-1 review (review/round1/experiments.md of the paper).
+    'trained': Family('static_small_trained', law='twin'),  # E1: StaticLM with its static rows trained
+    # E2a: learned narrow rows and the projection in place of StaticLM's input, at about its trained count.
+    'factored': Family(
+        'small_only_norm',
+        law='static',
+        note='trains 254 d fewer parameters than StaticLM at width d (0.51% at S2, 0.18% at S7): the projection '
+        'reads no 256 static dimensions, and the norm after it adds a gain and a bias of width d',
+    ),
+    'tied': Family('learned', 'tied', law='tied'),  # E2b: the twin with one table for input and output
+    'normperm': Family('static_small_normperm', law='static'),  # E3: rows permuted within strata of row length
+    # The ablations (E7): one part of StaticLM changed at a time.
+    'static-init': Family('static_init', law='twin'),
+    'small-only': Family('small_only'),
+    'static-frozen': Family('static'),
+    'static-unit': Family('static_unit'),
+    'static-norm': Family('static_norm'),
+    'out-small64': Family('static_small', 'small_only64'),
+    'out-init2m': Family('static_small', 'static_init_2m'),
+    'out-small2m': Family('static_small', 'static_small_2m'),
+    'out-unit2m': Family('static_small', 'static_unit_2m'),
+    'lfm2-nope': Family('static_small', body='lfm2', config='research/config/model/lfm2/lm_lfm2_norope_{size}.json'),
+    'lfm2-sinus': Family(
+        'static_small', body='lfm2', config='research/config/model/lfm2/lm_lfm2_sinusoidal_{size}.json'
+    ),
+    'llama': Family('static_small', body='llama', config='research/config/model/lm_llama.json'),
+    'llama-nope': Family('static_small', body='llama', config='research/config/model/lm_llama_norope.json'),
+}
+"""The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
+its law's fitted rate read at its own trained count."""
+GRID_FAMILIES = ('static', 'twin')
+ABLATION_FAMILIES = tuple(name for name in FAMILIES if name not in ('trained', 'tied', 'normperm'))
+"""The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
 
 def lr_centre(size: Size, body: str = 'lfm2') -> float:
     """The centre of a size's sweep: 3e-3, the best rate measured at S2 (GPT-2 body, 12.85M trainable), scaled by
-    Porian et al.'s N^-0.36. Only a centre: the sweep spans x0.5 to x2 around it and the fit replaces it."""
-    return 3e-3 * (size.trainable_static(body) / 12.85e6) ** -0.36
+    Porian et al.'s N^-0.36 of StaticLM's count, for every family. Only a centre: the sweep spans x0.5 to x2 around it
+    and the fit replaces it."""
+    return 3e-3 * (FAMILIES['static'].trainable(size, body) / 12.85e6) ** -0.36
 
 
 def steps(budget: str) -> int:
     return round(FILE_STEPS * BUDGETS[budget])
 
 
-def warmup_steps(size: Size, budget: str, body: str = 'lfm2') -> int:
-    trainable = size.trainable_static(body)
-    return max(1, round(min(trainable, 0.2 * steps(budget) * TOKENS_PER_STEP) / TOKENS_PER_STEP))
+def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2') -> int:
+    """min(StaticLM's N_trainable tokens, 20% of the run) in steps of 128 x 512, for every family."""
+    trainable = FAMILIES['static'].trainable(size, body)
+    return max(1, round(min(trainable, 0.2 * total_steps * TOKENS_PER_STEP) / TOKENS_PER_STEP))
 
 
 LLAMA_OVERRIDES = (
@@ -220,6 +339,9 @@ class Recipe:
         if path.is_absolute() or self.model_config.startswith('~') or '..' in path.parts:
             # A grid file goes to W&B and may be committed: it names files inside the run root only.
             raise ValueError(f'model_config must be a path inside the run root: {self.model_config}')
+        if path.parts[1:3] != ('research', 'config'):
+            # The checkout, the first part, also gives the train config and the families' own model configs.
+            raise ValueError(f'model_config must lie in a checkout: <checkout>/research/config/..., not {path}')
 
     @property
     def tag(self) -> str:
@@ -240,12 +362,21 @@ class Recipe:
             f'--max_grad_norm {self.max_grad_norm}'
         )
 
-    def config(self, size: Size) -> str:
+    @property
+    def checkout(self) -> str:
+        """The checkout in the run root that the model config lies in, from which a run also reads its train config
+        and a family its own model config."""
+        return Path(self.model_config).parts[0]
+
+    def config(self, size: Size, family: Family = FAMILIES['static']) -> str:
+        if family.config:
+            return f'{self.checkout}/{family.config.format(size=size.name)}'
         return self.model_config.format(size=size.name)
 
-    def overrides(self, size: Size) -> str:
-        assert self.size_overrides is not None  # set by __post_init__
-        return self.size_overrides.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
+    def overrides(self, size: Size, family: Family = FAMILIES['static']) -> str:
+        template = BODY_DEFAULTS[family.body][1] if family.config and family.body else self.size_overrides
+        assert template is not None  # set by __post_init__
+        return template.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
 
     def schedule_flags(self, total_steps: int) -> str:
         kind, _, value = self.schedule.partition(':')
@@ -267,54 +398,95 @@ COMMON = (
 )
 
 
-def run_flags(size: Size, budget: str, lr: float, recipe: Recipe = Recipe()) -> str:
-    """Flags of one run: body, data budget (the first blocks of the training file, one epoch), warmup, rate, and
-    the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and 100%.
+def run_flags(
+    size: Size,
+    budget: str,
+    lr: float,
+    recipe: Recipe = Recipe(),
+    family: Family = FAMILIES['static'],
+    max_steps: int | None = None,
+) -> str:
+    """Flags of one run: the family's layers, body, data budget (the first blocks of the training file, one epoch),
+    warmup, rate, and the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and
+    100%. `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and warmup included (canaries).
 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
-    samples = steps(budget) * BATCH  # the budget's blocks, whatever the batch
+    samples = (steps(budget) if max_steps is None else max_steps) * BATCH  # the budget's blocks, whatever the batch
     total = samples // recipe.batch
-    overrides = f'--text_config_overrides {recipe.overrides(size)} ' if recipe.overrides(size) else ''
+    text = recipe.overrides(size, family)
+    overrides = f'--text_config_overrides {text} ' if text else ''
     files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
     eval_steps = max(1, math.ceil(total / 20))
     micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
     batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
+    warmup = warmup_steps(size, samples // BATCH, recipe.body) * BATCH // recipe.batch
     return (
+        f'{family.flags()} '
         f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
-        f'--config_name {recipe.config(size)} {overrides}{recipe.schedule_flags(total)} '
-        f'--max_train_samples {samples} --warmup_steps {warmup_steps(size, budget, recipe.body) * BATCH // recipe.batch} '
+        f'--config_name {recipe.config(size, family)} {overrides}{recipe.schedule_flags(total)} '
+        f'--max_train_samples {samples} --warmup_steps {warmup} '
         f'{recipe.optimisation_flags()} '
         f'--learning_rate {lr:.3e} '
         f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
     )
 
 
-def _grid(
-    name: str, group: str, axes: dict[str, dict[str, str]], rules: list[dict[str, Any]], recipe: Recipe
+def _cell_grid(
+    name: str,
+    group: str,
+    budget: str,
+    families: Sequence[str],
+    sizes: Sequence[Size],
+    rate: Callable[[Size, str], float],
+    recipe: Recipe,
+    seeds: Sequence[int] = (0,),
+    lr_multipliers: Mapping[str, float] | None = None,
+    input_lr_multipliers: Sequence[float] = (),
+    data_seeds: Sequence[int] = (),
+    max_steps: int | None = None,
 ) -> dict[str, Any]:
+    """A grid of `families` x `sizes` at one budget, each run at `rate(size, family)`, with the axes that are given:
+    rates `lr_multipliers` (label: factor) times that (`lr`), the input layer's rate a multiple of the rest (`inlr`), data orders
+    (`data`), and initialisation seeds (`seed`). An axis that is not given is left out, so that the names of the runs
+    without it stay as they were."""
+    unknown = sorted(set(families) - set(FAMILIES))
+    if unknown:
+        raise ValueError(f'unknown families {unknown}; choose from {sorted(FAMILIES)}')
+    multipliers: list[tuple[str | None, float]] = list((lr_multipliers or {}).items())
+    multipliers = multipliers or [(None, 1.0)]
+    rules: list[dict[str, Any]] = []
+    # The rate of a cell depends on its size and family, so the flags of each come from a rule.
+    for size in sizes:
+        for family in families:
+            for label, multiplier in multipliers:
+                when = {'size': [size.name], 'family': [family]} | ({'lr': [label]} if label else {})
+                lr = rate(size, family) * multiplier
+                flags = run_flags(size, budget, lr, recipe, FAMILIES[family], max_steps)
+                rules.append({'when': when, 'flags': flags})
+    axes: dict[str, dict[str, str]] = {'family': dict.fromkeys(families, ''), 'size': {s.name: '' for s in sizes}}
+    if lr_multipliers:
+        axes['lr'] = dict.fromkeys(lr_multipliers, '')
+    if input_lr_multipliers:
+        axes['inlr'] = {f'in{m:g}': f'--input_lr_multiplier {m:g}' for m in input_lr_multipliers}
+    if data_seeds:
+        axes['data'] = {f'd{seed}': f'--data_seed {seed}' for seed in data_seeds}
+    axes['seed'] = {f's{seed}': f'--seed {seed}' for seed in seeds}
+    if any(size.name == 'S7' for size in sizes):
+        # The largest body is the last tier: launched once everything else is in.
+        rules.append({'when': {'size': ['S7']}, 'tier': 1})
+        if budget == '5.65':
+            rules.append({'when': {'size': ['S7']}, 'skip': True})  # left out of the grid (design 2.3)
     return {
         'name': name,
         'group': group,
         'entry': 'research',
         'evals': '512',
-        'train_config': 'code/examples/config/train/lm_baseline_fineweb_blocks.yaml',
+        'train_config': f'{recipe.checkout}/examples/config/train/lm_baseline_fineweb_blocks.yaml',
         'flags': COMMON,
         'axes': axes,
         'rules': rules,
     }
-
-
-def _family_axis() -> dict[str, str]:
-    return {
-        family: f'--config_overrides input_embedding={embedding},output_embedding=learned'
-        for family, embedding in FAMILIES.items()
-    }
-
-
-def _seed_rules() -> list[dict[str, Any]]:
-    # The largest body is the last tier: launched once everything else is in.
-    return [{'when': {'size': ['S7']}, 'tier': 1}]
 
 
 def extension_steps(extend: tuple[str, ...]) -> dict[str, float]:
@@ -330,32 +502,36 @@ def extension_steps(extend: tuple[str, ...]) -> dict[str, float]:
     return steps
 
 
-def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe(), extend: tuple[str, ...] = ()) -> dict[str, Any]:
-    """Pilot P1: every size, both families, five rates a factor of about sqrt(2) apart around the size's centre, and
+def lr_sweep_grid(
+    budget: str = '0.353',
+    recipe: Recipe = Recipe(),
+    families: Sequence[str] = GRID_FAMILIES,
+    extend: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Pilot P1: every size, the families, five rates a factor of about sqrt(2) apart around the size's centre, and
     the steps past either end that `extend` asks for (`<family>:<size>:<high|low>` once per step), where a size's best
     rate sat at an end of its sweep.
 
     Raises:
-        ValueError: An `extend` item names an unknown family, size or side.
+        ValueError: An `extend` item names a family not in the sweep, an unknown size or side.
     """
     for item in extend:
         family, size_name, side = (item.split(':') + ['', '', ''])[:3]
-        if family not in FAMILIES or size_name not in {size.name for size in SIZES} or side not in ('high', 'low'):
-            raise ValueError(f'extend item {item!r} is not <family>:<size>:<high|low>')
+        if family not in families or size_name not in SIZE or side not in ('high', 'low'):
+            raise ValueError(f'extend item {item!r} is not <family>:<size>:<high|low> of a family of the sweep')
     extra = extension_steps(extend)
-    multipliers = LR_MULTIPLIERS | extra
-    # The rate of a cell depends on its size, so the flags of each (size, rate) pair come from a rule.
-    rules: list[dict[str, Any]] = []
-    for size in SIZES:
-        for label, multiplier in multipliers.items():
-            rules.append(
-                {
-                    'when': {'size': [size.name], 'lr': [label]},
-                    'flags': run_flags(size, budget, lr_centre(size, recipe.body) * multiplier, recipe),
-                }
-            )
+    grid = _cell_grid(
+        f'p1lr_d{budget}_{recipe.tag}',
+        'p1-pilot',
+        budget,
+        families,
+        SIZES,
+        lambda size, family: lr_centre(size, recipe.body),
+        recipe,
+        lr_multipliers=LR_MULTIPLIERS | extra,
+    )
     # An extension step runs only for the family and size that asked for it, as far as it asked.
-    for family in FAMILIES:
+    for family in families:
         for size in SIZES:
             for side in ('high', 'low'):
                 wanted = extend.count(f'{family}:{size.name}:{side}')
@@ -363,43 +539,101 @@ def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe(), extend: tupl
                 ordered = sorted(side_labels, key=lambda label: abs(math.log(extra[label])))
                 skipped = ordered[wanted:]
                 if skipped:
-                    rules.append({'when': {'family': [family], 'size': [size.name], 'lr': skipped}, 'skip': True})
-    axes = {
-        'family': _family_axis(),
-        'size': {size.name: '' for size in SIZES},
-        'lr': dict.fromkeys(multipliers, ''),
-        'seed': {'s0': '--seed 0'},
-    }
-    return _grid(f'p1lr_d{budget}_{recipe.tag}', 'p1-pilot', axes, rules + _seed_rules(), recipe)
+                    grid['rules'].append(
+                        {'when': {'family': [family], 'size': [size.name], 'lr': skipped}, 'skip': True}
+                    )
+    return grid
 
 
-def column_grid(
-    budget: str, fit: dict[str, Any], seeds: tuple[int, ...] = (0,), recipe: Recipe = Recipe()
-) -> dict[str, Any]:
-    """One data budget of the grid at every size, both families, with each family's fitted rate.
+def _fitted_rate(fit: dict[str, Any], recipe: Recipe) -> Callable[[Size, str], float]:
+    """A family's rate from its law's fit, read at the family's own trained count.
 
     Raises:
         ValueError: `fit` was fitted on a sweep of another recipe.
     """
     if fit.get('recipe_tag') not in (None, recipe.tag):
         raise ValueError(f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}')
-    rules: list[dict[str, Any]] = []
-    for size in SIZES:
-        for family in FAMILIES:
-            # Each family's law is fitted on its own runs' trainable parameters, so it is read at its own count.
-            body = recipe.body
-            trainable = size.trainable_static(body) if family == 'static' else size.trainable_twin(body)
-            lr = fitted_lr(fit[family], trainable)
-            flags = run_flags(size, budget, lr, recipe)
-            rules.append({'when': {'size': [size.name], 'family': [family]}, 'flags': flags})
-    if budget == '5.65':
-        rules.append({'when': {'size': ['S7']}, 'skip': True})  # left out of the grid (design 2.3)
-    axes = {
-        'family': _family_axis(),
-        'size': {size.name: '' for size in SIZES},
-        'seed': {f's{seed}': f'--seed {seed}' for seed in seeds},
-    }
-    return _grid(f'p1_d{budget}_{recipe.tag}', 'p1-grid', axes, rules + _seed_rules(), recipe)
+
+    def rate(size: Size, name: str) -> float:
+        family = FAMILIES[name]
+        if family.law not in fit:
+            raise ValueError(
+                f'{name} reads the rate law of {family.law}, which the fit lacks: sweep {family.law} first'
+            )
+        return fitted_lr(fit[family.law], family.trainable(size, recipe.body))
+
+    return rate
+
+
+def column_grid(
+    budget: str,
+    fit: dict[str, Any],
+    seeds: tuple[int, ...] = (0,),
+    recipe: Recipe = Recipe(),
+    families: Sequence[str] = GRID_FAMILIES,
+    sizes: Sequence[Size] = SIZES,
+    lr_multipliers: Sequence[str] = (),
+    input_lr_multipliers: Sequence[float] = (),
+    data_seeds: Sequence[int] = (),
+) -> dict[str, Any]:
+    """One data budget of the grid, each family at its law's fitted rate; the optional axes of `_cell_grid` add the
+    checks of the rate (`lr_multipliers`, `input_lr_multipliers`) and of the data order (`data_seeds`).
+
+    Raises:
+        ValueError: `fit` was fitted on a sweep of another recipe, or lacks the law a family reads.
+    """
+    return _cell_grid(
+        f'p1_d{budget}_{recipe.tag}',
+        'p1-grid',
+        budget,
+        families,
+        sizes,
+        _fitted_rate(fit, recipe),
+        recipe,
+        seeds,
+        {label: LR_MULTIPLIERS[label] for label in lr_multipliers},
+        input_lr_multipliers,
+        data_seeds,
+    )
+
+
+def ablation_grid(
+    fit: dict[str, Any], seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()
+) -> dict[str, Any]:
+    """The ablation table (E7) under the grid's protocol: `ABLATION_FAMILIES` at S2, 0.706B, at fitted rates."""
+    return _cell_grid(
+        f'p1abl_d0.706_{recipe.tag}',
+        'p1-ablation',
+        '0.706',
+        ABLATION_FAMILIES,
+        [SIZE['S2']],
+        _fitted_rate(fit, recipe),
+        recipe,
+        seeds,
+    )
+
+
+def canary_grid(
+    families: Sequence[str],
+    max_steps: int = 300,
+    recipe: Recipe = Recipe(),
+    input_lr_multipliers: Sequence[float] = (),
+    data_seeds: Sequence[int] = (),
+) -> dict[str, Any]:
+    """Short runs at S2 that check that each family trains and is scored end to end: the first `max_steps` steps of
+    the 0.706B budget, its schedule shortened to them, at the sweep's centre rate (no fit needed)."""
+    return _cell_grid(
+        f'p1canary{max_steps}_{recipe.tag}',
+        'p1-controls-canary',
+        '0.706',
+        families,
+        [SIZE['S2']],
+        lambda size, family: lr_centre(size, recipe.body),
+        recipe,
+        input_lr_multipliers=input_lr_multipliers,
+        data_seeds=data_seeds,
+        max_steps=max_steps,
+    )
 
 
 def fitted_lr(fit: dict[str, float], trainable: int) -> float:
@@ -420,7 +654,7 @@ def best_lr(points: list[tuple[float, float]]) -> tuple[float, bool]:
     return float(math.exp(x[argmin])), at_edge
 
 
-SWEEP_RUN = re.compile(r'^p1lr_d(?P<budget>[0-9.]+)_(?P<tag>r[0-9a-f]{6})_(?P<family>[a-z]+)_(?P<size>S[0-9]+)_')
+SWEEP_RUN = re.compile(r'^p1lr_d(?P<budget>[0-9.]+)_(?P<tag>r[0-9a-f]{6})_(?P<family>[a-z0-9-]+)_(?P<size>S[0-9]+)_')
 RECIPE_COLUMNS = (
     'config_name',
     'lr_scheduler_type',
@@ -463,7 +697,7 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
         missing_columns = [column for column in RECIPE_COLUMNS if not row.get(column)]
         if missing_columns:
             raise ValueError(f'{row["run"]} has no {missing_columns}: export it again with this code')
-    for family in FAMILIES:
+    for family in sorted({match['family'] for match, _ in sweep}):
         mine = [(match, row) for match, row in sweep if match['family'] == family]
         recipes = sorted({recipe_values(row) for _, row in mine})
         if len(recipes) > 1:
@@ -503,14 +737,40 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
     return result
 
 
+KIND_OPTIONS = {
+    'lr_sweep': {'budget', 'families', 'extend'},
+    'column': {
+        'budget',
+        'lr_fit',
+        'seeds',
+        'families',
+        'sizes',
+        'lr_multipliers',
+        'input_lr_multipliers',
+        'data_seeds',
+    },
+    'ablation': {'lr_fit', 'seeds'},
+    'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
+}
+"""The options of `grid` that each kind takes (the recipe's options apply to every kind)."""
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
-    grid.add_argument('kind', choices=('lr_sweep', 'column'))
+    grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary'))
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
-    grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column.')
-    grid.add_argument('--seeds', type=int, nargs='+', default=[0])
+    grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
+    grid.add_argument('--seeds', type=int, nargs='+', help='Initialisation seeds (default: 0; the ablations 0 1 2).')
+    grid.add_argument('--families', nargs='+', choices=sorted(FAMILIES), help=f'Default: {" ".join(GRID_FAMILIES)}.')
+    grid.add_argument('--sizes', nargs='+', choices=sorted(SIZE), help='A column at these sizes only.')
+    grid.add_argument('--lr_multipliers', nargs='+', choices=list(LR_MULTIPLIERS), default=[], help='Column.')
+    grid.add_argument(
+        '--input_lr_multipliers', type=float, nargs='+', default=[], help="The input layer's rate over the rest."
+    )
+    grid.add_argument('--data_seeds', type=int, nargs='+', default=[], help='Data orders (--data_seed).')
+    grid.add_argument('--steps', type=int, default=300, help='Steps of a canary.')
     grid.add_argument('--body', choices=BODIES, default=Recipe.body)
     grid.add_argument('--model_config', default='', help="A model config other than the body's ({size}: S0-S7).")
     grid.add_argument('--size_overrides', help="text_config_overrides of a size other than the body's.")
@@ -533,15 +793,18 @@ def main(argv: list[str] | None = None) -> None:
             ffn = size.intermediate if body == 'llama' else size.lfm2_intermediate()
             print(
                 f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{ffn}\t{size.body(body)}\t'
-                f'{size.trainable_static(body)}\t{size.trainable_twin(body)}\t{size.flops_per_token(body) / 1e6:.1f}'
+                f'{FAMILIES["static"].trainable(size, body)}\t{FAMILIES["twin"].trainable(size, body)}\t'
+                f'{size.flops_per_token(body) / 1e6:.1f}'
             )
         return
     if args.command == 'configs':
         args.output_dir.mkdir(parents=True, exist_ok=True)
         for size in SIZES:
-            path = args.output_dir / f'lm_lfm2_{size.name}.json'
-            path.write_text(json.dumps(size.lfm2_config(), indent=2) + '\n')
-            print(path)
+            for model_type in LFM2_TYPES:
+                name = model_type.replace('lfm2', 'lm_lfm2', 1)
+                path = args.output_dir / f'{name}_{size.name}.json'
+                path.write_text(json.dumps(size.lfm2_config(model_type), indent=2) + '\n')
+                print(path)
         return
     if args.command == 'fit':
         rows = list(csv.DictReader(args.table.open()))
@@ -553,13 +816,44 @@ def main(argv: list[str] | None = None) -> None:
         recipe.schedule_flags(1)  # fails here on a malformed schedule
     except ValueError as error:
         parser.error(str(error))
+    families = tuple(args.families or GRID_FAMILIES)
+    # An option the kind does not take is refused rather than ignored.
+    ignored = sorted(
+        name
+        for name in set().union(*KIND_OPTIONS.values()) - KIND_OPTIONS[args.kind]
+        if getattr(args, name) != grid.get_default(name)
+    )
+    if ignored:
+        parser.error(f'grid {args.kind} does not take {", ".join("--" + name for name in ignored)}')
     if args.kind == 'lr_sweep':
-        out = lr_sweep_grid(args.budget, recipe, tuple(args.extend))
+        out = lr_sweep_grid(args.budget, recipe, families, tuple(args.extend))
+    elif args.kind == 'canary':
+        if args.families is None:
+            parser.error('a canary needs --families')
+        out = canary_grid(families, args.steps, recipe, args.input_lr_multipliers, args.data_seeds)
     else:
         if args.lr_fit is None:
-            parser.error('a column needs --lr_fit')
-        out = column_grid(args.budget, json.loads(args.lr_fit.read_text()), tuple(args.seeds), recipe)
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind} --budget {args.budget} {recipe}')
+            parser.error(f'{args.kind} needs --lr_fit')
+        fit = json.loads(args.lr_fit.read_text())
+        if args.kind == 'ablation':
+            out = ablation_grid(fit, tuple(args.seeds or (0, 1, 2)), recipe)
+        else:
+            sizes = [SIZE[name] for name in args.sizes] if args.sizes else SIZES
+            out = column_grid(
+                args.budget,
+                fit,
+                tuple(args.seeds or (0,)),
+                recipe,
+                families,
+                sizes,
+                args.lr_multipliers,
+                args.input_lr_multipliers,
+                args.data_seeds,
+            )
+    # The arguments, not the command line: --lr_fit names a file of the machine.
+    budget = '' if args.kind in ('canary', 'ablation') else f' --budget {args.budget}'
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget} {recipe}')
+    print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
 

@@ -77,8 +77,13 @@ def _input(model: StaticLMForCausalLM) -> PartlyLearnedInput:
     return embedding
 
 
+CONTROLS = ('static_small_trained', 'small_only_norm', 'static_norm')
+"""The inputs of the scaling paper's controls; the others are `PartlyLearnedInput`s."""
+PARTLY_LEARNED = sorted(set(INPUT_VARIANTS) - set(CONTROLS))
+
+
 @pytest.mark.usefixtures('registered')
-@pytest.mark.parametrize('name', sorted(INPUT_VARIANTS))
+@pytest.mark.parametrize('name', PARTLY_LEARNED)
 def test_each_variant_projects_the_static_row_and_its_learned_row_or_zeros(name: str) -> None:
     model = _model(name)
     embedding = _input(model)
