@@ -162,6 +162,17 @@ def token_cross_entropy(logits: torch.Tensor, labels: torch.Tensor) -> torch.Ten
     return F.cross_entropy(logits.float().reshape(-1, V), labels.reshape(-1), reduction='none').view(B, T)
 
 
+def _next_token_cross_entropy(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """`(B, T - 1)` cross-entropy of `logits[:, t]` against `labels[:, t + 1]`, as
+    `token_cross_entropy(logits[:, :-1], labels[:, 1:])`.
+
+    The labels are shifted rather than the logits: `logits[:, :-1]` is not contiguous, so flattening it would copy the
+    `(B, T - 1, V)` logits. The last position is scored against -100 and dropped.
+    """
+    losses = token_cross_entropy(logits, F.pad(labels[:, 1:], (0, 1), value=-100))
+    return losses[:, :-1]
+
+
 def distinct_ratio(tokens: torch.Tensor) -> torch.Tensor:
     """Fraction of distinct tokens in each row.
 
@@ -212,7 +223,7 @@ def causal_lm_metrics(model: PreTrainedModel, input_ids: torch.Tensor) -> PerBlo
     """`ce`, the mean cross-entropy of each block's next tokens. The first token of a block is not scored."""
     logits = model(input_ids).logits
     assert logits is not None
-    yield 'ce', token_cross_entropy(logits[:, :-1], input_ids[:, 1:]).mean(dim=1)
+    yield 'ce', _next_token_cross_entropy(logits, input_ids).mean(dim=1)
 
 
 def _scored_rows(batch: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -225,9 +236,8 @@ def _packed_causal_lm_metrics(model: StaticLMForCausalLM, batch: dict[str, torch
     each predicted within its own text."""
     logits = model(batch['input_ids'], document_ids=batch['document_ids']).logits
     assert logits is not None
-    labels = batch['labels'][:, 1:]
-    scored = labels != -100
-    losses = token_cross_entropy(logits[:, :-1], labels)  # 0 at the labels -100
+    scored = batch['labels'][:, 1:] != -100
+    losses = _next_token_cross_entropy(logits, batch['labels'])  # 0 at the labels -100
     rows = _scored_rows(batch)
     yield 'ce', losses.sum(dim=1)[rows] / scored.sum(dim=1)[rows]
 
