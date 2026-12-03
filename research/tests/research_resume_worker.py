@@ -40,7 +40,7 @@ def main(config_path: str, out_dir: str, skewed: str) -> None:
             logged.append([self.state.global_step, picked])
         log(self, entry, start_time)
 
-    ResearchTrainer.log = recording  # type: ignore[method-assign]
+    ResearchTrainer.log = recording  # type: ignore[method-assign,assignment]
     module.train(module.parse_arguments([config_path]))
     (Path(out_dir) / f'rank{rank}.json').write_text(json.dumps({'logs': logged}))
     if torch.distributed.is_initialized():
