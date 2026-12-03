@@ -858,7 +858,8 @@ class OnnxBackend:
             new_bias (`np.ndarray`, *optional*):
                 `(B, T, T)` float32, 0 where a new position attends to a new position and minus infinity where it
                 does not. `None` is causal. Every new position attends to every kept one. A short convolution reads
-                the positions before it whatever the bias says.
+                the positions before it whatever the bias says. The first `commit` positions must not attend to the
+                others, which are not kept.
             commit (`int`, *optional*):
                 How many of the new positions, from the first, to keep in the cache, `0` to `T`; the others leave
                 the cache as it was. `None` keeps all of them.
@@ -867,7 +868,8 @@ class OnnxBackend:
             `np.ndarray`: `(B, K, V)` float32 scores.
 
         Raises:
-            ValueError: `commit` is out of range; or the graph scores the last position only
+            ValueError: `commit` or `positions` is out of range; `new_bias` lets a kept position attend to one that
+                is not kept; or the graph scores the last position only
                 (`export_onnx_model(..., scores='last')`) and `positions` names another, or the model has short
                 convolutions and `commit` keeps some of the new positions but not all.
         """
@@ -877,9 +879,11 @@ class OnnxBackend:
             raise ValueError(f'commit must be 0 to {length}, the new positions, not {commit}')
         if positions is None:
             positions = np.full((batch, 1), length - 1, dtype=np.int64)
+        if not ((0 <= positions) & (positions < length)).all():
+            raise ValueError(f'positions must be 0 to {length - 1}, indices among the new positions')
         if not self.scores_chosen:
             again = "export it again with export_onnx_model(..., scores='chosen')"
-            if (positions != length - 1).any():
+            if positions.shape[1] != 1 or (positions != length - 1).any():
                 raise ValueError(f'the graph scores the last position only; to score others, {again}')
             if any(self._conv) and commit not in (0, length):
                 raise ValueError(
@@ -889,6 +893,9 @@ class OnnxBackend:
         if new_bias is None:
             new_bias = np.where(np.tri(length, dtype=bool), np.float32(0), np.float32(-np.inf))
             new_bias = np.broadcast_to(new_bias, (batch, length, length))
+        elif not np.isneginf(new_bias[:, :commit, commit:]).all():
+            # Their keys, values and convolution states would carry the positions that are thrown away.
+            raise ValueError(f'a kept position (the first {commit}) attends to a new position that is not kept')
         out = self._run(input_ids, position_ids, new_bias, positions)
         self._write(out[1:], commit, np.ones((batch, length), dtype=bool))
         return out[0] if self.scores_chosen else out[0][:, None]

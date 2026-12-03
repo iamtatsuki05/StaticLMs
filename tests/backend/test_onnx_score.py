@@ -154,8 +154,11 @@ def test_the_default_graph_refuses_what_only_a_chosen_graph_does(tmp_path: Path,
 
     with pytest.raises(ValueError, match="scores='chosen'"):
         backend.score(tokens, positions, positions=np.zeros((2, 1), dtype=np.int64))
+    with pytest.raises(ValueError, match="scores='chosen'"):
+        backend.score(tokens, positions, positions=np.full((2, 2), 4))
     with pytest.raises(ValueError, match='commit must be 0 to 5'):
         backend.score(tokens, positions, commit=6)
+    assert backend.score(tokens, positions, commit=0).shape == (2, 1, 60)
     if body == 'lfm2':
         with pytest.raises(
             ValueError, match="to keep 2 of 5, export it again with export_onnx_model.*scores='chosen'"
@@ -190,3 +193,21 @@ def test_a_chosen_graph_quantizes_and_scores_its_positions(tmp_path: Path, layer
     expected = torch_scores(model, torch.from_numpy(tokens), np.tri(NEW, dtype=bool))
     # int8 weights: close to the float scores, not equal.
     assert np.abs(scores - expected).max() < 0.1 * np.abs(expected).max()
+
+
+@pytest.mark.parametrize('body', ['gpt2', 'lfm2'])
+def test_a_kept_position_may_not_attend_to_a_dropped_one(tmp_path: Path, body: str) -> None:
+    save_model(tmp_path, body)
+    export_onnx_model(str(tmp_path), scores='chosen')
+    backend = OnnxBackend.from_pretrained(str(tmp_path))
+    tokens = prompt(length=4).numpy()
+    positions = positions_of(tokens)
+
+    with pytest.raises(ValueError, match='a kept position'):
+        backend.score(tokens, positions, new_bias=bias_of(np.ones((4, 4), dtype=bool), 2), commit=2)
+    with pytest.raises(ValueError, match='positions must be 0 to 3'):
+        backend.score(tokens, positions, positions=np.full((2, 1), -1))
+    assert backend._length == 0
+    # Both ways inside the kept part, and the rest attending to all: allowed.
+    backend.score(tokens, positions, new_bias=bias_of(block_bias(4, committed=2), 2), commit=2)
+    assert backend._length == 2
