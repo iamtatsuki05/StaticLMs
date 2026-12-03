@@ -16,7 +16,12 @@ from torch import nn
 from transformers import AutoModel, AutoTokenizer, GenerationMixin, PreTrainedModel, PreTrainedTokenizerFast
 from transformers import initialization as init
 from transformers.cache_utils import Cache
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MaskedLMOutput
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    MaskedLMOutput,
+    SequenceClassifierOutput,
+)
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
@@ -498,7 +503,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
             raise TypeError(
                 f'{cls.__name__} is a base class without a model of its own; call from_model2vec on StaticLMModel, '
-                'StaticLMForCausalLM or StaticLMForMaskedLM'
+                'StaticLMForCausalLM, StaticLMForMaskedLM or StaticLMForSequenceClassification'
             )
         if config is None:
             check_known_keys(StaticLMConfig, config_kwargs, 'from_model2vec')
@@ -1142,14 +1147,95 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
 
         Returns:
             `MaskedLMOutput`: `(B, T, V)` `logits` and, if `labels` is given, the mean cross-entropy `loss` over the
-            positions whose label is not `-100`.
+            positions whose label is not `-100`. In training mode with `labels` and `config.score_masked_only`, the
+            `(N, V)` logits of those `N` positions alone, in row-major order.
         """
         out = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
-        logits = self.lm_head(self.transform(out.last_hidden_state), self.output_table)
+        hidden = out.last_hidden_state
+        if labels is not None and self.config.score_masked_only and self.training:
+            scored = labels != -100
+            hidden, labels = hidden[scored], labels[scored]
+        logits = self.lm_head(self.transform(hidden), self.output_table)
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)
         return MaskedLMOutput(loss=loss, logits=logits, hidden_states=out.hidden_states, attentions=out.attentions)
+
+
+class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
+    """Text classification and regression: `StaticLMModel`, a pooled state, dropout and one linear layer.
+
+    The model to fine-tune a trained encoder (the body of `StaticLMForMaskedLM`) on a task such as GLUE.
+    `config.classifier_pooling` reads the text as the mean of its states over the tokens that are not padding, or as
+    the state of its first token; `config.classifier_dropout` is the dropout before the linear layer. The loss is
+    transformers' (`ForSequenceClassificationLoss`): with `config.num_labels` 1 a regression (mean squared error),
+    else cross-entropy over the classes, or binary cross-entropy for multi-label float labels, as
+    `config.problem_type` says. `from_pretrained` of a masked language model's checkpoint (or of the body alone) reads
+    its body and starts the classifier at random; transformers reports the masked head as unexpected weights.
+
+    Args:
+        config (`StaticLMConfig`):
+            Model configuration, with `num_labels`.
+        static_table (`torch.Tensor`, *optional*):
+            `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
+    """
+
+    model: StaticLMModel
+    accepts_loss_kwargs = False
+    card_pipeline_tag = 'text-classification'
+    # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
+    _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('model.static_table',)
+
+    def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
+        super().__init__(config)
+        assert config.num_labels is not None  # the config sets 2 labels when it is given none
+        self.model = StaticLMModel(config, static_table)
+        self.dropout = nn.Dropout(config.classifier_dropout)
+        self.classifier = nn.Linear(config.get_text_config().hidden_size, config.num_labels)
+        self.post_init()
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+        labels: torch.Tensor | None = None,
+        **kwargs: Any,
+    ) -> SequenceClassifierOutput:
+        """Score each text.
+
+        Args:
+            input_ids (`torch.Tensor`):
+                `(B, T)` token ids of one text, or a pair, per row.
+            attention_mask (`torch.Tensor`, *optional*):
+                `(B, T)`, 0 at padding. Mean pooling leaves the padding out.
+            position_ids (`torch.Tensor`, *optional*):
+                `(B, T)` positions; see `StaticLMModel.forward`.
+            labels (`torch.Tensor`, *optional*):
+                `(B,)` class ids, or `(B,)` float targets with `num_labels` 1.
+            **kwargs (`dict[str, Any]`, *optional*):
+                Passed to `StaticLMModel`, which also takes the tokenizer's `token_type_ids`.
+
+        Returns:
+            `SequenceClassifierOutput`: `(B, num_labels)` `logits` and, if `labels` is given, the `loss`.
+        """
+        out = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
+        hidden = out.last_hidden_state
+        if self.config.classifier_pooling == 'cls':
+            pooled = hidden[:, 0]
+        else:
+            if attention_mask is None:
+                attention_mask = torch.ones_like(input_ids)
+            weights = attention_mask[..., None]
+            # The count in float32: bf16 holds integers exactly only up to 256.
+            pooled = (hidden * weights.to(hidden.dtype)).sum(dim=1) / weights.sum(dim=1).float().clamp(min=1)
+        logits = self.classifier(self.dropout(pooled))
+        loss = None
+        if labels is not None:
+            loss = self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
+        return SequenceClassifierOutput(
+            loss=loss, logits=logits, hidden_states=out.hidden_states, attentions=out.attentions
+        )
 
 
 def _refuse_other_head(cls: type[PreTrainedModel], model: PreTrainedModel, loading_info: dict[str, Any]) -> None:

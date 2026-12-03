@@ -21,6 +21,7 @@ PUBLIC = {
     'StaticLMConfig',
     'StaticLMForCausalLM',
     'StaticLMForMaskedLM',
+    'StaticLMForSequenceClassification',
     'StaticLMGenerator',
     'StaticLMModel',
     'StaticLMPreTrainedModel',

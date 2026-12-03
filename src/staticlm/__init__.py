@@ -2,12 +2,19 @@ import importlib
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
-from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM
+from transformers import (
+    AutoConfig,
+    AutoModel,
+    AutoModelForCausalLM,
+    AutoModelForMaskedLM,
+    AutoModelForSequenceClassification,
+)
 
 from staticlm.models.static_lm import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
+    StaticLMForSequenceClassification,
     StaticLMModel,
     StaticLMPreTrainedModel,
 )
@@ -36,6 +43,7 @@ AutoConfig.register(StaticLMConfig.model_type, StaticLMConfig)
 AutoModel.register(StaticLMConfig, StaticLMModel)
 AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
+AutoModelForSequenceClassification.register(StaticLMConfig, StaticLMForSequenceClassification)
 
 # Imported on first access, so that `import staticlm` does not load datasets, pyarrow, pydantic or the ONNX packages.
 _LAZY_IMPORTS = {
@@ -77,6 +85,7 @@ __all__ = [
     'StaticLMConfig',
     'StaticLMForCausalLM',
     'StaticLMForMaskedLM',
+    'StaticLMForSequenceClassification',
     'StaticLMGenerator',
     'StaticLMModel',
     'StaticLMPreTrainedModel',

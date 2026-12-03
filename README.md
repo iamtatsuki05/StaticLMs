@@ -24,7 +24,7 @@
 staticlm is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. Its main model is a causal language model:
 
 - **Language model** (`StaticLMForCausalLM`, `model_type: static_lm`): an ordinary causal language model over long blocks of text, whose Transformer is any Hugging Face model (GPT-2 by default) fed through `inputs_embeds`. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table (experiment C of the preliminary study).
-- **Masked language model** (`StaticLMForMaskedLM`, `model_type: static_lm` trained with `mlm: true`): the same input embedding in front of a bidirectional Transformer such as BERT or ModernBERT. Its trained body is a sentence encoder for sentence-transformers.
+- **Masked language model** (`StaticLMForMaskedLM`, `model_type: static_lm` trained with `mlm: true`): the same input embedding in front of a bidirectional Transformer such as BERT or ModernBERT. Its trained body is a sentence encoder for sentence-transformers, and `StaticLMForSequenceClassification` fine-tunes it on a classification or regression task such as those of GLUE.
 
 The research models of the preliminary study, the ReScan decoder (a sentence decoded from the sum of its static token embeddings) and a two-stage language model, are not part of the package. They live in [research/](https://github.com/iamtatsuki05/staticlm/tree/main/research) with their own entry points and configs.
 
