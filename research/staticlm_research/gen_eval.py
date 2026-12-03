@@ -135,7 +135,7 @@ def sample(args: argparse.Namespace) -> None:
             rows.append(ar_generate(backend.logits, part, new, rng, args.temperature, args.top_p))
             calls += new
         else:
-            commit = Commit(tau=args.tau) if args.calls is None else Commit(calls=args.calls)
+            commit = Commit(tau=args.tau, by=args.by) if args.calls is None else Commit(calls=args.calls, by=args.by)
             tokens, used = block_generate(
                 TorchDenoiser(model, block),
                 part,
@@ -153,6 +153,7 @@ def sample(args: argparse.Namespace) -> None:
         'block_diffusion_size': block,
         'tau': args.tau,
         'calls': args.calls,
+        'by': args.by,
         'temperature': args.temperature,
         'top_p': args.top_p,
         'seed': args.seed,
@@ -227,6 +228,9 @@ def main(argv: list[str] | None = None) -> None:
     draw.add_argument('--new_tokens', type=int)
     draw.add_argument('--tau', type=float, default=0.9)
     draw.add_argument('--calls', type=int, help='Calls per block in place of tau.')
+    draw.add_argument(
+        '--by', choices=('sample', 'max'), default='sample', help='The confidence of block_sampler.Commit.'
+    )
     draw.add_argument('--temperature', type=float, default=1.0)
     draw.add_argument('--top_p', type=float, default=1.0)
     draw.add_argument('--seed', type=int, default=0)

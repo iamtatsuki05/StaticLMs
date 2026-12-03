@@ -83,7 +83,7 @@ def test_sampling_and_scoring_end_to_end(
     references[:, 0] = CLS
     np.savez(tmp_path / 'prompts.npz', prompts=references[:, :8], references=references, prompt=8, new=8)
 
-    flags = ['--calls', '2'] if block else []
+    flags = ['--calls', '2', '--by', 'max'] if block else []
     main(
         [
             'sample',
