@@ -50,6 +50,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set), and
     `encoder_probe_steps` runs the probes of `staticlm_research.probes` on a masked language model.
     `next_chunk_loss_weight` and `input_mask_rate` add the training-only objectives of `staticlm_research.objectives`.
+    `block_diffusion_size` trains a block-diffusion denoiser (`staticlm_research.block_diffusion`) in place of
+    next-token prediction.
     `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
     above 1 splits the Transformer blocks over that many processes, which then read one batch.
     """
@@ -127,8 +129,50 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         },
     )
 
+    block_diffusion_size: int | None = field(
+        default=None,
+        metadata={
+            'help': 'Train a block-diffusion denoiser (staticlm_research.block_diffusion, BD3-LM) on blocks of this many '
+            'tokens in place of next-token prediction; block_size itself gives MDLM. The dev loss is then the bound in '
+            'nats per token (one mask draw per block, the same draws at every evaluation). The model config records '
+            'it with the mask token. One process on one device; not with the other objectives or downstream_eval_suite.'
+        },
+    )
+
+    block_diffusion_rates: list[float] | None = field(
+        default=None,
+        metadata={
+            'help': 'The range (two numbers) of the mask rate per block in block-diffusion training; default the clipped '
+            'range BD3-LM reports for the block size (staticlm_research.block_diffusion.MASK_RATES), else 0 1.'
+        },
+    )
+    init_from: str | None = field(
+        default=None,
+        metadata={
+            'help': 'Start from the weights of this saved model (save_pretrained), which must have the parameters and '
+            'buffers of the model the run builds; the optimiser, schedule and data start afresh.'
+        },
+    )
+
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.block_diffusion_rates is not None and self.block_diffusion_size is None:
+            raise ValueError('block_diffusion_rates needs block_diffusion_size')
+        if self.block_diffusion_size is not None:
+            if self.block_diffusion_size < 1:
+                raise ValueError(f'block_diffusion_size must be at least 1, got {self.block_diffusion_size}')
+            others = {
+                'next_chunk_loss_weight': self.next_chunk_loss_weight,
+                'input_mask_rate': self.input_mask_rate,
+                # The suite scores next-token likelihoods, which a denoiser does not give.
+                'downstream_eval_suite': self.downstream_eval_suite,
+            }
+            rates = self.block_diffusion_rates
+            if rates is not None and not (len(rates) == 2 and 0 <= rates[0] <= rates[1] <= 1 and rates[1] > 0):
+                raise ValueError(f'block_diffusion_rates must be two numbers 0 <= low <= high <= 1, got {rates}')
+            given = [name for name, value in others.items() if value is not None]
+            if given:
+                raise ValueError(f'block_diffusion_size is not run with {", ".join(given)}')
         if self.next_chunk_loss_weight is not None and self.next_chunk_loss_weight <= 0:
             raise ValueError(f'next_chunk_loss_weight must be positive, got {self.next_chunk_loss_weight}')
         if self.next_chunk_size < 1:

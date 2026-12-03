@@ -38,6 +38,8 @@ jobs:
               tests/test_docs_code.py::test_the_python_blocks_run[guides/generation.md]
               research/tests/test_analyses.py
               research/tests/test_block_call_bench.py
+              research/tests/test_block_sampler.py
+              research/tests/test_p3_cpu_bench.py
           # The server's tests, which skip without the serve extra; with onnx for those of the onnx backend.
           - toxenv: py
             python-version: "3.12"
@@ -49,7 +51,7 @@ jobs:
             python-version: "3.12"
             extras: [downstream]
             imports: lm_eval
-            tests: research/tests/test_downstream.py
+            tests: research/tests/test_downstream.py research/tests/test_block_likelihood.py
           # The harness scored through an ONNX graph, which needs both extras.
           - toxenv: py
             python-version: "3.12"

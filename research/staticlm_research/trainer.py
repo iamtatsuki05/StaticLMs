@@ -4,8 +4,9 @@ import torch
 from torch import nn
 from transformers import PreTrainedModel
 
-from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMHeadModel
 from staticlm.trainer import StaticLMTrainer
+from staticlm_research.block_diffusion import block_bound, block_diffusion_loss, check_body
 from staticlm_research.objectives import mask_inputs, next_chunk_loss, next_chunk_targets
 from staticlm_research.schedulers import build_custom_scheduler
 from staticlm_research.training_args import ResearchTrainingArguments
@@ -23,9 +24,15 @@ class ResearchTrainer(StaticLMTrainer):
     after every optimizer step, as it would be if it were part of the model. Its mean loss is logged as
     `next_chunk_loss`.
 
+    With `block_diffusion_size` the loss is `block_diffusion_loss` in training and `block_bound` in evaluation, with
+    a generator reseeded at every evaluation so that each scores the same masks; the model config records
+    `block_diffusion_size` and `mask_token_id` for the sampler and the bound.
+
     Raises:
         ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
-            model that holds its static table, masking a tokenizer with a mask token.
+            model that holds its static table, masking a tokenizer with a mask token, block diffusion a
+            `StaticLMForCausalLM` of an lfm2 or llama body, a tokenizer with a mask token and one process on one
+            device.
     """
 
     args: ResearchTrainingArguments
@@ -55,6 +62,23 @@ class ResearchTrainer(StaticLMTrainer):
                 raise ValueError('input_mask_rate needs a tokenizer with a mask token')
             # A generator of its own, so the masks do not draw from the random state of the rest of training.
             self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
+        if self.args.block_diffusion_size is not None:
+            model = self.model
+            if not isinstance(model, StaticLMForCausalLM):
+                raise ValueError('block_diffusion_size needs a StaticLMForCausalLM')
+            check_body(model)
+            mask_token_id = getattr(self.processing_class, 'mask_token_id', None)
+            if mask_token_id is None:
+                raise ValueError('block_diffusion_size needs a tokenizer with a mask token')
+            # The loss reads the model's modules, not its forward, which a DDP or DataParallel wrapper must run.
+            if self.args.world_size > 1 or self.args.n_gpu > 1:
+                raise ValueError('block_diffusion_size runs in one process on one device')
+            model.config.block_diffusion_size = self.args.block_diffusion_size
+            model.config.mask_token_id = mask_token_id
+            self.mask_token_id = mask_token_id
+            self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
+            self.bound_generator = torch.Generator(device=self.args.device)
+            self._micro, self._micro_step = 0, -1
 
     def _keep_last_hidden(self, module: nn.Module, args: tuple[Any, ...]) -> None:
         self._last_hidden = args[0]
@@ -109,6 +133,8 @@ class ResearchTrainer(StaticLMTrainer):
         return_outputs: bool = False,
         num_items_in_batch: torch.Tensor | int | None = None,
     ) -> Any:
+        if self.args.block_diffusion_size is not None:
+            return self._block_diffusion_loss(inputs['input_ids'], return_outputs)
         if not model.training:
             return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
         clean = inputs['input_ids']
@@ -129,6 +155,39 @@ class ResearchTrainer(StaticLMTrainer):
         assert self.args.next_chunk_loss_weight is not None
         loss = loss + self.args.next_chunk_loss_weight * auxiliary
         return (loss, outputs) if return_outputs else loss
+
+    def _block_diffusion_loss(self, input_ids: torch.Tensor, return_outputs: bool) -> Any:
+        # self.model, not the compiled or wrapped model the Trainer passes: the loss runs the modules itself, so it
+        # also enters the mixed-precision autocast itself, which accelerate applies only around the model's forward.
+        model = self.model
+        assert isinstance(model, StaticLMForCausalLM) and self.mask_token_id is not None
+        size = self.args.block_diffusion_size
+        assert size is not None
+        with self.accelerator.autocast():
+            if model.training:
+                # Seeded by the step and the micro-batch, so that a run split into jobs draws the masks an unsplit
+                # run draws.
+                step = self.state.global_step
+                self._micro = self._micro + 1 if step == self._micro_step else 0
+                self._micro_step = step
+                self.mask_generator.manual_seed(self.args.seed * 1_000_003 + step * 1_009 + self._micro)
+                rates = self.args.block_diffusion_rates
+                loss = block_diffusion_loss(
+                    model,
+                    input_ids,
+                    size,
+                    self.mask_token_id,
+                    self.mask_generator,
+                    (rates[0], rates[1]) if rates else None,
+                )
+            else:
+                loss = block_bound(model, input_ids, size, self.mask_token_id, self.bound_generator)
+        return (loss, {'loss': loss}) if return_outputs else loss
+
+    def evaluate(self, *args: Any, **kwargs: Any) -> dict[str, float]:
+        if self.args.block_diffusion_size is not None:
+            self.bound_generator.manual_seed(self.args.seed)
+        return super().evaluate(*args, **kwargs)
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
         if 'loss' in logs and self._next_chunk_losses:
