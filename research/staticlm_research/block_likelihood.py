@@ -1,0 +1,122 @@
+"""Likelihood of a block-diffusion StaticLM (p3-design.md sections 5.1 and 5.3, code step 9): the test bound, and the
+bound of a continuation given a context, which `BlockHarnessModel` gives lm-evaluation-harness as a log-likelihood.
+
+    python -m staticlm_research.block_likelihood bound MODEL BLOCKS_DIR --start -40000 --count 40000 --draws 64 \
+        --bytes_per_token 4.6 > bound.json
+
+Both are the NELBO of `block_diffusion.draw_bound_masks` (the U[0, 1] schedule's bound in its uniform-k form), a mean
+over `draws` mask draws from a seeded generator. A bound is not a likelihood: it is reported beside the next-token
+models' cross-entropy, never as the measure of equal quality. At one token per block it is exact.
+"""
+
+import argparse
+import json
+import math
+import sys
+from typing import Any
+
+import numpy as np
+import torch
+from datasets import load_from_disk
+
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm_research.block_diffusion import block_bound, draw_bound_masks, weighted_loss
+
+
+def recorded(model: StaticLMForCausalLM) -> tuple[int, int]:
+    """The block size and the mask token a block-diffusion run recorded in the model config.
+
+    Raises:
+        ValueError: The config records none: the model was not trained with `block_diffusion_size`.
+    """
+    size = getattr(model.config, 'block_diffusion_size', None)
+    mask = getattr(model.config, 'mask_token_id', None)
+    if size is None or mask is None:
+        raise ValueError('the model config records no block_diffusion_size: not a block-diffusion model')
+    return size, mask
+
+
+@torch.no_grad()
+def blocks_bound(model: StaticLMForCausalLM, blocks: np.ndarray, draws: int, seed: int = 0) -> np.ndarray:
+    """`(N,)` bound in nats per token of each block of `blocks` `(N, T)`, `draws` mask draws each."""
+    size, mask = recorded(model)
+    generator = torch.Generator(device=model.device).manual_seed(seed)
+    rows = torch.from_numpy(blocks).to(model.device)
+    return np.array([block_bound(model, row[None], size, mask, generator, draws).item() for row in rows])
+
+
+@torch.no_grad()
+def continuation_nll(
+    model: StaticLMForCausalLM, context: list[int], continuation: list[int], draws: int, generator: torch.Generator
+) -> float:
+    """The bound in nats on -log p(continuation | context), summed over the continuation's tokens: blocks from the
+    context's first token, the context known, the sequence padded with mask tokens to whole blocks."""
+    size, mask = recorded(model)
+    tokens = context + continuation
+    padded = tokens + [mask] * (-len(tokens) % size)
+    ids = torch.tensor([padded], device=model.device)
+    eligible = torch.zeros(ids.shape, dtype=torch.bool, device=model.device)
+    eligible[0, len(context) : len(tokens)] = True
+    # The draws as rows of one batch.
+    ids, eligible = ids.repeat(draws, 1), eligible.repeat(draws, 1)
+    masked, weight = draw_bound_masks(ids.shape, size, generator, eligible)
+    return (weighted_loss(model, ids, masked, weight, size, mask) * ids.numel() / draws).item()
+
+
+def harness_class() -> type:
+    """`BlockHarnessModel`, defined on first use: lm_eval is the downstream extra."""
+    from staticlm_research.downstream import StaticLMHarnessModel
+
+    class BlockHarnessModel(StaticLMHarnessModel):
+        """`StaticLMHarnessModel` whose log-likelihood of a continuation is minus `continuation_nll`, with
+        `draws` mask draws per request from a generator seeded once; never greedy. No rolling log-likelihood."""
+
+        def __init__(self, model: StaticLMForCausalLM, tokenizer: Any, draws: int = 128, seed: int = 0) -> None:
+            super().__init__(model, tokenizer, batch_size=1)
+            self.draws = draws
+            self.generator = torch.Generator(device=model.device).manual_seed(seed)
+
+        def loglikelihood(self, requests: list[Any], disable_tqdm: bool = False) -> list[tuple[float, bool]]:
+            out = []
+            for request in requests:
+                context, continuation = self._encode_pair(*request.args)
+                # Room for the mask tokens that pad the last block: no more positions than training saw.
+                keep = self.max_length - len(continuation) - (recorded(self._model)[0] - 1)
+                nll = continuation_nll(self._model, context[-keep:], continuation, self.draws, self.generator)
+                out.append((-nll, False))
+            return out
+
+        def loglikelihood_rolling(self, requests: list[Any], disable_tqdm: bool = False) -> list[float]:
+            raise NotImplementedError('a block-diffusion model gives no rolling log-likelihood here')
+
+    return BlockHarnessModel
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    bound = commands.add_parser('bound', help='The test bound of a block-diffusion model.')
+    bound.add_argument('model')
+    bound.add_argument('blocks', help='A token block directory of the test text.')
+    bound.add_argument('--start', type=int, default=-40000, help='First block; negative counts from the end.')
+    bound.add_argument('--count', type=int, default=40000)
+    bound.add_argument('--draws', type=int, default=64)
+    bound.add_argument('--bytes_per_token', type=float, help='UTF-8 bytes per token of the text, for bits per byte.')
+    bound.add_argument('--seed', type=int, default=0)
+    bound.add_argument('--device', default='cpu')
+    args = parser.parse_args(argv)
+    model = StaticLMForCausalLM.from_pretrained(args.model).eval().to(args.device)
+    data = load_from_disk(args.blocks).with_format('numpy')
+    start = args.start if args.start >= 0 else len(data) + args.start
+    blocks = np.asarray(data[start : start + args.count]['input_ids'])
+    per_block = blocks_bound(model, blocks, args.draws, args.seed)
+    nats = float(per_block.mean())
+    out = {'blocks': len(blocks), 'draws': args.draws, 'nats_per_token': nats, 'per_block_sd': float(per_block.std())}
+    if args.bytes_per_token is not None:
+        out['bits_per_byte'] = nats / math.log(2) / args.bytes_per_token
+    json.dump(out, sys.stdout)
+    print()
+
+
+if __name__ == '__main__':
+    main()
