@@ -278,9 +278,9 @@ def test_a_declared_body_past_payload_limit_is_refused_unread(model: Path) -> No
         sent.append(message)
 
     headers = [(b'host', b'localhost'), (b'content-type', b'application/json'), (b'content-length', b'201')]
-    scope = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'POST', 'scheme': 'http'}
-    scope |= {'path': '/v1/completions', 'raw_path': b'/v1/completions', 'query_string': b'', 'root_path': ''}
-    scope |= {'headers': headers, 'client': ('127.0.0.1', 1), 'server': ('127.0.0.1', 8000)}
+    scope: dict[str, Any] = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'POST'}
+    scope |= {'scheme': 'http', 'path': '/v1/completions', 'raw_path': b'/v1/completions', 'query_string': b''}
+    scope |= {'root_path': '', 'headers': headers, 'client': ('127.0.0.1', 1), 'server': ('127.0.0.1', 8000)}
 
     asyncio.run(app(scope, receive, send))
 
@@ -289,10 +289,10 @@ def test_a_declared_body_past_payload_limit_is_refused_unread(model: Path) -> No
 
 def test_a_body_of_exactly_payload_limit_bytes_is_answered(model: Path) -> None:
     body = b'{"prompt": "w1 w2", "max_tokens": 2}'
-    json_body = {'content': body, 'headers': {'Content-Type': 'application/json'}}
+    json = {'Content-Type': 'application/json'}
 
-    exact = _client(_app(model, payload_limit=len(body))).post('/v1/completions', **json_body)
-    one_less = _client(_app(model, payload_limit=len(body) - 1)).post('/v1/completions', **json_body)
+    exact = _client(_app(model, payload_limit=len(body))).post('/v1/completions', content=body, headers=json)
+    one_less = _client(_app(model, payload_limit=len(body) - 1)).post('/v1/completions', content=body, headers=json)
 
     assert (exact.status_code, one_less.status_code) == (200, 413)
 
