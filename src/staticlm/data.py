@@ -5,16 +5,33 @@ around every text), concatenated and cut into blocks of `block_size` tokens (`gr
 whole into rows of at most `block_size` tokens (`pack_documents`), which the collators of `staticlm.data_collator`
 batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF_DATASETS_CACHE`), except with
 `streaming`.
+
+`save_token_blocks` stores such blocks in a token block directory, with each id in the smallest unsigned integer that
+holds the vocabulary, and `read_token_blocks` reads one or several of them, memory-mapped, in place of the text.
+`load_blocks` takes the blocks of a split from whichever of the two the arguments name.
 """
 
+import hashlib
+import json
 import logging
+from collections.abc import Sequence
 from functools import partial
+from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
-from pydantic import ConfigDict, Field
+from datasets import (
+    Dataset,
+    Features,
+    IterableDataset,
+    List,
+    Value,
+    concatenate_datasets,
+    load_dataset,
+    load_from_disk,
+)
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.dataclasses import dataclass
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
@@ -132,8 +149,34 @@ class DataArguments:
             'instead of scoring the last token of the text before it on predicting it.'
         ),
     ] = True
+    validation_blocks: Annotated[
+        list[str] | None,
+        Field(
+            min_length=1,
+            description='Token block directories written by staticlm tokenize to score on, read in the order given '
+            'in place of text. Not combined with the arguments that read or cut text (dataset_name, '
+            'validation_file, streaming, packing and the others of TEXT_ARGUMENTS).',
+        ),
+    ] = None
+
+    TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (
+        'dataset_name',
+        'dataset_config_name',
+        'validation_file',
+        'validation_split_percentage',
+        'keep_linebreaks',
+        'streaming',
+        'preprocessing_num_workers',
+        'overwrite_cache',
+        'packing',
+    )
+    """Arguments that read or cut text, which a token block directory holds already cut."""
 
     def __post_init__(self) -> None:
+        if self.token_block_dirs():
+            given = [name for name in self.TEXT_ARGUMENTS if getattr(self, name) != getattr(type(self), name)]
+            if given:
+                raise ValueError(f'{given} read or cut text, so are not combined with token block directories')
         files = self.data_files()
         if self.dataset_name is not None and files:
             raise ValueError(f'set dataset_name or data files, not both: got {self.dataset_name!r} and {files}')
@@ -169,9 +212,14 @@ class DataArguments:
         """The files given, by split."""
         return {} if self.validation_file is None else {'validation': self.validation_file}
 
+    def token_block_dirs(self) -> dict[Split, list[str]]:
+        """The token block directories given, by split."""
+        return {} if self.validation_blocks is None else {'validation': self.validation_blocks}
 
-def load_raw_dataset(args: DataArguments, split: Split) -> TextDataset:
-    """One split of the texts, as `run_clm.py` loads them.
+
+def load_raw_dataset(args: DataArguments, split: Split, cache_dir: str | None = None) -> TextDataset:
+    """One split of the texts, as `run_clm.py` loads them, with the Arrow files of `datasets` in `cache_dir` (by
+    default the `datasets` cache).
 
     Without a validation split in the data, the first `validation_split_percentage` percent of the train split are
     the validation split and the rest is the train split.
@@ -182,7 +230,7 @@ def load_raw_dataset(args: DataArguments, split: Split) -> TextDataset:
             would disagree on which rows are held out.
     """
     files = args.data_files()
-    kwargs: dict[str, Any] = {'streaming': args.streaming}
+    kwargs: dict[str, Any] = {'streaming': args.streaming, 'cache_dir': cache_dir}
     if args.dataset_name is not None:
         load = partial(load_dataset, args.dataset_name, args.dataset_config_name, **kwargs)
         splits = load()
@@ -302,3 +350,121 @@ def first_blocks(blocks: TextDataset, count: int | None) -> TextDataset:
     if count is None:
         return blocks
     return blocks.take(count if isinstance(blocks, IterableDataset) else min(count, len(blocks)))
+
+
+TOKEN_BLOCKS_INFO = 'token_blocks.json'
+"""The file of a token block directory that holds its `TokenBlocksInfo`, written after the blocks."""
+
+
+class TokenBlocksInfo(BaseModel):
+    """How the blocks of a token block directory were made, from `text_file` by `tokenize_into_blocks` with these
+    settings. `read_token_blocks` checks the vocabulary, `block_size`, `add_special_tokens` and the number of blocks
+    against the run that reads them; the rest says where they came from."""
+
+    model_config = ConfigDict(extra='forbid', frozen=True)
+
+    text_file: str = Field(description='The text file, as given.')
+    tokenizer: str = Field(description='The static model whose tokenizer cut the text.')
+    tokenizer_revision: str | None = Field(description='The revision of the static model, if one was given.')
+    vocab_size: int = Field(description='Tokens of the tokenizer, len(tokenizer).')
+    vocab_sha256: str = Field(description="SHA-256 of the tokenizer's tokens in the order of their ids.")
+    block_size: int = Field(description='Tokens per block.')
+    add_special_tokens: bool = Field(description='Whether the special tokens were put around every text.')
+    keep_linebreaks: bool = Field(description='Whether the line breaks of a .txt file were kept.')
+    preprocessing_num_workers: int | None = Field(
+        description='Processes that tokenized and grouped the texts; each cuts its own contiguous share of them, so '
+        'the dropped remainders depend on it.'
+    )
+    blocks: int = Field(description='Blocks in the directory.')
+
+
+def vocabulary_sha256(tokenizer: PreTrainedTokenizerBase) -> str:
+    """SHA-256 of the tokenizer's tokens in the order of their ids, which `TokenBlocksInfo.vocab_sha256` records."""
+    tokens = sorted(tokenizer.get_vocab().items(), key=lambda item: item[1])
+    return hashlib.sha256(json.dumps(tokens).encode()).hexdigest()
+
+
+def token_id_type(vocab_size: int) -> str:
+    """The smallest unsigned integer type of Arrow that holds the ids of `vocab_size` tokens."""
+    return next(f'uint{bits}' for bits in (8, 16, 32) if vocab_size <= 2**bits)
+
+
+def save_token_blocks(blocks: Dataset, info: TokenBlocksInfo, output_dir: Path) -> None:
+    """Write `blocks` (`input_ids` alone, as `tokenize_into_blocks` cuts them) to `output_dir` with
+    `Dataset.save_to_disk`, each id as `token_id_type(info.vocab_size)`, then `info` as `TOKEN_BLOCKS_INFO`.
+
+    The cast to the small type is cached next to the Arrow files of `blocks`; `output_dir` gets the result only.
+    """
+    features = Features({'input_ids': List(Value(token_id_type(info.vocab_size)), length=info.block_size)})
+    blocks.cast(features).save_to_disk(output_dir)
+    (output_dir / TOKEN_BLOCKS_INFO).write_text(info.model_dump_json(indent=2) + '\n')
+
+
+def read_token_blocks(
+    directories: Sequence[str],
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    count: int | None,
+) -> Dataset:
+    """The first `count` blocks (`first_blocks`) of the token block directories, concatenated in the order given and
+    memory-mapped. The ids keep their small type on disk and are Python ints in the rows, as the text's blocks are.
+
+    Raises:
+        FileNotFoundError: A directory has no `TOKEN_BLOCKS_INFO`: it was not written by `save_token_blocks`, or
+            not to the end.
+        ValueError: A directory was made with another vocabulary, block size or `add_special_tokens`, or holds
+            another number of blocks than its info says, or a block read holds an id outside the vocabulary.
+    """
+    expected = {
+        'vocab_size': len(tokenizer),
+        'vocab_sha256': vocabulary_sha256(tokenizer),
+        'block_size': block_size,
+        'add_special_tokens': add_special_tokens,
+    }
+    parts = []
+    for directory in directories:
+        info_file = Path(directory) / TOKEN_BLOCKS_INFO
+        if not info_file.is_file():
+            raise FileNotFoundError(
+                f'{directory} has no {TOKEN_BLOCKS_INFO}: not a token block directory written to the end'
+            )
+        info = TokenBlocksInfo.model_validate_json(info_file.read_text())
+        wrong = [
+            f'{name} {getattr(info, name)!r} where the run has {value!r}'
+            for name, value in expected.items()
+            if getattr(info, name) != value
+        ]
+        if wrong:
+            raise ValueError(f'{directory} was made for another run: {"; ".join(wrong)}')
+        part = load_from_disk(directory)
+        if len(part) != info.blocks:
+            raise ValueError(f'{directory} holds {len(part)} blocks, but its {TOKEN_BLOCKS_INFO} says {info.blocks}')
+        parts.append(part)
+    blocks = first_blocks(concatenate_datasets(parts), count)
+    assert isinstance(blocks, Dataset)
+    largest = pc.max(pc.list_flatten(blocks.with_format('arrow')['input_ids'])).as_py()
+    if largest is not None and largest >= len(tokenizer):
+        raise ValueError(f'the token blocks hold id {largest}, outside the vocabulary of {len(tokenizer)} tokens')
+    return blocks
+
+
+def load_blocks(
+    args: DataArguments,
+    split: Split,
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    count: int | None,
+) -> TextDataset:
+    """The first `count` blocks of `split`: read from its token block directories (`read_token_blocks`) when `args`
+    name any, else tokenized and cut from the text (`tokenize_into_blocks`).
+
+    Raises:
+        ValueError: `args` name token block directories, but none for `split`.
+    """
+    directories = args.token_block_dirs()
+    if not directories:
+        return first_blocks(tokenize_into_blocks(load_raw_dataset(args, split), tokenizer, block_size, args), count)
+    if split not in directories:
+        raise ValueError(f'the run reads token blocks, so needs {split}_blocks for its {split} blocks')
+    return read_token_blocks(directories[split], tokenizer, block_size, args.add_special_tokens, count)

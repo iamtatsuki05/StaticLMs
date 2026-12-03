@@ -1,5 +1,5 @@
-"""Arguments of `staticlm train`, `staticlm eval` and `staticlm serve`, in the form of transformers' `run_clm.py`:
-dataclasses read by `HfArgumentParser`.
+"""Arguments of `staticlm train`, `staticlm eval`, `staticlm serve` and `staticlm tokenize`, in the form of
+transformers' `run_clm.py`: dataclasses read by `HfArgumentParser`.
 
 `read_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
 command-line flags, which take precedence. `validate_arguments` builds each dataclass with pydantic, which converts
@@ -29,7 +29,7 @@ from transformers.hf_argparser import DataClassType
 from transformers.training_args import trainer_log_levels
 
 from staticlm.backend.onnx import QuantizedLayers
-from staticlm.data import FILE_BUILDERS, DataArguments
+from staticlm.data import FILE_BUILDERS, DataArguments, Split
 from staticlm.generator import GENERATION_BACKENDS
 from staticlm.training_args import StaticLMTrainingArguments
 
@@ -163,11 +163,23 @@ class DataTrainingArguments(DataArguments):
             '[MASK], 10 percent into a random token and leaves 10 percent. Special tokens are never chosen.',
         ),
     ] = 0.15
+    train_blocks: Annotated[
+        list[str] | None,
+        Field(
+            min_length=1,
+            description='Token block directories written by staticlm tokenize to train on, read in the order given '
+            'in place of text; max_train_samples keeps the first blocks. Not combined with the arguments that read '
+            'or cut text (dataset_name, train_file, validation_file, streaming, packing and the others of '
+            'TEXT_ARGUMENTS). Evaluating during training reads validation_blocks.',
+        ),
+    ] = None
+
+    TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (*DataArguments.TEXT_ARGUMENTS, 'train_file')
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if self.dataset_name is None and self.train_file is None:
-            raise ValueError('set dataset_name or train_file')
+        if self.dataset_name is None and self.train_file is None and self.train_blocks is None:
+            raise ValueError('set dataset_name, train_file or train_blocks')
         if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
             raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
         if self.mlm and not self.packing_mask_document_starts:
@@ -176,6 +188,12 @@ class DataTrainingArguments(DataArguments):
     def data_files(self) -> dict[str, str]:
         files = super().data_files()
         return files if self.train_file is None else {'train': self.train_file} | files
+
+    def token_block_dirs(self) -> dict[Split, list[str]]:
+        directories = super().token_block_dirs()
+        if self.train_blocks is not None:
+            directories['train'] = self.train_blocks
+        return directories
 
 
 GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures')
@@ -383,6 +401,57 @@ class ServeArguments(BackendArguments):
         super().__post_init__()
 
 
+@dataclass(config=ConfigDict(extra='forbid'))
+class TokenizeArguments:
+    """The text file `staticlm tokenize` cuts into blocks, as `staticlm train` cuts a `train_file` or a
+    `validation_file`, and where it writes them and its intermediate files."""
+
+    _argument_group_name: ClassVar[str] = 'tokenize'
+
+    text_file: Annotated[
+        str,
+        Field(
+            description=f'Text file to cut, whole, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// '
+            'path, which is downloaded into cache_dir. The column text is read, or the first column if there is none.'
+        ),
+    ]
+    static_model_name_or_path: Annotated[
+        str, Field(description='The static model whose tokenizer cuts the text, as in staticlm train.')
+    ]
+    output_dir: Annotated[
+        str,
+        Field(
+            description='The token block directory to write, which train_blocks and validation_blocks read. It must '
+            'not exist or be empty; it gets the blocks and token_blocks.json only.'
+        ),
+    ]
+    cache_dir: Annotated[
+        str,
+        Field(
+            description='Where the download, the Arrow files and the caches of datasets go, about 15 bytes per token '
+            'of text; put it on a local disk. Neither the datasets cache nor the Hub cache is written.'
+        ),
+    ]
+    block_size: Annotated[
+        int, Field(ge=1, description='Tokens per block: the block_size of the runs that will read the blocks.')
+    ]
+    static_model_revision: Annotated[str | None, Field(description='Revision of static_model_name_or_path.')] = None
+    add_special_tokens: Annotated[
+        bool, Field(description='Put the special tokens of the tokenizer around every text, as in staticlm train.')
+    ] = True
+    keep_linebreaks: Annotated[bool, Field(description='Keep the line breaks of a .txt file (one text per line).')] = (
+        True
+    )
+    preprocessing_num_workers: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            description='Processes that tokenize and group the texts, as in staticlm train; each cuts its own share '
+            'of the texts, so the blocks equal those of a run with the same setting.',
+        ),
+    ] = None
+
+
 class ParsedArguments(NamedTuple):
     """What `parse_arguments` returns: the three dataclasses."""
 
@@ -402,6 +471,8 @@ EVAL_GROUPS: dict[str, type[Any]] = {'eval': EvalArguments, 'data': DataArgument
 """The groups of `staticlm eval`."""
 SERVE_GROUPS: dict[str, type[Any]] = {'serve': ServeArguments}
 """The group of `staticlm serve`."""
+TOKENIZE_GROUPS: dict[str, type[Any]] = {'tokenize': TokenizeArguments}
+"""The group of `staticlm tokenize`."""
 
 
 class ArgumentsError(ValueError):
@@ -585,7 +656,7 @@ def parse_eval_arguments(
 
     Setting one of `generation_arguments` without `evaluator_name_or_path` is an error, since nothing would be
     generated, and so is setting one of `NOT_FOR_BACKENDS` with `backend`, or data without
-    `DataArguments.dataset_name` or `DataArguments.validation_file`.
+    `DataArguments.dataset_name`, `DataArguments.validation_file` or `DataArguments.validation_blocks`.
     """
     given = read_arguments(argument_parser(groups.values(), prog), argv)
     problems = []
@@ -595,8 +666,8 @@ def parse_eval_arguments(
     not_for_backend = [name for name in NOT_FOR_BACKENDS if name in given]
     if not_for_backend and given.get('backend') is not None:
         problems.append(f'(eval): {not_for_backend} do not apply with backend, which scores the blocks alone')
-    if given.get('dataset_name') is None and given.get('validation_file') is None:
-        problems.append('(data): set dataset_name or validation_file')
+    if all(given.get(name) is None for name in ('dataset_name', 'validation_file', 'validation_blocks')):
+        problems.append('(data): set dataset_name, validation_file or validation_blocks')
     if problems:
         raise ArgumentsError(problems)
     args, data_args = validate_arguments(groups, given)
@@ -612,6 +683,14 @@ def parse_serve_arguments(
         argv = ['--model_name_or_path', *argv]
     parser = argument_parser(groups.values(), prog, usage='%(prog)s [MODEL | CONFIG] [--flag value ...]')
     (args,) = validate_arguments(groups, read_arguments(parser, argv))
+    return args
+
+
+def parse_tokenize_arguments(
+    argv: list[str], groups: Mapping[str, type[Any]] = TOKENIZE_GROUPS, prog: str | None = None
+) -> TokenizeArguments:
+    """Parse `[CONFIG] [--flag value ...]` into `TokenizeArguments`, as `parse_arguments` does for `staticlm train`."""
+    (args,) = validate_arguments(groups, read_arguments(argument_parser(groups.values(), prog), argv))
     return args
 
 

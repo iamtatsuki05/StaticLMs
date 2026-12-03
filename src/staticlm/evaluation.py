@@ -34,8 +34,9 @@ class Interval(TypedDict):
 class EvaluationResult(BaseModel):
     """What `evaluate_language_model` measured, and what `staticlm eval` writes as JSON.
 
-    The data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `packing_strategy`) say how the blocks
-    were made, which only the caller knows: `evaluate_language_model` leaves them unset and `staticlm eval` fills them.
+    The data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `validation_blocks`,
+    `packing_strategy`) say how the blocks were made, which only the caller knows: `evaluate_language_model` leaves
+    them unset and `staticlm eval` fills them.
 
     Args:
         model_name_or_path (`str` or `None`):
@@ -46,6 +47,8 @@ class EvaluationResult(BaseModel):
             The configuration of `dataset_name`, if any.
         validation_file (`str`, *optional*):
             The file the blocks were cut from, if any.
+        validation_blocks (`list[str]`, *optional*):
+            The token block directories the blocks were read from, in order; left out of the JSON for text.
         num_blocks (`int`):
             Blocks scored. A packed row without a scored token is not counted.
         block_size (`int`):
@@ -84,6 +87,11 @@ class EvaluationResult(BaseModel):
     dataset_name: str | None = Field(default=None, description='The dataset the blocks were cut from, if any.')
     dataset_config_name: str | None = Field(default=None, description='The configuration of dataset_name, if any.')
     validation_file: str | None = Field(default=None, description='The file the blocks were cut from, if any.')
+    validation_blocks: list[str] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='The token block directories the blocks were read from, in order; left out of the JSON for text.',
+    )
     num_blocks: int = Field(description='Blocks scored. A packed row without a scored token is not counted.')
     block_size: int = Field(
         description='Tokens per block: the longest row scored, or the configured block_size in staticlm eval.'
