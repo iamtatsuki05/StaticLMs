@@ -71,6 +71,26 @@ staticlm train examples/config/train/lm_baseline_fineweb_blocks.yaml
 
 ファイルを 1 つずつ書いたものは、すべてのファイルを 1 回の run で読んだときのブロックとは一致しません。各ファイルが 1,000 テキストの最後の batch の余りを捨て、`preprocessing_num_workers` はファイル全体ではなく各ファイルを分けるからです。比べる run はどちらか一方の形にそろえてください。
 
+### 学習しながらソースを読む
+
+`train_sources` を使うと、データ全体を保存せずに学習できます。各ソースは `NAME=PATH[,PATH...]` の形で書き、Parquet ファイル(ローカル、または `hf://datasets/HuggingFaceFW/fineweb/sample/100BT/*.parquet` のような URL。glob は名前順に展開)とトークンブロックのディレクトリを並べます。並べた順に読みます。worker プロセス(`source_workers`。既定は使える CPU の数から 1 を引いた数)が 1,000 行ごとのテキストをトークン化し、上の手順 1〜3 が 1,000 テキストの batch を切るのと同じ切り方でブロックにします。空白だけのテキストを含まないファイルからは、`staticlm tokenize` が書くのと同じブロックが得られます。ブロックはスレッドが大きさの決まったキューに先回りして積みます。リモートのファイルは 2 本先まで `source_cache_dir`(既定は一時ディレクトリ)にダウンロードし、読み終えたら消します。
+
+```yaml
+train_sources:
+  - web=hf://datasets/HuggingFaceFW/fineweb/sample/100BT/*.parquet
+  - books=data/token_blocks/books
+train_source_weights: [3, 1]      # 4 ブロックごとに web を 3、books を 1
+max_train_samples: 1000000        # ブロック数。max_steps はここから決まる
+dataloader_num_workers: 0         # ソースは自前のプロセスで読む
+```
+
+- 順序: 連続する 16 単位(1,000 行、またはディレクトリの 1,024 ブロック)のブロックをまとめてシャッフルします。並べ替えは `data_seed`(なければ `seed`)で決まります。予算(`max_train_samples`)は各ソースの割り当て分だけ先頭から読みます。読むブロックは、同じファイルをトークンブロックとして保存し `max_train_samples` で読んだ場合と同じで、大きい予算は小さい予算のブロックをすべて含みます。順序は、予算全体をシャッフルする保存経路とは違います。
+- 混合: 各ソースを固定のパターンで 1 ブロックずつ交互に読みます。パターンは `sum(weights)` ブロックごとに各ソースを `train_source_weights` 個ずつ含みます。学習の log には毎回 `source_tokens/<name>`(そのソースからこれまでに読んだ token 数)が入ります。ソースのブロックが尽きたときは `source_exhausted` に従います。`error`(既定)なら学習を止め、`repeat` なら新しい並べ替えでファイルを読み直します。
+- 再開: checkpoint から再開すると、その step の次のブロックから読み始め、それより前のブロックは読み直しません(Trainer の `ignore_data_skip` を設定します)。読んだ単位ごとのブロック数は、ソースと設定の記録 `data_sources.json` とともに `<output_dir>/data_sources` に残ります。違うソースや設定で再開しようとすると止まります。
+- 障害: ダウンロードに失敗すると、失敗を毎回 log に残しながら最長 1 時間やり直します。学習ループがデータを 5 分待つと警告を出し、その後も 5 分ごとに出します。
+
+どのデータ経路でも、学習の log には `data_wait_share`(step の時間のうち、学習ループがバッチを待っていた割合)が入ります。
+
 ### packing
 
 <p align="center" class="slm-figure">

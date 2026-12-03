@@ -31,6 +31,7 @@ from transformers.training_args import trainer_log_levels
 from staticlm.backend.onnx import QuantizedLayers
 from staticlm.data import FILE_BUILDERS, DataArguments, Split
 from staticlm.generator import GENERATION_BACKENDS
+from staticlm.sources import parse_source
 from staticlm.training_args import StaticLMTrainingArguments
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
@@ -174,16 +175,79 @@ class DataTrainingArguments(DataArguments):
         ),
     ] = None
 
+    train_sources: Annotated[
+        list[str] | None,
+        Field(
+            min_length=1,
+            description='Sources to train on, each NAME=PATH[,PATH...]: Parquet files (local, or URLs such as '
+            'hf://datasets/...; globs expand in sorted order) and token block directories, read in the order given '
+            'and tokenized while training, without storing them (staticlm.sources). The first max_train_samples '
+            'blocks of the files are read, shuffled within windows of a few thousand blocks, and a resumed run '
+            'continues at its block. Several sources are mixed block by block in the proportions of '
+            'train_source_weights. Needs max_train_samples or max_steps and dataloader_num_workers 0; not combined '
+            'with dataset_name, train_file, train_blocks, streaming or packing. Evaluating during training reads '
+            'validation_file or validation_blocks.',
+        ),
+    ] = None
+    train_source_weights: Annotated[
+        list[Annotated[int, Field(ge=1)]] | None,
+        Field(description='Blocks of each source of train_sources in every sum(weights) blocks; 1 each by default.'),
+    ] = None
+    source_exhausted: Annotated[
+        Literal['error', 'repeat'],
+        Field(
+            description='When a source of train_sources has no blocks left: error stops training; repeat reads its '
+            'files again in a new order.'
+        ),
+    ] = 'error'
+    source_workers: Annotated[
+        int | None,
+        Field(ge=1, description='Processes that tokenize train_sources; the usable CPUs less one by default.'),
+    ] = None
+    source_cache_dir: Annotated[
+        str | None,
+        Field(
+            description='Where remote files of train_sources are downloaded, a few at a time; a new directory under '
+            'the temporary directory by default.'
+        ),
+    ] = None
+
     TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (*DataArguments.TEXT_ARGUMENTS, 'train_file')
+    SOURCE_SETTINGS: ClassVar[tuple[str, ...]] = (
+        'train_source_weights',
+        'source_exhausted',
+        'source_workers',
+        'source_cache_dir',
+    )
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if self.dataset_name is None and self.train_file is None and self.train_blocks is None:
-            raise ValueError('set dataset_name, train_file or train_blocks')
+        if self.train_sources is not None:
+            self._check_sources(self.train_sources)
+        else:
+            given = [name for name in self.SOURCE_SETTINGS if getattr(self, name) != getattr(type(self), name)]
+            if given:
+                raise ValueError(f'{given} apply only with train_sources')
+            if self.dataset_name is None and self.train_file is None and self.train_blocks is None:
+                raise ValueError('set dataset_name, train_file, train_blocks or train_sources')
         if not self.mlm and self.mlm_probability != DataTrainingArguments.mlm_probability:
             raise ValueError(f'mlm_probability={self.mlm_probability} applies only with mlm=true')
         if self.mlm and not self.packing_mask_document_starts:
             raise ValueError('packing_mask_document_starts applies only to a causal language model, not with mlm=true')
+
+    def _check_sources(self, specs: list[str]) -> None:
+        others = [
+            name
+            for name in ('dataset_name', 'train_file', 'train_blocks', 'streaming', 'packing')
+            if getattr(self, name) != getattr(type(self), name)
+        ]
+        if others:
+            raise ValueError(f'train_sources is not combined with {others}')
+        for spec in specs:
+            parse_source(spec)
+        weights = self.train_source_weights
+        if weights is not None and len(weights) != len(specs):
+            raise ValueError(f'train_source_weights has {len(weights)} weights for {len(specs)} train_sources')
 
     def data_files(self) -> dict[str, str]:
         files = super().data_files()

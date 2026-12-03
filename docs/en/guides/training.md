@@ -71,6 +71,26 @@ The blocks are those that steps 1 to 3 above cut from the whole file with the sa
 
 Files written one by one do not give the blocks of one run on all of them: each file drops the remainder of its own last batch of 1,000 texts, and `preprocessing_num_workers` divides each file, not all of them, into shares. Compare runs on one of the two forms.
 
+### Reading sources while training
+
+`train_sources` trains on data it never stores whole: each source, `NAME=PATH[,PATH...]`, is a list of Parquet files (local, or URLs such as `hf://datasets/HuggingFaceFW/fineweb/sample/100BT/*.parquet`; a glob expands in sorted order) and token block directories, read in the order given. Worker processes (`source_workers`, the usable CPUs less one by default) tokenize the texts of every 1,000 rows as steps 1 to 3 above cut a batch of 1,000 texts, so a file that holds no blank text gives the blocks `staticlm tokenize` writes for it. A thread assembles the blocks into a bounded queue ahead of the training loop, and remote files are downloaded two ahead into `source_cache_dir` (a temporary directory by default) and removed once read.
+
+```yaml
+train_sources:
+  - web=hf://datasets/HuggingFaceFW/fineweb/sample/100BT/*.parquet
+  - books=data/token_blocks/books
+train_source_weights: [3, 1]      # 3 blocks of web, then 1 of books, in every 4
+max_train_samples: 1000000        # blocks; max_steps follows from it
+dataloader_num_workers: 0         # the sources run processes of their own
+```
+
+- Order: the blocks of every 16 consecutive units (1,000 rows, or 1,024 blocks of a directory) are shuffled together, by a permutation that `data_seed` (else `seed`) fixes. A budget (`max_train_samples`) reads the first blocks of each source that its share covers, the same blocks as `max_train_samples` of the same files stored as token blocks; a larger budget reads every block of a smaller one. The order is not the stored path's, which shuffles the whole budget.
+- Mixing: the sources alternate block by block in a fixed pattern holding `train_source_weights` blocks of each in every `sum(weights)` blocks, and every training log has `source_tokens/<name>`, the tokens each source gave so far. `source_exhausted` says what happens when a source has no blocks left: `error` (the default) stops training, `repeat` reads its files again with new permutations.
+- Resuming: a run resumed from a checkpoint starts at the block after the checkpoint's step, without reading the blocks before it again (the Trainer's `ignore_data_skip` is set). The blocks of every unit read are counted in `<output_dir>/data_sources`, with `data_sources.json`, the record of the sources and settings; a resume on other sources or settings stops.
+- Failures: a download that fails is tried again for up to an hour, each failure logged; a training loop that waits five minutes for data logs a warning, and again every five minutes.
+
+Every training log also has `data_wait_share`, the share of the steps' time that the training loop waited for a batch, on any data path.
+
 ### Packing
 
 <p align="center" class="slm-figure">
