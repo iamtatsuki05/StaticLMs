@@ -70,6 +70,30 @@ def test_a_context_is_opened_by_cls_and_split_from_its_continuation(model_and_to
     assert scored == pytest.approx([by_hand(model, [CLS, 7, 8], [9, 10]), by_hand(model, [CLS], [11, 12, 13])])
 
 
+def test_the_onnx_harness_scores_as_the_model(model_and_tokenizer: Pair, tmp_path: Path) -> None:
+    ort = pytest.importorskip('onnxruntime')
+    pytest.importorskip('onnxscript')
+    from staticlm import export_onnx_model
+    from staticlm.backend.onnx import OnnxBackend
+
+    model, tokenizer = model_and_tokenizer
+    model.save_pretrained(tmp_path / 'model')
+    export_onnx_model(str(tmp_path / 'model'))
+    session = ort.InferenceSession(str(tmp_path / 'model' / 'onnx' / 'model.onnx'), providers=['CPUExecutionProvider'])
+    harness = downstream.OnnxHarnessModel(model, tokenizer, 4, OnnxBackend(session))
+    # Rows of different lengths in one batch: lm_eval pads the shorter on the right.
+    pairs = [(words(7, 8), ' ' + words(9, 10)), ('', words(11, 12, 13)), (words(*range(7, 20)), ' ' + words(9))]
+
+    scored = loglikelihoods(harness, pairs)
+
+    expected = [
+        by_hand(model, [CLS, 7, 8], [9, 10]),
+        by_hand(model, [CLS], [11, 12, 13]),
+        by_hand(model, [CLS, *range(7, 20)], [9]),
+    ]
+    assert scored == pytest.approx(expected, abs=1e-4)
+
+
 def test_hfs_defaults_score_other_tokens(model_and_tokenizer: Pair) -> None:
     # The two hazards the wrapper removes. With add_bos_token unset, lm_eval encodes with the tokenizer's default, which
     # for a BERT tokenizer wraps text in [CLS] ... [SEP], and the continuation is cut at the wrong token. Without

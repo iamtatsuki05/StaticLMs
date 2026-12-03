@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import lm_eval
+import numpy as np
 import torch
 from lm_eval.models.huggingface import HFLM
 from lm_eval.tasks import TaskManager
@@ -38,6 +39,7 @@ from transformers import (
 
 import staticlm  # noqa: F401  registers static_lm with the Auto classes
 import staticlm_research  # noqa: F401  and the research models
+from staticlm.backend.onnx import OnnxBackend
 from staticlm_research import input_variants
 
 logger = logging.getLogger(__name__)
@@ -124,6 +126,28 @@ class StaticLMHarnessModel(HFLM):
         return context_enc, continuation_enc
 
 
+class OnnxHarnessModel(StaticLMHarnessModel):
+    """`StaticLMHarnessModel` whose scores come from an ONNX graph of the model (`staticlm.backend.onnx`), each batch
+    fed one position at a time as a deployment decodes; `model` gives lm_eval the config and the length.
+
+    lm_eval pads a batch on the right, so the scores of a row's tokens never read its padding.
+    """
+
+    def __init__(
+        self, model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, batch_size: int, backend: OnnxBackend
+    ) -> None:
+        super().__init__(model, tokenizer, batch_size)
+        self.onnx = backend
+
+    def _model_call(self, inps: torch.Tensor, attn_mask: Any = None, labels: Any = None) -> torch.Tensor:
+        ids = inps.cpu().numpy()
+        self.onnx.reset()
+        scores = [
+            self.onnx.logits(ids[:, t : t + 1], np.full((len(ids), 1), t, dtype=np.int64)) for t in range(ids.shape[1])
+        ]
+        return torch.from_numpy(np.stack(scores, axis=1))
+
+
 TASKS = Path(__file__).parent / 'lm_eval_tasks'
 """Task files of our own (`lambada_openai_devshots`), added to lm_eval's."""
 
@@ -161,7 +185,16 @@ def evaluate(
         `{spec.name: {metric: value, metric_stderr: value, 'seconds': wall seconds, 'truncated_share': the share of
         context and continuation pairs whose context lost its start to the model's length}}`.
     """
-    harness = StaticLMHarnessModel(model, tokenizer, batch_size)
+    return evaluate_harness(StaticLMHarnessModel(model, tokenizer, batch_size), specs, limit, bootstrap_iters)
+
+
+def evaluate_harness(
+    harness: StaticLMHarnessModel,
+    specs: tuple[TaskSpec, ...],
+    limit: int | None = None,
+    bootstrap_iters: int = 1000,
+) -> dict[str, dict[str, float]]:
+    """`evaluate` with the harness model given."""
     scores = {}
     for spec in specs:
         start = time.perf_counter()
