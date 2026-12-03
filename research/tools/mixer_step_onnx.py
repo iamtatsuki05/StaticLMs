@@ -14,7 +14,8 @@ For each model, into a temporary directory (the run directories are only read):
 2. Mixer bodies: checks the float graph, fed one token at a time over the first `--check_blocks` dev blocks of 512
    (cut as `staticlm eval` cuts them), against the PyTorch model on whole blocks; exits 1 above 1e-4 in CE.
 3. Times one 512-token text (the first of the data with 512 tokens, no special tokens) one token at a time from the
-   initial state, as `analyses latency` times the staticlm backend: each call of `logits`, bookkeeping included. The
+   initial state, each step's `session.run` timed (`TimedSession`; the runners' Python bookkeeping, which differs
+   between staticlm's backend and `MixerRunner`, is left out). The
    models are interleaved: every round runs one pass of every model, graph and thread count, so that a change of the
    node's load reaches all of them alike; the first round warms up. Reported per model, graph and thread count: the
    median over rounds of the mean step time over positions 1-64, 65-272, 448-510 and 1-510 (the step at index t reads
@@ -99,11 +100,32 @@ def export_step(step: MixerStep, path: Path) -> None:
     program.save(str(path))
 
 
+class TimedSession:
+    """An ONNX Runtime session that records how long each `run` takes, so that every graph is timed on the same
+    span whatever Python bookkeeping its runner does around it (staticlm's `OnnxBackend` builds masks each step)."""
+
+    def __init__(self, inner: ort.InferenceSession) -> None:
+        self.inner = inner
+        self.times: list[float] = []
+
+    def get_inputs(self) -> Any:
+        return self.inner.get_inputs()
+
+    def get_outputs(self) -> Any:
+        return self.inner.get_outputs()
+
+    def run(self, output_names: Any, feed: dict[str, np.ndarray]) -> Any:
+        start = time.perf_counter()
+        out = self.inner.run(output_names, feed)
+        self.times.append(time.perf_counter() - start)
+        return out
+
+
 class MixerRunner:
     """Runs an exported `MixerStep` one token at a time, keeping its states as numpy arrays and growing its cache
     buffers by `CACHE_CHUNK` positions."""
 
-    def __init__(self, session: ort.InferenceSession, step: MixerStep, batch_size: int) -> None:
+    def __init__(self, session: TimedSession, step: MixerStep, batch_size: int) -> None:
         self.session, self.step, self.batch_size = session, step, batch_size
         self.reset()
 
@@ -135,10 +157,10 @@ class MixerRunner:
         return out[0]
 
 
-def session(path: Path, threads: int) -> ort.InferenceSession:
+def session(path: Path, threads: int) -> TimedSession:
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
-    return ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
+    return TimedSession(ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider']))
 
 
 def node_count(path: Path) -> int:
@@ -170,18 +192,17 @@ def timing_ids(tokenizer: PreTrainedTokenizerBase, texts: list[str], length: int
 
 
 def one_pass(runner: Any, ids: np.ndarray, staticlm_backend: bool) -> list[float]:
+    """The time of each step's `session.run` over `ids`, decoded from the initial state."""
     runner.reset()
-    times = []
+    runner.session.times.clear()
     for t in range(ids.shape[1] - 1):
-        start = time.perf_counter()
         if staticlm_backend:
             scores = runner.logits(ids[:, t : t + 1], np.full((1, 1), t, dtype=np.int64))
         else:
             scores = runner.logits(ids[:, t : t + 1])
-        times.append(time.perf_counter() - start)
     if not np.isfinite(scores).all():
         raise ValueError('the graph gave a score that is not finite')
-    return times
+    return list(runner.session.times)
 
 
 def main() -> None:

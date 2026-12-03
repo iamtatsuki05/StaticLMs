@@ -795,7 +795,9 @@ ARCH2_RATES = {
 """The rates of the round-2 pilots, as multiples of the sweep's centre; the labels and values of the sweep's own runs
 (`LR_MULTIPLIERS`, `extension_steps`), so that a pilot's rate is one of the references'."""
 ARCH2_DEFAULT_RATES = {'static': ('x1', 'x2', 'x4'), 'twin': ('x0.71', 'x1.41', 'x2.83')}
-"""Three rates a factor of 2 apart around the best rate of the lfm2 sweep at S2 (StaticLM x2.83, twin x1.41)."""
+"""Three rates a factor of 2 apart, spanning the best rate of the lfm2 sweep at S2 (StaticLM x2.83, between x2 and
+x4, where the sweep's loss is within 0.008; twin x1.41, at the middle), on rates the sweep ran so that its runs
+are the references at the same three rates (StaticLM x1, x2, x4 all ran; the twin's x2.83 is one pilot run)."""
 
 
 def arch2_grid(

@@ -242,7 +242,7 @@ def soft_cap(x: torch.Tensor, cap: float) -> torch.Tensor:
 
 class HeadNorm(nn.Module):
     """A normalisation over each head's values with a weight per channel and no bias: a LayerNorm (xLSTM's
-    multi-head norm; RWKV-7's GroupNorm without its bias) or an RMSNorm (`delta`)."""
+    multi-head norm) or an RMSNorm (`delta`, `hymba`)."""
 
     def __init__(self, heads: int, width: int, center: bool = True, eps: float = 1e-6) -> None:
         super().__init__()
@@ -313,9 +313,11 @@ class MLSTM(nn.Module):
             ~causal, -torch.inf
         )
         m = torch.maximum(cum, log_d.amax(-1))  # the initial state's m = 0 enters as cum
-        weights = (q.float() @ k.float().transpose(-1, -2)) * self.qk**-0.5 * torch.exp(log_d - m[..., None])
-        denominator = torch.maximum(weights.sum(-1).abs(), torch.exp(-m)) + 1e-6
-        h = merge((weights @ v.float()) / denominator[..., None]).to(x.dtype)
+        # In float32 under bf16 autocast too, as the decode step and `dplr_chunked` compute.
+        with torch.autocast(x.device.type, enabled=False):
+            weights = (q.float() @ k.float().transpose(-1, -2)) * self.qk**-0.5 * torch.exp(log_d - m[..., None])
+            denominator = torch.maximum(weights.sum(-1).abs(), torch.exp(-m)) + 1e-6
+            h = merge((weights @ v.float()) / denominator[..., None]).to(x.dtype)
         return self.out_proj(torch.sigmoid(o) * self.norm(h))
 
     def step(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
@@ -358,8 +360,9 @@ class RWKV7(nn.Module):
     a = sigmoid(a0 + x A B); the removal key kk = normalize(k * k_k) per head and the replacement key
     k * (1 + (a - 1) k_a); the state S_t = S_{t-1} (diag(w_t) - kk_t^T (a_t * kk_t)) + v_t^T k_t read with r; a
     GroupNorm per head; a bonus (r * k * r_k) v per head; the gate sigmoid(x A) B; the value residual of the layers
-    after the first (v + (v_first - v) sigmoid(v0 + x A B)). State: the last input and S (heads x d x d).
-    Initialisation as the official code (`RWKV_Tmix_x070` of RWKV-LM)."""
+    after the first (v + (v_first - v) sigmoid(v0 + x A B), the official code's form of the paper's lerp). State: the
+    last input and S (heads x d x d). Initialisation as the official code (`RWKV_Tmix_x070` of RWKV-LM). Unlike
+    RWKV-7, the block's norms are `MixerLayer`'s RMSNorms (RWKV-7: LayerNorms, and one more after the embedding)."""
 
     def __init__(self, config: MixerBodyConfig, index: int) -> None:
         super().__init__()
@@ -524,7 +527,9 @@ class ParallelHeads(nn.Module):
     (arXiv 2510.04800): half the heads (rounded down, at least one) are causal softmax attention without positional
     encoding, the rest run `GatedDelta`'s recurrence, both on the same input; the heads are concatenated, normalised
     per head (RMSNorm) and projected. The attention heads keep a key/value cache, so the step grows with position;
-    the decode step reads it from buffers the caller fills (as staticlm's exported Transformer steps do)."""
+    the decode step reads it from buffers the caller fills (as staticlm's exported Transformer steps do). Not taken
+    from Hymba: its 128 meta tokens (a learned prefix, a change of input as much as of body), its key/value sharing
+    between layers and its sliding windows (a window of 1,024 is full attention at our 512 positions)."""
 
     caches = 2
     """The first states are cache buffers: the step returns the new position's keys and values, not the buffers."""

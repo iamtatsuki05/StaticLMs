@@ -8,7 +8,8 @@ batch of 128 x 512 random tokens, bf16 autocast, the model under torch.compile, 
 grid's `--text_config_overrides`). Each model is built once per input layer of `--inputs` (StaticLM's and the
 twin's), with a random frozen table of the run's shape (29,528 x 256): the step's cost does not depend on the
 table's values. Prints, per model and input, the median and the range of the step time over `--steps` steps after
-`--warmup` steps (compilation included in those), and the peak memory.
+`--warmup` steps (compilation included in those), and the peak memory. The batch is one micro-batch of 128, as the
+grid trains S0-S3 (S4-S7 accumulate two of 64 there).
 """
 
 import argparse

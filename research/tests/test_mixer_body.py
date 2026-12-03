@@ -1,6 +1,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from staticlm_research.mixer_body import (
     decode,
     dplr_chunked,
     dplr_step,
+    heads,
     matched_intermediate,
 )
 from staticlm_research.scaling import (
@@ -126,6 +128,98 @@ def test_one_step_at_a_time_gives_the_logits_of_the_whole_sequence(body: str) ->
         torch.testing.assert_close(decode(MixerStep(model), x), model(x).logits, rtol=1e-4, atol=1e-4)
 
 
+def test_an_mlstm_with_open_input_gates_decodes_as_its_whole_sequence() -> None:
+    # Gates at their initialisation (-10) keep the denominator at its floor exp(-m); opened, |n^T q| takes over.
+    model = _model('mlstm', perturb=0.05)
+    body: Any = model.model.text_model
+    with torch.no_grad():
+        for layer in body.layers:
+            layer.mixer.gates.bias[: layer.mixer.heads] = 4.0
+        x = torch.randint(0, V, (2, 2 * CHUNK + 5))
+        torch.testing.assert_close(decode(MixerStep(model), x), model(x).logits, rtol=1e-4, atol=1e-4)
+        # The test covers the branch where the normaliser sets the denominator, |n^T q| > exp(-m), at most positions.
+        mixer = body.layers[0].mixer
+        h = body.layers[0].mixer_norm(model.model.input_embedding(x, model.model.input_table))
+        state, normaliser_wins = mixer.initial_state(h[:, 0]), []
+        for t in range(x.shape[1]):
+            convolved, _ = mixer.conv.step(h[:, t], state[:1])
+            q = heads(mixer.qk_proj(convolved).chunk(2, dim=-1)[0], mixer.qk) * mixer.qk**-0.5
+            _, state = mixer.step(h[:, t], state, {})
+            n, m = state[2], state[3]
+            normaliser_wins.append((q * n).sum(-1).abs() > torch.exp(-m))
+    assert torch.stack(normaliser_wins).float().mean() > 0.5
+
+
+def _perturbed_mixer(mixers: list[str]) -> Any:
+    torch.manual_seed(1)
+    config = MixerBodyConfig(mixers=mixers, hidden_size=H, head_dim=16, intermediate_size=24, lora_rank=4)
+    mixer: Any = MixerBody(config).layers[0].mixer
+    with torch.no_grad():
+        for p in mixer.parameters():
+            p.add_(torch.randn_like(p) * 0.3)
+    return mixer
+
+
+def test_rwkv7_is_the_papers_recurrence_written_out() -> None:
+    """Eqs. 3-22 of arXiv 2503.14456, one position at a time, against the mixer's chunked forward."""
+    m = _perturbed_mixer(['rwkv7'])
+    x = torch.randn(2, 2 * CHUNK + 3, H)
+    heads, n = H // 16, 16
+    with torch.no_grad():
+        expected = m(x, {})
+        state = torch.zeros(2, heads, n, n)
+        previous = torch.zeros(2, H)
+        outputs = []
+        for t in range(x.shape[1]):
+            xt = x[:, t]
+            xr, xw, xk, xv, xa, xg = (xt + (previous - xt) * mu for mu in m.mu)
+            previous = xt
+            r, k, v = m.receptance(xr), m.key(xk), m.value(xv)
+            w = torch.exp(
+                -torch.exp(torch.tensor(-0.5)) * torch.sigmoid(m.w0 + torch.tanh(xw @ m.w_lora.down) @ m.w_lora.up)
+            )
+            a = torch.sigmoid(m.a0 + xa @ m.a_lora.down @ m.a_lora.up)
+            g = torch.sigmoid(xg @ m.g_lora.down) @ m.g_lora.up
+            kk = torch.nn.functional.normalize((k * m.k_k).view(2, heads, n), dim=-1)
+            k = k * (1 + (a - 1) * m.k_a)
+            vh, kh, rh, ah, wh = (t_.view(2, heads, n) for t_ in (v, k, r, a, w))
+            transition = torch.diag_embed(wh) - kk[..., :, None] * (ah * kk)[..., None, :]
+            state = state @ transition + vh[..., :, None] * kh[..., None, :]
+            o = (state @ rh[..., None])[..., 0]
+            o = torch.nn.functional.group_norm(o.reshape(2, H), heads, m.norm.weight, m.norm.bias, eps=64e-5)
+            bonus = ((rh * kh * m.r_k).sum(-1, keepdim=True) * vh).reshape(2, H)
+            outputs.append(m.output((o + bonus) * g))
+    torch.testing.assert_close(expected, torch.stack(outputs, 1), rtol=1e-4, atol=1e-4)
+
+
+def test_delta_is_the_gated_delta_rule_written_out() -> None:
+    """S_t = S_{t-1} diag(w_t) (I - beta_t k_t k_t^T) + beta_t v_t k_t^T, o_t = S_t q_t / sqrt(d), per head."""
+    m = _perturbed_mixer(['delta'])
+    x = torch.randn(2, 2 * CHUNK + 3, H)
+    heads, n = H // 16, 16
+    eye = torch.eye(n)
+    with torch.no_grad():
+        expected = m(x, {})
+        state = torch.zeros(2, heads, n, n)
+        outputs = []
+        for t in range(x.shape[1]):
+            xt = x[:, t]
+            q, k, v = (u.view(2, heads, n) for u in m.qkv(xt).chunk(3, dim=-1))
+            q, k = torch.nn.functional.normalize(q, dim=-1), torch.nn.functional.normalize(k, dim=-1)
+            beta = torch.sigmoid(m.beta(xt))[..., None]
+            w = torch.exp(
+                -torch.exp(torch.tensor(-0.5)) * torch.sigmoid(m.w0 + torch.tanh(xt @ m.w_lora.down) @ m.w_lora.up)
+            )
+            erase = eye - beta[..., None] * k[..., :, None] * k[..., None, :]
+            state = (
+                state @ torch.diag_embed(w.view(2, heads, n)) @ erase
+                + beta[..., None] * v[..., :, None] * k[..., None, :]
+            )
+            o = (state @ q[..., None])[..., 0].reshape(2, H) / n**0.5
+            outputs.append(m.out_proj(m.norm(o) * torch.sigmoid(m.gate(xt))))
+    torch.testing.assert_close(expected, torch.stack(outputs, 1), rtol=1e-4, atol=1e-4)
+
+
 @pytest.mark.parametrize('body', BODIES)
 def test_the_exported_step_scores_as_the_model(body: str, tmp_path: Path) -> None:
     for module in ('onnx', 'onnxruntime', 'onnxscript'):  # the onnx extra
@@ -137,7 +231,8 @@ def test_the_exported_step_scores_as_the_model(body: str, tmp_path: Path) -> Non
     step = MixerStep(model).eval()
     path = tmp_path / 'step.onnx'
     export_step(step, path)
-    x = torch.randint(0, V, (3, 2 * CHUNK + 5))
+    # Past 64 positions, where the runner first grows `hymba`'s cache buffers.
+    x = torch.randint(0, V, (3, 70))
     runner = MixerRunner(session(path, 1), step, 3)
     scores = np.stack([runner.logits(x[:, t : t + 1].numpy()) for t in range(x.shape[1])], axis=1)
     with torch.no_grad():
@@ -159,7 +254,7 @@ def test_unknown_mixers_are_refused() -> None:
 
 
 @pytest.mark.parametrize('body', ARCH2_BODIES)
-@pytest.mark.parametrize('size', SIZES[:4], ids=lambda size: size.name)
+@pytest.mark.parametrize('size', SIZES, ids=lambda size: size.name)
 def test_each_round2_body_holds_the_llama_bodys_count(body: str, size) -> None:  # type: ignore[no-untyped-def]
     target = size.body('llama')
     assert abs(size.body(body) - target) / target < 0.001
@@ -272,3 +367,32 @@ def test_the_front_convolution_starts_as_the_identity_and_reads_only_earlier_inp
     changed = (mixed - mixed_shifted).abs().sum(1)[0] > 0
     # Position 2's input reaches positions 2 .. 2 + kernel - 1 and no other.
     assert changed.tolist() == [2 <= t < 2 + kernel for t in range(6)]
+
+
+def test_the_front_convolution_reaches_the_logits_and_keeps_them_causal() -> None:
+    config = json.loads((Path(__file__).parents[2] / 'research/config/model/arch2/lm_llama_conv4.json').read_text())
+    text_config = config['text_config'] | {
+        'hidden_size': 32,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'num_key_value_heads': 2,
+        'intermediate_size': 40,
+    }
+    static = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding='static_small',
+        output_embedding='learned',
+        text_config=text_config,
+    )
+    torch.manual_seed(0)
+    model = StaticLMForCausalLM(static, torch.randn(V, D)).eval()
+    x = torch.randint(0, V, (2, 9))
+    changed = x.clone()
+    changed[:, 5:] = (changed[:, 5:] + 1) % V
+    with torch.no_grad():
+        plain = model(x).logits
+        model.model.text_model.front.weight.normal_()
+        convolved, later = model(x).logits, model(changed).logits
+    assert not torch.allclose(plain, convolved)
+    torch.testing.assert_close(convolved[:, :5], later[:, :5], rtol=0, atol=0)
