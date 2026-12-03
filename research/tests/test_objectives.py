@@ -187,10 +187,8 @@ def test_the_head_starts_every_step_without_a_gradient(static_config: dict[str, 
     assert len(seen) == 6 and not any(seen)
 
 
-def test_the_next_chunk_loss_reaches_the_body_and_is_clipped_with_it(
-    static_config: dict[str, Any], parse: Parse
-) -> None:
-    trainer = _head_trainer(static_config, parse, '--max_grad_norm', '1e-3')
+def test_the_next_chunk_loss_reaches_the_body(static_config: dict[str, Any], parse: Parse) -> None:
+    trainer = _head_trainer(static_config, parse)
     plain = build_trainer(parse(static_config))
     batch = next(iter(trainer.get_train_dataloader()))
     gradients = []
@@ -202,16 +200,30 @@ def test_the_next_chunk_loss_reaches_the_body_and_is_clipped_with_it(
         gradients.append(
             torch.cat([p.grad.flatten() for p in model.model.text_model.parameters() if p.grad is not None])
         )
-    model, head = trainer.model, trainer.next_chunk_head
-    assert model is not None and head is not None
-
-    trainer._clip_grad_norm(model)
 
     assert not torch.allclose(
         gradients[0], gradients[1]
     )  # the same weights and batch: the difference is the next-chunk loss
-    clipped = [p.grad for p in [*model.parameters(), *head.parameters()] if p.grad is not None]
-    assert torch.linalg.vector_norm(torch.stack([g.norm() for g in clipped])) <= 1.01e-3
+
+
+def test_training_clips_the_head_with_the_model(static_config: dict[str, Any], parse: Parse) -> None:
+    trainer = _head_trainer(static_config, parse, '--max_grad_norm', '1e-3')
+    model, head = trainer.model, trainer.next_chunk_head
+    assert model is not None and head is not None
+    parameters, head_weight = [*model.parameters(), *head.parameters()], head.weight
+    norms: list[tuple[float, float]] = []
+
+    class BeforeOptimizerStep(TrainerCallback):
+        def on_pre_optimizer_step(self, *args: Any, **kwargs: Any) -> None:
+            grads = [p.grad for p in parameters if p.grad is not None]
+            total = torch.linalg.vector_norm(torch.stack([g.norm() for g in grads])).item()
+            norms.append((total, 0.0 if head_weight.grad is None else head_weight.grad.norm().item()))
+
+    trainer.add_callback(BeforeOptimizerStep())
+    trainer.train()
+
+    assert len(norms) == 6
+    assert all(total <= 1.01e-3 and head_norm > 0 for total, head_norm in norms)
 
 
 @pytest.mark.parametrize('flag', ['fp16', 'use_muon'])
@@ -220,5 +232,14 @@ def test_the_head_is_refused_where_its_optimizer_group_would_not_be_stepped(
 ) -> None:
     arguments = parse(static_config, '--next_chunk_loss_weight', '0.2', '--next_chunk_size', '4')
     monkeypatch.setattr(arguments.training_args, flag, True)
-    with pytest.raises(ValueError, match='one process, without fp16 or use_muon'):
+    with pytest.raises(ValueError, match='one process on one device, without fp16 or use_muon'):
+        build_trainer(arguments)
+
+
+def test_the_head_is_refused_under_data_parallel(
+    static_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = parse(static_config, '--next_chunk_loss_weight', '0.2', '--next_chunk_size', '4')
+    monkeypatch.setattr(type(arguments.training_args), 'n_gpu', property(lambda self: 2))
+    with pytest.raises(ValueError, match='one process on one device'):
         build_trainer(arguments)

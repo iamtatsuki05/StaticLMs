@@ -40,9 +40,10 @@ class ResearchTrainer(StaticLMTrainer):
             if not isinstance(model, StaticLMHeadModel) or model.static_table is None:
                 raise ValueError('next_chunk_loss_weight needs a static_lm model that holds its static table')
             # Outside the model, the head is neither all-reduced across processes nor cleared after a step that fp16's
-            # loss scaler skips. Muon's chained optimizer steps only its members, never a group added to it.
-            if self.args.world_size > 1 or self.args.fp16 or self.args.use_muon:
-                raise ValueError('next_chunk_loss_weight runs in one process, without fp16 or use_muon')
+            # loss scaler skips. Muon's chained optimizer steps only its members, never a group added to it. Under
+            # DataParallel each replica's hook overwrites the kept hidden state with its own slice of the batch.
+            if self.args.world_size > 1 or self.args.n_gpu > 1 or self.args.fp16 or self.args.use_muon:
+                raise ValueError('next_chunk_loss_weight runs in one process on one device, without fp16 or use_muon')
             hidden = model.config.get_text_config().hidden_size
             self.next_chunk_head = nn.Linear(hidden, model.static_table.shape[1]).to(self.args.device)
             # The input of the output layer is the state the next token is predicted from, whatever the body.
