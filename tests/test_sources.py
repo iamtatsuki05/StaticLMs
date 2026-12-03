@@ -247,7 +247,7 @@ def test_resume_in_a_later_epoch(tmp_path: Path, tokenizer: BertTokenizer, recor
 
 def test_stopping_early_ends_the_stream_at_once(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     stream = _stream(tokenizer, [Source('web', tuple(_files(tmp_path, 6)))], on_exhausted='repeat')
-    iterator = iter(stream)
+    iterator = stream.__iter__()
     next(iterator)
     start = time.monotonic()
     iterator.close()  # as the Trainer leaves the loop at max_steps

@@ -34,7 +34,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -478,7 +478,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         counts = blocks_by_source(self.pattern, len(self.sources), position)
         return {source.name: count for source, count in zip(self.sources, counts, strict=True)}
 
-    def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
+    def __iter__(self) -> Generator[dict[str, np.ndarray]]:
         if torch.utils.data.get_worker_info() is not None:
             raise ValueError('a SourceStream runs processes of its own: read it with num_workers=0')
         chunks: queue.Queue[np.ndarray | BaseException | None] = queue.Queue(maxsize=QUEUE_CHUNKS)
@@ -500,8 +500,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                     return
                 if isinstance(chunk, BaseException):
                     raise chunk
-                for row in chunk:
-                    yield {'input_ids': row.astype(np.int64)}
+                for row in chunk.astype(np.int64):
+                    yield {'input_ids': row}
         finally:
             stop.set()
             thread.join()
@@ -540,7 +540,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             ]
             buffers = [np.empty((0, self.block_size), np.uint16) for _ in readers]
             offsets = [0] * len(readers)
-            position, chunk = self.start_block, []
+            position, chunk, filled = self.start_block, [], 0
             while self.total_blocks is None or position < self.total_blocks:
                 index = self.pattern[position % len(self.pattern)]
                 while offsets[index] == len(buffers[index]):
@@ -550,14 +550,20 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                     if following is None:
                         raise RuntimeError(f'source {self.sources[index].name} ended before its share of the budget')
                     buffers[index], offsets[index] = following, 0
-                chunk.append(buffers[index][offsets[index]])
-                offsets[index] += 1
-                position += 1
-                if len(chunk) == CHUNK_BLOCKS:
-                    put(np.stack(chunk))
-                    chunk = []
+                # One source: as many rows at once as the chunk and the buffer allow; several: one at a time.
+                take = 1 if len(self.pattern) > 1 else CHUNK_BLOCKS - filled
+                if self.total_blocks is not None:
+                    take = min(take, self.total_blocks - position)
+                rows = buffers[index][offsets[index] : offsets[index] + take]
+                chunk.append(rows)
+                offsets[index] += len(rows)
+                position += len(rows)
+                filled += len(rows)
+                if filled == CHUNK_BLOCKS:
+                    put(np.concatenate(chunk))
+                    chunk, filled = [], 0
             if chunk:
-                put(np.stack(chunk))
+                put(np.concatenate(chunk))
             put(None)
         except BaseException as error:  # noqa: BLE001  handed to the training loop, which raises it
             put(error)

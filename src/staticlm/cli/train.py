@@ -16,6 +16,7 @@ from transformers import (
     TrainingArguments,
     set_seed,
 )
+from transformers.trainer_pt_utils import AcceleratorConfig
 
 from staticlm.cli.arguments import (
     DataTrainingArguments,
@@ -204,7 +205,10 @@ def build_train_stream(
             process reads it, and hands each process its share.
     """
     assert data_args.train_sources is not None
-    if args.accelerator_config.dispatch_batches is False or autotp_size(load_deepspeed_config(args.deepspeed)) > 1:
+    dispatch = (
+        args.accelerator_config.dispatch_batches if isinstance(args.accelerator_config, AcceleratorConfig) else None
+    )
+    if dispatch is False or autotp_size(load_deepspeed_config(args.deepspeed)) > 1:
         raise ValueError('train_sources is read by the main process alone: not with dispatch_batches false or AutoTP')
     if args.dataloader_num_workers:
         raise ValueError(
