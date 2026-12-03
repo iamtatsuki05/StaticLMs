@@ -1,0 +1,77 @@
+"""The P3 grids of `staticlm_research.block_grid`."""
+
+import math
+
+import pytest
+
+from staticlm_research.block_grid import BLOCK_SIZES, P3_FAMILIES, PRESETS, grid, main
+from staticlm_research.scaling import FAMILIES, SIZE, Recipe, run_flags
+from staticlm_research.sweep import expand
+
+FIT = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
+RECIPE = Recipe('llama', schedule='cosine:0.1')
+
+
+def flags_of(out: dict, family: str, size: str) -> str:
+    (rule,) = [r for r in out['rules'] if r.get('when') == {'size': [size], 'family': [family]}]
+    return rule['flags']
+
+
+@pytest.mark.parametrize('label', sorted(BLOCK_SIZES))
+def test_a_block_family_is_p1s_run_with_the_block_flag_and_no_downstream_suite(label: str) -> None:
+    preset = 'q1' if label in ('bd4', 'bd16', 'mdlm') else 'g2'
+    out = grid(preset, FIT, RECIPE)
+    flags = flags_of(out, label, 'S2')
+    rate = float(flags.split('--learning_rate ')[1].split()[0])
+
+    p1 = run_flags(SIZE['S2'], PRESETS[preset].budget, rate, RECIPE, downstream=False)
+
+    assert flags.replace(f' --block_diffusion_size {BLOCK_SIZES[label]}', '') == p1
+    assert rate == pytest.approx(
+        math.exp(-1.0 - 0.36 * math.log(FAMILIES['static'].trainable(SIZE['S2'], 'llama'))), rel=1e-3
+    )
+    assert 'downstream' not in out['flags']
+
+
+def test_every_family_trains_p1s_count() -> None:
+    for label, family in P3_FAMILIES.items():
+        base = {'bd4-twin': 'twin', 'bd4-normperm': 'normperm'}.get(label, label if label in FAMILIES else 'static')
+        for size in SIZE.values():
+            assert family.trainable(size, 'llama') == FAMILIES[base].trainable(size, 'llama')
+
+
+@pytest.mark.parametrize('label', sorted(PRESETS))
+def test_every_preset_expands(label: str) -> None:
+    preset = PRESETS[label]
+    out = grid(label, FIT, RECIPE, 'outputs/p1run' if preset.init else None)
+    runs = expand(out)
+
+    cells = len(preset.families) * len(preset.sizes) * len(preset.seeds) * max(1, len(preset.lr_multipliers))
+    assert len(runs) == cells - (2 if label == 'g4ar' else 0)
+    assert out['group'] == preset.group and out['name'].startswith(f'p3{label}_d{preset.budget}_{RECIPE.tag}')
+    assert all('--downstream' not in run.flags for run in runs)
+
+
+def test_the_next_token_controls_leave_p1s_cell_to_p1() -> None:
+    names = [run.name for run in expand(grid('g4ar', FIT, RECIPE))]
+    assert not [n for n in names if '_static_' in n and n.endswith('_s0')]
+    assert [n for n in names if '_twin_' in n and n.endswith('_s0')]
+
+
+def test_the_initialised_arm_starts_from_the_given_model_only() -> None:
+    runs = expand(grid('q1init', FIT, RECIPE, 'outputs/p1run'))
+    assert all(run.flags.count('--init_from outputs/p1run') == 1 for run in runs)
+    with pytest.raises(ValueError, match='needs init_from'):
+        grid('q1init', FIT, RECIPE)
+    with pytest.raises(ValueError, match='does not take init_from'):
+        grid('q1', FIT, RECIPE, 'outputs/p1run')
+    with pytest.raises(ValueError, match='inside the run root'):
+        grid('q1init', FIT, RECIPE, '/home/someone/run')
+
+
+def test_a_fit_of_another_recipe_is_refused(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    fit = tmp_path / 'fit.json'
+    fit.write_text('{"recipe_tag": "r000000", "static": {"slope": 0, "intercept": 0}}')
+    with pytest.raises(SystemExit):
+        main(['grid', 'q1', '--lr_fit', str(fit)])
+    assert 'fitted on the sweep of recipe r000000' in capsys.readouterr().err

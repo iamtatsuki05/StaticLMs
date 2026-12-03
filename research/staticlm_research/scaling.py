@@ -531,10 +531,11 @@ class Recipe:
         raise ValueError(f'schedule {self.schedule!r} is neither cosine:<floor> nor wsd:<share>')
 
 
+DOWNSTREAM = '--downstream_eval_suite training'
 COMMON = (
     f'--validation_blocks {BLOCKS.format("007")} --block_size 512 --num_train_epochs 1 '
     '--dataloader_drop_last true --bf16 true --torch_compile true '
-    '--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 --downstream_eval_suite training '
+    f'--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 {DOWNSTREAM} '
     '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
 )
 
@@ -546,10 +547,12 @@ def run_flags(
     recipe: Recipe = Recipe(),
     family: Family = FAMILIES['static'],
     max_steps: int | None = None,
+    downstream: bool = True,
 ) -> str:
     """Flags of one run: the family's layers, body, data budget (the first blocks of the training file, one epoch),
     warmup, rate, and the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and
-    100%. `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and warmup included (canaries).
+    100% (not without `downstream`). `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and
+    warmup included (canaries).
 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
@@ -569,7 +572,7 @@ def run_flags(
         f'--max_train_samples {samples} --warmup_steps {warmup} '
         f'{recipe.optimisation_flags()} '
         f'--learning_rate {lr:.3e} '
-        f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
+        f'--eval_steps {eval_steps}' + (f' --downstream_eval_steps {5 * eval_steps}' if downstream else '') + batch
     )
 
 
@@ -586,14 +589,16 @@ def _cell_grid(
     input_lr_multipliers: Sequence[float] = (),
     data_seeds: Sequence[int] = (),
     max_steps: int | None = None,
+    registry: Mapping[str, Family] = FAMILIES,
+    downstream: bool = True,
 ) -> dict[str, Any]:
-    """A grid of `families` x `sizes` at one budget, each run at `rate(size, family)`, with the axes that are given:
-    rates `lr_multipliers` (label: factor) times that (`lr`), the input layer's rate a multiple of the rest (`inlr`), data orders
-    (`data`), and initialisation seeds (`seed`). An axis that is not given is left out, so that the names of the runs
-    without it stay as they were."""
-    unknown = sorted(set(families) - set(FAMILIES))
+    """A grid of `families` (names in `registry`) x `sizes` at one budget, each run at `rate(size, family)`, with the
+    axes that are given: rates `lr_multipliers` (label: factor) times that (`lr`), the input layer's rate a multiple of
+    the rest (`inlr`), data orders (`data`), and initialisation seeds (`seed`). An axis that is not given is left out,
+    so that the names of the runs without it stay as they were. Without `downstream`, no downstream suite."""
+    unknown = sorted(set(families) - set(registry))
     if unknown:
-        raise ValueError(f'unknown families {unknown}; choose from {sorted(FAMILIES)}')
+        raise ValueError(f'unknown families {unknown}; choose from {sorted(registry)}')
     multipliers: list[tuple[str | None, float]] = list((lr_multipliers or {}).items())
     multipliers = multipliers or [(None, 1.0)]
     rules: list[dict[str, Any]] = []
@@ -603,7 +608,7 @@ def _cell_grid(
             for label, multiplier in multipliers:
                 when = {'size': [size.name], 'family': [family]} | ({'lr': [label]} if label else {})
                 lr = rate(size, family) * multiplier
-                flags = run_flags(size, budget, lr, recipe, FAMILIES[family], max_steps)
+                flags = run_flags(size, budget, lr, recipe, registry[family], max_steps, downstream)
                 rules.append({'when': when, 'flags': flags})
     axes: dict[str, dict[str, str]] = {'family': dict.fromkeys(families, ''), 'size': {s.name: '' for s in sizes}}
     if lr_multipliers:
@@ -622,7 +627,7 @@ def _cell_grid(
         'entry': 'research',
         'evals': '512',
         'train_config': f'{recipe.checkout}/examples/config/train/lm_baseline_fineweb_blocks.yaml',
-        'flags': COMMON,
+        'flags': COMMON if downstream else COMMON.replace(f' {DOWNSTREAM}', ''),
         'axes': axes,
         'rules': rules,
     }
@@ -684,8 +689,10 @@ def lr_sweep_grid(
     return grid
 
 
-def _fitted_rate(fit: dict[str, Any], recipe: Recipe) -> Callable[[Size, str], float]:
-    """A family's rate from its law's fit, read at the family's own trained count.
+def _fitted_rate(
+    fit: dict[str, Any], recipe: Recipe, registry: Mapping[str, Family] = FAMILIES
+) -> Callable[[Size, str], float]:
+    """A family's rate (a name in `registry`) from its law's fit, read at the family's own trained count.
 
     Raises:
         ValueError: `fit` was fitted on a sweep of another recipe.
@@ -697,7 +704,7 @@ def _fitted_rate(fit: dict[str, Any], recipe: Recipe) -> Callable[[Size, str], f
         )
 
     def rate(size: Size, name: str) -> float:
-        family = FAMILIES[name]
+        family = registry[name]
         if family.law not in fit:
             raise ValueError(
                 f'{name} reads the rate law of {family.law}, which the fit lacks: sweep {family.law} first'
