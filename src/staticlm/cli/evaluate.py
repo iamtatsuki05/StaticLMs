@@ -63,7 +63,7 @@ class ModelScoring(NamedTuple):
 
     per_block_metrics: Callable[..., PerBlockMetrics]
     """The metrics of a batch of blocks, `(model, batch, args)`."""
-    check_arguments: Callable[[EvalArguments], None] | None = None
+    check_arguments: Callable[..., None] | None = None
     """Refuses `args` the class cannot be scored with, before the data is read."""
 
 
@@ -194,7 +194,7 @@ def _evaluate_backend(
     backend: str,
     args: EvalArguments,
     data_args: DataArguments,
-    check_arguments: Callable[[EvalArguments], None] | None,
+    check_arguments: Callable[..., None] | None,
 ) -> EvaluationResult:
     if data_args.packing:
         raise ValueError('backend scores blocks, not packed rows; unset packing')

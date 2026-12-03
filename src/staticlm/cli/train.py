@@ -126,7 +126,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     if data_args.packing:
-        require_packing_support(model)
+        require_packing_support(model, StaticLMHeadModel)
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
     log_output_cost(model)

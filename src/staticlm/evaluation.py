@@ -353,7 +353,7 @@ def evaluate_language_model(
     packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
     score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics]
     if packer is not None:
-        require_packing_support(model, StaticLMForCausalLM)
+        model = require_packing_support(model, StaticLMForCausalLM)
         if metrics is not None:
             raise ValueError('packed rows are scored on their ce alone; unset metrics')
         score = partial(_packed_causal_lm_metrics, model)

@@ -1021,15 +1021,16 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         return cost()
 
 
-def require_packing_support(model: PreTrainedModel, head: type[StaticLMHeadModel] = StaticLMHeadModel) -> None:
-    """Refuse packed rows for `model` unless it is a `head` (a `static_lm` model with an output layer) whose
-    Transformer `StaticLMModel.check_packing` accepts, before any text is tokenized for them."""
+def require_packing_support[M: StaticLMHeadModel](model: PreTrainedModel, head: type[M]) -> M:
+    """`model`, if it is a `head` (a `static_lm` model with an output layer) whose Transformer
+    `StaticLMModel.check_packing` accepts, so that packed rows are refused before any text is tokenized for them."""
     if not isinstance(model, head):
         # The packing setting is what is wrong for this model, as with the other packing checks.
         raise ValueError(  # noqa: TRY004
             f'packing supports static_lm models ({head.__name__}), not {type(model).__name__}'
         )
     model.model.check_packing()
+    return model
 
 
 def _scale_output_rows(model: nn.Module, incompatible_keys: object = None) -> None:
