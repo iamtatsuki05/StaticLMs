@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping, Sequence
 from typing import Any
 
 import torch
@@ -54,6 +54,47 @@ class ChainedOptimizer(torch.optim.Optimizer):
         self.param_groups = self._member_groups()
 
 
+class LinearOrientedMuon(torch.optim.Muon):
+    """`torch.optim.Muon` that updates a weight stored transposed, `(in, out)` as GPT-2's `Conv1D` stores it, as the
+    `(out, in)` matrix `nn.Linear` stores.
+
+    Muon scales each update by `sqrt(max(1, rows / cols))` of the matrix it is given. The orthogonalization, the
+    momentum and the weight decay do not depend on the orientation.
+
+    Args:
+        params: The weight matrices.
+        transposed: Those of `params` stored `(in, out)`.
+        lr: Learning rate.
+        momentum: Momentum.
+        weight_decay: Decoupled weight decay.
+    """
+
+    def __init__(
+        self,
+        params: Sequence[torch.Tensor],
+        transposed: Sequence[torch.Tensor],
+        lr: float,
+        momentum: float,
+        weight_decay: float,
+    ) -> None:
+        super().__init__(params, lr=lr, momentum=momentum, weight_decay=weight_decay)
+        self.transposed = {id(p) for p in transposed}
+
+    def _init_group(
+        self,
+        group: MutableMapping[str, Any],
+        params_with_grad: list[torch.Tensor],
+        grads: list[torch.Tensor],
+        muon_momentum_bufs: list[torch.Tensor],
+    ) -> bool:
+        has_complex = super()._init_group(group, params_with_grad, grads, muon_momentum_bufs)
+        for i, p in enumerate(params_with_grad):
+            if id(p) in self.transposed:
+                # Views: Muon updates the parameter and its momentum buffer in place.
+                params_with_grad[i], grads[i], muon_momentum_bufs[i] = p.T, grads[i].T, muon_momentum_bufs[i].T
+        return has_complex
+
+
 def muon_parameter_names(model: nn.Module) -> list[str]:
     """Names of the trained weight matrices Muon updates: every `nn.Linear` weight, and every `Conv1D` weight of a
     GPT-2 Transformer, except the vocabulary projection.
@@ -81,6 +122,8 @@ def build_muon_optimizer(
 ) -> ChainedOptimizer:
     """Muon for the weight matrices of `muon_parameter_names`, `other_cls` for every other trained parameter.
 
+    A `Conv1D` weight gets the update of the same layer written as `nn.Linear` (`LinearOrientedMuon`).
+
     Args:
         model: Model to train.
         other_cls: Optimizer class for the parameters Muon does not take (the Trainer's `optim`).
@@ -102,8 +145,10 @@ def build_muon_optimizer(
         {'params': [p for name, p in others.items() if name in decay_names], 'weight_decay': weight_decay},
         {'params': [p for name, p in others.items() if name not in decay_names], 'weight_decay': 0.0},
     ]
-    muon = torch.optim.Muon(
+    conv1d = [trained[name] for name in muon_names if isinstance(model.get_submodule(name[: -len('.weight')]), Conv1D)]
+    muon = LinearOrientedMuon(
         [trained[name] for name in sorted(muon_names)],
+        conv1d,
         lr=muon_learning_rate,
         momentum=muon_momentum,
         weight_decay=weight_decay,
