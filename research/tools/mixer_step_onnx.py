@@ -43,7 +43,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenize
 import staticlm_research  # noqa: F401 (registers the research bodies)
 from staticlm import StaticLMForCausalLM
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
-from staticlm_research.analyses import GRAPHS, export_graphs, graph_file
+from staticlm_research.analyses import export_graphs, graph_file
 from staticlm_research.mixer_body import MixerBody, MixerStep
 
 BLOCK = 512
@@ -247,12 +247,10 @@ def main() -> None:
                         runners.append((name, graph, threads, MixerRunner(session(path, threads), step, 1), False))
                     print(f'{name}\t{graph}\tnodes {node_count(path)}', flush=True)
             else:
-                export_graphs(Path(run), directory)
-                for graph, layers in GRAPHS.items():
-                    if graph not in ('fp32', 'int8_output'):
-                        continue
-                    label = 'float' if layers is None else 'int8-output'
-                    path = graph_file(directory, layers)
+                export_graphs(Path(run), directory, graphs=('fp32', 'int8_output'))
+                for graph in ('fp32', 'int8_output'):
+                    label = 'float' if graph == 'fp32' else 'int8-output'
+                    path = graph_file(directory, graph)
                     for threads in args.threads:
                         runners.append((name, label, threads, OnnxBackend(session(path, threads)), True))
                     print(f'{name}\t{label}\tnodes {node_count(path)}', flush=True)

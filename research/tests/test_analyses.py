@@ -1,5 +1,8 @@
 import json
+import subprocess
+import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -13,9 +16,11 @@ from transformers import AutoTokenizer
 from staticlm import StaticLMForCausalLM
 from staticlm.data import TokenBlocksInfo, save_token_blocks, vocabulary_sha256
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, ProjectedInput
-from staticlm_research import analyses
+from staticlm_research import analyses, ort_probe
 from staticlm_research.analyses import (
     BLOCK,
+    CALIBRATION_BLOCKS,
+    GRAPHS,
     main,
     profile_shares,
     range_medians,
@@ -150,6 +155,8 @@ def test_the_profile_shares_count_the_timed_pass_and_the_vocabulary_wide_nodes()
         'output_layer_share': 0.75,
         'share_MatMul': 0.75,
         'share_Add': 0.25,
+        'ms_MatMul': 0.03,
+        'ms_Add': 0.01,
     }
 
 
@@ -213,28 +220,189 @@ def test_table_on_a_model_without_a_static_table_does_not_apply(tmp_path: Path) 
     assert (result['applies'], result['metrics']) == (False, {})
 
 
-def test_latency_and_profile_time_every_graph_of_the_decode_step(tmp_path: Path) -> None:
+@dataclass(frozen=True)
+class Graphs:
+    """A GPT-2 model of 512 positions, a dev file of a text of 512 tokens and more for each row of the largest batch
+    and a shorter one, training blocks enough to calibrate `int8_static`, and the model's graphs, exported once."""
+
+    run: Path
+    valid: Path
+    train: Path
+    directory: Path
+    ids: np.ndarray
+
+
+@pytest.fixture(scope='module')
+def graphs(tmp_path_factory: pytest.TempPathFactory) -> Graphs:
     pytest.importorskip('onnxruntime')
     pytest.importorskip('onnxscript')
+    tmp_path = tmp_path_factory.mktemp('graphs')
     run = make_model(tmp_path, positions=BLOCK)
     words = list(range(FIRST_WORD_ID, V))
-    valid = write_text(tmp_path / 'valid.txt', [words * 15, words])
+    valid = write_text(tmp_path / 'valid.txt', [words * 15] * max(analyses.BATCHES) + [words])
+    train = write_blocks(tmp_path, run, [[(7 * i + t) % V for t in range(BLOCK)] for i in range(CALIBRATION_BLOCKS)])
+    tokenizer = AutoTokenizer.from_pretrained(run)
+    directory = tmp_path / 'graphs'
+    directory.mkdir()
+    analyses.export_graphs(run, directory, calibration=analyses.calibration_blocks(str(train), tokenizer))
+    ids = analyses.timing_ids(analyses.dev_texts(str(valid)), tokenizer, rows=max(analyses.BATCHES))
+    return Graphs(run, valid, train, directory, ids)
 
-    main(['latency', str(run), '--validation_file', str(valid)])
-    main(['profile', str(run), '--validation_file', str(valid)])
 
-    latency = json.loads((run / 'analysis_latency.json').read_text())['metrics']
-    texts = [line for line in valid.read_text().splitlines()]
-    expected = sum(len(text) for text in texts) / (len(words) * 16)
-    assert latency['bytes_per_token'] == pytest.approx(expected, rel=0.01)
-    for graph in analyses.GRAPHS:
+@pytest.fixture
+def one_rep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(analyses, 'REPS', 1)
+
+
+def test_latency_and_profile_time_every_graph_of_the_decode_step(graphs: Graphs, one_rep: None) -> None:
+    latency = analyses.latency_metrics(graphs.directory, graphs.ids[:1], per_token_bytes=2.0)
+    profile = analyses.profile_metrics(graphs.directory, graphs.ids[:1], V)
+
+    for graph in GRAPHS:
         assert latency[f'{graph}_file_mb'] > 0
         for threads in analyses.THREADS:
             step = latency[f'{graph}_t{threads}_ctx448-510_ms_per_token']
             assert step > 0
-            assert latency[f'{graph}_t{threads}_ctx448-510_ms_per_byte'] == step / latency['bytes_per_token']
-    profile = json.loads((run / 'analysis_profile.json').read_text())['metrics']
-    for graph in analyses.PROFILED:
+            assert latency[f'{graph}_t{threads}_ctx448-510_ms_per_byte'] == step / 2
         shares = [value for key, value in profile.items() if key.startswith(f'{graph}_share_')]
         assert sum(shares) == pytest.approx(1)
         assert 0 < profile[f'{graph}_output_layer_share'] < 1
+        per_op = [value for key, value in profile.items() if key.startswith(f'{graph}_ms_')]
+        assert sum(per_op) == pytest.approx(profile[f'{graph}_kernel_ms'])
+    # ONNX Runtime runs the dynamic graph's products as DynamicQuantizeMatMul and the static graph's, whose outputs stay
+    # float, as MatMulIntegerToFloat.
+    assert profile['int8_linear_share_DynamicQuantizeMatMul'] > 0
+    assert profile['int8_static_share_MatMulIntegerToFloat'] > 0 and 'int8_static_share_QLinearMatMul' not in profile
+    assert not any('Quantize' in key or 'QLinear' in key for key in profile if key.startswith('fp32_'))
+
+
+def test_bytes_per_token_counts_the_dev_texts(graphs: Graphs) -> None:
+    texts = analyses.dev_texts(str(graphs.valid))
+    words = len(range(FIRST_WORD_ID, V))
+    expected = sum(len(text) for text in texts) / (words * (15 * max(analyses.BATCHES) + 1))
+    assert analyses.bytes_per_token(texts, AutoTokenizer.from_pretrained(graphs.run)) == pytest.approx(expected)
+
+
+def test_prefill_and_throughput_time_each_prompt_and_batch(graphs: Graphs, one_rep: None) -> None:
+    prefill = analyses.prefill_metrics(graphs.directory, graphs.ids[:1])
+    throughput = analyses.throughput_metrics(graphs.directory, graphs.ids)
+
+    for graph in GRAPHS:
+        for threads in analyses.THREADS:
+            for prompt in analyses.PROMPTS:
+                assert prefill[f'{graph}_t{threads}_p{prompt}_ttft_ms'] > 0
+            # Each step of a prompt fed one token at a time is a step of the longer prompts too.
+            stepwise = [prefill[f'{graph}_t{threads}_p{prompt}_stepwise_ms'] for prompt in analyses.PROMPTS]
+            assert 0 < stepwise[0] and stepwise == sorted(stepwise)
+            for batch in analyses.BATCHES:
+                key = f'{graph}_t{threads}_b{batch}_ctx448-510'
+                step = throughput[f'{key}_ms_per_step']
+                assert throughput[f'{key}_tokens_per_s'] == pytest.approx(1000 * batch / step)
+
+
+def test_too_few_texts_for_the_largest_batch_is_an_error(graphs: Graphs) -> None:
+    rows = max(analyses.BATCHES)
+    with pytest.raises(ValueError, match=f'{rows} texts hold 512 tokens, fewer than {rows + 1}'):
+        analyses.timing_ids(analyses.dev_texts(str(graphs.valid)), AutoTokenizer.from_pretrained(graphs.run), rows + 1)
+
+
+def test_the_static_graph_quantizes_the_weights_the_dynamic_graph_quantizes(graphs: Graphs) -> None:
+    import onnx
+
+    static = onnx.load(analyses.graph_file(graphs.directory, 'int8_static')).graph
+    dynamic = onnx.load(analyses.graph_file(graphs.directory, 'int8_linear')).graph
+    int8 = onnx.TensorProto.INT8
+    static_weights = sorted(tuple(t.dims) for t in static.initializer if t.data_type == int8 and len(t.dims) == 2)
+    dynamic_weights = sorted(tuple(t.dims) for t in dynamic.initializer if t.data_type == int8 and len(t.dims) == 2)
+    assert static_weights == dynamic_weights and len(static_weights) > 0
+    # The inputs' scales are fixed in the graph, not computed at each call.
+    assert not any(n.op_type == 'DynamicQuantizeLinear' for n in static.node)
+
+
+@pytest.mark.parametrize('body', ['gpt2', 'lfm2'])
+def test_the_probe_decodes_as_the_backend_and_counts_the_cache(tmp_path: Path, body: str) -> None:
+    pytest.importorskip('onnxruntime')
+    pytest.importorskip('onnxscript')
+    import onnxruntime as ort
+
+    from staticlm.backend.onnx import OnnxBackend
+    from tests.backend.models import V as BACKEND_V
+    from tests.backend.models import save_model
+
+    save_model(tmp_path / 'model', body)
+    analyses.export_onnx_model(str(tmp_path / 'model'))
+    graph = tmp_path / 'model' / 'onnx' / 'model.onnx'
+    ids = np.random.default_rng(0).integers(0, BACKEND_V, (3, 40))
+    np.save(tmp_path / 'ids.npy', ids)
+    command = [sys.executable, '-P', ort_probe.__file__, str(graph), str(tmp_path / 'ids.npy')]
+
+    out = subprocess.run(
+        [*command, '--save_logits', str(tmp_path / 'l.npy')], check=True, capture_output=True, text=True
+    )
+
+    probe = json.loads(out.stdout.splitlines()[-1])
+    backend = OnnxBackend(ort.InferenceSession(str(graph), providers=['CPUExecutionProvider']))
+    for t in range(ids.shape[1]):
+        expected = backend.logits(ids[:, t : t + 1], np.full((3, 1), t))
+    np.testing.assert_allclose(np.load(tmp_path / 'l.npy'), expected, rtol=1e-5, atol=1e-5)
+    # Every key and value buffer holds 3 rows x 40 positions; a convolution keeps its last inputs only.
+    session = ort.InferenceSession(str(graph), providers=['CPUExecutionProvider'])
+    cache = sum(
+        3 * np.prod(i.shape[1:]) * 4 if i.name.endswith('.conv') else 3 * i.shape[1] * 40 * i.shape[3] * 4
+        for i in session.get_inputs()[4:]
+    )
+    assert probe['cache_mb'] == cache / 1e6
+    # The child's own peak, not the parent's: this process holds torch and the model; numpy and onnxruntime alone
+    # take some tens of MB.
+    assert 0 < probe['peak_imports_mb'] < 200
+
+
+def test_memory_runs_the_probe_on_every_graph_and_batch(graphs: Graphs) -> None:
+    memory = analyses.memory_metrics(graphs.directory, graphs.ids)
+
+    for graph in GRAPHS:
+        assert memory[f'{graph}_weights_mb'] > 0
+        for batch in analyses.MEMORY_BATCHES:
+            assert memory[f'{graph}_b{batch}_cache_mb'] == batch * 2 * BLOCK * 16 * 4 / 1e6
+            assert memory[f'{graph}_b{batch}_peak_decoded_mb'] > 0
+    # Weights in int8 take a quarter of the bytes of float32 (the embedding tables stay float32).
+    assert memory['int8_linear_weights_mb'] < memory['int8_output_weights_mb'] < memory['fp32_weights_mb']
+
+
+def test_int8_scores_each_graph_as_a_deployment_decodes_and_fp32_as_the_model(graphs: Graphs) -> None:
+    main(['int8', str(graphs.run), '--validation_file', str(graphs.valid), '--train_blocks', str(graphs.train)])
+
+    result = json.loads((graphs.run / 'analysis_int8.json').read_text())
+    assert result['conditions']['graphs'] == list(GRAPHS)
+    metrics = result['metrics']
+    model = load(graphs.run)
+    blocks = analyses.dev_blocks(str(graphs.valid), AutoTokenizer.from_pretrained(graphs.run))
+    assert metrics['ce_torch'] == pytest.approx(reference_losses(model, blocks).mean().item(), rel=1e-5)
+    assert metrics['fp32_ce'] == pytest.approx(metrics['ce_torch'], abs=1e-4)
+    for graph in GRAPHS[1:]:
+        change = metrics[f'{graph}_ce_change']
+        assert change == pytest.approx(metrics[f'{graph}_ce'] - metrics['fp32_ce'], abs=1e-6)
+        assert change != 0
+        assert metrics[f'{graph}_ce_change_ci_low'] <= change <= metrics[f'{graph}_ce_change_ci_high']
+
+
+def test_an_analysis_of_the_graphs_needs_the_training_blocks(graphs: Graphs) -> None:
+    with pytest.raises(ValueError, match='latency needs --train_blocks'):
+        main(['latency', str(graphs.run), '--validation_file', str(graphs.valid)])
+
+
+def test_the_static_graph_needs_calibration_and_a_subset_of_graphs_exports_only_those(tmp_path: Path) -> None:
+    pytest.importorskip('onnxruntime')
+    pytest.importorskip('onnxscript')
+    run = make_model(tmp_path, positions=BLOCK)
+    with pytest.raises(ValueError, match='int8_static needs calibration'):
+        analyses.export_graphs(run, tmp_path)
+    directory = tmp_path / 'graphs'
+    directory.mkdir()
+
+    analyses.export_graphs(run, directory, graphs=('fp32', 'int8_output'))
+
+    assert sorted(path.name for path in (directory / 'onnx').glob('*.onnx')) == [
+        'model.onnx',
+        'model_qint8_output.onnx',
+    ]

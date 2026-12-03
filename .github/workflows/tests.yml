@@ -53,6 +53,12 @@ jobs:
             extras: [downstream]
             imports: lm_eval
             tests: research/tests/test_downstream.py research/tests/test_block_likelihood.py
+          # The harness scored through an ONNX graph, which needs both extras.
+          - toxenv: py
+            python-version: "3.12"
+            extras: [onnx, downstream]
+            imports: onnxruntime, onnxscript, lm_eval
+            tests: research/tests/test_downstream.py::test_the_onnx_harness_scores_as_the_model
           - { toxenv: lint, python-version: "3.12" }
           - { toxenv: lint-research, python-version: "3.12" }
           - { toxenv: docs, python-version: "3.12" }
