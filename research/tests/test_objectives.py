@@ -214,10 +214,11 @@ def test_the_next_chunk_loss_reaches_the_body_and_is_clipped_with_it(
     assert torch.linalg.vector_norm(torch.stack([g.norm() for g in clipped])) <= 1.01e-3
 
 
-def test_the_head_is_refused_with_fp16(
-    static_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize('flag', ['fp16', 'use_muon'])
+def test_the_head_is_refused_where_its_optimizer_group_would_not_be_stepped(
+    static_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, flag: str
 ) -> None:
     arguments = parse(static_config, '--next_chunk_loss_weight', '0.2', '--next_chunk_size', '4')
-    monkeypatch.setattr(arguments.training_args, 'fp16', True)
-    with pytest.raises(ValueError, match='one process, without fp16'):
+    monkeypatch.setattr(arguments.training_args, flag, True)
+    with pytest.raises(ValueError, match='one process, without fp16 or use_muon'):
         build_trainer(arguments)

@@ -653,7 +653,8 @@ def ablation_grid(
 
 def objective_grid(seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()) -> dict[str, Any]:
     """The objective ablations against their control, read before the grid launches: StaticLM (`static`) and
-    `OBJECTIVE_FAMILIES` at S2, 0.706B, all at the sweep's centre rate, so that the runs differ only by the objective."""
+    `OBJECTIVE_FAMILIES` at S2, 0.706B, all at the sweep's centre rate, so that the runs differ only by the
+    objective."""
     return _cell_grid(
         f'p1obj_d0.706_{recipe.tag}',
         'p1-objectives',

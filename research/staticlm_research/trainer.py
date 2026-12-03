@@ -19,8 +19,9 @@ class ResearchTrainer(StaticLMTrainer):
     training-only objectives of `staticlm_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
 
     The next-chunk head is a module of the trainer, trained in an optimizer group of its own and left out of the saved
-    model and of checkpoints, so a run with it cannot resume. Its gradient is clipped with the model's and cleared after
-    every optimizer step, as it would be if it were part of the model. Its mean loss is logged as `next_chunk_loss`.
+    model and of checkpoints, so a run with it cannot resume. Its gradient is clipped with the model's and cleared
+    after every optimizer step, as it would be if it were part of the model. Its mean loss is logged as
+    `next_chunk_loss`.
 
     Raises:
         ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
@@ -39,9 +40,9 @@ class ResearchTrainer(StaticLMTrainer):
             if not isinstance(model, StaticLMHeadModel) or model.static_table is None:
                 raise ValueError('next_chunk_loss_weight needs a static_lm model that holds its static table')
             # Outside the model, the head is neither all-reduced across processes nor cleared after a step that fp16's
-            # loss scaler skips.
-            if self.args.world_size > 1 or self.args.fp16:
-                raise ValueError('next_chunk_loss_weight runs in one process, without fp16')
+            # loss scaler skips. Muon's chained optimizer steps only its members, never a group added to it.
+            if self.args.world_size > 1 or self.args.fp16 or self.args.use_muon:
+                raise ValueError('next_chunk_loss_weight runs in one process, without fp16 or use_muon')
             hidden = model.config.get_text_config().hidden_size
             self.next_chunk_head = nn.Linear(hidden, model.static_table.shape[1]).to(self.args.device)
             # The input of the output layer is the state the next token is predicted from, whatever the body.
