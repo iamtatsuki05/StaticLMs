@@ -109,11 +109,22 @@ def test_a_written_grid_carries_no_path_of_the_machine(tmp_path: Path, capsys: p
     assert str(tmp_path) not in written and 'secret_user' not in written
 
 
-def test_the_largest_sizes_accumulate_to_the_same_step_and_larger_budgets_wait_for_the_block_store() -> None:
+def test_the_largest_sizes_accumulate_to_the_same_step() -> None:
     runs = {run.name: run for run in expand(lr_sweep_grid())}
     s7 = runs['p1lr_d0.353_static_S7_x1_s0'].flags
     assert s7.split('--per_device_train_batch_size ')[-1].split()[0] == '64'
     assert '--gradient_accumulation_steps 2' in s7
     assert '--gradient_accumulation_steps' not in runs['p1lr_d0.353_static_S3_x1_s0'].flags
-    with pytest.raises(NotImplementedError, match='block store'):
-        column_grid('1.41', {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')})
+
+
+def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
+    fit = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
+
+    def blocks(budget: str) -> list[str]:
+        flags = next(run for run in expand(column_grid(budget, fit)) if '_S0_' in run.name).flags
+        return flags.split('--train_blocks ')[1].split(' --')[0].split()
+
+    assert blocks('0.706') == ['data/token_blocks/fineweb_000']
+    assert blocks('1.41') == ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']
+    assert blocks('5.65')[-2:] == ['data/token_blocks/fineweb_006', 'data/token_blocks/fineweb_008']  # not 007
+    assert '--validation_blocks data/token_blocks/fineweb_007' in next(iter(expand(column_grid('0.088', fit)))).flags
