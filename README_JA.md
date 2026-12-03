@@ -10,18 +10,19 @@
 
 <p align="center">
   <a href="https://github.com/iamtatsuki05/staticlm/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iamtatsuki05/staticlm/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://iamtatsuki05.github.io/staticlm/"><img alt="Documentation" src="https://img.shields.io/website?url=https%3A%2F%2Fiamtatsuki05.github.io%2Fstaticlm%2F&label=docs"></a>
   <a href="https://github.com/iamtatsuki05/staticlm/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/iamtatsuki05/staticlm"></a>
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue">
 </p>
 
 <p align="center"><a href="README.md">English</a> / 日本語</p>
 
-- ドキュメント: [docs/ja/](docs/ja/)(ガイド。API リファレンスを含むサイトはまだ公開していません)
+- ドキュメント: <https://iamtatsuki05.github.io/staticlm/ja/>(ガイド。API リファレンスは英語版の <https://iamtatsuki05.github.io/staticlm/en/> にあります)
 - リポジトリ: <https://github.com/iamtatsuki05/staticlm>
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
 
-staticlm は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
+StaticLM は、static 埋め込み(model2vec)を土台にした小さな文生成モデルのライブラリです。CPU で速く動く軽い言語モデルを目標にしています。主となるモデルは因果言語モデルです。
 
 - **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): テキストの長いブロックを読む通常の因果言語モデルです。Transformer には Hugging Face のどのモデル(既定は GPT-2)でも使え、`inputs_embeds` から入力を渡します。入力の埋め込みは、学習するもの(基準)か、固定した static な表(単独、または小さな学習する表と組み合わせる。予備実験の実験 C)から選べます。
 - **masked language model**(`StaticLMForMaskedLM`、`model_type: static_lm` を `mlm: true` で学習): 同じ入力の埋め込みを、BERT や ModernBERT のような双方向の Transformer に渡します。学習した本体は sentence-transformers の文埋め込みモデルとして使えます。`StaticLMForSequenceClassification` を使えば、GLUE のような分類や回帰のタスクで fine-tuning できます。
@@ -69,7 +70,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev の CE
 ```
 
-transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[docs/ja/guides/training.md](docs/ja/guides/training.md#データ) を参照してください。`staticlm tokenize` はファイルのブロックを 1 トークンあたり 2 バイトで一度だけ保存し、`train_blocks` と `validation_blocks` はそれをテキストの代わりに読みます([トークンブロックのディレクトリ](docs/ja/guides/training.md#トークンブロックのディレクトリ))。ほかの設定も同じデータを読みます。
+transformers の `run_clm.py` と同じく、どちらのコマンドも `datasets` でテキストを読み(`dataset_name`、または `train_file` と `validation_file`)、static なモデルの tokenizer でトークン化して、`block_size` トークンずつのブロックに切ります。トークン化したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュします。[学習と評価](https://iamtatsuki05.github.io/staticlm/ja/guides/training.html#データ) を参照してください。`staticlm tokenize` はファイルのブロックを 1 トークンあたり 2 バイトで一度だけ保存し、`train_blocks` と `validation_blocks` はそれをテキストの代わりに読みます([トークンブロックのディレクトリ](https://iamtatsuki05.github.io/staticlm/ja/guides/training.html#トークンブロックのディレクトリ))。ほかの設定も同じデータを読みます。
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # 学習する入力の埋め込み。outputs/lm_baseline に保存する
@@ -91,15 +92,15 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosin
     --output_file outputs/l4_cosine/eval.json
 ```
 
-`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[docs/ja/guides/configuration.md](docs/ja/guides/configuration.md) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[examples/config/](examples/config/) のファイルを写して使ってください。学習なら [examples/config/train/lm_static.yaml](examples/config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: examples/config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
+`pip` だけで入れた場合は、設定ファイル(YAML、JSON、TOML。[設定](https://iamtatsuki05.github.io/staticlm/ja/guides/configuration.html) を参照)を自分で用意してそのパスを渡します。`staticlm train` と `staticlm eval` はどちらも設定ファイルを 1 つ受け取るので、[examples/config/](examples/config/) のファイルを写して使ってください。学習なら [examples/config/train/lm_static.yaml](examples/config/train/lm_static.yaml) を写し、`dataset_name` と `dataset_config_name` を手元の dataset に書き換えるか、テキストのファイル(`.txt`、`.csv`、`.json`、`.parquet`)なら代わりに `train_file`(と `validation_file`)を書きます。`config_name: examples/config/model/lm_static.json` は、そのファイルを写したものに置き換えます。表を `minishlab/potion-base-8M` 以外の model2vec のモデルから取るときは `static_model_name_or_path` も変えます。
 
 ```bash
 staticlm train path/to/train.yaml
 ```
 
-`staticlm train --help` と `staticlm eval --help` は全引数を群ごとに表示します。`staticlm schema train` は学習の設定ファイルの JSON Schema を出力し、エディタはこれで設定ファイルを補完・検査できます([docs/ja/guides/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/guides/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
+`staticlm train --help` と `staticlm eval --help` は全引数を群ごとに表示します。`staticlm schema train` は学習の設定ファイルの JSON Schema を出力し、エディタはこれで設定ファイルを補完・検査できます([設定](https://iamtatsuki05.github.io/staticlm/ja/guides/configuration.html#設定ファイルの-schemastaticlm-schema) を参照)。
 
-`staticlm serve outputs/lm_static` は、学習した因果言語モデルを OpenAI 互換の completions API で `127.0.0.1:8000` に公開します。`pip install 'staticlm[serve]'` が必要です([docs/ja/guides/serving.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/guides/serving.md) を参照)。
+`staticlm serve outputs/lm_static` は、学習した因果言語モデルを OpenAI 互換の completions API で `127.0.0.1:8000` に公開します。`pip install 'staticlm[serve]'` が必要です([HTTP での公開](https://iamtatsuki05.github.io/staticlm/ja/guides/serving.html) を参照)。
 
 設定ファイルを使わずに、下の Python API から使うこともできます。
 
@@ -134,7 +135,7 @@ model.save_pretrained('my_model')  # static 埋め込みの表も重みと一緒
 AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 ```
 
-双方向の Transformer からは masked language model を作ります。学習した本体は文埋め込みモデルになります([docs/ja/guides/training.md](docs/ja/guides/training.md#文埋め込みモデルとして使う))。
+双方向の Transformer からは masked language model を作ります。学習した本体は文埋め込みモデルになります([学習と評価](https://iamtatsuki05.github.io/staticlm/ja/guides/training.html#文埋め込みモデルとして使う))。
 
 ```python
 from staticlm import StaticLMForMaskedLM
@@ -154,12 +155,12 @@ inputs = tokenizer('the cat sat on the [MASK] .', return_tensors='pt')  # token_
 logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t 自身を採点する
 ```
 
-`model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([docs/ja/guides/training.md](docs/ja/guides/training.md#トークンの行を-model2vec-に書き出す))。
+`model.to_static_model(tokenizer)` は、各トークンが Transformer の入力に寄与するベクトルを、model2vec の `StaticModel` の行として書き出します。model2vec と sentence-transformers で読めます([学習と評価](https://iamtatsuki05.github.io/staticlm/ja/guides/training.html#トークンの行を-model2vec-に書き出す))。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/ecosystem-dark.svg">
-    <img alt="中央が staticlm です。静的な表を model2vec から読み込み(load_static_table)、トークンごとの行を model2vec のモデルとして書き出せます(to_static_model)。sentence-transformers は、masked LM の本体(StaticLMModel)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/ecosystem-light.svg" width="830">
+    <img alt="中央が StaticLM です。静的な表を model2vec から読み込み(load_static_table)、トークンごとの行を model2vec のモデルとして書き出せます(to_static_model)。sentence-transformers は、masked LM の本体(StaticLMModel)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。" src="https://raw.githubusercontent.com/iamtatsuki05/staticlm/main/docs/_static/brand/diagrams/ecosystem-light.svg" width="830">
   </picture>
 </p>
 
@@ -186,14 +187,18 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 
 ## 文書
 
-- [構成](docs/ja/conceptual/architecture.md): データの形、言語モデルと masked language model、registry
-- [設定](docs/ja/guides/configuration.md): 設定ファイルとフラグの組み合わせ方、各引数の説明の参照先、設定ファイルの schema
-- [学習と評価](docs/ja/guides/training.md): Trainer、scheduler、optimizer、log する指標、結果の JSON
-- [実験の追跡](docs/ja/guides/tracking.md): W&B と TensorBoard、run の名前、オフライン
-- [複数 GPU での学習](docs/ja/guides/distributed.md): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO、torch.compile
-- [拡張](docs/ja/guides/extending.md): 別の Transformer、入力と出力の埋め込み、head の足し方
+- [構成](https://iamtatsuki05.github.io/staticlm/ja/conceptual/architecture.html): データの形、言語モデルと masked language model、registry
+- [StaticLM と model2vec、sentence-transformers](https://iamtatsuki05.github.io/staticlm/ja/conceptual/positioning.html): それぞれが static な表から計算するもの、モデルの相互の移し方
+- [設定](https://iamtatsuki05.github.io/staticlm/ja/guides/configuration.html): 設定ファイルとフラグの組み合わせ方、各引数の説明の参照先、設定ファイルの schema
+- [学習と評価](https://iamtatsuki05.github.io/staticlm/ja/guides/training.html): Trainer、scheduler、optimizer、log する指標、結果の JSON
+- [CPU での速い生成](https://iamtatsuki05.github.io/staticlm/ja/guides/generation.html): `StaticLMGenerator`、ONNX の backend、int8 への量子化、スレッド数
+- [HTTP での公開](https://iamtatsuki05.github.io/staticlm/ja/guides/serving.html): `staticlm serve`、OpenAI 互換の completions API、同時のリクエスト
+- [実験の追跡](https://iamtatsuki05.github.io/staticlm/ja/guides/tracking.html): W&B と TensorBoard、run の名前、オフライン
+- [複数 GPU での学習](https://iamtatsuki05.github.io/staticlm/ja/guides/distributed.html): 全体の batch を固定した GPU の追加、DDP、DeepSpeed の ZeRO、torch.compile
+- [拡張](https://iamtatsuki05.github.io/staticlm/ja/guides/extending.html): 別の Transformer、入力と出力の埋め込み、head の足し方
+- [API リファレンス](https://iamtatsuki05.github.io/staticlm/en/api/models.html)(英語): モデル、trainer、generator、評価、static な表
 
-英語版は [docs/en/](docs/en/) にあります。研究用のモデル、予備実験の再現、AutoTP は [research/README_JA.md](research/README_JA.md) にまとめています。
+英語版は[英語のサイト](https://iamtatsuki05.github.io/staticlm/en/)にあります。研究用のモデル、予備実験の再現、AutoTP は [research/README_JA.md](research/README_JA.md) にまとめています。
 
 ## 開発
 
@@ -228,12 +233,12 @@ research/  パッケージに含めないもの: 研究用のモデル(staticlm_
 
 ## 引用
 
-staticlm の論文はまだ発表していません。発表までは、下の項目でソフトウェアとして引用してください。この項目は仮のもので、論文の発表後にその項目に置き換えます。
+StaticLM の論文はまだ発表していません。発表までは、下の項目でソフトウェアとして引用してください。この項目は仮のもので、論文の発表後にその項目に置き換えます。
 
 ```bibtex
 @misc{staticlm2026,
-  title  = {staticlm},
-  author = {{The staticlm authors}},
+  title  = {{StaticLM}},
+  author = {{The StaticLM authors}},
   year   = {2026},
   note   = {Software. The accompanying paper is not published yet.},
   url    = {https://github.com/iamtatsuki05/staticlm}

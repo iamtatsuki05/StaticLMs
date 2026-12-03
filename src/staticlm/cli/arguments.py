@@ -315,7 +315,7 @@ class EvalArguments(BackendArguments):
     log_level: Annotated[
         LogLevel,
         Field(
-            description="Level of staticlm's and transformers' log messages, as TrainingArguments.log_level: passive "
+            description="Level of StaticLM's and transformers' log messages, as TrainingArguments.log_level: passive "
             'logs at info.'
         ),
     ] = 'passive'

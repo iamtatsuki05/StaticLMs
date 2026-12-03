@@ -174,7 +174,7 @@ def test_the_card_names_no_directory_it_cannot_take_from_its_last_name(
     _model(StaticLMForCausalLM).save_pretrained('.')
 
     text = (tmp_path / 'README.md').read_text()
-    assert '# staticlm model' in text and tmp_path.name not in text
+    assert '# StaticLM model' in text and tmp_path.name not in text
     # Without a Hub id the examples hold a placeholder and say to replace it.
     assert f"model='{PLACEHOLDER}'" in text and f'Replace `{PLACEHOLDER}`' in text
 

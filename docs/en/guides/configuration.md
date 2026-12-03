@@ -61,7 +61,7 @@ decay_type = "linear"
 staticlm train examples/config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
 ```
 
-Logging follows `run_clm.py`: INFO from staticlm and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing staticlm as a library does not change your logging configuration.
+Logging follows `run_clm.py`: INFO from StaticLM and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing `staticlm` as a library does not change your logging configuration.
 
 The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_static.yaml` and `lm_static_tied.yaml` for the language models; `mlm_static.yaml` for the masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for packing; `lm_static_distributed.yaml` for multi-GPU runs. The configs of the research models are in `research/config/` (see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md)).
 
@@ -78,7 +78,7 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 | Topic | Where |
 |---|---|
 | The fields of a model config file (`config_name`): `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size`, `output_static_unit`, `text_config` | [`StaticLMConfig`](../api/models.md#staticlmconfig) in the API reference, and [architecture.md](../conceptual/architecture.md#language-model) for what each mode computes |
-| How the text becomes blocks, and where staticlm differs from `run_clm.py` | [training.md](training.md#data) |
+| How the text becomes blocks, and where StaticLM differs from `run_clm.py` | [training.md](training.md#data) |
 | The datasets cache and nodes without internet access, the static model included | [training.md](training.md#cache-and-offline-nodes) |
 | `train_blocks`, `validation_blocks`, and `staticlm tokenize`, which writes the directories they read | [training.md](training.md#token-block-directories) |
 | `mlm`, `mlm_probability` | [training.md](training.md#masked-language-model) |
@@ -111,7 +111,7 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 ## Evaluation (`staticlm eval`)
 
-`staticlm eval` takes `[CONFIG] [--flag value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. It logs as `staticlm train` does, at INFO or the level of `--log_level`: staticlm's messages to standard output, transformers' to standard error.
+`staticlm eval` takes `[CONFIG] [--flag value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. It logs as `staticlm train` does, at INFO or the level of `--log_level`: StaticLM's messages to standard output, transformers' to standard error.
 
 See `examples/config/eval/lm.yaml` for the language models, `examples/config/eval/lm_generation.yaml` for generation quality and `examples/config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
@@ -143,4 +143,4 @@ staticlm schema train > train.schema.json
 static_model_name_or_path: minishlab/potion-base-8M
 ```
 
-The schema checks the types strictly. A value that the command converts, such as YAML's string `1e-3` for a float argument, is flagged by the editor and still accepted by the command; write `1.0e-3`. The other way round, an argument that takes a name or any string, such as `lr_scheduler_type` or `optim`, passes the schema with any string, and the command rejects a name it does not know. The schemas cover staticlm's arguments; a research entry point's own arguments are unknown keys to them.
+The schema checks the types strictly. A value that the command converts, such as YAML's string `1e-3` for a float argument, is flagged by the editor and still accepted by the command; write `1.0e-3`. The other way round, an argument that takes a name or any string, such as `lr_scheduler_type` or `optim`, passes the schema with any string, and the command rejects a name it does not know. The schemas cover StaticLM's arguments; a research entry point's own arguments are unknown keys to them.

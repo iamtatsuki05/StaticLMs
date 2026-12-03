@@ -50,7 +50,7 @@ class StaticLMConfig(PreTrainedConfig):
 
     The Transformer is any transformers model that accepts `inputs_embeds`, described by `text_config`. Its type
     decides whether attention is causal (`gpt2`, `llama`, ...) or bidirectional (`bert`, `modernbert`, ...). The other
-    fields describe what staticlm adds around it. Defaults match the `minishlab/potion-base-8M` table.
+    fields describe what StaticLM adds around it. Defaults match the `minishlab/potion-base-8M` table.
 
     Args:
         text_config (`dict` or `PreTrainedConfig`, *optional*):

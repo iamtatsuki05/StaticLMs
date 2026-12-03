@@ -1,4 +1,4 @@
-"""Check that the staticlm models compute the same logits and loss as the preliminary `sd.py` models.
+"""Check that the StaticLM models compute the same logits and loss as the preliminary `sd.py` models.
 
 With the same weights and inputs, in float32:
 
@@ -12,7 +12,7 @@ With the same weights and inputs, in float32:
   `flow.py` is read from the directory of `sd_path`. These cases are not written to `span_output`: the flow head's
   1,024-wide MLP would add about 30 MB per case to the reference file.
 
-Every prelim weight is randomized first, then copied into the staticlm model. With `output` / `span_output` set, the
+Every prelim weight is randomized first, then copied into the StaticLM model. With `output` / `span_output` set, the
 inputs, weights and reference outputs are written to `.npz` files so that
 `research/tests/test_prelim_parity.py` can repeat the comparison without `sd.py`.
 
@@ -134,7 +134,7 @@ def load_sd(path: Path) -> ModuleType:
 def convert_state_dict(
     prelim_state: dict[str, torch.Tensor], target_keys: set[str], rules: KeyRules
 ) -> dict[str, torch.Tensor]:
-    """Rename prelim parameters to staticlm names, keeping only names the target has."""
+    """Rename prelim parameters to StaticLM names, keeping only names the target has."""
     converted = {}
     for key, value in prelim_state.items():
         for pattern, replacement in rules:
@@ -162,7 +162,7 @@ def load_converted(
     table: torch.Tensor,
     table_key: str = 'static_table',
 ) -> tuple[PreTrainedModel, dict[str, torch.Tensor]]:
-    """Build the staticlm model described by `config` and load the renamed prelim weights and `table` into it under
+    """Build the StaticLM model described by `config` and load the renamed prelim weights and `table` into it under
     `table_key`."""
     model = AutoModel.from_config(AutoConfig.for_model(**config)).eval()
     target_keys = set(model.state_dict())

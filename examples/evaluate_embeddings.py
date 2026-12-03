@@ -9,7 +9,7 @@
 
 `EmbeddingSimilarityEvaluator` embeds both sentences of each pair, takes their cosine similarity and reports its
 Spearman correlation with the human scores of the pairs (higher is better, at most 1). Any sentence-transformers
-model works; a staticlm encoder (saved by examples/train_masked_lm.py) needs `import staticlm` before it loads.
+model works; a StaticLM encoder (saved by examples/train_masked_lm.py) needs `import staticlm` before it loads.
 
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder --split validation

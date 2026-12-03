@@ -106,7 +106,7 @@ def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
 
 def log_output_cost(model: PreTrainedModel) -> None:
     """Log what the output layer of a `static_lm` model costs (`StaticLMHeadModel.output_cost`), or that it has no
-    `cost()`, as an output layer registered outside staticlm may not."""
+    `cost()`, as an output layer registered outside StaticLM may not."""
     if not isinstance(model, StaticLMHeadModel):
         return
     try:
@@ -187,7 +187,7 @@ def card_datasets(data_args: DataTrainingArguments) -> list[str] | None:
 
 def save_final_model(trainer: StaticLMTrainer) -> Path:
     """Save the trained model and its tokenizer at the root of `output_dir`, as `run_clm.py` does, with the model
-    card of a staticlm model (`StaticLMTrainer.create_model_card`).
+    card of a StaticLM model (`StaticLMTrainer.create_model_card`).
 
     With `push_to_hub`, `save_model` uploads `output_dir` after `Trainer.push_to_hub` writes the card, the same card
     as the one written here. A research model gets no card: the Trainer's card for it would name its config file, a

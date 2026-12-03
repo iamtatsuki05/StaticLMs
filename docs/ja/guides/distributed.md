@@ -1,6 +1,6 @@
 # 複数 GPU での学習
 
-staticlm は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。staticlm 独自の分散処理のコードはありません。staticlm が足すのは、`global_batch_size` のキーと、run を黙って変えてしまう設定を止める検査の 2 つです。DeepSpeed AutoTP(Tensor Parallel)は staticlm のモデルで確かめていないので、`tensor_parallel.autotp_size` が 1 以外の設定は staticlm が拒否します。研究用のコードはこれを使います([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#deepspeed-autotp) を参照)。
+StaticLM は、複数 GPU での学習を Trainer とその integration に任せています。DDP は `torchrun` か `accelerate launch`、DeepSpeed の ZeRO は `TrainingArguments.deepspeed`、コンパイルは `torch_compile` です。StaticLM 独自の分散処理のコードはありません。StaticLM が足すのは、`global_batch_size` のキーと、run を黙って変えてしまう設定を止める検査の 2 つです。DeepSpeed AutoTP(Tensor Parallel)は StaticLM のモデルで確かめていないので、`tensor_parallel.autotp_size` が 1 以外の設定は StaticLM が拒否します。研究用のコードはこれを使います([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#deepspeed-autotp) を参照)。
 
 ## 全体の batch を固定して GPU を増やす
 
@@ -11,9 +11,9 @@ global_batch_size: 1024          # per_device_train_batch_size の代わり
 gradient_accumulation_steps: 1
 ```
 
-staticlm は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(`per_device_train_batch_size` は既定の 8 のままにしてください)。`examples/config/train/lm_static_distributed.yaml` は、`lm_static.yaml` を `global_batch_size: 64` にしたものです。
+StaticLM は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合と、`per_device_train_batch_size` も指定した場合はエラーです(`per_device_train_batch_size` は既定の 8 のままにしてください)。`examples/config/train/lm_static_distributed.yaml` は、`lm_static.yaml` を `global_batch_size: 64` にしたものです。
 
-データ並列のプロセス数とは、別々の batch を読むプロセスの数で、staticlm は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm train` を動かせば 1 プロセスです。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
+データ並列のプロセス数とは、別々の batch を読むプロセスの数で、StaticLM は環境変数 `WORLD_SIZE` から読みます。`torchrun`、`accelerate launch`、`deepspeed` の launcher は全プロセスにこの変数を設定し、普通に `staticlm train` を動かせば 1 プロセスです。Trainer を作った後には、Trainer 自身の全体の batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかを確かめます。1 つのプロセスが複数の GPU を見る場合は、Trainer がモデルを `nn.DataParallel` で包むため、この確認でエラーになります。
 
 optimizer の 1 step あたりのトークン数 = `global_batch_size x block_size` で、同梱の設定では GPU の枚数によらず 32,768 です。
 
@@ -44,7 +44,7 @@ accelerate launch --num_processes=4 --no_python staticlm train examples/config/t
 | DDP | batch。各 GPU がモデル全体と optimizer の状態を持つ | モデルが GPU 1 枚に載るとき。まずはこれ |
 | DeepSpeed ZeRO-1 / 2 | batch に加えて、optimizer の状態(1)と勾配(2) | optimizer の状態が載らないとき |
 
-このリポジトリには、staticlm 自身のモデルを複数の GPU で動かした速度の実測はありません。あるのは研究用の ReScan デコーダの run で、このデコーダでは 1 step の時間の大半を出力層が占めます。DDP、ZeRO-1、AutoTP、`torch_compile` を比べた結果は、条件とともに [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。選ぶ前に、自分のモデルで測ってください。
+このリポジトリには、StaticLM 自身のモデルを複数の GPU で動かした速度の実測はありません。あるのは研究用の ReScan デコーダの run で、このデコーダでは 1 step の時間の大半を出力層が占めます。DDP、ZeRO-1、AutoTP、`torch_compile` を比べた結果は、条件とともに [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#実測) にあります。選ぶ前に、自分のモデルで測ってください。
 
 ## DeepSpeed
 
@@ -74,7 +74,7 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 
 - DeepSpeed のテスト(`tests/cli/test_deepspeed.py`)は、Linux、CUDA の GPU 2 枚以上、extra が必要で、それ以外の環境では skip されます。GPU のノードで実行してください。
 
-## ライブラリに任せたものと staticlm が持つもの
+## ライブラリに任せたものと StaticLM が持つもの
 
 | 部分 | 担当 |
 |---|---|
@@ -82,6 +82,6 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/con
 | トークン化をノードごとに 1 回にする、ブロックを rank に配る | transformers(`main_process_first`)、accelerate(sampler の分割。`streaming` では `DataLoaderDispatcher` か `IterableDatasetShard`) |
 | ZeRO、保存時の重みの集約 | `TrainingArguments.deepspeed` 経由の DeepSpeed |
 | コンパイル | Trainer の `torch_compile` |
-| `global_batch_size` | staticlm: Trainer に全体の batch の設定がないため |
-| DeepSpeed の `optimizer` / `scheduler` の節、DeepSpeed の未導入を止める | staticlm: 止めないと黙って無視されるか、遅れて失敗するため |
-| 同じ batch を読む Tensor Parallel の rank を 1 回だけ数える throughput の指標 | staticlm: Trainer のトークン数は全 rank を足すため |
+| `global_batch_size` | StaticLM: Trainer に全体の batch の設定がないため |
+| DeepSpeed の `optimizer` / `scheduler` の節、DeepSpeed の未導入を止める | StaticLM: 止めないと黙って無視されるか、遅れて失敗するため |
+| 同じ batch を読む Tensor Parallel の rank を 1 回だけ数える throughput の指標 | StaticLM: Trainer のトークン数は全 rank を足すため |

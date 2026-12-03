@@ -1,8 +1,8 @@
-# staticlm brand
+# StaticLM brand
 
 The mark is a 3 x 3 grid of rounded cells whose middle row is pulled one cell to the right: one row looked up from a fixed table.
 
-staticlm is an independent project. It is not affiliated with, sponsored by or endorsed by Hugging Face, model2vec or sentence-transformers. It builds on their open-source libraries.
+StaticLM is an independent project. It is not affiliated with, sponsored by or endorsed by Hugging Face, model2vec or sentence-transformers. It builds on their open-source libraries.
 
 ## Which file to use
 

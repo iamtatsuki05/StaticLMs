@@ -1,6 +1,6 @@
-# staticlm と model2vec、sentence-transformers
+# StaticLM と model2vec、sentence-transformers
 
-`minishlab/potion-base-8M` のような [model2vec](https://github.com/MinishLab/model2vec) のモデルは、トークンの id ごとに固定のベクトルを 1 つずつ持つ、static な埋め込みの表です。model2vec、sentence-transformers、staticlm はどれもこの表を読みますが、表を使って計算するものがそれぞれ違います。
+`minishlab/potion-base-8M` のような [model2vec](https://github.com/MinishLab/model2vec) のモデルは、トークンの id ごとに固定のベクトルを 1 つずつ持つ、static な埋め込みの表です。model2vec、sentence-transformers、StaticLM はどれもこの表を読みますが、表を使って計算するものがそれぞれ違います。
 
 - **model2vec の `StaticModel`**
   - 計算するもの: テキストのトークンの行の平均。モデルが `normalize` を指定していれば長さ 1 にそろえる。推論で Transformer は使わない。
@@ -8,29 +8,29 @@
 - **sentence-transformers の `StaticEmbedding`**
   - 計算するもの: 同じ平均を、`SentenceTransformer` のモジュールとして計算する。推論で Transformer は使わない。
   - 得られるもの: テキストごとに 1 つのベクトル。
-- **staticlm**
+- **StaticLM**
   - 計算するもの: 表の行を入力の埋め込みとして読む Transformer(`input_embedding`)と、次のトークンを表の行と照らして採点できる出力層(`output_embedding`)。推論で Transformer を使う。
   - 得られるもの: `StaticLMForCausalLM` からは次のトークンのスコアと生成した文。`StaticLMForMaskedLM` からは masked language model が得られ、その本体の `StaticLMModel` はテキストをトークンごとのベクトルにする。
 
-model2vec と `StaticEmbedding` は表をそのまま文の埋め込みとして使い、staticlm は表を土台に言語モデルを作ります。staticlm から文のベクトルを得る方法は 2 つあります。masked language model の本体の出力を sentence-transformers で pooling する方法と、staticlm のモデルのトークンの行を model2vec の形式で書き出し、model2vec の表と同じく平均する方法です。
+model2vec と `StaticEmbedding` は表をそのまま文の埋め込みとして使い、StaticLM は表を土台に言語モデルを作ります。StaticLM から文のベクトルを得る方法は 2 つあります。masked language model の本体の出力を sentence-transformers で pooling する方法と、StaticLM のモデルのトークンの行を model2vec の形式で書き出し、model2vec の表と同じく平均する方法です。
 
 <p align="center" class="slm-figure">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/ecosystem-dark.svg">
-    <img alt="中央が staticlm です。静的な表を model2vec から読み込み(load_static_table)、トークンごとの行を model2vec のモデルとして書き出せます(to_static_model)。sentence-transformers は、masked LM の本体(StaticLMModel)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。" src="../../_static/brand/diagrams/ecosystem-light.svg" width="830">
+    <img alt="中央が StaticLM です。静的な表を model2vec から読み込み(load_static_table)、トークンごとの行を model2vec のモデルとして書き出せます(to_static_model)。sentence-transformers は、masked LM の本体(StaticLMModel)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。" src="../../_static/brand/diagrams/ecosystem-light.svg" width="830">
   </picture>
 </p>
 
-以下の例には model2vec と sentence-transformers が必要です。どちらも staticlm と一緒には入らないので、別に入れてください([インストール](../installation.md) を参照)。
+以下の例には model2vec と sentence-transformers が必要です。どちらも StaticLM と一緒には入らないので、別に入れてください([インストール](../installation.md) を参照)。
 
 ```bash
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'
 pip install sentence-transformers
 ```
 
-## model2vec から staticlm へ、staticlm から model2vec へ
+## model2vec から StaticLM へ、StaticLM から model2vec へ
 
-`from_model2vec` は、model2vec のモデルの表の上に staticlm のモデルを作ります。逆向きは `to_static_model` で、各トークンが Transformer の入力に渡すベクトルを model2vec のモデルとして書き出します。書き出したものは model2vec と sentence-transformers の `StaticEmbedding` で読めます。
+`from_model2vec` は、model2vec のモデルの表の上に StaticLM のモデルを作ります。逆向きは `to_static_model` で、各トークンが Transformer の入力に渡すベクトルを model2vec のモデルとして書き出します。書き出したものは model2vec と sentence-transformers の `StaticEmbedding` で読めます。
 
 ```python
 import staticlm  # static_lm を transformers の Auto クラスに登録する
@@ -109,7 +109,7 @@ embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])
 
 ## 組み合わせるときに必要なこと
 
-- **staticlm を先に import する。** transformers と sentence-transformers が `model_type: static_lm` を知るのは `import staticlm` のあとです。import しないと、保存した staticlm のモデルを読むときに、未知のモデルの型を示す transformers の `ValueError` になります。staticlm は `auto_map` を保存しないので、`trust_remote_code` を付けても読めません。
+- **`staticlm` を先に import する。** transformers と sentence-transformers が `model_type: static_lm` を知るのは `import staticlm` のあとです。import しないと、保存した StaticLM のモデルを読むときに、未知のモデルの型を示す transformers の `ValueError` になります。StaticLM は `auto_map` を保存しないので、`trust_remote_code` を付けても読めません。
 - **tokenizer をモデルと同じディレクトリに保存する。** `staticlm train` は保存します。`from_model2vec` で作ったモデルのディレクトリには、model2vec のモデルの tokenizer を保存するまで tokenizer がありません。
 - **sentence-transformers に最大長を渡す。** `Transformer` は最大長をモデルの config ではなく tokenizer から読み、potion のモデルの tokenizer は 100 万トークンまで許します。そのため sentence-transformers はテキストを切り詰めず、Transformer の `max_position_embeddings` より長いテキストは `ValueError` になります。上の例のように `max_seq_length` を一度渡せば、`save_pretrained` が tokenizer の `model_max_length` として `tokenizer_config.json` に記録し、`SentenceTransformer(directory)` がそれを読みます。
 - **必要なら長さ 1 にそろえる。** `to_static_model(tokenizer, normalize=True)` は model2vec の config に `normalize` を書きます。このとき model2vec と `SentenceTransformer(directory)` は各ベクトルを長さ 1 にそろえます(後者は `Normalize` モジュールを追加します)。`StaticEmbedding.from_model2vec(directory)` だけでは、そろえません。
@@ -118,4 +118,4 @@ embeddings = encoder.encode(['the cat sat on the mat', 'a dog barked'])
 
 条件とともに測ってあるのは、学習済みの重みを使った CPU での生成の速さ([CPU での速い生成](../guides/generation.md#backend-の選び方))と、`staticlm eval` が出す言語モデルの dev の CE です([構成](architecture.md#言語モデル) にいくつかの run があります)。
 
-一方、staticlm で得た文のベクトルの質は測っていません。masked language model の本体から得たものも、書き出した行から得たものも、どのベンチマークでも評価しておらず、model2vec や `StaticEmbedding` とも比べていません。staticlm は masked language model を、隠したトークンの loss だけで学習します。文のベクトルのための対照学習はありません。また、masked language model の本体から作る埋め込みモデルは、トークンごとに Transformer を通すので、表の行を平均するだけの方法より 1 テキストあたりの計算が多くなります。その時間もこの文書では測っていません。自分の埋め込みモデルを評価するには [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) を使ってください。sentence-transformers の evaluator で、STS-B での Spearman の相関を出します。
+一方、StaticLM で得た文のベクトルの質は測っていません。masked language model の本体から得たものも、書き出した行から得たものも、どのベンチマークでも評価しておらず、model2vec や `StaticEmbedding` とも比べていません。StaticLM は masked language model を、隠したトークンの loss だけで学習します。文のベクトルのための対照学習はありません。また、masked language model の本体から作る埋め込みモデルは、トークンごとに Transformer を通すので、表の行を平均するだけの方法より 1 テキストあたりの計算が多くなります。その時間もこの文書では測っていません。自分の埋め込みモデルを評価するには [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) を使ってください。sentence-transformers の evaluator で、STS-B での Spearman の相関を出します。

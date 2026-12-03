@@ -1,4 +1,4 @@
-"""Generate the staticlm identity into docs/_static/brand: logos, favicon and social sources, diagrams and tokens.
+"""Generate the StaticLM identity into docs/_static/brand: logos, favicon and social sources, diagrams and tokens.
 
     uv run --no-project --with uharfbuzz==0.57.0 --with fonttools==4.69.1 python -I tools/brand/build.py
 
@@ -266,7 +266,7 @@ SCHEMES = {
 
 def logo_mark(scheme: str) -> str:
     ink, accent, _ = SCHEMES[scheme]()
-    d = Doc(64, 64, 'staticlm')
+    d = Doc(64, 64, 'StaticLM')
     d.add(mark_cells(ink, accent))
     return d.svg()
 
@@ -275,7 +275,7 @@ def logo_lockup(scheme: str) -> str:
     ink, accent, word = SCHEMES[scheme]()
     probe = Doc(0, 0, '')
     left, right, _ = lockup_parts(probe, ink, accent, word, 0, 0, 64)
-    d = Doc(right - left + 4, MARK_BOX[3] - MARK_BOX[1] + 4, 'staticlm', left - 2, MARK_BOX[1] - 2)
+    d = Doc(right - left + 4, MARK_BOX[3] - MARK_BOX[1] + 4, 'StaticLM', left - 2, MARK_BOX[1] - 2)
     lockup_parts(d, ink, accent, word, 0, 0, 64)
     return d.svg()
 
@@ -292,7 +292,7 @@ def logo_stacked(scheme: str) -> str:
     ink_top = MARK_BOX[1] * k
     ink_bottom = MARK_BOX[3] * k
     h = ink_bottom - ink_top + gap + top + 4
-    d = Doc(w, h, 'staticlm', 0, ink_top - 2)
+    d = Doc(w, h, 'StaticLM', 0, ink_top - 2)
     d.add(mark_cells(ink, accent, w / 2 - 32 * k, 0, mark_h))
     d.text(WORDMARK, WORD, size, w / 2, ink_bottom + gap + top, word, 'middle')
     return d.svg()
@@ -303,7 +303,7 @@ def logo_stacked(scheme: str) -> str:
 
 def favicon_svg() -> str:
     lt, dk = PALETTE['light'], PALETTE['dark']
-    d = Doc(16, 16, 'staticlm')
+    d = Doc(16, 16, 'StaticLM')
     d.style = (
         f'.i{{fill:{lt["ink"]}}}.a{{fill:{lt["accent"]}}}'
         f'@media (prefers-color-scheme:dark){{.i{{fill:{dk["ink"]}}}.a{{fill:{dk["accent"]}}}}}'
@@ -314,7 +314,7 @@ def favicon_svg() -> str:
 
 def raster_mark(n: int, ink: str, accent: str, tile: str | None = None) -> str:
     """Square icon source for an n-px raster. With tile, a full-bleed background and the mark in the middle 62%."""
-    d = Doc(n, n, 'staticlm')
+    d = Doc(n, n, 'StaticLM')
     if tile:
         d.add(rect(0, 0, n, n, 0, tile))
         s = n * 0.62 * 64 / 60
@@ -344,7 +344,7 @@ def grid_motif(d: Doc, p: dict, x0: float, y0: float, c: float, g: float, rows: 
 
 def pypi_card() -> str:
     lt = PALETTE['light']
-    d = Doc(720, 180, 'staticlm')
+    d = Doc(720, 180, 'StaticLM')
     d.add(
         rect(1, 1, 718, 178, 20, lt['surface'], f' stroke="{BOTH["neutral"]}" stroke-opacity="0.45" stroke-width="2"')
     )
@@ -357,7 +357,7 @@ def pypi_card() -> str:
 
 def social() -> str:
     lt = PALETTE['light']
-    d = Doc(1280, 640, f'staticlm: {TAGLINE}')
+    d = Doc(1280, 640, f'StaticLM: {TAGLINE}')
     d.add(rect(0, 0, 1280, 640, 0, lt['surface']))
     grid_motif(d, lt, 812, 150, 44, 12, 6, 6, 3)
     lockup_parts(d, lt['ink'], lt['accent'], lt['fg'], 118, 219, 122)
@@ -428,7 +428,7 @@ def legend(d: Doc, p: dict, x: float, y: float, items: list[tuple[str, str]]) ->
 
 def diagram_overview(theme: str) -> str:
     p = dpal(theme)
-    d = Doc(1040, 380, 'How a staticlm language model predicts the next token')
+    d = Doc(1040, 380, 'How a StaticLM language model predicts the next token')
     cy, c, g = 118, 18, 5
 
     def table(x: float, hi_row: int) -> float:
@@ -570,7 +570,7 @@ def diagram_objectives(theme: str) -> str:
 
 def diagram_ecosystem(theme: str) -> str:
     p = dpal(theme)
-    d = Doc(1040, 470, 'Where staticlm sits next to model2vec, sentence-transformers and Transformers')
+    d = Doc(1040, 470, 'Where StaticLM sits next to model2vec, sentence-transformers and Transformers')
 
     def box(x: float, y: float, w: float, h: float, name: str, lines: list[str], size: float = 23) -> None:
         d.add(rect(x, y, w, h, 16, p['surface'], f' stroke="{p["line"]}" stroke-width="2.5"'))
@@ -598,7 +598,7 @@ def diagram_ecosystem(theme: str) -> str:
     d.text(LABEL, 'Transformers', 23, 520, 344, p['fg'], 'middle')
     d.text(
         BODY,
-        'PreTrainedModel, AutoModel, Trainer, and the GPT-2 / BERT bodies staticlm runs on',
+        'PreTrainedModel, AutoModel, Trainer, and the GPT-2 / BERT bodies StaticLM runs on',
         17,
         520,
         376,

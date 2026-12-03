@@ -251,7 +251,7 @@ def perplexity(loss: float) -> float:
 
 
 class StaticLMTrainer(Trainer):
-    """`Trainer` with staticlm's optimizer options and extra logged metrics.
+    """`Trainer` with StaticLM's optimizer options and extra logged metrics.
 
     The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
     them to the `report_to` integrations, so every destination gets the same names. Every log also gets
@@ -259,7 +259,7 @@ class StaticLMTrainer(Trainer):
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
     Every push to the Hub, at the end (`push_to_hub`) and during training (`hub_strategy`), leaves out `NOT_PUSHED`,
-    and `README.md` when the repository holds a card staticlm did not write (`keeps_hub_card`).
+    and `README.md` when the repository holds a card StaticLM did not write (`keeps_hub_card`).
 
     Args:
         card_datasets (`list[str]`, *optional*):
@@ -335,10 +335,10 @@ class StaticLMTrainer(Trainer):
         dataset: str | list[str] | None = None,
         dataset_args: str | list[str] | None = None,
     ) -> None:
-        """Write the card of a staticlm model, `README.md` in `output_dir`, with the training arguments and results.
+        """Write the card of a StaticLM model, `README.md` in `output_dir`, with the training arguments and results.
 
         It replaces the card of `Trainer.create_model_card`, which names transformers as the library
-        (`staticlm.model_card.write_model_card`), and keeps a `README.md` that staticlm did not write.
+        (`staticlm.model_card.write_model_card`), and keeps a `README.md` that StaticLM did not write.
         `Trainer.push_to_hub` calls it before uploading `output_dir`, so every call writes the same card: the usage
         examples name `hub_model_id`, and the datasets are `card_datasets` unless `dataset` is given. `model_name`
         is not used. A model of another type, such as a research model, gets the Trainer's card.
@@ -348,7 +348,7 @@ class StaticLMTrainer(Trainer):
                 Hub ids of the training datasets, for the card's metadata, in place of `card_datasets`.
 
         Raises:
-            ValueError: `finetuned_from`, `tasks`, `dataset_tags` or `dataset_args` is given for a staticlm model,
+            ValueError: `finetuned_from`, `tasks`, `dataset_tags` or `dataset_args` is given for a StaticLM model,
                 whose card takes the base model and the task from the model.
         """
         model = self.accelerator.unwrap_model(self.model)
@@ -365,7 +365,7 @@ class StaticLMTrainer(Trainer):
         }
         if given := sorted(name for name, value in derived.items() if value is not None):
             raise ValueError(
-                f'the card of a staticlm model takes the base model and the task from the model, not {given}'
+                f'the card of a StaticLM model takes the base model and the task from the model, not {given}'
             )
         if not self.is_world_process_zero():
             return
@@ -400,7 +400,7 @@ class StaticLMTrainer(Trainer):
 
     def push_to_hub(self, *args: Any, **kwargs: Any) -> CommitInfo:
         """`Trainer.push_to_hub`, which leaves `NOT_PUSHED` out of the upload as well, and `README.md` when the
-        repository holds a card staticlm did not write (`keeps_hub_card`)."""
+        repository holds a card StaticLM did not write (`keeps_hub_card`)."""
         with _leaving_out_unpushed(self.keeps_hub_card):
             return super().push_to_hub(*args, **kwargs)
 
@@ -411,9 +411,9 @@ class StaticLMTrainer(Trainer):
     def keeps_hub_card(self, repo_id: str, token: str | None) -> bool:
         """Whether a push leaves `README.md` of `output_dir` out, so as to keep the card of the Hub repository.
 
-        It does when the repository's card on its default branch was not written by staticlm (it has no `MARKER`),
+        It does when the repository's card on its default branch was not written by StaticLM (it has no `MARKER`),
         and also when the card cannot be read, as without a network: that push then goes on without the card. A
-        repository without a card, or with a card staticlm wrote, gets the card of this run. Every push that would
+        repository without a card, or with a card StaticLM wrote, gets the card of this run. Every push that would
         upload a card reads the card again, so a card written into the repository during training is kept.
 
         Args:
@@ -444,7 +444,7 @@ class StaticLMTrainer(Trainer):
             self._hub_card_kept_logged = True
             output_dir = self.args.output_dir
             logger.warning(
-                f'the card of {repo_id} was not written by staticlm, so the pushes of this run leave README.md out; '
+                f'the card of {repo_id} was not written by StaticLM, so the pushes of this run leave README.md out; '
                 f'the card of this run is {output_dir}/README.md'
             )
         return True

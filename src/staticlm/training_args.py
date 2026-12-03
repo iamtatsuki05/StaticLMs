@@ -1,4 +1,4 @@
-"""`StaticLMTrainingArguments`: transformers' `TrainingArguments` with staticlm's batch and optimizer options, and
+"""`StaticLMTrainingArguments`: transformers' `TrainingArguments` with StaticLM's batch and optimizer options, and
 the batch-size arithmetic and DeepSpeed checks for multi-GPU training.
 
 The parallelism itself is the Trainer's: DDP when the script is started by `torchrun` or `accelerate launch`, and
@@ -44,7 +44,7 @@ def world_size() -> int:
 
 
 def check_deepspeed_config(deepspeed_config: dict[str, Any]) -> None:
-    """Reject a DeepSpeed config that would silently override staticlm's settings, then check DeepSpeed is installed.
+    """Reject a DeepSpeed config that would silently override StaticLM's settings, then check DeepSpeed is installed.
 
     Raises:
         ValueError: The config has an `optimizer` or `scheduler` section.
@@ -77,14 +77,14 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with staticlm's batch and optimizer options.
+    """`TrainingArguments` with StaticLM's batch and optimizer options.
 
     `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
     `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
 
     Args:
         logging_nan_inf_filter (`bool`, *optional*, defaults to `False`):
-            The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step checks its
+            The Trainer's option, false by default in StaticLM (true in the Trainer). When true, every step checks its
             loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average of the others,
             and leaves NaN or inf blocks out of `eval_loss`. When false, a NaN or inf training loss stops training at
             the next log.
@@ -116,7 +116,7 @@ class StaticLMTrainingArguments(TrainingArguments):
     logging_nan_inf_filter: bool = field(
         default=False,
         metadata={
-            'help': "The Trainer's option, false by default in staticlm (true in the Trainer). When true, every step "
+            'help': "The Trainer's option, false by default in StaticLM (true in the Trainer). When true, every step "
             'checks its loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average '
             'of the others, and leaves NaN or inf blocks out of eval_loss. When false, a NaN or inf training loss '
             'stops training at the next log.'
@@ -145,7 +145,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
             raise ValueError(
                 'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
-                "staticlm's checks; pass the DeepSpeed config with the deepspeed argument instead"
+                "StaticLM's checks; pass the DeepSpeed config with the deepspeed argument instead"
             )
         if self.deepspeed is not None:
             deepspeed_config = load_deepspeed_config(self.deepspeed)
@@ -171,7 +171,7 @@ class StaticLMTrainingArguments(TrainingArguments):
 
     def tensor_parallel_size(self) -> int:
         """Processes that read one batch together, by which the world size is divided to get the data-parallel
-        processes for `global_batch_size`: 1, since staticlm refuses DeepSpeed AutoTP.
+        processes for `global_batch_size`: 1, since StaticLM refuses DeepSpeed AutoTP.
 
         Raises:
             ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1.
@@ -179,7 +179,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
         if tensor_parallel != 1:
             raise ValueError(
-                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) has not been checked with staticlm '
+                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) has not been checked with StaticLM '
                 'models; use DDP or ZeRO'
             )
         return 1

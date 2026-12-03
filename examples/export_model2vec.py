@@ -4,11 +4,11 @@
 #     "staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm",
 # ]
 # ///
-"""Export the token rows of a saved staticlm model as a model2vec model, and embed a few sentences with model2vec.
+"""Export the token rows of a saved StaticLM model as a model2vec model, and embed a few sentences with model2vec.
 
 `to_static_model` computes, for each token, the vector it feeds the Transformer: one row per token, without the
 Transformer. model2vec embeds a text as the mean of its tokens' rows, with numpy and no torch model. The model
-directory can be any saved staticlm model: a causal or masked language model, or the encoder saved by
+directory can be any saved StaticLM model: a causal or masked language model, or the encoder saved by
 examples/train_masked_lm.py.
 
     uv run examples/export_model2vec.py outputs/masked_lm
@@ -23,7 +23,7 @@ from transformers import AutoModel, AutoTokenizer
 import staticlm  # noqa: F401  # registers the staticlm models with transformers' Auto classes
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument('model', help='directory or Hub id of a saved staticlm model, with its tokenizer')
+parser.add_argument('model', help='directory or Hub id of a saved StaticLM model, with its tokenizer')
 parser.add_argument('--output_dir', default='outputs/model2vec')
 args = parser.parse_args()
 

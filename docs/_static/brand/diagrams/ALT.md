@@ -20,8 +20,8 @@ Use the same alt text for both.
 
 ## ecosystem
 
-- en: staticlm in the middle. It loads its static table from model2vec (`load_static_table`) and can export the token rows back as a model2vec model (`to_static_model`). sentence-transformers loads the body of a masked language model (`StaticLMModel`) as a sentence encoder. Everything builds on Transformers: PreTrainedModel, AutoModel, Trainer, and the GPT-2 and BERT bodies.
-- ja: 中央が staticlm です。静的な表を model2vec から読み込み(`load_static_table`)、トークンごとの行を model2vec のモデルとして書き出せます(`to_static_model`)。sentence-transformers は、masked LM の本体(`StaticLMModel`)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。
+- en: StaticLM in the middle. It loads its static table from model2vec (`load_static_table`) and can export the token rows back as a model2vec model (`to_static_model`). sentence-transformers loads the body of a masked language model (`StaticLMModel`) as a sentence encoder. Everything builds on Transformers: PreTrainedModel, AutoModel, Trainer, and the GPT-2 and BERT bodies.
+- ja: 中央が StaticLM です。静的な表を model2vec から読み込み(`load_static_table`)、トークンごとの行を model2vec のモデルとして書き出せます(`to_static_model`)。sentence-transformers は、masked LM の本体(`StaticLMModel`)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。
 
 ## packing
 

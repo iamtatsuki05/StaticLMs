@@ -1,6 +1,6 @@
 # 研究用のコード
 
-このディレクトリには、staticlm を作るときに使った研究用のモデルとツールを置いています。staticlm のパッケージには含めません。wheel と sdist は `research/` を除いて作り、`import staticlm` もここから何も読み込みません。
+このディレクトリには、StaticLM を作るときに使った研究用のモデルとツールを置いています。`staticlm` パッケージには含めません。wheel と sdist は `research/` を除いて作り、`import staticlm` もここから何も読み込みません。
 
 - `staticlm_research/`: パッケージ `staticlm_research`。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段の言語モデル(`SpanLM`、`model_type: span_lm`)、その backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用のモデルの指標(`evaluation.py`)、入口の `staticlm_research.train` と `staticlm_research.evaluate` が入っています。`import staticlm_research` で `rescan` と `span_lm` が Auto クラスに登録されます。
 - `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
@@ -28,15 +28,15 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_re
     research/config/train/distributed.yaml
 ```
 
-pytest は `research` を path に入れる(`pyproject.toml` の `pythonpath`)ので、`uv run pytest` と `uv run tox` は staticlm のテストと一緒にこれらのテストも実行します。
+pytest は `research` を path に入れる(`pyproject.toml` の `pythonpath`)ので、`uv run pytest` と `uv run tox` は StaticLM のテストと一緒にこれらのテストも実行します。
 
 ## 予備実験の再現
 
-staticlm は、1 ファイルの試作コード(`research/prelim/sd.py`。照合の基準としてこのリポジトリに残してある)から切り出したものです。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
+StaticLM は、1 ファイルの試作コード(`research/prelim/sd.py`。照合の基準としてこのリポジトリに残してある)から切り出したものです。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
 
 ### 1. 同じ重みで同じ logits
 
-`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを作り、重みをすべて乱数にしてから staticlm の対応するモデルに写し、1 バッチの logits と loss を float32 で比べます。
+`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを作り、重みをすべて乱数にしてから StaticLM の対応するモデルに写し、1 バッチの logits と loss を float32 で比べます。
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
@@ -53,7 +53,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 #### オプションの対応
 
-| `sd.py` | staticlm |
+| `sd.py` | StaticLM |
 |---|---|
 | `--cond z` | `conditioning: raw` |
 | `--cond z --tok_static` | `conditioning: show_rows` |
@@ -85,7 +85,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 `sd.py --mode direct` の学習の設定は次のように対応します。モデルは同じではありません(上を参照)。
 
-| `sd.py --mode direct` | staticlm(`model_type: static_lm`) |
+| `sd.py --mode direct` | StaticLM(`model_type: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
 | `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
@@ -93,13 +93,13 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 | `--bs 64` | `per_device_train_batch_size: 64` |
 | `--max_eval_windows 480 --eval_bs 16` | `examples/config/eval/lm.yaml` の `max_eval_samples: 480`、`per_device_eval_batch_size: 16` |
 
-既定の `text_config` の GPT-2 の層のパラメータは、試作のブロックと同じです。[docs/ja/conceptual/architecture.md](../docs/ja/conceptual/architecture.md#言語モデル) のパラメータ数は、staticlm が Transformer を transformers のものにする前より、どれも 256 少なくなっています。BOS の行とベクトルがなくなったためです(`static_small` と `small_only` は、小さな表の幅 64 の BOS の行もなくなります)。
+既定の `text_config` の GPT-2 の層のパラメータは、試作のブロックと同じです。[docs/ja/conceptual/architecture.md](../docs/ja/conceptual/architecture.md#言語モデル) のパラメータ数は、StaticLM が Transformer を transformers のものにする前より、どれも 256 少なくなっています。BOS の行とベクトルがなくなったためです(`static_small` と `small_only` は、小さな表の幅 64 の BOS の行もなくなります)。
 
 #### 二段の言語モデル
 
 `Span` を `--K 4 --T 16 --plan_layers 1`(区間 4 つ)で作り、`--plan`(`joint`、`detach`、`free`、`true`)、`--cond`、`--target` のすべての組み合わせ(実現器 1 層)に加えて、`--plan true --noise 0.3`(目標 2 通り)、`--mode planner`(目標 2 通り)、実現器 0 層、`--lam 0.5 --gamma 0.85` を比べます。22 通りすべてで差は 3.6e-7 以内(多くは 0.0)でした。ノイズのある場合は、同じ `torch.manual_seed` の直後に両方を学習 mode で動かすので、同じノイズを引きます。
 
-| `sd.py --mode span` / `--mode planner` | staticlm(`model_type: span_lm`) |
+| `sd.py --mode span` / `--mode planner` | StaticLM(`model_type: span_lm`) |
 |---|---|
 | `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
 | `--mode planner` | `planner_only: true`(`plan: joint` と組み合わせる) |
@@ -129,7 +129,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 この 4 通りは `prelim_span_parity.npz` に保存しません。幅 1,024 の MLP のために 1 通りあたり約 30 MB 増えるからです。CI での flow のモデルの確認は振る舞いのテストだけなので、`FlowHead` を変えたら `flow.py` に対してこの script を実行してください。
 
-| `flow.py` | staticlm(`plan: flow`) |
+| `flow.py` | StaticLM(`plan: flow`) |
 |---|---|
 | `--code co/c` | `target: content_order/content` |
 | `--uncond` | `flow_unconditional: true` |
@@ -181,7 +181,7 @@ done
 
 #### 結果
 
-1 run に RTX 3090 を 1 枚使いました(4 run、1 本あたり約 16 分)。この run は、リポジトリを pull request の積み重ねで作り直す前の、最初の版の staticlm で回しました。dataloader の worker の seed の決め方を変える前の commit です。モデル、データ、学習のコードはここと同じですが、`dataloader_num_workers: 4` では今のコードはバッチの列が変わるため、回し直しても同じ値にはなりません。dev の CE は 32 トークンの窓 4,000 個の平均で、括弧内は窓を単位にした bootstrap の 95% 区間です。
+1 run に RTX 3090 を 1 枚使いました(4 run、1 本あたり約 16 分)。この run は、リポジトリを pull request の積み重ねで作り直す前の、最初の版の StaticLM で回しました。dataloader の worker の seed の決め方を変える前の commit です。モデル、データ、学習のコードはここと同じですが、`dataloader_num_workers: 4` では今のコードはバッチの列が変わるため、回し直しても同じ値にはなりません。dev の CE は 32 トークンの窓 4,000 個の平均で、括弧内は窓を単位にした bootstrap の 95% 区間です。
 
 | 設定 | 条件づけ | dev の CE | 試作 | 差 |
 |---|---|---|---|---|
@@ -190,11 +190,11 @@ done
 | `default.yaml`(WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
 | `default.yaml`(WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
 
-`prelim_repro` の 2 本は、どちらも試作の値から 0.03 nats 以内に入りました。`residual` の 2.3338 は、試作を A100 で回し直した値(2.3338)とも小数 4 桁まで一致しますが、別々の run です。丸める前の平均は 2.33381(staticlm)と 2.33379(試作の回し直し)、区間は [2.3172, 2.3510] と [2.3176, 2.3508] です。greedy 生成の重なりも試作に近く、`residual` でトークン 0.578 / 2 トークン 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(0.438 / 0.164)でした。どの値も seed 1 つで測ったものなので、差には seed による揺れも含まれますが、その大きさはこの実験では測っていません。WSD の行は当時の既定の設定(cosine で下げる decay)の値を記録したもので、調整はしていません。今の `default.yaml` は線形で下げるので([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照)、回し直すと別の scheduler で学習します。
+`prelim_repro` の 2 本は、どちらも試作の値から 0.03 nats 以内に入りました。`residual` の 2.3338 は、試作を A100 で回し直した値(2.3338)とも小数 4 桁まで一致しますが、別々の run です。丸める前の平均は 2.33381(StaticLM)と 2.33379(試作の回し直し)、区間は [2.3172, 2.3510] と [2.3176, 2.3508] です。greedy 生成の重なりも試作に近く、`residual` でトークン 0.578 / 2 トークン 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(0.438 / 0.164)でした。どの値も seed 1 つで測ったものなので、差には seed による揺れも含まれますが、その大きさはこの実験では測っていません。WSD の行は当時の既定の設定(cosine で下げる decay)の値を記録したもので、調整はしていません。今の `default.yaml` は線形で下げるので([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照)、回し直すと別の scheduler で学習します。
 
 ## モデル
 
-ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。どちらも staticlm の言語モデルと同じように static 埋め込みの表を読みます([docs/ja/conceptual/architecture.md](../docs/ja/conceptual/architecture.md) を参照)。
+ReScan デコーダ(`ReScanDecoder`)は、文ベクトル(文中のトークンの static 埋め込み、つまり model2vec の埋め込みの和)から文を生成します。二段の言語モデル(`SpanLM`)は、続く数トークンの区間ごとにまずベクトルを予測し、そこから区間のトークンを出します。どちらも StaticLM の言語モデルと同じように static 埋め込みの表を読みます([docs/ja/conceptual/architecture.md](../docs/ja/conceptual/architecture.md) を参照)。
 
 ### データの形
 
@@ -259,7 +259,7 @@ activation checkpointing には Transformer の層が 1 つ以上必要で、`gr
 
 #### ブロックを自前で書く理由
 
-Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn.TransformerEncoderLayer` や transformers のモデルを使わず、約 40 行で自前に書いています。パラメータが試作のものと 1 対 1 に対応する(`att.qkv` が `attn.qkv`、`n1` が `norm1` など。[state dict のキーの対応](#state-dict-のキーの対応) を参照)ので、`check_prelim_parity.py` が試作の重みを読み込み、logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分け方と名前が違い、eval mode では fused kernel に切り替わるため、state dict のキーと数値の両方が変わります。attention の計算そのものは PyTorch の `F.scaled_dot_product_attention` を、RNN の backbone は `nn.GRU` / `nn.LSTM` を使っています。staticlm の言語モデルには保存した試作の基準値がないので、代わりに transformers のモデルを使います。
+Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn.TransformerEncoderLayer` や transformers のモデルを使わず、約 40 行で自前に書いています。パラメータが試作のものと 1 対 1 に対応する(`att.qkv` が `attn.qkv`、`n1` が `norm1` など。[state dict のキーの対応](#state-dict-のキーの対応) を参照)ので、`check_prelim_parity.py` が試作の重みを読み込み、logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分け方と名前が違い、eval mode では fused kernel に切り替わるため、state dict のキーと数値の両方が変わります。attention の計算そのものは PyTorch の `F.scaled_dot_product_attention` を、RNN の backbone は `nn.GRU` / `nn.LSTM` を使っています。StaticLM の言語モデルには保存した試作の基準値がないので、代わりに transformers のモデルを使います。
 
 ### 二段の言語モデル
 
@@ -296,7 +296,7 @@ Transformer のブロック(`CausalSelfAttention`、`TransformerLayer`)は、`nn
 - `staticlm_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
 - `staticlm_research.backbones.BACKBONES: dict[Backbone, factory]`
 
-`Conditioning` と `Backbone` は `StrEnum` です。`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlm_research` でこれらが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。どちらも static 埋め込みの表を、DeepSpeed AutoTP が保存できる固定したパラメータ `static_table` として持ちます。staticlm 本体のモデルは表を buffer として持ちます。初期化は、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
+`Conditioning` と `Backbone` は `StrEnum` です。`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlm_research` でこれらが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。どちらも static 埋め込みの表を、DeepSpeed AutoTP が保存できる固定したパラメータ `static_table` として持ちます。StaticLM 本体のモデルは表を buffer として持ちます。初期化は、基準にした実験と同じ PyTorch の既定(`reset_parameters`)のままです。
 
 ### パッケージの構成
 
@@ -362,7 +362,7 @@ research/staticlm_research/
 
 `custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
 
-既定の optimizer は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `research/config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。staticlm の言語モデルの設定(`examples/config/train/lm_baseline.yaml`、`lm_static.yaml`)にも、`--decay_all_parameters true` で試作と同じ decay をかけられます。
+既定の optimizer は Trainer の AdamW で、bias と LayerNorm の重みには weight decay をかけません。一方 `research/config/train/prelim_repro.yaml` は予備実験と同じく、`optim: adamw_torch`、betas (0.9, 0.95)、全パラメータに `weight_decay: 0.01`(`decay_all_parameters: true`)、勾配の clip 1.0 という設定にしてあります。StaticLM の言語モデルの設定(`examples/config/train/lm_baseline.yaml`、`lm_static.yaml`)にも、`--decay_all_parameters true` で試作と同じ decay をかけられます。
 
 DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると AutoTP になります([DeepSpeed AutoTP](#deepspeed-autotp) を参照)。
 
@@ -474,7 +474,7 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 - AutoTP には Transformer の層が必要です。`gru` と `lstm` の backbone と `num_hidden_layers: 0` はエラーです。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要です。これがないと Trainer はモデルの重みを保存しません(指定しないとエラー)。`output_dir` の直下に保存されたモデルは分割されておらず、GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel のグループを作り、全プロセスに同じ batch を渡します。そのため、ここでは AutoTP とデータ並列を組み合わせられません。`autotp_size` はプロセス数と同じにする必要があります(違うとエラー。`research/config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用です)。DeepSpeed の checkpoint を、`autotp_size` や GPU の枚数を変えて再開することは DeepSpeed が推奨していません。同じ構成で再開してください。
-- staticlm の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](../docs/ja/guides/training.md#トークン数) を参照)。`optimizer/*` の統計も、各プロセスが持つ分のパラメータだけの値になります。
+- StaticLM の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は、AutoTP の rank が共有する batch を 1 回だけ数えます。`include_num_input_tokens_seen` を有効にすると、Trainer の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を足すので、`autotp_size` 倍の値になります([training.md](../docs/ja/guides/training.md#トークン数) を参照)。`optimizer/*` の統計も、各プロセスが持つ分のパラメータだけの値になります。
 
 ### 実測
 
@@ -494,7 +494,7 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 | DDP、`torch_compile` | 2 | Trainer の `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
 | DDP、`torch_compile` | 4 | Trainer の `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
-dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、staticlm の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
+dev CE はどれも GPU 1 枚の run との差が 0.002 以内で、StaticLM の最初の版で同じ設定を学習した値 2.1868 との差も 0.004 以内です。batch や層を分けても結果は変わっていません。
 
 #### この実測の精度
 
@@ -546,7 +546,7 @@ DDP が最も速いままです。AutoTP は層の幅が広いほど伸びます
 
 `dispatch_batches` は、`streaming: true` のような iterable な dataset を accelerate が複数のプロセスにどう配るかを決めます。`true`(iterable な dataset での accelerate の既定)では rank 0 が全 rank のブロックを読んで各 rank に分けて送り、`false` では各 rank が列の全体を読んで自分の分だけを残します([docs/ja/guides/distributed.md](../docs/ja/guides/distributed.md#データの読み込み) を参照)。`examples/config/train/lm_static_distributed.yaml` は `false` にしてあります。下の対にした run のどれでも `false` のほうが速かったためです。
 
-これらの run は [実測](#実測) のものとは別です。ReScan デコーダの既定の設定(`research/config/train/distributed.yaml`)を、1 ノードの GPU 2 枚と 4 枚の DDP で 1,000 step 学習しました。データは、staticlm が `datasets` のパイプラインより前に読んでいた終わりのない窓の列で、`streaming` と同じ iterable な dataset です。それぞれの設定を 4 回ずつ、交互に動かしました。GPU の型とソフトウェアの版は、この run の記録に残っていません。step の時間(s/step)は次のとおりです。
+これらの run は [実測](#実測) のものとは別です。ReScan デコーダの既定の設定(`research/config/train/distributed.yaml`)を、1 ノードの GPU 2 枚と 4 枚の DDP で 1,000 step 学習しました。データは、StaticLM が `datasets` のパイプラインより前に読んでいた終わりのない窓の列で、`streaming` と同じ iterable な dataset です。それぞれの設定を 4 回ずつ、交互に動かしました。GPU の型とソフトウェアの版は、この run の記録に残っていません。step の時間(s/step)は次のとおりです。
 
 | GPU | `true`(rank 0 が読む)の s/step | `false`(各 rank が読む)の s/step |
 |---|---|---|

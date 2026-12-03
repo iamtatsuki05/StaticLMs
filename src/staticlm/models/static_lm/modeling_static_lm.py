@@ -410,7 +410,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     """Base of `StaticLMModel` and the models that put a head on it.
 
     A head model holds a `StaticLMModel` as `model`, so a checkpoint of any head loads into `StaticLMModel` as well.
-    The Transformer keeps its own initialization; the modules staticlm adds get the transformers default. The static
+    The Transformer keeps its own initialization; the modules StaticLM adds get the transformers default. The static
     tables that the modes read are persistent buffers whose names end in `static_table`: saved with the weights,
     never trained, and not counted by `num_parameters()`.
     """
@@ -441,11 +441,11 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     ) -> None:
         """`PreTrainedModel.save_pretrained`, then the model card, `README.md`.
 
-        The card names staticlm as the library (`staticlm.model_card.write_model_card`). It replaces only a card
-        staticlm wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
+        The card names `staticlm` as the library (`staticlm.model_card.write_model_card`). It replaces only a card
+        StaticLM wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
         the training arguments; saving the model again in its directory goes back to the card without them. A Trainer
         checkpoint (a directory named `checkpoint-*`) gets no card. With `push_to_hub=True`, the card is chosen as by
-        `push_to_hub`: the staticlm card naming the repository when the repository has no card, else the
+        `push_to_hub`: the StaticLM card naming the repository when the repository has no card, else the
         repository's card with the tags transformers adds. The directory's `README.md` is then the uploaded card,
         also in place of a `README.md` of your own.
         """
@@ -458,11 +458,11 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def _upload_modified_files(
         self, working_dir: str | os.PathLike[str], repo_id: str, *args: Any, **kwargs: Any
     ) -> Any:
-        """The upload of `push_to_hub` and `save_pretrained(..., push_to_hub=True)`, with the staticlm card.
+        """The upload of `push_to_hub` and `save_pretrained(..., push_to_hub=True)`, with the StaticLM card.
 
         transformers has written `README.md` into `working_dir`: the card of the Hub repository with `model_tags`
-        added, or for a repository without a card its own. In the second case this writes the staticlm card in its
-        place, with the tags `model_tags` and `repo_id` in the usage examples. A card the repository holds, staticlm's
+        added, or for a repository without a card its own. In the second case this writes the StaticLM card in its
+        place, with the tags `model_tags` and `repo_id` in the usage examples. A card the repository holds, StaticLM's
         or another, is uploaded as transformers wrote it, as transformers and sentence-transformers keep a card they
         find. Like transformers, this reads the card of the default branch, also for a push to another `revision`.
         """
