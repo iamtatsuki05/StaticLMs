@@ -74,3 +74,18 @@ def test_a_chunk_of_other_code_does_not_resume(
     monkeypatch.setattr(module, 'code_commit', lambda: 'bbbb')
     with pytest.raises(ValueError, match=r'commit \(aaaa -> bbbb\)'):
         train(parse(config | {'max_train_hours': 1.0}))
+
+
+def test_a_failed_final_save_leaves_the_run_resumable(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import staticlm_research.train as module
+
+    def failing_save(trainer: Any) -> Path:
+        raise OSError('Disk quota exceeded')
+
+    monkeypatch.setattr(module, 'save_final_model', failing_save)
+    config = train_config | {'output_dir': str(tmp_path / 'run'), 'max_train_hours': 1.0}
+    with pytest.raises(OSError):
+        train(parse(config))
+    assert (tmp_path / 'run' / INCOMPLETE).exists()

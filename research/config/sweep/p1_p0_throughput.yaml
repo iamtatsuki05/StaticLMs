@@ -31,8 +31,10 @@ axes:
     a6000: ''
     '3090': ''
 rules:
+  # One A100 node of 4 GPUs, often full: last, so that waiting for it holds no slot of the other GPUs' runs.
   - when: {gpu: [a100]}
     sbatch: --gres=gpu:a100:1
+    tier: 1
   - when: {gpu: [a6000]}
     sbatch: --gres=gpu:a6000:1
   - when: {gpu: ['3090']}

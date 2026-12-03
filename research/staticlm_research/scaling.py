@@ -1,0 +1,337 @@
+"""The grids of the scaling paper (P1) and the fit of its learning rate against model size.
+
+    python -m staticlm_research.scaling grid lr_sweep > p1_lr.yaml        # pilot P1: 5 learning rates per size
+    python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json > p1_d0.706.yaml
+    python -m staticlm_research.scaling fit TABLE.csv --budget 0.353 > fit.json
+
+The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
+dimension 64 and d_model / n_layer = 64 (Llama by default, 2026-12-03; another body is an argument); seven data
+budgets, 1/8 to 8 FineWeb files, the first blocks of the token block directories in file order, so that a smaller
+budget is the start of a larger one; batch 128 x 512 (S4-S7 as 64 x 2); the schedule warmup_stable_decay with a
+linear decay to 0 over the last 30% of the run's steps (`wsd:0.3`, 2026-12-03: three cosine runs, to 0 and to 10%,
+were all behind it, and every exploration run used it), the warmup min(N_trainable tokens, 20% of the budget) with
+the StaticLM's N_trainable for both families; the learning rate 3e-3 x (N_trainable / 12.85M)^-0.36 as the centre of
+the sweep, then the power law fitted to the sweep's best rates.
+"""
+
+import argparse
+import csv
+import json
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+VOCAB, CONTEXT, STATIC_DIM, SMALL_DIM = 29528, 512, 256, 64
+BATCH = 128
+FILE_STEPS = 10766
+"""Steps of batch 128 x 512 in one FineWeb file (705,560,576 tokens), the 0.706B budget."""
+BUDGETS = {'0.088': 1 / 8, '0.176': 1 / 4, '0.353': 1 / 2, '0.706': 1, '1.41': 2, '2.82': 4, '5.65': 8}
+"""Budget label (billions of tokens) -> FineWeb files."""
+LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
+FAMILIES = {'static': 'static_small', 'twin': 'learned'}
+"""Family -> input_embedding: StaticLM and its twin with a learned input table."""
+BLOCKS = 'data/token_blocks/fineweb_{}'
+"""Token block directories (`staticlm tokenize`) of the sample/10BT files, relative to the run root."""
+TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008')
+"""The training files in the order a run reads their blocks; 007 is held out (its first blocks are the dev set)."""
+MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
+"""Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
+300-step pilots: at 128, S3 runs on a 3090 (14.8 GiB peak) and S4 runs out of memory there (the fp32 loss over the
+logits asks for 7.2 GiB more); S7 at 64 x 2 peaks at 16.5 GiB on an A6000. So with these micro-batches
+every size fits an A100, A6000 or 3090."""
+
+
+@dataclass(frozen=True)
+class Size:
+    """A Llama body (RoPE, RMSNorm, SwiGLU, as many key/value heads as attention heads, no biases) of width
+    `d_model` and depth `n_layer`, head dimension 64, FFN width round(8 d / 3)."""
+
+    name: str
+    d_model: int
+    n_layer: int
+
+    @property
+    def heads(self) -> int:
+        return self.d_model // 64
+
+    @property
+    def intermediate(self) -> int:
+        return round(8 * self.d_model / 3)
+
+    def body(self) -> int:
+        """N_body: the blocks (attention, SwiGLU, two RMSNorms each) and the final RMSNorm; RoPE has no weights."""
+        d = self.d_model
+        return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
+
+    def trainable_static(self) -> int:
+        """Trainable parameters of the StaticLM of this body: the body, the 64-d learned table with the projection
+        of the static and learned rows, the output layer with its bias."""
+        d = self.d_model
+        return self.body() + VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d + d * VOCAB + VOCAB
+
+    def trainable_twin(self) -> int:
+        """The learned-input twin: a trainable V x d input table in place of the 64-d table and the projection."""
+        d = self.d_model
+        return self.body() + VOCAB * d + d * VOCAB + VOCAB
+
+    def flops_per_token(self) -> int:
+        """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
+        input projection and the output layer) plus the attention scores and their use over a 512-token context."""
+        d = self.d_model
+        matrices = self.n_layer * (4 * d * d + 3 * d * self.intermediate) + (STATIC_DIM + SMALL_DIM) * d + d * VOCAB
+        return 6 * matrices + 6 * self.n_layer * CONTEXT * d
+
+
+SIZES = [Size(f'S{i}', d, d // 64) for i, d in enumerate((128, 192, 256, 320, 384, 512, 640, 768))]
+TOKENS_PER_STEP = BATCH * CONTEXT
+
+
+def lr_centre(size: Size) -> float:
+    return 3e-3 * (size.trainable_static() / 12.85e6) ** -0.36
+
+
+def steps(budget: str) -> int:
+    return round(FILE_STEPS * BUDGETS[budget])
+
+
+def warmup_steps(size: Size, budget: str) -> int:
+    return max(1, round(min(size.trainable_static(), 0.2 * steps(budget) * TOKENS_PER_STEP) / TOKENS_PER_STEP))
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """What the decisions still open may change, as arguments: the body (a model config, run-root relative, and the
+    `text_config_overrides` of a size, with `{d}`, `{layers}`, `{heads}` and `{ffn}` = round(8d/3)) and the schedule:
+    `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear decay
+    to 0 over that share of the run's steps."""
+
+    model_config: str = 'code/research/config/model/lm_llama.json'
+    size_overrides: str = (
+        'hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads},num_key_value_heads={heads},'
+        'intermediate_size={ffn}'
+    )
+    schedule: str = 'wsd:0.3'
+
+    def overrides(self, size: Size) -> str:
+        return self.size_overrides.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
+
+    def schedule_flags(self, total_steps: int) -> str:
+        kind, _, value = self.schedule.partition(':')
+        share = float(value)
+        if kind == 'cosine':
+            return f'--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {{"min_lr_rate":{share}}}'
+        if kind == 'wsd':
+            decay = round(share * total_steps)
+            kwargs = f'{{"num_decay_steps":{decay},"decay_type":"linear","min_lr_ratio":0.0}}'
+            return f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {kwargs}'
+        raise ValueError(f'schedule {self.schedule!r} is neither cosine:<floor> nor wsd:<share>')
+
+
+COMMON = (
+    f'--validation_blocks {BLOCKS.format("007")} --block_size 512 --num_train_epochs 1 '
+    f'--per_device_train_batch_size {BATCH} --dataloader_drop_last true '
+    '--adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 --max_grad_norm 1.0 --bf16 true --torch_compile true '
+    '--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 --downstream_eval_suite training '
+    '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
+)
+
+
+def run_flags(size: Size, budget: str, lr: float, recipe: Recipe = Recipe()) -> str:
+    """Flags of one run: body, data budget (the first blocks of the training file, one epoch), warmup, rate, and
+    the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and 100%.
+
+    A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
+    """
+    total = steps(budget)
+    files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
+    eval_steps = max(1, math.ceil(total / 20))
+    micro = MICRO_BATCH.get(size.name, BATCH)
+    batch = (
+        f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {BATCH // micro}'
+        if micro < BATCH
+        else ''
+    )
+    return (
+        f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
+        f'--text_config_overrides {recipe.overrides(size)} {recipe.schedule_flags(total)} '
+        f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget)} --learning_rate {lr:.3e} '
+        f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
+    )
+
+
+def _grid(
+    name: str, group: str, axes: dict[str, dict[str, str]], rules: list[dict[str, Any]], recipe: Recipe
+) -> dict[str, Any]:
+    return {
+        'name': name,
+        'group': group,
+        'entry': 'research',
+        'evals': '512',
+        'train_config': 'code/examples/config/train/lm_baseline_fineweb_blocks.yaml',
+        'flags': f'--config_name {recipe.model_config} {COMMON}',
+        'axes': axes,
+        'rules': rules,
+    }
+
+
+def _family_axis() -> dict[str, str]:
+    return {
+        family: f'--config_overrides input_embedding={embedding},output_embedding=learned'
+        for family, embedding in FAMILIES.items()
+    }
+
+
+def _seed_rules() -> list[dict[str, Any]]:
+    # The largest body is the last tier: launched once everything else is in.
+    return [{'when': {'size': ['S7']}, 'tier': 1}]
+
+
+def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe()) -> dict[str, Any]:
+    """Pilot P1: every size, both families, five rates a factor of about sqrt(2) apart around the size's centre."""
+    # The rate of a cell depends on its size, so the flags of each (size, rate) pair come from a rule.
+    rules: list[dict[str, Any]] = []
+    for size in SIZES:
+        for label, multiplier in LR_MULTIPLIERS.items():
+            rules.append(
+                {
+                    'when': {'size': [size.name], 'lr': [label]},
+                    'flags': run_flags(size, budget, lr_centre(size) * multiplier, recipe),
+                }
+            )
+    axes = {
+        'family': _family_axis(),
+        'size': {size.name: '' for size in SIZES},
+        'lr': dict.fromkeys(LR_MULTIPLIERS, ''),
+        'seed': {'s0': '--seed 0'},
+    }
+    return _grid(f'p1lr_d{budget}', 'p1-pilot', axes, rules + _seed_rules(), recipe)
+
+
+def column_grid(
+    budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int, ...] = (0,), recipe: Recipe = Recipe()
+) -> dict[str, Any]:
+    """One data budget of the grid at every size, both families, with each family's fitted rate."""
+    rules: list[dict[str, Any]] = []
+    for size in SIZES:
+        for family in FAMILIES:
+            # Each family's law is fitted on its own runs' trainable parameters, so it is read at its own count.
+            trainable = size.trainable_static() if family == 'static' else size.trainable_twin()
+            lr = fitted_lr(fit[family], trainable)
+            flags = run_flags(size, budget, lr, recipe)
+            rules.append({'when': {'size': [size.name], 'family': [family]}, 'flags': flags})
+    if budget == '5.65':
+        rules.append({'when': {'size': ['S7']}, 'skip': True})  # left out of the grid (design 2.3)
+    axes = {
+        'family': _family_axis(),
+        'size': {size.name: '' for size in SIZES},
+        'seed': {f's{seed}': f'--seed {seed}' for seed in seeds},
+    }
+    return _grid(f'p1_d{budget}', 'p1-grid', axes, rules + _seed_rules(), recipe)
+
+
+def fitted_lr(fit: dict[str, float], trainable: int) -> float:
+    return math.exp(fit['intercept'] + fit['slope'] * math.log(trainable))
+
+
+def best_lr(points: list[tuple[float, float]]) -> tuple[float, bool]:
+    """The rate at the minimum of a parabola fitted to (log rate, loss) (the swept argmin when the parabola has no
+    minimum inside the range), and whether the swept argmin is an end of the range: then the sweep needs a step
+    further out before its fit is read."""
+    x = np.log([lr for lr, _ in points])
+    y = np.array([loss for _, loss in points])
+    argmin = int(np.argmin(y))
+    at_edge = argmin in (0, len(y) - 1)
+    a, b, _ = np.polyfit(x, y, 2)
+    if a > 0 and x.min() <= -b / (2 * a) <= x.max():
+        return float(math.exp(-b / (2 * a))), at_edge
+    return float(math.exp(x[argmin])), at_edge
+
+
+def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
+    """Per family, the best rate of each size's sweep and the line `log LR* = intercept + slope log N_trainable`
+    through them, from the rows of `staticlm_research.export` (`run`, `learning_rate`, `dev_ce`,
+    `params_trainable`) of the runs of `lr_sweep_grid(budget)`."""
+    result: dict[str, Any] = {}
+    for family in FAMILIES:
+        points: dict[str, list[tuple[float, float]]] = {}
+        params: dict[str, int] = {}
+        for row in rows:
+            if row['run'].startswith(f'p1lr_d{budget}_{family}_'):
+                size = row['run'].split('_')[3]
+                points.setdefault(size, []).append((float(row['learning_rate']), float(row['dev_ce'])))
+                params[size] = int(row['params_trainable'])
+        if not points:
+            continue
+        # A size whose sweep lacks a rate (a run that failed or never finished) is left out of the fit, by name.
+        missing = sorted(size for size, p in points.items() if len(p) < len(LR_MULTIPLIERS))
+        points = {size: p for size, p in points.items() if size not in missing}
+        if len(points) < 3:
+            raise ValueError(
+                f'{family}: {len(points)} sizes have a complete sweep, the fit needs at least 3; incomplete: {missing}'
+            )
+        best = {size: best_lr(sorted(p)) for size, p in points.items()}
+        n = [params[size] for size in sorted(best)]
+        lr = [best[size][0] for size in sorted(best)]
+        slope, intercept = np.polyfit(np.log(n), np.log(lr), 1)
+        result[family] = {
+            'slope': float(slope),
+            'intercept': float(intercept),
+            'incomplete_sizes': missing,
+            'best': {
+                size: {'lr': lr_, 'at_edge': edge, 'params_trainable': params[size]}
+                for size, (lr_, edge) in best.items()
+            },
+        }
+    return result
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    grid = commands.add_parser('grid', help='Print a grid file.')
+    grid.add_argument('kind', choices=('lr_sweep', 'column'))
+    grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
+    grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column.')
+    grid.add_argument('--seeds', type=int, nargs='+', default=[0])
+    grid.add_argument(
+        '--model_config', default=Recipe.model_config, help='The body: a model config, run-root relative.'
+    )
+    grid.add_argument('--size_overrides', default=Recipe.size_overrides, help='text_config_overrides of a size.')
+    grid.add_argument('--schedule', default=Recipe.schedule, help='cosine:<floor> or wsd:<decay share>.')
+    commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
+    fit = commands.add_parser('fit', help='Fit the learning rate to size from an exported table of the LR sweep.')
+    fit.add_argument('table', type=Path)
+    fit.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
+    args = parser.parse_args(argv)
+    if args.command == 'table':
+        print('size\td_model\tn_layer\theads\tffn\tN_body\ttrainable_static\ttrainable_twin\tMFLOP_per_token')
+        for size in SIZES:
+            print(
+                f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{size.intermediate}\t{size.body()}\t'
+                f'{size.trainable_static()}\t{size.trainable_twin()}\t{size.flops_per_token() / 1e6:.1f}'
+            )
+        return
+    if args.command == 'fit':
+        rows = list(csv.DictReader(args.table.open()))
+        json.dump(fit_lr(rows, args.budget), sys.stdout, indent=2)
+        print()
+        return
+    recipe = Recipe(args.model_config, args.size_overrides, args.schedule)
+    recipe.schedule_flags(1)  # fails here on a malformed schedule
+    if args.kind == 'lr_sweep':
+        out = lr_sweep_grid(args.budget, recipe)
+    else:
+        if args.lr_fit is None:
+            parser.error('a column needs --lr_fit')
+        out = column_grid(args.budget, json.loads(args.lr_fit.read_text()), tuple(args.seeds), recipe)
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind} --budget {args.budget} {recipe}')
+    print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
+
+
+if __name__ == '__main__':
+    main()

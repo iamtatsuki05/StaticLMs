@@ -26,6 +26,7 @@ def make_run(outputs: Path, name: str, tmp_path: Path) -> StaticLMForCausalLM:
     out = outputs / name
     model.save_pretrained(out)
     args = '--learning_rate 3e-3 --per_device_train_batch_size 128 --per_device_train_batch_size 32 --seed 1'
+    args += ' --lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {"num_decay_steps":3230}'
     (out / 'run_record.txt').write_text(
         f'name={name}\ngroup=p1-pilot\nargs={args}\ngpu=NVIDIA A100\ncommit=abc\njob=11\n'
     )
@@ -64,6 +65,10 @@ def test_the_table_has_a_row_per_finished_run_with_its_counts_and_scores(tmp_pat
     assert int(row['params_position']) == 32 * 16
     assert int(row['params_output']) == model.lm_head.weight.numel() + model.lm_head.bias.numel()
     assert row['per_device_train_batch_size'] == '32' and row['seed'] == '1'
+    assert (row['lr_scheduler_type'], row['lr_scheduler_kwargs']) == (
+        'warmup_stable_decay',
+        '{"num_decay_steps":3230}',
+    )
     assert float(row['tokens_per_sec_steady']) == 400.0 and float(row['max_memory_allocated_gib']) == 2.5
     assert (row['dev_ce'], row['dev_tokens'], row['sciq_0shot/acc']) == ('4.2', '5110', '0.3')
     assert row['wandb_run_id'] == 'v10j1' and row['gpu'] == 'NVIDIA A100'
@@ -114,3 +119,49 @@ def test_the_table_says_which_data_path_a_run_read(tmp_path: Path) -> None:
     record.write_text(record.read_text().replace('args=', 'args=--train_blocks data/token_blocks/fineweb_000 '))
     rows = {row['run']: row for row in csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open())}
     assert (rows['text_run']['data'], rows['blocks_run']['data']) == ('text', 'token_blocks')
+
+
+def test_a_killed_job_keeps_the_other_jobs_times_and_rates(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    make_run(outputs, 'p1_S0', tmp_path)
+    out = outputs / 'p1_S0'
+    # Job 2 was killed in training (no train_end, no train_runtime); job 3 resumed after hours in the queue.
+    with (out / 'stages.txt').open('a') as file:
+        file.write('job_start 1000\ntrain_start 1010\njob_start 9000\ntrain_start 9010\ntrain_end 9110\n')
+    with (out / 'train.log').open('a') as file:
+        file.write('=== job 12 start\n')
+        file.write(f'{ {"loss": 6.0, "tokens_per_second": 50.0} }\n')
+        file.write('=== job 13 start\n')
+        for entry in (
+            {'loss': 5.0, 'tokens_per_second': 60.0},  # warm-up after the restart
+            {'loss': 4.0, 'tokens_per_second': 700.0},
+            {'eval_sciq_0shot/acc': 0.3, 'eval_downstream_seconds': 9.0},
+            {'loss': 3.9, 'tokens_per_second': 30.0},  # holds the evaluation's time
+            {'loss': 3.8, 'tokens_per_second': 700.0},
+            {'train_runtime': 95.0},
+        ):
+            file.write(f'{entry}\n')
+    with (out / 'run_record.txt').open('a') as file:
+        file.write('commit=abc\njob=12\ncommit=abd\njob=13\n')
+    (out / 'downstream_check.json').write_text(
+        json.dumps({'limit': 20, 'tasks': {'sciq_0shot': {'acc': 0.99, 'seconds': 1.0}}})
+    )
+
+    [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
+
+    assert float(row['train_wall_sec']) == 60 + 100  # not 9110 - 1010
+    assert row['killed_jobs'] == '1'
+    assert float(row['train_runtime_sec']) == 55 + 95
+    assert float(row['tokens_per_sec_steady']) == (300 + 500 + 700 + 700) / 4
+    assert row['sciq_0shot/acc'] == '0.3'  # not the subset check's 0.99
+    assert (row['jobs'], row['code_commits']) == ('3', 'abc;abd')
+
+
+def test_a_run_whose_config_file_names_the_blocks_reads_token_blocks(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    make_run(outputs, 'r', tmp_path)
+    (tmp_path / 'root' / 'blocks.yaml').write_text('train_blocks: [data/token_blocks/fineweb_000]\n')
+    record = outputs / 'r' / 'run_record.txt'
+    record.write_text(record.read_text() + 'train_config=blocks.yaml\n')
+    [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
+    assert row['data'] == 'token_blocks'
