@@ -141,6 +141,11 @@ def _refusal(text_config: Any) -> str | None:
     """Why `export_onnx_model` does not export a Transformer of `text_config`, or `None` when it does."""
     if text_config.model_type not in ('gpt2', 'llama', 'lfm2'):
         return f'export_onnx_model exports a GPT-2, Llama or LFM2 Transformer, not {text_config.model_type!r}'
+    if text_config.model_type == 'lfm2' and 'full_attention' not in text_config.layer_types:
+        return (
+            f'export_onnx_model does not export an LFM2 without an attention layer (layer_types: '
+            f'{text_config.layer_types}): transformers cannot run it with a cache, against which the export is checked'
+        )
     if getattr(text_config, 'add_cross_attention', False):
         return 'export_onnx_model does not export a GPT-2 with cross-attention (add_cross_attention)'
     # transformers reads these where it builds the attention mask and the cache, which the step replaces.
@@ -175,8 +180,9 @@ class _DecodeStep(torch.nn.Module):
     a copy of the whole cache at every step.
 
     Raises:
-        ValueError: The Transformer is not GPT-2, Llama or LFM2, is a GPT-2 with cross-attention, attends in both
-            directions or within a window, or uses a rotary embedding of rope_type 'dynamic'.
+        ValueError: The Transformer is not GPT-2, Llama or LFM2, is an LFM2 without an attention layer or a GPT-2
+            with cross-attention, attends in both directions or within a window, or uses a rotary embedding of
+            rope_type 'dynamic'.
     """
 
     def __init__(self, model: StaticLMForCausalLM) -> None:
@@ -394,9 +400,10 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
     Raises:
         ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set; or
             the model has no `model.safetensors`, or holds 2 GiB of weights or more; or its Transformer is not one
-            the export writes a step for: neither GPT-2 nor Llama, a GPT-2 with cross-attention, one that attends in
-            both directions or within a window, or one with a rotary embedding of rope_type 'dynamic'; or the
-            exported step scores otherwise than the model, which a setting the step does not read can cause.
+            the export writes a step for: not GPT-2, Llama or LFM2, an LFM2 without an attention layer, a GPT-2 with
+            cross-attention, one that attends in both directions or within a window, or one with a rotary embedding
+            of rope_type 'dynamic'; or the exported step scores otherwise than the model, which a setting the step
+            does not read can cause.
         ImportError: onnx, onnxscript or onnxruntime is not installed.
     """
     if not push_to_hub:
