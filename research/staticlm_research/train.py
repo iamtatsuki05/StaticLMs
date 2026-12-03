@@ -277,6 +277,10 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         downstream_specs = SUITES[args.downstream_eval_suite]
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
+    if args.init_from is not None:
+        start = type(model).from_pretrained(args.init_from)
+        # Strict: a missing, unexpected or reshaped tensor is an error.
+        model.load_state_dict(start.state_dict())
     if data_args.packing:
         if args.next_chunk_loss_weight is not None:
             # A packed row holds several documents and padding, which a chunk would read across.
