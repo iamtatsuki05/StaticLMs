@@ -34,7 +34,7 @@ Decode step in ms on an x86 CPU (AMD EPYC 7313P, 4 physical cores), with trained
 | `small_only`, 64 learned columns | 1.96 | 1.83 | 0.66 | 0.55 | 0.68 |
 | `static`, rows of potion-base-2M scaled to length 1 | 2.02 | 1.89 | 0.66 | 0.52 | 0.66 |
 
-`onnx` was 2.3 to 3.1 times as fast as `generate` on 1 thread, and 3.6 to 4.9 times at its best thread count. More threads did not make PyTorch faster. Measure your own model on your own machine before you rely on a number.
+`onnx` was 2.3 to 3.1 times as fast as `generate` on 1 thread, and 3.6 to 4.9 times at its best thread count. More threads did not make PyTorch faster. Measure your own model on your own machine before you rely on a number. The `onnx` times on this page were measured with the graph of format 1, which copied the whole cache at every step (see [Export to ONNX](#export-to-onnx)).
 
 Both backends pick tokens the same way: the backend scores the next token, and `StaticLMGenerator` picks it with numpy. The greedy tokens of `torch` equal those of `StaticLMForCausalLM.generate`. Those of `onnx` equal them for a float32 checkpoint: the export is in float32, while `torch` keeps the dtype the checkpoint was saved in, so a bfloat16 checkpoint can give other tokens.
 
@@ -59,8 +59,10 @@ from staticlm import export_onnx_model
 export_onnx_model('path/to/model')
 ```
 
-- `onnx/model.onnx`: the model's forward, with the past keys and values as inputs and the present ones as outputs. The batch size, the input length and the past length are dynamic, so the same graph takes the whole prompt in one run and then one token per run. It is exported in float32 with the dynamo exporter (`torch.onnx.export(..., dynamo=True)`) at opset 20, which ONNX Runtime 1.20 and later run.
-- `onnx/export_config.json`: the opset, the versions of torch, onnx, onnxscript and onnxruntime, the names of the inputs and outputs, and the SHA-256 of the `model.safetensors` it was exported from.
+- `onnx/model.onnx`: one step of the model, written out from the modules of a GPT-2 or Llama Transformer. It takes the new tokens and their positions, each layer's cache of keys and values, and two attention biases, and returns the next-token scores of the last position and the keys and values of the new tokens alone. The backend keeps the cache in buffers that it grows 64 positions at a time, writes the new keys and values into them after each step, and passes them back as they are, so a step reads the cache where it lies rather than copying all of it. The batch size, the input length and the buffer length are dynamic, so the same graph takes the whole prompt in one run and then one token per run. It is exported in float32 with the dynamo exporter (`torch.onnx.export(..., dynamo=True)`) at opset 20, which ONNX Runtime 1.20 and later run. A model with another Transformer raises `ValueError`; run it with the `torch` backend.
+- `onnx/export_config.json`: the format of the graph's inputs and outputs (2), the opset, the versions of torch, onnx, onnxscript and onnxruntime, the names of the inputs and outputs, and the SHA-256 of the `model.safetensors` it was exported from.
+
+The attention biases hold 0 where a position may attend and minus infinity where it may not, per row: one over the cache buffers, `(batch, buffer length)`, and one among the new tokens, `(batch, new tokens, new tokens)`. So the rows of a batch may hold histories of different lengths. `OnnxBackend.logits(input_ids, position_ids, attention_mask)` takes an `attention_mask` of the new tokens, 1 for a token and 0 for padding: a padded position takes a place in every row's cache, but no later position of its row attends to it. `StaticLMGenerator` passes none, as its rows all have the same length.
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` exports a Hugging Face Hub model and uploads `onnx/` to its repository, as a pull request with `create_pr`.
 
@@ -68,7 +70,7 @@ export_onnx_model('path/to/model')
 
 An ONNX file is refused with `ValueError`, which says to export again or to pass `model_kwargs={'export': True}`, when:
 
-- it has no `export_config.json` beside it, or the config names another opset.
+- it has no `export_config.json` beside it, or the config names another graph format or opset. A file exported before the format was recorded has none, and is refused: its graph took the whole cache and returned it with the new keys and values at every step.
 - the model's `model.safetensors` is not the file it was exported from, as when you train on and save into the same directory. In a local directory the file's SHA-256 is compared. On the Hub, the hash the Hub records for the file is compared, without downloading it. When the Hub cannot be reached (offline, or a machine without internet), nothing is compared: the files of one cached revision come from one commit.
 - its inputs and outputs are not those `export_onnx_model` writes.
 

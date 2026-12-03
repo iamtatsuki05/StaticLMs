@@ -34,7 +34,7 @@ x86 の CPU(AMD EPYC 7313P、4 物理コア)での decode 1 step の ms です�
 | `small_only`、学習する列 64 | 1.96 | 1.83 | 0.66 | 0.55 | 0.68 |
 | `static`、potion-base-2M の行を長さ 1 にしたもの | 2.02 | 1.89 | 0.66 | 0.52 | 0.66 |
 
-`onnx` は 1 スレッドで `generate` の 2.3〜3.1 倍、最良のスレッド数では 3.6〜4.9 倍の速さでした。PyTorch はスレッドを増やしても速くなりませんでした。数字に頼る前に、自分のモデルとマシンで測ってください。
+`onnx` は 1 スレッドで `generate` の 2.3〜3.1 倍、最良のスレッド数では 3.6〜4.9 倍の速さでした。PyTorch はスレッドを増やしても速くなりませんでした。数字に頼る前に、自分のモデルとマシンで測ってください。このページの `onnx` の時間は、step のたびに cache 全体を写していた形式 1 の graph で測ったものです([ONNX への書き出し](#onnx-への書き出し)を参照)。
 
 どちらの backend もトークンを同じ方法で選びます。backend が次のトークンのスコアを出し、`StaticLMGenerator` が numpy で選びます。`torch` の greedy の列は `StaticLMForCausalLM.generate` と同じです。`onnx` の列が同じになるのは float32 の checkpoint のときです。書き出しは float32 で、`torch` は保存された dtype のまま動くので、bfloat16 の checkpoint では列が変わることがあります。
 
@@ -59,8 +59,10 @@ from staticlm import export_onnx_model
 export_onnx_model('path/to/model')
 ```
 
-- `onnx/model.onnx`: モデルの forward。過去の key と value を入力に、現在の key と value を出力に持ちます。batch の大きさ、入力の長さ、過去の長さは動的なので、同じ graph に prompt 全体を 1 回で流し、その後 1 回に 1 トークンずつ流します。float32 で、dynamo の exporter(`torch.onnx.export(..., dynamo=True)`)、opset 20 で書き出します。ONNX Runtime 1.20 以降で動きます。
-- `onnx/export_config.json`: opset、torch・onnx・onnxscript・onnxruntime の版、入力と出力の名前、書き出し元の `model.safetensors` の SHA-256。
+- `onnx/model.onnx`: モデルの 1 step。GPT-2 か Llama の Transformer の module から書き下ろしたものです。新しいトークンとその位置、各層の key と value の cache、attention の bias 2 つを入力に取り、最後の位置の次トークンの score と、新しいトークンだけの key と value を返します。backend は cache を 64 位置ずつ伸ばす buffer に持ち、step のたびに新しい key と value をそこへ書き込んで、そのまま次の入力に渡します。そのため step は cache 全体を写さず、置かれた場所のまま読みます。batch の大きさ、入力の長さ、buffer の長さは動的なので、同じ graph に prompt 全体を 1 回で流し、その後 1 回に 1 トークンずつ流します。float32 で、dynamo の exporter(`torch.onnx.export(..., dynamo=True)`)、opset 20 で書き出します。ONNX Runtime 1.20 以降で動きます。ほかの Transformer のモデルは `ValueError` になります。`torch` backend で動かしてください。
+- `onnx/export_config.json`: graph の入出力の形式(2)、opset、torch・onnx・onnxscript・onnxruntime の版、入力と出力の名前、書き出し元の `model.safetensors` の SHA-256。
+
+attention の bias は、行ごとに、attend してよい位置で 0、いけない位置で負の無限大を持ちます。cache の buffer に対するもの `(batch, buffer の長さ)` と、新しいトークンどうしのもの `(batch, 新しいトークン数, 新しいトークン数)` の 2 つです。そのため、batch の行ごとに履歴の長さが違ってもかまいません。`OnnxBackend.logits(input_ids, position_ids, attention_mask)` は新しいトークンの `attention_mask`(トークンが 1、padding が 0)を受け取ります。padding の位置もその行の cache に場所を取りますが、その行の後の位置はそこへ attend しません。`StaticLMGenerator` は行の長さがすべて同じなので、これを渡しません。
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` は Hugging Face Hub のモデルを書き出し、そのリポジトリに `onnx/` を upload します。`create_pr` を付けると pull request になります。
 
@@ -68,7 +70,7 @@ export_onnx_model('path/to/model')
 
 次の ONNX のファイルは `ValueError` で断ります。メッセージは、書き出し直すか `model_kwargs={'export': True}` を渡すよう案内します。
 
-- 横に `export_config.json` が無いもの、または config の opset が違うもの。
+- 横に `export_config.json` が無いもの、または config の graph の形式か opset が違うもの。形式を記録する前に書き出したファイルには形式が無く、断ります。その graph は step のたびに cache 全体を受け取り、新しい key と value を足した cache 全体を返していました。
 - モデルの `model.safetensors` が書き出し元と違うもの。たとえば同じディレクトリに学習を続けて保存したときです。ローカルのディレクトリではファイルの SHA-256 を比べます。Hub では、Hub がそのファイルに記録している hash を、ダウンロードせずに比べます。Hub に届かないとき(offline や、インターネットに出られない計算ノード)は比べません(cache の 1 つの revision のファイルは 1 つの commit のものです)。
 - 入力と出力が `export_onnx_model` の書くものと違うもの。
 
