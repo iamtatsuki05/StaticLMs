@@ -975,18 +975,23 @@ class DecodeBatch:
         rows all hold `prefilled._length` positions, none padded)."""
         assert prefilled._past is not None, 'score the prompts on the copy first'
         capacity = max(self._bias.shape[1], prefilled._bias.shape[1])
-        self._past = [
+        # Built whole before any is assigned, so that an error (out of memory) leaves the batch as it was.
+        past = [
             np.concatenate([_widened(mine, capacity, conv), _widened(theirs, capacity, conv)])
             for mine, theirs, conv in zip(self._past, prefilled._past, self.backend._conv, strict=True)
         ]
-        self._bias = np.concatenate([_widened(self._bias, capacity), _widened(prefilled._bias, capacity)])
-        self.lengths = np.concatenate([self.lengths, np.full(len(prefilled._bias), prefilled._length)])
+        bias = np.concatenate([_widened(self._bias, capacity), _widened(prefilled._bias, capacity)])
+        lengths = np.concatenate([self.lengths, np.full(len(prefilled._bias), prefilled._length)])
+        self._past, self._bias, self.lengths = past, bias, lengths
 
     def remove(self, rows: np.ndarray) -> None:
-        """Drop the rows at the indices `rows`; the others keep their order."""
+        """Drop the rows at the indices `rows`; the others keep their order. The buffers shrink to the whole chunks
+        the longest remaining row needs, so that one long request does not widen every later step."""
         keep = np.setdiff1d(np.arange(len(self)), rows)
-        self._past = [p[keep] for p in self._past]
-        self._bias, self.lengths = self._bias[keep], self.lengths[keep]
+        lengths = self.lengths[keep]
+        capacity = -(-int(lengths.max(initial=0)) // _CACHE_CHUNK) * _CACHE_CHUNK
+        self._past = [p[keep] if conv else p[keep][:, :, :capacity] for p, conv in zip(self._past, self.backend._conv)]
+        self._bias, self.lengths = self._bias[keep, :capacity], lengths
 
     def step(self, tokens: np.ndarray) -> np.ndarray:
         """Feed one token per row, at the position after its history, and return the `(rows, V)` float32 scores of

@@ -357,7 +357,8 @@ class BatchingEngine(Engine):
             try:
                 while waiting and len(batch) + len(waiting[0].ids) <= self.max_batch_size:
                     job = waiting.popleft()
-                    if self._start(job, batch):
+                    # A request whose client went away is not started.
+                    if not job.done.cancelled() and self._start(job, batch):
                         running.append(job)
                 if running:
                     self._step(batch, running)
@@ -371,19 +372,20 @@ class BatchingEngine(Engine):
     def _start(self, job: _Job, batch: DecodeBatch) -> bool:
         """Score the prompts of `job` on a copy of the backend and pick its first tokens; add its rows to `batch`
         unless that already finished it. Returns whether it runs."""
-        backend = copy.copy(cast(OnnxBackend, self.generator.backend))
-        backend.reset()
-        length = job.ids.shape[1]
+        # Any error here is this request's alone: it gets the error, and the batch and the thread go on.
         try:
+            backend = copy.copy(cast(OnnxBackend, self.generator.backend))
+            backend.reset()
+            length = job.ids.shape[1]
             scores = backend.logits(job.ids, np.broadcast_to(np.arange(length, dtype=np.int64), job.ids.shape).copy())
-        except Exception as error:  # noqa: BLE001 - the request gets the error; the thread goes on
+            job.last = job.decoding.pick(scores)
+            if job.decoding.finished:
+                job.settle(job.decoding.tokens())
+                return False
+            batch.add(backend)
+        except Exception as error:  # noqa: BLE001
             job.settle(error)
             return False
-        job.last = job.decoding.pick(scores)
-        if job.decoding.finished:
-            job.settle(job.decoding.tokens())
-            return False
-        batch.add(backend)
         return True
 
     def _step(self, batch: DecodeBatch, running: list[_Job]) -> None:

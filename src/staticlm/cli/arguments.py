@@ -419,6 +419,13 @@ class ServeArguments(BackendArguments):
     ] = dataclasses.field(default='torch', kw_only=True)
 
     def __post_init__(self) -> None:
+        batching_only = [
+            name
+            for name in ('max_batch_size', 'max_batch_wait_ms')
+            if getattr(self, name) != ServeArguments.__dataclass_fields__[name].default
+        ]
+        if batching_only and not self.continuous_batching:
+            raise ValueError(f'continuous_batching is off, and {batching_only} apply only with it')
         if self.continuous_batching:
             problems = []
             if self.backend != 'onnx':

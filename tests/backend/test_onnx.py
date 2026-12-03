@@ -759,3 +759,34 @@ def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(t
         assert len(scores) == len(expected)
         for got_scores, want in zip(scores, expected):
             np.testing.assert_allclose(got_scores, want, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize('body', list(BODIES))
+def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(tmp_path: Path, body: str) -> None:
+    save_model(tmp_path, body)
+    loaded = OnnxBackend.from_pretrained(str(tmp_path))
+    prompts = [np.arange(60)[None] % 50, np.arange(3)[None], np.arange(5)[None]]
+
+    def scored(rows: list[int], steps: int, leave_after: int | None = None) -> dict[int, list[np.ndarray]]:
+        batch = DecodeBatch(loaded)
+        got: dict[int, list[np.ndarray]] = {row: [] for row in rows}
+        for row in rows:
+            backend = copy.copy(loaded)
+            backend.reset()
+            backend.logits(prompts[row], np.arange(prompts[row].shape[1])[None])
+            batch.add(backend)
+        live = list(rows)
+        for step in range(steps):
+            # The 60-token row crosses the first chunk of 64 positions at its fifth step.
+            scores = batch.step(np.full(len(live), 7 + step))
+            for index, row in enumerate(live):
+                got[row].append(scores[index])
+            if step == leave_after:
+                batch.remove(np.array([0]))
+                live.pop(0)
+        return got
+
+    together = scored([0, 1, 2], steps=12, leave_after=6)
+    for row in (0, 1, 2):
+        alone = scored([row], steps=7 if row == 0 else 12)
+        np.testing.assert_allclose(np.stack(together[row]), np.stack(alone[row]), rtol=1e-5, atol=1e-5)

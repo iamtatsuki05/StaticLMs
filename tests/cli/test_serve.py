@@ -390,26 +390,26 @@ def test_continuous_batching_gives_the_answers_of_single_requests(model: Path, m
     assert [r.json()['usage'] for r in responses] == [e['usage'] for e in expected]
 
 
-def test_a_step_that_fails_fails_its_requests_and_the_next_ones_are_served(
-    model: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize('broken', ['step', 'add'], ids=['a step', 'joining the batch'])
+def test_a_failure_fails_its_requests_and_the_next_ones_are_served(
+    model: Path, monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
     _needs('onnx')
     from staticlm.backend.onnx import DecodeBatch
 
-    step = DecodeBatch.step
+    original = getattr(DecodeBatch, broken)
     calls = 0
 
-    def fail_once(self: DecodeBatch, tokens: np.ndarray) -> np.ndarray:
+    def fail_once(self: DecodeBatch, *args: Any) -> Any:
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise RuntimeError('a broken step')
-        return step(self, tokens)
+            raise MemoryError(f'a broken {broken}')
+        return original(self, *args)
 
-    monkeypatch.setattr(DecodeBatch, 'step', fail_once)
-    client = TestClient(
-        _app(model, 'onnx', continuous_batching=True), base_url='http://localhost', raise_server_exceptions=False
-    )
+    monkeypatch.setattr(DecodeBatch, broken, fail_once)
+    app = _app(model, 'onnx', continuous_batching=True)
+    client = TestClient(app, base_url='http://localhost', raise_server_exceptions=False)
 
     failed = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 4})
     served = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 4})
@@ -424,6 +424,7 @@ def test_a_step_that_fails_fails_its_requests_and_the_next_ones_are_served(
         ({'backend': 'torch'}, 'needs backend onnx'),
         ({'max_running_requests': 2}, 'leave it at 1'),
         ({'max_batch_size': 8}, r'max_batch_size \(8\) must be at least max_client_batch_size \(32\)'),
+        ({'continuous_batching': False, 'max_batch_wait_ms': 5.0}, r"\['max_batch_wait_ms'\] apply only with it"),
     ],
 )
 def test_continuous_batching_refuses_settings_it_cannot_honour(fields: dict[str, Any], match: str) -> None:
