@@ -7,6 +7,7 @@ whole spans for a span_lm model, and the flow standardization fitted on training
 
 import logging
 import sys
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,16 @@ from typing import Any
 import torch
 import transformers
 from datasets import Dataset
-from transformers import AutoTokenizer, PreTrainedModel, set_seed
+from transformers import (
+    AutoTokenizer,
+    PreTrainedModel,
+    TrainerCallback,
+    TrainerControl,
+    TrainerState,
+    TrainingArguments,
+    set_seed,
+)
+from transformers.trainer_utils import get_last_checkpoint
 
 from staticlm.cli import set_up_logging
 from staticlm.cli.arguments import (
@@ -44,6 +54,29 @@ logger = logging.getLogger('staticlm_research.train')
 
 FIT_BLOCKS = 256
 """Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
+
+INCOMPLETE = 'incomplete'
+"""The file in `output_dir` of a run that `max_train_hours` stopped; it holds the step it stopped at."""
+
+
+class TimeLimitCallback(TrainerCallback):
+    """Save a checkpoint and stop once training has run `hours`, before its last step."""
+
+    def __init__(self, hours: float) -> None:
+        self.seconds = hours * 3600
+        self.start = time.monotonic()
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self.start = time.monotonic()
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if time.monotonic() - self.start > self.seconds and state.global_step < state.max_steps:
+            control.should_save = True
+            control.should_training_stop = True
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
@@ -155,6 +188,8 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
         processing_class=tokenizer,
     )
+    if args.max_train_hours is not None:
+        trainer.add_callback(TimeLimitCallback(args.max_train_hours))
     if downstream_specs is not None:
         from staticlm_research.downstream import DownstreamEvalCallback
 
@@ -174,11 +209,27 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
 def train(arguments: ParsedArguments) -> Path:
     """Train a model and save it at the root of `output_dir`, as `staticlm train` does.
 
+    With `max_train_hours`, a run stopped by the time limit leaves its checkpoint and the file `incomplete` in
+    `output_dir` instead of a saved model, and a later call with the same arguments resumes it from that checkpoint.
+
     Returns:
-        `output_dir`, the directory of the saved model.
+        `output_dir`, the directory of the saved model (or of the checkpoint of a stopped run).
     """
     trainer = build_trainer(arguments)
-    trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
+    args = trainer.args
+    assert isinstance(args, ResearchTrainingArguments) and args.output_dir is not None
+    output_dir = Path(args.output_dir)
+    resume = args.resume_from_checkpoint
+    if args.max_train_hours is not None and resume is None and output_dir.is_dir():
+        resume = get_last_checkpoint(str(output_dir))
+        if resume is not None:
+            logger.info(f'resuming from {resume}')
+    (output_dir / INCOMPLETE).unlink(missing_ok=True)
+    trainer.train(resume_from_checkpoint=resume)
+    if trainer.state.global_step < trainer.state.max_steps:
+        (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
+        logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
+        return output_dir
     return save_final_model(trainer)
 
 

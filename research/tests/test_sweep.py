@@ -137,3 +137,12 @@ def test_a_later_tier_waits_while_a_lower_run_waits_for_a_slot(root: Path) -> No
     assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
     finish(root, slurm, 'g_S0_s0')
     assert start(root, slurm, max_jobs=1) == ['g_S0_s1']  # not g_S7_s0
+
+
+def test_a_run_stopped_by_its_time_limit_is_resubmitted_without_counting_a_failure(root: Path) -> None:
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    for _ in range(3):  # more chunks than max_attempts
+        finish(root, slurm, 'g_S0_s0', ok=False)
+        (root / 'outputs' / 'g_S0_s0' / 'incomplete').write_text('100\n')
+        assert start(root, slurm, max_jobs=1) == ['g_S0_s0']

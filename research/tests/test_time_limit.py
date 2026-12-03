@@ -1,0 +1,35 @@
+"""`max_train_hours`: a run stopped by the time limit resumes from its checkpoint to the same end as an unbroken run."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+from safetensors.torch import load_file
+
+from staticlm_research.train import INCOMPLETE, train
+from tests.cli.conftest import Parse
+
+
+def test_a_stopped_run_resumes_to_the_weights_of_an_unbroken_run(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    unbroken = train(parse(train_config | {'output_dir': str(tmp_path / 'unbroken')}))
+
+    config = train_config | {'output_dir': str(tmp_path / 'broken')}
+    stopped = train(parse(config | {'max_train_hours': 1e-9}))  # stops after the first step
+    assert (stopped / INCOMPLETE).read_text() == '1\n'
+    assert not (stopped / 'model.safetensors').exists()
+    assert [path.name for path in stopped.glob('checkpoint-*')] == ['checkpoint-1']
+
+    resumed = train(parse(config | {'max_train_hours': 1.0}))
+    assert not (resumed / INCOMPLETE).exists()
+    expected, got = load_file(unbroken / 'model.safetensors'), load_file(resumed / 'model.safetensors')
+    assert expected.keys() == got.keys()
+    for name in expected:
+        torch.testing.assert_close(got[name], expected[name], rtol=1e-5, atol=1e-6, msg=name)
+
+
+def test_max_train_hours_must_be_positive(train_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='max_train_hours'):
+        parse(train_config | {'max_train_hours': 0})
