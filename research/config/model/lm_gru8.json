@@ -1,0 +1,14 @@
+{
+  "model_type": "static_lm",
+  "vocab_size": 29528,
+  "embedding_size": 256,
+  "input_embedding": "static_small",
+  "output_embedding": "learned",
+  "text_config": {
+    "model_type": "recurrent_body",
+    "cell": "gru",
+    "hidden_size": 256,
+    "num_hidden_layers": 8,
+    "max_position_embeddings": 512
+  }
+}

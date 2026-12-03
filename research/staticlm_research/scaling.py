@@ -94,17 +94,33 @@ class Size:
         return min(range(1, 4 * self.d_model), key=lambda width: (abs(self._lfm2_body(width) - target), width))
 
     def body(self, body: str = 'lfm2') -> int:
-        """N_body: the blocks and the final RMSNorm, no token table; neither body has position weights."""
+        """N_body: the blocks and the final norm, no token table; no body has position weights. `lstm` is the
+        recurrent body of the ablations (`staticlm_research.recurrent_body`): `lstm_layers()` pre-norm LSTM layers
+        and a final LayerNorm."""
         d = self.d_model
         if body == 'llama':
             return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
+        if body == 'lstm':
+            return self.lstm_layers() * self._lstm_layer() + 2 * d
         return self._lfm2_body(self.lfm2_intermediate())
+
+    def _lstm_layer(self) -> int:
+        # The LSTM's input and hidden matrices (4d x d each) and their two biases, and the LayerNorm before it.
+        d = self.d_model
+        return 8 * d * d + 8 * d + 2 * d
+
+    def lstm_layers(self) -> int:
+        """The LSTM layers whose body comes nearest the Llama body's count: the "same size" LSTM (6 at S2, 0.4% above
+        it). At a size of an odd n_layer whole layers come no nearer than 6-11% (S1, S3)."""
+        return max(1, round(self.body('llama') / self._lstm_layer()))
 
     def flops_per_token(self, body: str = 'lfm2', family: str = 'static') -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
         512-token context, in the attention layers only."""
         d = self.d_model
+        if body not in BODIES:
+            raise ValueError(f'FLOPs are counted for the bodies {BODIES}, not {body!r}')
         if body == 'llama':
             blocks, attention = self.n_layer * (4 * d * d + 3 * d * self.intermediate), self.n_layer
         else:
@@ -264,6 +280,8 @@ FAMILIES = {
     ),
     'llama': Family('static_small', body='llama', config='research/config/model/lm_llama.json'),
     'llama-nope': Family('static_small', body='llama', config='research/config/model/lm_llama_norope.json'),
+    # The recurrent body at the Llama body's count, read at StaticLM's law (its preliminary best rate was 3e-3).
+    'lstm': Family('static_small', body='lstm', config='research/config/model/lm_lstm6.json'),
 }
 """The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
 its law's fitted rate read at its own trained count."""
@@ -296,9 +314,11 @@ LLAMA_OVERRIDES = (
 BODY_DEFAULTS = {
     'lfm2': ('code/research/config/model/lfm2/lm_lfm2_{size}.json', ''),
     'llama': ('code/research/config/model/lm_llama.json', LLAMA_OVERRIDES),
+    'lstm': ('code/research/config/model/lm_lstm6.json', 'hidden_size={d},num_hidden_layers={lstm_layers}'),
 }
 """Per body: the model config (run-root relative; `{size}` is the size's name) and the `text_config_overrides` of a
-size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3)); the lfm2 sizes have a config file each
+size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3), `{lstm_layers}`); `lstm` is a family's body only, not a
+recipe's; the lfm2 sizes have a config file each
 (`python -m staticlm_research.scaling configs`)."""
 
 
@@ -376,7 +396,13 @@ class Recipe:
     def overrides(self, size: Size, family: Family = FAMILIES['static']) -> str:
         template = BODY_DEFAULTS[family.body][1] if family.config and family.body else self.size_overrides
         assert template is not None  # set by __post_init__
-        return template.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
+        return template.format(
+            d=size.d_model,
+            layers=size.n_layer,
+            heads=size.heads,
+            ffn=size.intermediate,
+            lstm_layers=size.lstm_layers(),
+        )
 
     def schedule_flags(self, total_steps: int) -> str:
         kind, _, value = self.schedule.partition(':')

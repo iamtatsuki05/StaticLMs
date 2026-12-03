@@ -53,8 +53,9 @@ FLAGS = (
 (a table of its own, a separate output table, a rate of the input layer, a data order)."""
 PARTS = {'input': ('model.input_embedding',), 'position': ('.wpe.',), 'output': ('lm_head',)}
 FROZEN = ('static_table',)
-FIXED = ('.positions.table',)
-"""Saved buffers that are neither trained nor a static table: the fixed sinusoids of `lfm2_sinusoidal`."""
+FIXED = ('.positions.table', '.wpe.table')
+"""Saved buffers that are neither trained nor a static table: the fixed sinusoids of `lfm2_sinusoidal` and
+`gpt2_sinusoidal`."""
 RUN_FAMILY = re.compile(r'_(?P<family>[a-z0-9-]+)_S[0-9]+_')
 """The family label in a grid run's name (`staticlm_research.scaling`)."""
 

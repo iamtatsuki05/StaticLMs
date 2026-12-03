@@ -85,6 +85,7 @@ FROZEN = {
     'lfm2-sinus': {'model.static_table'},
     'llama': {'model.static_table'},
     'llama-nope': {'model.static_table'},
+    'lstm': {'model.static_table'},
 }
 """The frozen tables each family holds, from its definition in the review's experiments."""
 TRAINED_INPUT = {
@@ -343,8 +344,12 @@ def test_the_export_counts_what_a_position_variant_trains(tmp_path: Path, text_t
 
 
 def test_the_export_names_a_runs_family_and_its_note() -> None:
-    assert RUN_FAMILY.search('p1_d0.706_r78fb0b_factored_S2_s0')['family'] == 'factored'  # type: ignore[index]
-    assert RUN_FAMILY.search('p1lr_d0.353_r78fb0b_lfm2-nope_S0_x1_s0')['family'] == 'lfm2-nope'  # type: ignore[index]
+    for name, family in (
+        ('p1_d0.706_r78fb0b_factored_S2_s0', 'factored'),
+        ('p1lr_d0.353_r78fb0b_lfm2-nope_S0_x1_s0', 'lfm2-nope'),
+    ):
+        match = RUN_FAMILY.search(name)
+        assert match is not None and match['family'] == family
     assert '0.51% at S2' in FAMILIES['factored'].note
     s2 = SIZE['S2']
     assert FAMILIES['static'].trainable(s2) - FAMILIES['factored'].trainable(s2) == 254 * 256

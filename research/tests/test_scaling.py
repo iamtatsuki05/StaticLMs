@@ -371,3 +371,14 @@ def test_a_grid_kind_refuses_the_options_it_does_not_take(tmp_path: Path, capsys
         assert 'does not take' in capsys.readouterr().err
     main(['grid', 'ablation', '--lr_fit', str(fit)])
     assert '# families static twin factored static-init' in capsys.readouterr().out
+
+
+def test_the_lstm_body_is_the_one_nearest_the_llama_bodys_count() -> None:
+    assert SIZES[2].lstm_layers() == 6  # the "LSTM (same size)" of the preliminary ablation, lm_lstm6.json
+    for size in SIZES:
+        layers = size.lstm_layers()
+        gap = abs(size.body('lstm') - size.body('llama'))
+        for other in (layers - 1, layers + 1):
+            assert gap <= abs(other * size._lstm_layer() + 2 * size.d_model - size.body('llama')), size.name
+    with pytest.raises(ValueError, match='FLOPs are counted'):
+        SIZES[2].flops_per_token('lstm')

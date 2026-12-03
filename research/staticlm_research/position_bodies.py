@@ -1,8 +1,10 @@
 """Bodies for `text_config` that differ from the grid's lfm2 body, or from the Llama body, only in their position
 information (the position block of the scaling paper's ablations): `lfm2_norope` and `llama_norope` (the rotation
-switched off: cos 1, sin 0), and `lfm2_sinusoidal` (no rotation, fixed sinusoids added to the inputs). None of them
-has a trained position parameter, so `max_position_embeddings` bounds only the input length that staticlm accepts.
-LFM2's short convolutions see the order of the last three tokens whatever the variant.
+switched off: cos 1, sin 0), and `lfm2_sinusoidal` (no rotation, fixed sinusoids added to the inputs); and, for the
+preliminary GPT-2 runs, `gpt2_nopos` (no positions) and `gpt2_sinusoidal` (fixed sinusoids in place of the learned
+table). None of them has a trained position parameter, so `max_position_embeddings` (`n_positions` for GPT-2) bounds
+only the input length that staticlm accepts. LFM2's short convolutions see the order of the last three tokens
+whatever the variant.
 """
 
 import math
@@ -10,7 +12,16 @@ from typing import Any
 
 import torch
 from torch import nn
-from transformers import Lfm2Config, Lfm2Model, LlamaConfig, LlamaModel, PreTrainedConfig, PreTrainedModel
+from transformers import (
+    GPT2Config,
+    GPT2Model,
+    Lfm2Config,
+    Lfm2Model,
+    LlamaConfig,
+    LlamaModel,
+    PreTrainedConfig,
+    PreTrainedModel,
+)
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
@@ -47,9 +58,17 @@ class SinusoidalPositions(nn.Module):
         return self.table[position_ids]
 
 
+class ZeroPositions(nn.Module):
+    """GPT-2's position table replaced by zeros: no parameter, so nothing to train or decay."""
+
+    def forward(self, position_ids: torch.Tensor) -> torch.Tensor:
+        return position_ids.new_zeros((), dtype=torch.float32)
+
+
 class _InitializedAsTransformers:
     """Initialize as the transformers class does: transformers counts a class defined outside `transformers.` as
-    custom code and then skips the initialization of modules without parameters of their own."""
+    custom code and then skips the initialization of modules without parameters of their own (GPT2Attention, GPT2MLP,
+    whose `c_proj` GPT-2 scales to std 0.02 / sqrt(2 * n_layer))."""
 
     @classmethod
     def is_custom_code(cls) -> bool:
@@ -121,7 +140,33 @@ class Lfm2SinusoidalModel(_InitializedAsTransformers, Lfm2Model):
         return output
 
 
+class GPT2NoPosConfig(GPT2Config):
+    model_type = 'gpt2_nopos'
+
+
+class GPT2NoPosModel(_InitializedAsTransformers, GPT2Model):
+    config_class = GPT2NoPosConfig
+
+    def __init__(self, config: GPT2Config) -> None:
+        super().__init__(config)
+        self.wpe = ZeroPositions()  # type: ignore[assignment]
+
+
+class GPT2SinusoidalConfig(GPT2Config):
+    model_type = 'gpt2_sinusoidal'
+
+
+class GPT2SinusoidalModel(_InitializedAsTransformers, GPT2Model):
+    config_class = GPT2SinusoidalConfig
+
+    def __init__(self, config: GPT2Config) -> None:
+        super().__init__(config)
+        self.wpe = SinusoidalPositions(config.n_positions, config.n_embd)  # type: ignore[assignment]
+
+
 POSITION_BODIES: tuple[tuple[type[PreTrainedConfig], type[PreTrainedModel]], ...] = (
+    (GPT2NoPosConfig, GPT2NoPosModel),
+    (GPT2SinusoidalConfig, GPT2SinusoidalModel),
     (LlamaNoRopeConfig, LlamaNoRopeModel),
     (Lfm2NoRopeConfig, Lfm2NoRopeModel),
     (Lfm2SinusoidalConfig, Lfm2SinusoidalModel),
