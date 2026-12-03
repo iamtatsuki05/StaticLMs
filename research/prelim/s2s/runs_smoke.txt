@@ -1,0 +1,2 @@
+smoke_para_res1 --task para --cond res --layers 1 --steps 200 --eval_every 100
+smoke_ende_resmap1 --task ende --cond res --map --layers 1 --steps 200 --eval_every 100

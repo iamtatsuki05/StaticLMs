@@ -1,0 +1,30 @@
+para_lm1_s2000 --task para --cond none --layers 1 --steps 2000 --eval_every 500
+para_lm1_s4000 --task para --cond none --layers 1 --steps 4000 --eval_every 500
+para_lm1_s6000 --task para --cond none --layers 1 --steps 6000 --eval_every 500
+para_lm4_s2000 --task para --cond none --layers 4 --steps 2000 --eval_every 500
+para_lm4_s4000 --task para --cond none --layers 4 --steps 4000 --eval_every 500
+para_lm4_s6000 --task para --cond none --layers 4 --steps 6000 --eval_every 500
+para_raw1_s2000 --task para --cond raw --layers 1 --steps 2000 --eval_every 500
+para_raw1_s4000 --task para --cond raw --layers 1 --steps 4000 --eval_every 500
+para_raw1_s6000 --task para --cond raw --layers 1 --steps 6000 --eval_every 500
+para_raw4_s2000 --task para --cond raw --layers 4 --steps 2000 --eval_every 500
+para_raw4_s4000 --task para --cond raw --layers 4 --steps 4000 --eval_every 500
+para_raw4_s6000 --task para --cond raw --layers 4 --steps 6000 --eval_every 500
+para_res1_s2000 --task para --cond res --layers 1 --steps 2000 --eval_every 500
+para_res1_s4000 --task para --cond res --layers 1 --steps 4000 --eval_every 500
+para_res1_s6000 --task para --cond res --layers 1 --steps 6000 --eval_every 500
+para_res4_s2000 --task para --cond res --layers 4 --steps 2000 --eval_every 500
+para_res4_s4000 --task para --cond res --layers 4 --steps 4000 --eval_every 500
+para_res4_s6000 --task para --cond res --layers 4 --steps 6000 --eval_every 500
+para_oraw1_s2000 --task para --cond raw --layers 1 --steps 2000 --eval_every 500 --vec oracle
+para_oraw1_s4000 --task para --cond raw --layers 1 --steps 4000 --eval_every 500 --vec oracle
+para_oraw1_s6000 --task para --cond raw --layers 1 --steps 6000 --eval_every 500 --vec oracle
+para_oraw4_s2000 --task para --cond raw --layers 4 --steps 2000 --eval_every 500 --vec oracle
+para_oraw4_s4000 --task para --cond raw --layers 4 --steps 4000 --eval_every 500 --vec oracle
+para_oraw4_s6000 --task para --cond raw --layers 4 --steps 6000 --eval_every 500 --vec oracle
+para_ores1_s2000 --task para --cond res --layers 1 --steps 2000 --eval_every 500 --vec oracle
+para_ores1_s4000 --task para --cond res --layers 1 --steps 4000 --eval_every 500 --vec oracle
+para_ores1_s6000 --task para --cond res --layers 1 --steps 6000 --eval_every 500 --vec oracle
+para_ores4_s2000 --task para --cond res --layers 4 --steps 2000 --eval_every 500 --vec oracle
+para_ores4_s4000 --task para --cond res --layers 4 --steps 4000 --eval_every 500 --vec oracle
+para_ores4_s6000 --task para --cond res --layers 4 --steps 6000 --eval_every 500 --vec oracle
