@@ -6,6 +6,7 @@
 - `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
 - `prelim/`: 予備実験の試作(`sd.py`、`flow.py`)。照合の基準です。
 - `tools/check_prelim_parity.py`: 試作との照合(下の 1 節)。
+- `staticlm_research/sweep.py` と `config/sweep/`: 実験の格子とその launcher([sweep](#sweep))。
 - `staticlm_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスクの評価([下流タスクの評価](#下流タスクの評価))。
 - `tests/`: 以上のテスト。
 
@@ -410,6 +411,18 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 | `training` | LAMBADA-OpenAI(500 問)、SciQ と ARC-Easy(各 300 問)の zero-shot。`downstream_eval_suite` 用 |
 
 出力ファイルには、タスクごとの指標、その標準誤差、かかった秒数、`truncated_share`(harness がモデルの 512 位置に合わせて左から切った文脈の割合)が入ります。lm_eval の `hf` モデルは、そのままでは StaticLM を正しく採点できません。static モデルの BERT tokenizer には BOS も EOS もないので、harness の既定の符号化は文を `[CLS]` ... `[SEP]` で囲み、文脈と続きを間違った token で切ります。また、文だけを採点するときに前へ置く token もありません。`StaticLMHarnessModel` は特殊 token なしで符号化し、学習文書と同じく、どの文脈も `[CLS]` から始めます。`research/tests/test_downstream.py` は、harness を通した値がモデルの logits から直接計算した値と一致することを確かめます。`tools/check_blimp_by_hand.py MODEL` は、学習済みモデルの BLiMP の 1 paradigm で同じ照合をします。
+
+## sweep
+
+`staticlm_research.sweep` は格子のファイルから run を作り、Slurm に投入します。格子のファイルには軸を書きます。軸はラベルから、そのラベルが加える flag への対応です。run は軸の直積で、名前は `<name>_<label>_<label>...` です。軸を増やしても既存の run の名前は変わりません。`rules` は、`when` に合う run に `flags` や `sbatch` の option を足すか、`skip` で除くか、後の `tier` に回します。書式は `sweep.py` の docstring にあり、`config/sweep/p1_p0_throughput.yaml` が例です。
+
+```bash
+PYTHONPATH=research python -m staticlm_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
+python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x --max_jobs 4 \
+  --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
+```
+
+`launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します。`--max_attempts` 回失敗した run(`outputs/<run>.failed-*` の directory、または queue に job がないのに終わっていない `outputs/<run>`)は諦めます。ある tier は、それより下の tier の run がすべて終わるか諦められてから始まります。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。
 
 ## DeepSpeed AutoTP
 
