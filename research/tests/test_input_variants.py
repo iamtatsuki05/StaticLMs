@@ -9,9 +9,12 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
 
+from staticlm.cli.arguments import TokenizeArguments
+from staticlm.cli.tokenize import tokenize
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMForCausalLM
 from staticlm_research import input_variants
+from staticlm_research.export import parameters_by_part
 from staticlm_research.input_variants import INPUT_VARIANTS, PartlyLearnedInput
 from staticlm_research.train import main
 from tests.cli.conftest import Parse
@@ -180,10 +183,11 @@ def test_register_adds_the_variants_to_staticlm_inputs(registry: None) -> None:
     assert INPUT_VARIANTS.items() <= INPUT_EMBEDDINGS.items()
 
 
-def test_the_research_entry_point_trains_a_variant(
-    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: None
-) -> None:
-    monkeypatch.setattr(input_variants, '_subsets', lambda: SUBSETS)
+def _train_variant(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Train `static_small_row_lt_0.5` for two steps through `python -m staticlm_research.train`, which registers
+    the variants itself, and return the saved model's directory."""
     for key in ('custom_lr_scheduler', 'decay_all_parameters'):
         train_config.pop(key)
     train_config.update(
@@ -194,9 +198,49 @@ def test_the_research_entry_point_trains_a_variant(
     )
     parse(train_config)  # writes tmp_path / 'train.yaml'
     monkeypatch.setattr('sys.argv', ['staticlm-research-train', str(tmp_path / 'train.yaml')])
-
     main()
+    return Path(train_config['output_dir'])
 
-    model = StaticLMForCausalLM.from_pretrained(train_config['output_dir'])
+
+@pytest.mark.parametrize('source', ['text', 'token blocks'])
+def test_the_research_entry_point_trains_a_variant(
+    train_config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registry: None,
+    source: str,
+) -> None:
+    monkeypatch.setattr(input_variants, '_subsets', lambda: SUBSETS)
+    if source == 'token blocks':
+        blocks = tmp_path / 'blocks'
+        tokenize(
+            TokenizeArguments(
+                text_file=train_config.pop('train_file'),
+                static_model_name_or_path=train_config['static_model_name_or_path'],
+                output_dir=str(blocks),
+                cache_dir=str(tmp_path / 'tokenize_cache'),
+                block_size=8,
+            )
+        )
+        del train_config['validation_file']
+        train_config['train_blocks'] = [str(blocks)]
+
+    saved = _train_variant(train_config, parse, tmp_path, monkeypatch)
+
+    model = StaticLMForCausalLM.from_pretrained(saved)
     assert model.config.input_embedding == 'static_small_row_lt_0.5'
     assert _input(model).small.weight.shape == (3, 64)
+
+
+def test_the_export_counts_only_the_stored_rows_of_a_subset(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: None
+) -> None:
+    monkeypatch.setattr(input_variants, '_subsets', lambda: SUBSETS)
+    saved = _train_variant(train_config, parse, tmp_path, monkeypatch)
+    model = StaticLMForCausalLM.from_pretrained(saved)
+
+    counts = parameters_by_part(saved / 'model.safetensors')
+
+    assert counts['params_input'] == sum(p.numel() for p in model.model.input_embedding.parameters())
+    assert counts['params_trainable'] == model.num_parameters(only_trainable=True)

@@ -12,6 +12,7 @@ from safetensors.numpy import save_file
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from staticlm import StaticLMForCausalLM
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.text_data import FIRST_WORD_ID, save_tokenizer
 
 lm_eval = pytest.importorskip('lm_eval')
@@ -21,12 +22,16 @@ from lm_eval.tasks import TaskManager
 
 from staticlm_research import downstream
 from staticlm_research.downstream import StaticLMHarnessModel, TaskSpec, flat_scores, scores_of
+from staticlm_research.input_variants import INPUT_VARIANTS
 from staticlm_research.train import build_trainer
 from tests.cli.conftest import Parse
 
 V = 40
 CLS = 2
 Pair = tuple[StaticLMForCausalLM, PreTrainedTokenizerBase]
+GPT2: dict[str, Any] = {'model_type': 'gpt2', 'n_embd': 16, 'n_layer': 1, 'n_head': 2, 'n_positions': 32}
+GPT2 |= {'vocab_size': 1, 'bos_token_id': None, 'eos_token_id': None}
+GPT2 |= dict.fromkeys(('resid_pdrop', 'embd_pdrop', 'attn_pdrop', 'summary_first_dropout'), 0.0)
 
 
 @pytest.fixture
@@ -37,10 +42,7 @@ def model_and_tokenizer(tmp_path: Path) -> Pair:
     save_file({'embeddings': rows}, static_model / 'model.safetensors')
     save_tokenizer(static_model, V)
     torch.manual_seed(0)
-    gpt2: dict[str, Any] = {'model_type': 'gpt2', 'n_embd': 16, 'n_layer': 1, 'n_head': 2, 'n_positions': 32}
-    gpt2 |= {'vocab_size': 1, 'bos_token_id': None, 'eos_token_id': None}
-    gpt2 |= dict.fromkeys(('resid_pdrop', 'embd_pdrop', 'attn_pdrop', 'summary_first_dropout'), 0.0)
-    model = StaticLMForCausalLM.from_model2vec(str(static_model), text_config=gpt2).eval()
+    model = StaticLMForCausalLM.from_model2vec(str(static_model), text_config=GPT2).eval()
     return model, AutoTokenizer.from_pretrained(static_model)
 
 
@@ -178,3 +180,26 @@ def test_lambada_few_shot_examples_come_from_the_development_set() -> None:
     assert all(
         spec.task == 'lambada_openai_devshots' for spec in downstream.SUITES['p1_fewshot'] if 'lambada' in spec.task
     )
+
+
+def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
+    model_and_tokenizer: Pair, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, tokenizer = model_and_tokenizer
+    monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
+    model = StaticLMForCausalLM.from_model2vec(
+        str(tmp_path / 'static_model'), text_config=GPT2, input_embedding='static_small16'
+    )
+    model.save_pretrained(tmp_path / 'model')
+    tokenizer.save_pretrained(tmp_path / 'model')
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')
+    loaded: list[Any] = []
+    monkeypatch.setattr(downstream, 'SUITES', {'check': []})
+    monkeypatch.setattr(downstream, 'evaluate', lambda model, *args: loaded.append(model) or {})
+
+    downstream.main(
+        [str(tmp_path / 'model'), '--suite', 'check', '--output_file', str(tmp_path / 'out.json'), '--device', 'cpu']
+    )
+
+    assert loaded[0].config.input_embedding == 'static_small16'
+    assert loaded[0].model.input_embedding.small.weight.shape == (V, 16)

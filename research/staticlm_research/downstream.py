@@ -38,6 +38,7 @@ from transformers import (
 
 import staticlm  # noqa: F401  registers static_lm with the Auto classes
 import staticlm_research  # noqa: F401  and the research models
+from staticlm_research import input_variants
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +235,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--limit', type=int, help='Examples per task in place of the suite own limits (for a check).')
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args(argv)
+    input_variants.register()
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path).to(args.device)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
     start = time.perf_counter()
