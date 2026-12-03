@@ -28,7 +28,9 @@ from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 from transformers.training_args import trainer_log_levels
 
+from staticlm.backend.onnx import QuantizedLayers
 from staticlm.data import FILE_BUILDERS, DataArguments
+from staticlm.generator import GENERATION_BACKENDS
 from staticlm.training_args import StaticLMTrainingArguments
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
@@ -179,6 +181,21 @@ class DataTrainingArguments(DataArguments):
 GENERATION_ARGUMENTS = ('prefix_length', 'max_new_tokens', 'temperatures')
 """Arguments that only `evaluator_name_or_path` puts to use."""
 
+if TYPE_CHECKING:
+    BackendName = str
+else:
+    BackendName = Literal[tuple(GENERATION_BACKENDS)]
+"""The names of `staticlm.generator.GENERATION_BACKENDS`, which `EvalArguments.backend` takes."""
+
+BACKEND_SETTINGS: dict[str, tuple[str, ...]] = {
+    'torch': (),
+    'onnx': ('num_threads', 'quantize', 'file_name', 'provider', 'export'),
+}
+"""Backend name -> the `EvalArguments` fields that `staticlm eval` passes to its `from_pretrained`."""
+
+NOT_FOR_BACKENDS = ('bf16', 'evaluator_name_or_path', 'packing')
+"""Arguments of `staticlm eval` that do not apply when `backend` is set."""
+
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class EvalArguments:
@@ -187,6 +204,10 @@ class EvalArguments:
     With `evaluator_name_or_path` set, each block's first `prefix_length` tokens are also a prompt: the model appends
     `max_new_tokens` tokens and the evaluator, a separately trained `static_lm` model, scores them, as in the
     preliminary experiment's `flow.py`. The model samples at each of `temperatures`.
+
+    With `backend` set, the blocks are scored as `staticlm.generator.StaticLMGenerator` runs the model: through that
+    backend, on the CPU, one token at a time with its cache. The fields of `BACKEND_SETTINGS[backend]` are passed to
+    the backend's `from_pretrained`.
     """
 
     _argument_group_name: ClassVar[str] = 'eval'
@@ -214,11 +235,70 @@ class EvalArguments:
             'logs at info.'
         ),
     ] = 'passive'
+    backend: Annotated[
+        BackendName | None,
+        Field(
+            description='Score the blocks as StaticLMGenerator runs the model: through this backend, on the CPU, one '
+            'token at a time with its cache, adding the time of a decode step (decode_step_ms) to ce. Unset, ce comes '
+            "from the model's full forward."
+        ),
+    ] = None
+    num_threads: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            description="backend onnx: ONNX Runtime's intra_op_num_threads. Unset, the smaller of 4 and the CPUs this "
+            "process may use; 0, ONNX Runtime's default.",
+        ),
+    ] = None
+    quantize: Annotated[
+        QuantizedLayers | None,
+        Field(
+            description='backend onnx: run the int8 graph onnx/model_qint8_<quantize>.onnx, of the output layer '
+            '(output) or of every linear layer (linear), quantized in memory when the file is missing.'
+        ),
+    ] = None
+    file_name: Annotated[
+        str | None,
+        Field(
+            description='backend onnx: the ONNX file, looked up under the model directory and then under onnx/. '
+            'Unset, onnx/model.onnx, exported in memory when it is missing.'
+        ),
+    ] = None
+    provider: Annotated[
+        str | None,
+        Field(description='backend onnx: the ONNX Runtime execution provider. Unset, CPUExecutionProvider.'),
+    ] = None
+    export: Annotated[
+        bool | None,
+        Field(
+            description='backend onnx: export the model from its PyTorch weights in memory even if the ONNX file '
+            'exists, and with quantize, quantize that export.'
+        ),
+    ] = None
 
     def __post_init__(self) -> None:
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
         if len(set(self.temperatures)) != len(self.temperatures):
             raise ValueError(f'temperatures must be distinct, got {self.temperatures}')
+        if self.backend is not None and self.evaluator_name_or_path is not None:
+            raise ValueError('evaluator_name_or_path does not apply with backend, which generates nothing')
+        settings = dict.fromkeys(name for names in BACKEND_SETTINGS.values() for name in names)
+        taken = BACKEND_SETTINGS[self.backend] if self.backend is not None else ()
+        stray = [name for name in settings if getattr(self, name) is not None and name not in taken]
+        if stray and self.backend is None:
+            raise ValueError(f'{stray} are backend settings, which need backend')
+        if stray:
+            raise ValueError(
+                f'{stray} are not settings of backend {self.backend}, which takes {list(taken) or "none"}'
+            )
+
+    def backend_settings(self) -> dict[str, Any]:
+        """The settings of `backend` that are set, as keyword arguments of its `from_pretrained`."""
+        assert self.backend is not None
+        return {
+            name: getattr(self, name) for name in BACKEND_SETTINGS[self.backend] if getattr(self, name) is not None
+        }
 
 
 class ParsedArguments(NamedTuple):
@@ -418,13 +498,18 @@ def parse_eval_arguments(
     for `staticlm train`.
 
     Setting one of `generation_arguments` without `evaluator_name_or_path` is an error, since nothing would be
-    generated, and so is data without `DataArguments.dataset_name` or `DataArguments.validation_file`.
+    generated, and so is setting one of `NOT_FOR_BACKENDS` with `backend`, or data without
+    `DataArguments.dataset_name` or `DataArguments.validation_file`.
     """
     given = read_arguments(argument_parser(groups.values(), prog), argv)
     problems = []
     unused = [name for name in generation_arguments if name in given]
     if unused and given.get('evaluator_name_or_path') is None:
         problems.append(f'(eval): {unused} only apply to generation, which needs evaluator_name_or_path')
+    # By presence, not value: bf16 defaults to true, and the default path keeps that default.
+    not_for_backend = [name for name in NOT_FOR_BACKENDS if name in given]
+    if not_for_backend and given.get('backend') is not None:
+        problems.append(f'(eval): {not_for_backend} do not apply with backend, which scores blocks on the CPU')
     if given.get('dataset_name') is None and given.get('validation_file') is None:
         problems.append('(data): set dataset_name or validation_file')
     if problems:

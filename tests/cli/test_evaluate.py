@@ -115,9 +115,8 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
     assert {**streamed, 'validation_file': data.validation_file} == expected.model_dump(mode='json')
 
 
-@pytest.mark.parametrize('architectures', [['StaticLMForMaskedLM'], None])
-def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path, architectures: list[str] | None) -> None:
-    args, data = _lm_arguments(tmp_path)
+def save_masked_lm(path: str, architectures: list[str] | None) -> None:
+    """Save a masked language model at `path`, whose `config.json` names `architectures`."""
     bert = {
         'model_type': 'bert',
         'hidden_size': 16,
@@ -130,9 +129,15 @@ def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path, archi
         'attention_probs_dropout_prob': 0.0,
     }
     config = StaticLMConfig(vocab_size=20, embedding_size=4, text_config=bert)
-    StaticLMForMaskedLM(config, torch.randn(20, 4)).save_pretrained(args.model_name_or_path)
-    saved = Path(args.model_name_or_path) / 'config.json'
+    StaticLMForMaskedLM(config, torch.randn(20, 4)).save_pretrained(path)
+    saved = Path(path) / 'config.json'
     saved.write_text(json.dumps(json.loads(saved.read_text()) | {'architectures': architectures}))
+
+
+@pytest.mark.parametrize('architectures', [['StaticLMForMaskedLM'], None])
+def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path, architectures: list[str] | None) -> None:
+    args, data = _lm_arguments(tmp_path)
+    save_masked_lm(args.model_name_or_path, architectures)
 
     with pytest.raises(ValueError, match=r'is of a StaticLMForMaskedLM.*not a StaticLMForCausalLM: it holds \['):
         evaluate(args, data)
