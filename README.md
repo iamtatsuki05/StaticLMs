@@ -69,7 +69,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_stati
     --output_file outputs/lm_static/eval.json                          # dev cross-entropy
 ```
 
-As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/en/guides/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md#data). The other configs read the same data:
+As in transformers' `run_clm.py`, the commands read the text with `datasets` (`dataset_name`, or `train_file` and `validation_file`), tokenize it with the static model's tokenizer and cut it into blocks of `block_size` tokens. The tokenized blocks are cached in `HF_DATASETS_CACHE` (by default `~/.cache/huggingface/datasets`); see [docs/en/guides/training.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md#data). `staticlm tokenize` stores the blocks of a file once, at 2 bytes per token, for `train_blocks` and `validation_blocks` to read in place of the text ([token block directories](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/training.md#token-block-directories)). The other configs read the same data:
 
 ```bash
 staticlm train examples/config/train/lm_baseline.yaml                  # learned input embedding; outputs/lm_baseline
@@ -213,13 +213,14 @@ scripts/   build_docs.sh
 src/staticlm/
   models/            the language model (static_lm/), input and output embeddings
   static_table.py    the static table
-  data.py            text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py, and packed rows
+  data.py            text to blocks of tokens (datasets, group_texts), as transformers' run_clm.py, packed rows,
+                     and token block directories
   data_collator.py   the collators of packed rows
   trainer.py         Trainer subclass
   optimization.py    Muon optimizer
   evaluation.py      metrics
-  cli/               arguments, distributed checks, train() (staticlm train), evaluate() (staticlm eval),
-                     the completions server (staticlm serve)
+  cli/               arguments, distributed checks, tokenize() (staticlm tokenize), train() (staticlm train),
+                     evaluate() (staticlm eval), the completions server (staticlm serve)
 tests/     mirrors src/staticlm/; the tests of training runs share the fixtures of tests/cli/
 docs/      documentation: docs/en/ English, docs/ja/ Japanese
 research/  not part of the package: the research models (staticlm_research/), their configs and tests, the preliminary

@@ -1,9 +1,11 @@
-"""The `staticlm` command: `staticlm train`, `staticlm eval`, `staticlm serve` and `staticlm schema`.
+"""The `staticlm` command: `staticlm tokenize`, `staticlm train`, `staticlm eval`, `staticlm serve` and
+`staticlm schema`.
 
-`staticlm train [CONFIG] [--flag value ...]`, `staticlm eval [CONFIG] [--flag value ...]` and
-`staticlm serve [MODEL | CONFIG] [--flag value ...]` read a flat YAML, JSON or TOML file plus flags
-(`staticlm.cli.arguments.read_arguments`). `staticlm schema train|eval|serve|result` prints the JSON Schema of a config
-file of one of these commands, or of the JSON that `staticlm eval` writes.
+`staticlm tokenize [CONFIG] [--flag value ...]`, `staticlm train [CONFIG] [--flag value ...]`,
+`staticlm eval [CONFIG] [--flag value ...]` and `staticlm serve [MODEL | CONFIG] [--flag value ...]` read a flat YAML,
+JSON or TOML file plus flags (`staticlm.cli.arguments.read_arguments`).
+`staticlm schema tokenize|train|eval|serve|result` prints the JSON Schema of a config file of one of these commands, or
+of the JSON that `staticlm eval` writes.
 """
 
 import argparse
@@ -15,9 +17,9 @@ from collections.abc import Iterable
 import transformers
 from rich_argparse import RichHelpFormatter
 
-SCHEMAS = ('train', 'eval', 'serve', 'result')
-"""What `staticlm schema` describes: the config file of `staticlm train`, `staticlm eval` or `staticlm serve`, or the
-result."""
+SCHEMAS = ('tokenize', 'train', 'eval', 'serve', 'result')
+"""What `staticlm schema` describes: the config file of `staticlm tokenize`, `staticlm train`, `staticlm eval` or
+`staticlm serve`, or the result."""
 SERVE_INSTALL = "staticlm serve needs FastAPI and Uvicorn: pip install 'staticlm[serve]'"
 
 
@@ -34,6 +36,18 @@ def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlm',)) -> No
     transformers.utils.logging.set_verbosity(log_level)
     transformers.utils.logging.enable_default_handler()
     transformers.utils.logging.enable_explicit_format()
+
+
+def _tokenize(argv: list[str]) -> None:
+    from staticlm.cli.arguments import ArgumentsError, parse_tokenize_arguments
+    from staticlm.cli.tokenize import tokenize
+
+    try:
+        args = parse_tokenize_arguments(argv, prog='staticlm tokenize')
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
+    set_up_logging(logging.INFO)
+    tokenize(args)
 
 
 def _train(argv: list[str]) -> None:
@@ -86,21 +100,27 @@ def _schema(of: str) -> dict[str, object]:
         from staticlm.evaluation import EvaluationResult
 
         return EvaluationResult.model_json_schema()
-    from staticlm.cli.arguments import EVAL_GROUPS, SERVE_GROUPS, TRAIN_GROUPS, config_schema
+    from staticlm.cli.arguments import EVAL_GROUPS, SERVE_GROUPS, TOKENIZE_GROUPS, TRAIN_GROUPS, config_schema
 
-    groups = {'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS, 'serve': SERVE_GROUPS}[of]
+    groups = {'tokenize': TOKENIZE_GROUPS, 'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS, 'serve': SERVE_GROUPS}[of]
     return config_schema(groups, title=f'staticlm {of} config file')
 
 
 def main(argv: list[str] | None = None) -> None:
-    """`staticlm train|eval|serve|schema`, the entry point of the `staticlm` command."""
+    """`staticlm tokenize|train|eval|serve|schema`, the entry point of the `staticlm` command."""
     parser = argparse.ArgumentParser(
         prog='staticlm',
         description='Train, evaluate and serve language models whose embeddings read a static table.',
         formatter_class=RichHelpFormatter,
     )
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
-    # train, eval and serve parse their own flags, --help included, from what follows the command.
+    # tokenize, train, eval and serve parse their own flags, --help included, from what follows the command.
+    commands.add_parser(
+        'tokenize',
+        add_help=False,
+        help='Cut a text file into blocks once and store them compactly for train and eval; see staticlm tokenize '
+        '--help.',
+    )
     commands.add_parser(
         'train', add_help=False, help='Train a model from a config file and flags; see staticlm train --help.'
     )
@@ -115,15 +135,15 @@ def main(argv: list[str] | None = None) -> None:
     schema = commands.add_parser(
         'schema',
         help='Print a JSON Schema, for editor completion and checks of config files.',
-        description='Print the JSON Schema of a config file of staticlm train, staticlm eval or staticlm serve, or '
-        'of the result JSON of staticlm eval.',
+        description='Print the JSON Schema of a config file of staticlm tokenize, staticlm train, staticlm eval or '
+        'staticlm serve, or of the result JSON of staticlm eval.',
         formatter_class=RichHelpFormatter,
     )
     schema.add_argument(
         'of',
         choices=SCHEMAS,
         metavar='{' + ','.join(SCHEMAS) + '}',
-        help='The config file of train, eval or serve, or the evaluation result.',
+        help='The config file of tokenize, train, eval or serve, or the evaluation result.',
     )
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0].startswith('-') and argv[0] not in ('-h', '--help'):
@@ -136,4 +156,4 @@ def main(argv: list[str] | None = None) -> None:
             schema.error(f'unrecognized arguments: {" ".join(rest)}')
         print(json.dumps(_schema(args.of), indent=2))
         return
-    {'train': _train, 'eval': _evaluate, 'serve': _serve}[args.command](argv[1:])
+    {'tokenize': _tokenize, 'train': _train, 'eval': _evaluate, 'serve': _serve}[args.command](argv[1:])
