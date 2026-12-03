@@ -34,7 +34,7 @@ x86 の CPU(AMD EPYC 7313P、4 物理コア)での decode 1 step の ms です�
 | `small_only`、学習する列 64 | 1.96 | 1.83 | 0.66 | 0.55 | 0.68 |
 | `static`、potion-base-2M の行を長さ 1 にしたもの | 2.02 | 1.89 | 0.66 | 0.52 | 0.66 |
 
-`onnx` は 1 スレッドで `generate` の 2.3〜3.1 倍、最良のスレッド数では 3.6〜4.9 倍の速さでした。PyTorch はスレッドを増やしても速くなりませんでした。数字に頼る前に、自分のモデルとマシンで測ってください。このページの `onnx` の時間は、step のたびに cache 全体を写していた形式 1 の graph で測ったものです([ONNX への書き出し](#onnx-への書き出し)を参照)。
+`onnx` は 1 スレッドで `generate` の 2.3〜3.1 倍、最良のスレッド数では 3.6〜4.9 倍の速さでした。PyTorch はスレッドを増やしても速くなりませんでした。数字に頼る前に、自分のモデルとマシンで測ってください。このページの `onnx` の時間と int8 の同じ列の数は、step のたびに cache 全体を写していた形式 1 の graph で測ったものです([ONNX への書き出し](#onnx-への書き出し)を参照)。形式 1 は prompt の全位置の activation をまとめて量子化していましたが、形式 2 は最後の位置だけを量子化します。そのため、prompt の後の int8 のトークンはこの数と変わることがあります。
 
 どちらの backend もトークンを同じ方法で選びます。backend が次のトークンのスコアを出し、`StaticLMGenerator` が numpy で選びます。`torch` の greedy の列は `StaticLMForCausalLM.generate` と同じです。`onnx` の列が同じになるのは float32 の checkpoint のときです。書き出しは float32 で、`torch` は保存された dtype のまま動くので、bfloat16 の checkpoint では列が変わることがあります。
 
@@ -59,10 +59,12 @@ from staticlm import export_onnx_model
 export_onnx_model('path/to/model')
 ```
 
-- `onnx/model.onnx`: モデルの 1 step。GPT-2 か Llama の Transformer の module から書き下ろしたものです。新しいトークンとその位置、各層の key と value の cache、attention の bias 2 つを入力に取り、最後の位置の次トークンの score と、新しいトークンだけの key と value を返します。backend は cache を 64 位置ずつ伸ばす buffer に持ち、step のたびに新しい key と value をそこへ書き込んで、そのまま次の入力に渡します。そのため step は cache 全体を写さず、置かれた場所のまま読みます。key は転置との積で読みます。ONNX Runtime は既定の最適化レベルでこれを転置なしで読む 1 つの積に変えます。`graph_optimization_level` を `ORT_ENABLE_EXTENDED` より下げた `session_options` では転置が残り、step のたびに key を写します。batch の大きさ、入力の長さ、buffer の長さは動的なので、同じ graph に prompt 全体を 1 回で流し、その後 1 回に 1 トークンずつ流します。float32 で、dynamo の exporter(`torch.onnx.export(..., dynamo=True)`)、opset 20 で書き出します。ONNX Runtime 1.20 以降で動きます。ほかの Transformer のモデルは `ValueError` になります。`torch` backend で動かしてください。
+- `onnx/model.onnx`: モデルの 1 step。GPT-2 か Llama の Transformer の module から書き下ろしたものです。新しいトークンとその位置、各層の key と value の cache、attention の bias 2 つを入力に取り、最後の位置の次トークンの score と、新しいトークンだけの key と value を返します。backend は cache を 64 位置ずつ伸ばす buffer に持ち、step のたびに新しい key と value をそこへ書き込んで、そのまま次の入力に渡します。そのため step は cache 全体を写さず、置かれた場所のまま読みます。key は転置との積で読みます。ONNX Runtime は既定の最適化レベルでこれを転置なしで読む 1 つの積に変えます。`graph_optimization_level` を `ORT_ENABLE_EXTENDED` より下げた `session_options` では転置が残り、step のたびに key を写します。batch の大きさ、入力の長さ、buffer の長さは動的なので、同じ graph に prompt 全体を 1 回で流し、その後 1 回に 1 トークンずつ流します。float32 で、dynamo の exporter(`torch.onnx.export(..., dynamo=True)`)、opset 20 で書き出します。ONNX Runtime 1.20 以降で動きます。`export_onnx_model` は、1 step を書けないモデルを `ValueError` で断ります。GPT-2 と Llama 以外の Transformer、cross-attention 付きの GPT-2、両方向に attend するもの(`is_causal: false`)や窓の中だけに attend するもの(`sliding_window`、`full_attention` 以外を含む `layer_types`)、入力の長さで周波数が変わる `rope_type` `'dynamic'` の rotary embedding です。こうしたモデルは `torch` backend で動かしてください。書き出しはファイルを書く前に、4 トークンの prompt とその後 1 トークンずつ 3 step を graph で動かし、モデル自身の forward の score と比べます。差が最大の score(1 未満なら 1)の 1e-3 倍を超えると `ValueError` になります。step が読まない Transformer の設定があっても、違う score を出す graph にはならず、書き出しが失敗します。モデルと同じ score を出す書き出しの差は、最大の score の 2e-6 倍以下でした。この確認は、Apple M1 Max で下の 4 層のモデルを書き出す 4.5 秒のうち 0.07 秒でした。
 - `onnx/export_config.json`: graph の入出力の形式(2)、opset、torch・onnx・onnxscript・onnxruntime の版、入力と出力の名前、書き出し元の `model.safetensors` の SHA-256。
 
 attention の bias は、行ごとに、attend してよい位置で 0、いけない位置で負の無限大を持ちます。cache の buffer に対するもの `(batch, buffer の長さ)` と、新しいトークンどうしのもの `(batch, 新しいトークン数, 新しいトークン数)` の 2 つです。そのため、batch の行ごとに履歴の長さが違ってもかまいません。`OnnxBackend.logits(input_ids, position_ids, attention_mask)` は新しいトークンの `attention_mask`(トークンが 1、padding が 0)を受け取ります。padding の位置もその行の cache に場所を取りますが、その行の後の位置はそこへ attend しません。`StaticLMGenerator` は行の長さがすべて同じなので、これを渡しません。
+
+形式 1 と比べると、AMD EPYC 7313P の 4 CPU で(両者を交互に 3 回ずつ、中央値)、このページの表の学習済み 4 層 GPT-2 では、context 448〜510 トークンの decode step が 13〜24% 短くなりました。context 1〜64 トークンでの変化は -8%〜+6% で、回ごとのばらつきの範囲内でした。16 トークンの prompt から 256 トークンを生成したときの新しいトークン 1 つあたりの時間は、int8 の出力層で 1 スレッド 0.879 → 0.803 ms、4 スレッド 0.656 → 0.531 ms、float32 で 1.761 → 1.642 ms と 1.101 → 0.987 ms でした。6 層では int8 で 1.283 → 1.173 ms と 1.043 → 0.870 ms、float32 で 2.104 → 2.065 ms と 1.461 → 1.313 ms です。greedy のトークンは、float32 でも int8 でも両方の形式で同じでした。
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` は Hugging Face Hub のモデルを書き出し、そのリポジトリに `onnx/` を upload します。`create_pr` を付けると pull request になります。
 
@@ -178,7 +180,7 @@ for quantize in (None, 'output', 'linear'):
     print(quantize, cross_entropy('path/to/model', quantize, blocks))
 ```
 
-量子化したファイルも `onnx/model.onnx` と同じく確かめます。横の `export_config.json` を共有し、さらに量子化元の重みの SHA-256 を自身の metadata に記録します。それが `export_config.json` の記録と違えば `ValueError` で断ります。学習を続けて `onnx/model.onnx` を書き出し直したときがそうです。そのときは量子化し直してください。
+量子化したファイルも `onnx/model.onnx` と同じく確かめます。横の `export_config.json` を共有し、さらに量子化元の重みの SHA-256 を自身の metadata に記録します。それが `export_config.json` の記録と違えば `ValueError` で断ります。学習を続けて `onnx/model.onnx` を書き出し直したときがそうです。そのときは量子化し直してください。量子化元の graph の形式も記録し、今の形式と違えば断ります。float の graph だけを書き出し直し、形式 1 の int8 ファイルが横に残ったときがそうです。
 
 ## onnx の backend の設定
 
