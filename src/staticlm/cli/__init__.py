@@ -1,8 +1,9 @@
-"""The `staticlm` command: `staticlm train`, `staticlm eval` and `staticlm schema`.
+"""The `staticlm` command: `staticlm train`, `staticlm eval`, `staticlm serve` and `staticlm schema`.
 
-`staticlm train [CONFIG] [--flag value ...]` and `staticlm eval [CONFIG] [--flag value ...]` read a flat YAML, JSON or
-TOML file plus flags (`staticlm.cli.arguments.read_arguments`). `staticlm schema train|eval|result` prints the JSON
-Schema of a config file of either command, or of the JSON that `staticlm eval` writes.
+`staticlm train [CONFIG] [--flag value ...]`, `staticlm eval [CONFIG] [--flag value ...]` and
+`staticlm serve [MODEL | CONFIG] [--flag value ...]` read a flat YAML, JSON or TOML file plus flags
+(`staticlm.cli.arguments.read_arguments`). `staticlm schema train|eval|serve|result` prints the JSON Schema of a config
+file of one of these commands, or of the JSON that `staticlm eval` writes.
 """
 
 import argparse
@@ -14,8 +15,10 @@ from collections.abc import Iterable
 import transformers
 from rich_argparse import RichHelpFormatter
 
-SCHEMAS = ('train', 'eval', 'result')
-"""What `staticlm schema` describes: the config file of `staticlm train` or `staticlm eval`, or the result."""
+SCHEMAS = ('train', 'eval', 'serve', 'result')
+"""What `staticlm schema` describes: the config file of `staticlm train`, `staticlm eval` or `staticlm serve`, or the
+result."""
+SERVE_INSTALL = "staticlm serve needs FastAPI and Uvicorn: pip install 'staticlm[serve]'"
 
 
 def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlm',)) -> None:
@@ -61,43 +64,66 @@ def _evaluate(argv: list[str]) -> None:
     evaluate(args, data_args)
 
 
+def _serve(argv: list[str]) -> None:
+    from staticlm.cli.arguments import ArgumentsError, parse_serve_arguments
+
+    try:
+        args = parse_serve_arguments(argv, prog='staticlm serve')
+    except ArgumentsError as error:
+        sys.exit(f'error: {error}')
+    try:
+        from staticlm.cli.serve import serve
+    except ModuleNotFoundError as error:
+        if (error.name or '').partition('.')[0] not in ('fastapi', 'uvicorn'):
+            raise
+        sys.exit(f'error: {SERVE_INSTALL}')
+    set_up_logging(logging.WARNING)
+    serve(args)
+
+
 def _schema(of: str) -> dict[str, object]:
     if of == 'result':
         from staticlm.evaluation import EvaluationResult
 
         return EvaluationResult.model_json_schema()
-    from staticlm.cli.arguments import EVAL_GROUPS, TRAIN_GROUPS, config_schema
+    from staticlm.cli.arguments import EVAL_GROUPS, SERVE_GROUPS, TRAIN_GROUPS, config_schema
 
-    return config_schema({'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS}[of], title=f'staticlm {of} config file')
+    groups = {'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS, 'serve': SERVE_GROUPS}[of]
+    return config_schema(groups, title=f'staticlm {of} config file')
 
 
 def main(argv: list[str] | None = None) -> None:
-    """`staticlm train|eval|schema`, the entry point of the `staticlm` command."""
+    """`staticlm train|eval|serve|schema`, the entry point of the `staticlm` command."""
     parser = argparse.ArgumentParser(
         prog='staticlm',
-        description='Train and evaluate language models whose embeddings read a static table.',
+        description='Train, evaluate and serve language models whose embeddings read a static table.',
         formatter_class=RichHelpFormatter,
     )
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
-    # train and eval parse their own flags, --help included, from what follows the command.
+    # train, eval and serve parse their own flags, --help included, from what follows the command.
     commands.add_parser(
         'train', add_help=False, help='Train a model from a config file and flags; see staticlm train --help.'
     )
     commands.add_parser(
         'eval', add_help=False, help='Score a trained model from a config file and flags; see staticlm eval --help.'
     )
+    commands.add_parser(
+        'serve',
+        add_help=False,
+        help='Serve a causal language model over an OpenAI-compatible completions API; see staticlm serve --help.',
+    )
     schema = commands.add_parser(
         'schema',
         help='Print a JSON Schema, for editor completion and checks of config files.',
-        description='Print the JSON Schema of a config file of staticlm train or staticlm eval, or of the result '
-        'JSON of staticlm eval.',
+        description='Print the JSON Schema of a config file of staticlm train, staticlm eval or staticlm serve, or '
+        'of the result JSON of staticlm eval.',
         formatter_class=RichHelpFormatter,
     )
     schema.add_argument(
         'of',
         choices=SCHEMAS,
         metavar='{' + ','.join(SCHEMAS) + '}',
-        help='The config file of train or eval, or the evaluation result.',
+        help='The config file of train, eval or serve, or the evaluation result.',
     )
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0].startswith('-') and argv[0] not in ('-h', '--help'):
@@ -110,4 +136,4 @@ def main(argv: list[str] | None = None) -> None:
             schema.error(f'unrecognized arguments: {" ".join(rest)}')
         print(json.dumps(_schema(args.of), indent=2))
         return
-    (_train if args.command == 'train' else _evaluate)(argv[1:])
+    {'train': _train, 'eval': _evaluate, 'serve': _serve}[args.command](argv[1:])

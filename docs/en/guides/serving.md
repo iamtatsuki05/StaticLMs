@@ -1,0 +1,88 @@
+# Serving over HTTP
+
+`staticlm serve` loads one causal language model with `StaticLMGenerator` and answers OpenAI's completions API over HTTP, as `transformers serve` does for transformers models. It needs FastAPI and Uvicorn:
+
+```bash
+pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'
+```
+
+Start it on a trained model, here on the `onnx` backend with the int8 output layer (see [Fast generation on a CPU](generation.md)), and ask for a completion:
+
+```bash
+staticlm serve outputs/lm_static --backend onnx --quantize output --port 8000
+curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
+    -d '{"prompt": "The history of", "max_tokens": 64}'
+```
+
+```json
+{
+  "id": "cmpl-...",
+  "object": "text_completion",
+  "created": 1796269260,
+  "model": "outputs/lm_static",
+  "choices": [{"index": 0, "text": "the world, and the history of ...", "finish_reason": "length", "logprobs": null}],
+  "usage": {"prompt_tokens": 3, "completion_tokens": 64, "total_tokens": 67}
+}
+```
+
+The OpenAI Python client works with `base_url='http://localhost:8000/v1'` and any `api_key`. `staticlm serve --help` lists the arguments, which a config file can also give, as for `staticlm train` (`staticlm schema serve` prints its JSON Schema). The backend arguments are those of `staticlm eval --backend`.
+
+## The API
+
+- `POST /v1/completions` continues a prompt. FastAPI documents the request and the response at `/docs`.
+- `GET /v1/models` lists the one model, by the `model_name_or_path` it was started with. A request's `model`, when set, must be that id (else 404).
+- `GET /health` answers `{"status": "ok"}`.
+
+There is no chat endpoint, since these are base language models without a chat template, and no streaming: a completion of a few hundred tokens takes a fraction of a second.
+
+A request takes these fields of OpenAI's completions API, and `top_k`:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `prompt` | required | A string, or a list of strings, each tokenized without special tokens, as in [Fast generation on a CPU](generation.md). Token ids are not accepted. |
+| `max_tokens` | 16 | The most tokens to add. The prompt's tokens plus `max_tokens`, less 1, must fit the model's `max_position_embeddings`, else 400 with the numbers. |
+| `temperature` | unset | 0 is greedy; 0.01 to 2 samples. A value between 0 and 0.01 is a 400, rather than taken for greedy. |
+| `top_p`, `top_k` | unset | As in `StaticLMGenerator.generate`. Given without `temperature`, they sample at the checkpoint's temperature, 1 unless its generation config sets one. |
+| `seed` | unset | The seed of the sampling: the same request with the same seed gives the same text. |
+| `n` | 1 | Completions per prompt. |
+
+With `temperature`, `top_p` and `top_k` all unset, the checkpoint's generation config decides, as in `generate`: greedy unless it sets `do_sample`. That differs from OpenAI's API, which samples at temperature 1 by default.
+
+Each choice's `text` is what its new tokens add to the decoded prompt, without special tokens and so without the end token: the prompt's decoded text followed by `text` is the decoded whole, with the space and the joined word pieces of a WordPiece tokenizer in place. `finish_reason` is `stop` when the end token (`generation_config.eos_token_id`) came, and `length` at `max_tokens`. `usage` counts each prompt's tokens once, and the new tokens of every choice, the end token included. For a list of prompts or `n` above 1, `choices[i * n + j]` is the `j`-th completion of the `i`-th prompt; rows of the same token length go through `generate` as one batch.
+
+A field that the server does not implement is refused with 400, naming it, rather than ignored: `stream`, `logprobs`, `stop`, `echo`, `suffix`, `best_of`, `logit_bias`, `presence_penalty`, `frequency_penalty`, `stream_options` and `user`, and any field OpenAI does not have. Sent at its no-op value (`null`, `false`, `0`, `1` for `best_of`, `{}` for `logit_bias`), such a field is accepted, since some clients send every field. Errors have OpenAI's shape, `{"error": {"message": ..., "type": ...}}`.
+
+## Concurrent requests
+
+One loaded model serves every request. The server runs at most `max_running_requests` requests at once (default 1), each on its own thread with its own cache over the shared weights. Further requests wait in arrival order. Past `max_concurrent_requests` requests held at once, running and waiting (default 512, text-embeddings-inference's name and default), the server answers 503. A request may ask for at most `max_client_batch_size` completions, its prompts times `n` (default 32), else 400.
+
+The thread count of the `onnx` backend is its `num_threads`, by default the smaller of 4 and the CPUs the process may use. Two settings make sense:
+
+- One user at a time: keep the defaults. Each request uses every thread, for the lowest latency.
+- Many users: `--num_threads 1 --max_running_requests <cores>`, one thread per running request. Each request is slower, but the CPU does more in total.
+
+Measured on an Intel Xeon Gold 6226R (4 cores, 8 logical CPUs) with `StaticLMGenerator` alone, a trained model with 4 GPT-2 layers of width 256 and the int8 output layer, greedy, 256 new tokens per generation, tokens per second over all generations:
+
+| | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| One generation at a time, 4 threads | 857 | | | | |
+| One generation at a time, 1 thread | 543 | | | | |
+| Generations at once, each on its own thread with its own cache, over one session of 1 thread | | 938 | 1,533 | 2,232 | 2,314 |
+
+At 8 generations, running them side by side on one session of 1 thread gave 2.6 times the tokens per second of one generation at a time on 4 threads. The server itself, on an Apple M1 Max (8 performance and 2 efficiency cores) with the same kind of model, `--backend onnx --quantize output`, greedy, 64 new tokens per request, 32 requests per client one after another, gave requests and tokens per second over all clients:
+
+| Clients | Defaults (4 threads, 1 running request) | `--num_threads 1 --max_running_requests 8` |
+|---|---|---|
+| 1 | 2.9 requests/s, 188 tokens/s | 7.6 requests/s, 485 tokens/s |
+| 4 | 3.8 requests/s, 245 tokens/s | 17.6 requests/s, 1,126 tokens/s |
+| 16 | 4.2 requests/s, 268 tokens/s | 26.5 requests/s, 1,698 tokens/s |
+
+Other work kept the machine's load average between 150 and 270 during these runs, so 4 threads contended with it and were slower than 1 even for one client; on an idle machine the defaults give the lowest latency for one client, as on the Xeon above. The server answered `/health` 8.3 and 12.7 seconds after the command started, with `onnx/model_qint8_output.onnx` saved in the model's directory.
+
+ONNX Runtime runs one session from several threads at once, and each thread keeps its own keys and values, so concurrent requests get the tokens a single request gets. The `torch` backend works the same way, its forward running in inference mode on the shared module; its threads are PyTorch's (`torch.set_num_threads`, `OMP_NUM_THREADS`), not `num_threads`, so with more than one running request set them to 1.
+
+## Deployment
+
+The server has no authentication or TLS, and listens on `127.0.0.1` by default. To serve other machines, put a reverse proxy in front of it that adds both (nginx, Caddy, a cloud load balancer), and listen with `--host` on an address only the proxy reaches. On a loopback address the server answers only requests whose `Host` header is `localhost` or a loopback address such as `127.0.0.1` or `[::1]` (with any port), so that a web page cannot reach it through DNS rebinding; on any other address it checks no `Host`, since you exposed it on purpose. That includes `0.0.0.0`, also in a container whose port is published only on the host's loopback: there a web page on the same machine can reach the server through DNS rebinding, so have the proxy check `Host`. A `POST` whose `Content-Type` is not `application/json` is answered 415: a web page can post such a body to another site without asking, and a JSON one only after a preflight request, which the server does not answer.
+
+An unauthenticated client can still make the server work. A request body of more than `payload_limit` bytes (default 2,000,000, text-embeddings-inference's name and default) is answered 413 before it is parsed, by its `Content-Length` or, without one, as soon as more arrives; this bounds the tokenization time and memory one request can cost. At the default, one request of that size can still cost seconds and hundreds of megabytes before it is refused as too long for the model; lower `payload_limit` to what your prompts need. Every request costs CPU in proportion to its prompts times `n` times `max_tokens`, which `max_client_batch_size` and the positions of the model bound; `max_concurrent_requests` bounds the requests held in memory. A request runs to its end even when its client has gone.

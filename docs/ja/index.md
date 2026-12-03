@@ -17,6 +17,7 @@ quickstart
 guides/configuration
 guides/training
 guides/generation
+guides/serving
 guides/tracking
 guides/distributed
 guides/extending

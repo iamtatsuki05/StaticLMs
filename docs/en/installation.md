@@ -7,6 +7,7 @@ pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticl
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with model2vec, for to_static_model
 pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with trl, for packing
 pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # with ONNX Runtime, for StaticLMGenerator(backend='onnx')
+pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'     # with FastAPI and Uvicorn, for staticlm serve
 ```
 
 For development:

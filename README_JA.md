@@ -46,6 +46,7 @@ pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticl
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # model2vec も入れる(to_static_model 用)
 pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # trl も入れる(packing 用)
 pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # ONNX Runtime も入れる(StaticLMGenerator の backend='onnx' 用)
+pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'     # FastAPI と Uvicorn も入れる(staticlm serve 用)
 ```
 
 開発する場合:
@@ -97,6 +98,8 @@ staticlm train path/to/train.yaml
 ```
 
 `staticlm train --help` と `staticlm eval --help` は全引数を群ごとに表示します。`staticlm schema train` は学習の設定ファイルの JSON Schema を出力し、エディタはこれで設定ファイルを補完・検査できます([docs/ja/guides/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/guides/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
+
+`staticlm serve outputs/lm_static` は、学習した因果言語モデルを OpenAI 互換の completions API で `127.0.0.1:8000` に公開します。`pip install 'staticlm[serve]'` が必要です([docs/ja/guides/serving.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/ja/guides/serving.md) を参照)。
 
 設定ファイルを使わずに、下の Python API から使うこともできます。
 
@@ -215,7 +218,8 @@ src/staticlm/
   trainer.py         Trainer の派生
   optimization.py    Muon の optimizer
   evaluation.py      指標
-  cli/               引数、分散学習の検査、train()(staticlm train)、evaluate()(staticlm eval)
+  cli/               引数、分散学習の検査、train()(staticlm train)、evaluate()(staticlm eval)、
+                     completions のサーバ(staticlm serve)
 tests/     src/staticlm/ と同じ木構造。学習の run のテストは tests/cli/ の fixture を共有する
 docs/      文書。docs/en/ に英語版、docs/ja/ に日本語版
 research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コード

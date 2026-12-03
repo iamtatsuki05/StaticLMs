@@ -46,6 +46,7 @@ pip install 'staticlm[distributed] @ git+https://github.com/iamtatsuki05/staticl
 pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with model2vec, for to_static_model
 pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with trl, for packing
 pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # with ONNX Runtime, for StaticLMGenerator(backend='onnx')
+pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'     # with FastAPI and Uvicorn, for staticlm serve
 ```
 
 For development:
@@ -97,6 +98,8 @@ staticlm train path/to/train.yaml
 ```
 
 `staticlm train --help` and `staticlm eval --help` list every argument by group, and `staticlm schema train` prints the JSON Schema of a training config file, with which an editor completes and checks the file (see [docs/en/guides/configuration.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/configuration.md#config-file-schema-staticlm-schema)).
+
+`staticlm serve outputs/lm_static` serves a trained causal language model over an OpenAI-compatible completions API on `127.0.0.1:8000`, with `pip install 'staticlm[serve]'` (see [docs/en/guides/serving.md](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/serving.md)).
 
 Or skip the config files and use the Python API below.
 
@@ -215,7 +218,8 @@ src/staticlm/
   trainer.py         Trainer subclass
   optimization.py    Muon optimizer
   evaluation.py      metrics
-  cli/               arguments, distributed checks, train() (staticlm train), evaluate() (staticlm eval)
+  cli/               arguments, distributed checks, train() (staticlm train), evaluate() (staticlm eval),
+                     the completions server (staticlm serve)
 tests/     mirrors src/staticlm/; the tests of training runs share the fixtures of tests/cli/
 docs/      documentation: docs/en/ English, docs/ja/ Japanese
 research/  not part of the package: the research models (staticlm_research/), their configs and tests, the preliminary
