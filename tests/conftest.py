@@ -3,6 +3,8 @@ from pathlib import Path
 import datasets
 import pytest
 
+from tests.hub import FakeHub
+
 
 @pytest.fixture(autouse=True)
 def datasets_cache(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -11,3 +13,9 @@ def datasets_cache(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest
     monkeypatch.setattr(datasets.config, 'HF_DATASETS_CACHE', cache)
     monkeypatch.setenv('HF_DATASETS_CACHE', str(cache))
     return cache
+
+
+@pytest.fixture
+def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHub:
+    """The Hub in memory (`tests.hub.FakeHub`), empty."""
+    return FakeHub(monkeypatch, tmp_path / 'hub_downloads')

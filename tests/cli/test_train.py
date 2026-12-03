@@ -25,6 +25,7 @@ from staticlm.cli.train import build_model, build_trainer, card_datasets, save_f
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
 from tests.cli.conftest import Parse, run_card_usage
+from tests.hub import FakeHub
 
 
 def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
@@ -87,6 +88,68 @@ def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
     assert card.data.datasets == ['org/corpus']
     # The usage examples name the Hub id with its namespace, which pipeline() can read.
     assert f"model='{repo_id}'" in card.text
+
+
+# TensorBoard's default log directory as the Trainer names it, written by the test so that it needs no tensorboard.
+RUNS = 'runs/Dec01_00-00-00_somehost/events.out.tfevents.0.somehost.0'
+
+
+def _files(directory: Path) -> set[str]:
+    return {str(path.relative_to(directory)) for path in directory.rglob('*') if path.is_file()}
+
+
+@pytest.mark.parametrize('push', ['staticlm train', 'push_to_hub()', 'every_save', 'checkpoint', 'all_checkpoints'])
+def test_a_push_leaves_out_the_tensorboard_logs_and_the_training_arguments(
+    train_config: dict[str, Any], parse: Parse, hub: FakeHub, push: str
+) -> None:
+    # hub_always_push: a push still running would otherwise skip the next one.
+    train_config.update(max_steps=4, save_strategy='steps', save_steps=2, hub_always_push=True)
+    if push != 'push_to_hub()':
+        strategy = 'end' if push == 'staticlm train' else push
+        train_config.update(push_to_hub=True, hub_model_id='user/tiny', hub_strategy=strategy)
+    output_dir = Path(train_config['output_dir'])
+    (output_dir / RUNS).parent.mkdir(parents=True)
+    (output_dir / RUNS).write_bytes(b'events')
+
+    if push == 'push_to_hub()':
+        trainer = build_trainer(parse(train_config))
+        trainer.train()
+        trainer.push_to_hub()
+    else:
+        train(parse(train_config))
+
+    on_disk = _files(output_dir)
+    assert {RUNS, 'training_args.bin', 'checkpoint-4/training_args.bin'} <= on_disk
+    uploaded = _files(hub.downloads_of('user/out' if push == 'push_to_hub()' else 'user/tiny'))
+    assert {f for f in uploaded if '/' not in f} == {f for f in on_disk if '/' not in f} - {'training_args.bin'}
+    folders = {'checkpoint': ['last-checkpoint'], 'all_checkpoints': ['checkpoint-2', 'checkpoint-4']}.get(push, [])
+    assert sorted({f.split('/')[0] for f in uploaded if '/' in f}) == folders
+    for folder in folders:
+        source = output_dir / ('checkpoint-4' if folder == 'last-checkpoint' else folder)
+        assert {f.split('/', 1)[1] for f in uploaded if f.startswith(f'{folder}/')} == _files(source) - {
+            'training_args.bin'
+        }
+
+
+def test_a_checkpoint_uploaded_without_the_training_arguments_resumes(
+    train_config: dict[str, Any], parse: Parse, hub: FakeHub, tmp_path: Path
+) -> None:
+    train_config.update(max_steps=2, logging_steps=1, save_strategy='steps', save_steps=2)
+    train(parse(train_config | {'push_to_hub': True, 'hub_model_id': 'user/tiny', 'hub_strategy': 'checkpoint'}))
+    checkpoint = hub.downloads_of('user/tiny') / 'last-checkpoint'
+    assert not (checkpoint / 'training_args.bin').exists()
+
+    resumed = train(
+        parse(
+            train_config
+            | {'max_steps': 4, 'output_dir': str(tmp_path / 'resumed'), 'resume_from_checkpoint': str(checkpoint)}
+        )
+    )
+
+    uploaded = json.loads((checkpoint / 'trainer_state.json').read_text())['log_history']
+    state = json.loads((resumed / 'checkpoint-4' / 'trainer_state.json').read_text())
+    # The logs of steps 1 and 2 are the checkpoint's, timings included, so the run went on from step 2.
+    assert state['global_step'] == 4 and state['log_history'][:2] == uploaded[:2]
 
 
 def test_the_card_reports_the_evaluation_of_the_best_step_whose_weights_are_saved(
