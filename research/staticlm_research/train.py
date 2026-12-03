@@ -45,7 +45,7 @@ from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
-from staticlm_research.trainer import ResearchTrainer, complete_checkpoints
+from staticlm_research.trainer import COMPLETE, ResearchTrainer, complete_checkpoints
 from staticlm_research.training_args import ResearchTrainingArguments
 
 # Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
@@ -141,6 +141,66 @@ class TimeLimitCallback(TrainerCallback):
 
     def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
         self.saved = time.monotonic()
+
+
+SNAPSHOT = 'snapshot-{}'
+"""The directory in output_dir of the weights saved at a step of `weight_snapshot_fractions`."""
+KEPT = 'kept-checkpoint-{}'
+"""The directory in output_dir of the copy of the checkpoint saved at a step of `kept_checkpoint_fractions`."""
+
+
+def fraction_steps(fractions: list[float] | None, max_steps: int, logging_steps: int) -> set[int]:
+    """The step of each fraction of the run, rounded down to a logging step, so that a run resumed from a checkpoint
+    there logs what the run it branches from logged."""
+    return {max(logging_steps, int(f * max_steps) // logging_steps * logging_steps) for f in fractions or ()}
+
+
+class KeepCallback(TrainerCallback):
+    """Save the weights at `weight_snapshot_fractions` of the run (`SNAPSHOT`), and a checkpoint at
+    `kept_checkpoint_fractions` copied to `KEPT`, a full resume state that no rotation deletes: a later run restarts
+    from it with `--resume_from_checkpoint`."""
+
+    def __init__(self, trainer: ResearchTrainer) -> None:
+        self.trainer = trainer
+        self.output_dir = Path(str(trainer.args.output_dir))
+
+    def steps(self, state: TrainerState) -> tuple[set[int], set[int]]:
+        args = self.trainer.args
+        logging = state.logging_steps if args.logging_strategy == IntervalStrategy.STEPS else 1
+        return (
+            fraction_steps(args.weight_snapshot_fractions, state.max_steps, logging),
+            fraction_steps(args.kept_checkpoint_fractions, state.max_steps, logging),
+        )
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        # A job killed between the checkpoint of a kept step and its copy resumes from that checkpoint.
+        for step in self.steps(state)[1]:
+            if step <= state.global_step:
+                self.keep(step, state)
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        snapshots, kept = self.steps(state)
+        if state.global_step in snapshots:
+            self.trainer.save_model(str(self.output_dir / SNAPSHOT.format(state.global_step)))
+        if state.global_step in kept:
+            control.should_save = True
+
+    def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
+        if state.global_step in self.steps(state)[1]:
+            self.keep(state.global_step, state)
+
+    def keep(self, step: int, state: TrainerState) -> None:
+        kept, checkpoint = self.output_dir / KEPT.format(step), self.output_dir / f'checkpoint-{step}'
+        if not state.is_world_process_zero or kept.exists() or not (checkpoint / COMPLETE).exists():
+            return
+        partial = kept.with_name(kept.name + '.partial')
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(checkpoint, partial)
+        partial.rename(kept)  # a copy cut off by a kill is never taken for a kept state
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
@@ -258,6 +318,8 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     )
     if args.max_train_hours is not None:
         trainer.add_callback(TimeLimitCallback(args.max_train_hours, args.checkpoint_hours))
+    if args.weight_snapshot_fractions or args.kept_checkpoint_fractions:
+        trainer.add_callback(KeepCallback(trainer))
     if args.encoder_probe_steps is not None:
         if not isinstance(model, StaticLMForMaskedLM):
             raise ValueError(
@@ -269,7 +331,11 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     if downstream_specs is not None:
         from staticlm_research.downstream import DownstreamEvalCallback
 
-        trainer.add_callback(DownstreamEvalCallback(trainer, downstream_specs, args.downstream_eval_steps or 1))
+        trainer.add_callback(
+            DownstreamEvalCallback(
+                trainer, downstream_specs, args.downstream_eval_steps or 1, first_step=args.downstream_eval_first_step
+            )
+        )
     if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
         # nn.DataParallel.
@@ -298,7 +364,8 @@ def train(arguments: ParsedArguments) -> Path:
     assert isinstance(args, ResearchTrainingArguments) and args.output_dir is not None
     output_dir = Path(args.output_dir)
     resume = args.resume_from_checkpoint
-    if args.max_train_hours is not None and resume is None and output_dir.is_dir():
+    if args.max_train_hours is not None and output_dir.is_dir():
+        # A later chunk of a run started from resume_from_checkpoint (a kept state) resumes from its own checkpoint.
         complete = complete_checkpoints(output_dir)
         if complete:
             resume = str(complete[-1])

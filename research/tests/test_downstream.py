@@ -161,6 +161,40 @@ def test_training_logs_the_suite_beside_the_dev_loss_at_its_steps(
     assert trainer.model is not None and trainer.model.training
 
 
+def test_doubling_steps_are_evenly_spaced_in_log_steps() -> None:
+    assert sorted(downstream.doubling_steps(4, 45)) == [4, 6, 8, 11, 16, 23, 32, 45]
+    assert sorted(downstream.doubling_steps(64, 64)) == [64]
+
+
+def test_a_resumed_run_scores_the_doubling_steps_of_an_unbroken_run_once_each(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from staticlm_research.train import train
+    from staticlm_research.trainer import ResearchTrainer
+
+    monkeypatch.setattr(downstream, 'evaluate', lambda model, tokenizer, specs, *a, **k: {'sciq_0shot': {'acc': 0.5}})
+    scored: list[int] = []
+    log = ResearchTrainer.log
+
+    def recording(self: ResearchTrainer, entry: dict[str, float], start_time: float | None = None) -> None:
+        if 'eval_sciq_0shot/acc' in entry:
+            scored.append(self.state.global_step)
+        log(self, entry, start_time)
+
+    monkeypatch.setattr(ResearchTrainer, 'log', recording)
+    config = train_config | {'max_steps': 45, 'downstream_eval_suite': 'training', 'downstream_eval_first_step': 4}
+    config |= {'eval_strategy': 'steps', 'eval_steps': 10, 'output_dir': str(tmp_path / 'run')}
+    train(parse(config | {'max_train_hours': 1e-9}))  # stops at the first logging step, 5, with a checkpoint
+    train(parse(config | {'max_train_hours': 1.0}))
+    assert scored == [4, 6, 8, 11, 16, 23, 32, 45]
+
+
+def test_downstream_eval_first_step_replaces_downstream_eval_steps(train_config: dict[str, Any], parse: Parse) -> None:
+    config = train_config | {'downstream_eval_suite': 'training', 'downstream_eval_first_step': 4}
+    with pytest.raises(ValueError, match='without downstream_eval_steps'):
+        parse(config | {'downstream_eval_steps': 20})
+
+
 def test_an_unknown_suite_fails_before_training(train_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='unknown downstream_eval_suite'):
         build_trainer(parse(train_config | {'downstream_eval_suite': 'nope'}))

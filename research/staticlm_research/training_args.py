@@ -94,6 +94,21 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             'job killed without warning loses at most that much. The newest two complete checkpoints are kept.'
         },
     )
+    weight_snapshot_fractions: list[float] | None = field(
+        default=None,
+        metadata={
+            'help': 'Save the weights at these fractions of the run (each rounded down to a logging step) in '
+            'output_dir/snapshot-<step>, which no checkpoint rotation deletes.'
+        },
+    )
+    kept_checkpoint_fractions: list[float] | None = field(
+        default=None,
+        metadata={
+            'help': 'Save a checkpoint at these fractions of the run (each rounded down to a logging step) and keep a '
+            'copy in output_dir/kept-checkpoint-<step>: a full resume state that a later run restarts from with '
+            '--resume_from_checkpoint.'
+        },
+    )
     input_lr_multiplier: float | None = field(
         default=None,
         metadata={
@@ -107,6 +122,14 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         metadata={
             'help': 'Score downstream_eval_suite only at the evaluations whose step is a multiple of this; at every '
             'evaluation when unset.'
+        },
+    )
+    downstream_eval_first_step: int | None = field(
+        default=None,
+        metadata={
+            'help': 'Score downstream_eval_suite at this step and at each step about 1.41 times the one before '
+            '(staticlm_research.downstream.doubling_steps), evaluating the dev loss there too, and at the last step: '
+            'points evenly spaced in log tokens, in place of downstream_eval_steps.'
         },
     )
     encoder_probe_steps: int | None = field(
@@ -145,6 +168,9 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             raise ValueError(f'input_mask_rate must lie between 0 and 1, got {self.input_mask_rate}')
         if self.max_train_hours is not None and self.max_train_hours <= 0:
             raise ValueError(f'max_train_hours must be positive, got {self.max_train_hours}')
+        for name in ('weight_snapshot_fractions', 'kept_checkpoint_fractions'):
+            if any(not 0 < f < 1 for f in getattr(self, name) or ()):
+                raise ValueError(f'{name} must lie between 0 and 1, got {getattr(self, name)}')
         if self.checkpoint_hours is not None:
             if self.max_train_hours is None:
                 raise ValueError('checkpoint_hours saves checkpoints to resume from, which needs max_train_hours')
@@ -160,6 +186,15 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')
             if self.downstream_eval_steps < 1:
                 raise ValueError(f'downstream_eval_steps must be at least 1, got {self.downstream_eval_steps}')
+        if self.downstream_eval_first_step is not None:
+            if self.downstream_eval_suite is None or self.downstream_eval_steps is not None:
+                raise ValueError(
+                    'downstream_eval_first_step applies with downstream_eval_suite, without downstream_eval_steps'
+                )
+            if self.downstream_eval_first_step < 1:
+                raise ValueError(
+                    f'downstream_eval_first_step must be at least 1, got {self.downstream_eval_first_step}'
+                )
         if self.encoder_probe_steps is not None and self.encoder_probe_steps < 1:
             raise ValueError(f'encoder_probe_steps must be at least 1, got {self.encoder_probe_steps}')
         if self.custom_lr_scheduler is None:

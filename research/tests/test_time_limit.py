@@ -117,6 +117,32 @@ def test_a_run_saves_every_checkpoint_hours_and_keeps_the_newest_two(
     assert sorted(path.name for path in run.glob('checkpoint-*')) == ['checkpoint-24', 'checkpoint-28']
 
 
+def test_a_run_restarted_from_its_kept_state_continues_as_the_run_did(
+    config: dict[str, Any], parse: Parse, tmp_path: Path, logs: list[tuple[int, dict[str, float]]]
+) -> None:
+    keep = {'max_train_hours': 1.0, 'kept_checkpoint_fractions': [0.9], 'weight_snapshot_fractions': [0.25, 0.5]}
+    original = train(parse(config | keep | {'output_dir': str(tmp_path / 'original')}))
+    # 90% of 40 steps is 36, a logging step; 25% and 50% round down to the logging steps 8 and 20.
+    assert sorted(path.name for path in original.iterdir() if path.is_dir()) == [
+        'kept-checkpoint-36',
+        'snapshot-20',
+        'snapshot-8',
+    ]
+    assert (original / 'snapshot-8' / 'model.safetensors').exists()
+    after_kept = [entry for entry in logs if entry[0] > 36]
+    logs.clear()
+
+    branch = train(
+        parse(
+            config
+            | {'max_train_hours': 1.0, 'output_dir': str(tmp_path / 'branch')}
+            | {'resume_from_checkpoint': str(original / 'kept-checkpoint-36')}
+        )
+    )
+    assert logs == after_kept
+    assert_same_weights(original, branch)
+
+
 def test_checkpoint_hours_needs_max_train_hours(config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='checkpoint_hours'):
         parse(config | {'checkpoint_hours': 0.5})
