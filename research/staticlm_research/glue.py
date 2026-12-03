@@ -177,7 +177,7 @@ def splits(
     data = load_task(task)
     train = data['train']
     if holdout:
-        parts = train.train_test_split(test_size=holdout, seed=HOLDOUT_SEED)
+        parts = train.train_test_split(test_size=holdout, seed=HOLDOUT_SEED, keep_in_memory=True)
         train, scored = parts['train'], {'': parts['test']}
     else:
         scored = {'': data[task.dev]}
@@ -284,6 +284,8 @@ def tokenize(data: datasets.Dataset, task: Task, tokenizer: PreTrainedTokenizerB
     return data.map(
         lambda batch: tokenizer(*(batch[column] for column in task.columns), truncation=True, max_length=MAX_LENGTH),
         batched=True,
+        # In memory: on disk every pass would add tokenized copies to the shared datasets cache.
+        keep_in_memory=True,
         remove_columns=[column for column in data.column_names if column != 'label'],
     )
 
