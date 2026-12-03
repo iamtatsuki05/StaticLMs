@@ -73,16 +73,13 @@ SUITES: dict[str, tuple[TaskSpec, ...]] = {
         TaskSpec('hellaswag', 0, _CHOICE),
         TaskSpec('wikitext', 0, ('word_perplexity', 'bits_per_byte')),
     ),
-    # GPT-3's few-shot setting, as an ablation, K = 1 and 5. Shots come from each task's training split, and for
-    # LAMBADA from the original development set (lambada_openai has only its test set). A context longer than the
-    # model's positions loses its start; `truncated_share` records how many did.
-    'p1_fewshot': tuple(
-        spec
-        for shots in (1, 5)
-        for spec in (
-            TaskSpec('lambada_openai_devshots', shots, ('acc', 'perplexity')),
-            *(TaskSpec(task, shots, _CHOICE) for task in ('sciq', 'arc_easy', 'piqa')),
-        )
+    # GPT-3's few-shot setting, as an ablation. Shots come from each task's training split, and for LAMBADA from the
+    # original development set (lambada_openai has only its test set). A K is kept when at most 5% of its contexts
+    # lose their start to the 512 positions (share truncated, first 200 items: LAMBADA 0 / 28% at K = 1 / 5, SciQ
+    # 8% / 70%, ARC-Easy 0 / 0, PIQA 0 / 0.5%), so SciQ has no few-shot score and LAMBADA none at 5.
+    'p1_fewshot': (
+        TaskSpec('lambada_openai_devshots', 1, ('acc', 'perplexity')),
+        *(TaskSpec(task, shots, _CHOICE) for task in ('arc_easy', 'piqa') for shots in (1, 5)),
     ),
     # Scored at the evaluation steps of training: fixed subsets, small enough to cost a few percent of training.
     'training': (

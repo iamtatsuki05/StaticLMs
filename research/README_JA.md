@@ -408,7 +408,7 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 | suite | タスク |
 |---|---|
 | `p1` | LAMBADA-OpenAI(acc、perplexity)、SciQ、ARC-Easy、PIQA、HellaSwag(acc、acc_norm)、BLiMP(acc)、WikiText-2(単語 perplexity、bits per byte)。すべて zero-shot |
-| `p1_fewshot` | LAMBADA-OpenAI、SciQ、ARC-Easy、PIQA の 1-shot と 5-shot。`lambada_openai` には test しかないので、LAMBADA の shot は元の LAMBADA の development set から取る(`lambada_openai_devshots`、`staticlm_research/lm_eval_tasks/`) |
+| `p1_fewshot` | LAMBADA-OpenAI の 1-shot、ARC-Easy と PIQA の 1-shot と 5-shot(512 token を超えるプロンプトが 5% 以下の K だけを残す。1-shot の SciQ は 8%、5-shot の LAMBADA は 28% で外した)。`lambada_openai` には test しかないので、LAMBADA の shot は元の LAMBADA の development set から取る(`lambada_openai_devshots`、`staticlm_research/lm_eval_tasks/`) |
 | `training` | LAMBADA-OpenAI(500 問)、SciQ と ARC-Easy(各 300 問)の zero-shot。`downstream_eval_suite` 用 |
 
 出力ファイルには、タスクごとの指標、その標準誤差、かかった秒数、`truncated_share`(harness がモデルの 512 位置に合わせて左から切った文脈の割合)が入ります。lm_eval の `hf` モデルは、そのままでは StaticLM を正しく採点できません。static モデルの BERT tokenizer には BOS も EOS もないので、harness の既定の符号化は文を `[CLS]` ... `[SEP]` で囲み、文脈と続きを間違った token で切ります。また、文だけを採点するときに前へ置く token もありません。`StaticLMHarnessModel` は特殊 token なしで符号化し、学習文書と同じく、どの文脈も `[CLS]` から始めます。`research/tests/test_downstream.py` は、harness を通した値がモデルの logits から直接計算した値と一致することを確かめます。`tools/check_blimp_by_hand.py MODEL` は、学習済みモデルの BLiMP の 1 paradigm で同じ照合をします。
