@@ -19,6 +19,8 @@ from staticlm_research.scaling import (
 )
 from staticlm_research.sweep import expand
 
+T = Recipe().tag
+
 
 @pytest.mark.parametrize('size', [SIZES[0], SIZES[2]], ids=lambda size: size.name)
 def test_the_body_count_is_the_llama_models_without_its_token_table(size) -> None:  # type: ignore[no-untyped-def]
@@ -47,7 +49,7 @@ def test_budgets_warmup_and_rates_follow_the_design() -> None:
 def test_the_lr_sweep_has_five_rates_per_size_and_family_and_holds_s7_back() -> None:
     runs = expand(lr_sweep_grid())
     assert len(runs) == 2 * 8 * 5
-    s3 = [run for run in runs if run.name.startswith('p1lr_d0.353_static_S3_')]
+    s3 = [run for run in runs if run.name.startswith(f'p1lr_d0.353_{T}_static_S3_')]
     rates = sorted(float(run.flags.split('--learning_rate ')[1].split()[0]) for run in s3)
     assert rates == pytest.approx([lr_centre(SIZES[3]) * m for m in (0.5, 0.71, 1, 1.41, 2)], rel=1e-3)
     assert {run.tier for run in runs if '_S7_' in run.name} == {1}
@@ -65,7 +67,7 @@ def test_the_fit_recovers_a_power_law_of_the_best_rates() -> None:
             loss = 4.0 + 0.3 * math.log(lr / best) ** 2
             rows.append(
                 {
-                    'run': f'p1lr_d0.353_static_{size.name}_x{m}_s0',
+                    'run': f'p1lr_d0.353_{T}_static_{size.name}_x{m}_s0',
                     'learning_rate': str(lr),
                     'dev_ce': str(loss),
                     'params_trainable': str(n),
@@ -85,10 +87,10 @@ def test_each_familys_column_reads_its_law_at_its_own_parameter_count() -> None:
     def rate(name: str) -> float:
         return float(runs[name].flags.split('--learning_rate ')[1].split()[0])
 
-    assert rate('p1_d0.706_static_S2_s0') == pytest.approx(
+    assert rate(f'p1_d0.706_{T}_static_S2_s0') == pytest.approx(
         math.exp(-1.0 - 0.36 * math.log(s2.trainable_static())), rel=1e-3
     )
-    assert rate('p1_d0.706_twin_S2_s0') == pytest.approx(
+    assert rate(f'p1_d0.706_{T}_twin_S2_s0') == pytest.approx(
         math.exp(-1.0 - 0.36 * math.log(s2.trainable_twin())), rel=1e-3
     )
 
@@ -112,10 +114,10 @@ def test_a_written_grid_carries_no_path_of_the_machine(tmp_path: Path, capsys: p
 
 def test_the_largest_sizes_accumulate_to_the_same_step() -> None:
     runs = {run.name: run for run in expand(lr_sweep_grid())}
-    s7 = runs['p1lr_d0.353_static_S7_x1_s0'].flags
+    s7 = runs[f'p1lr_d0.353_{T}_static_S7_x1_s0'].flags
     assert s7.split('--per_device_train_batch_size ')[-1].split()[0] == '64'
     assert '--gradient_accumulation_steps 2' in s7
-    assert '--gradient_accumulation_steps' not in runs['p1lr_d0.353_static_S3_x1_s0'].flags
+    assert '--gradient_accumulation_steps' not in runs[f'p1lr_d0.353_{T}_static_S3_x1_s0'].flags
 
 
 def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
@@ -141,7 +143,7 @@ def test_a_size_with_an_incomplete_sweep_is_left_out_of_the_fit_by_name() -> Non
             lr = best * m * 1.1
             rows.append(
                 {
-                    'run': f'p1lr_d0.353_static_{size.name}_x{m}_s0',
+                    'run': f'p1lr_d0.353_{T}_static_{size.name}_x{m}_s0',
                     'learning_rate': str(lr),
                     'dev_ce': str(4.0 + 0.3 * math.log(lr / best) ** 2),
                     'params_trainable': str(n),
@@ -160,12 +162,14 @@ def test_the_body_and_the_schedule_are_arguments() -> None:
         size_overrides='hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads}',
         schedule='wsd:0.3',
     )
-    run = next(run for run in expand(lr_sweep_grid(recipe=recipe)) if run.name == 'p1lr_d0.353_static_S2_x1_s0')
+    run = next(
+        run for run in expand(lr_sweep_grid(recipe=recipe)) if run.name == f'p1lr_d0.353_{recipe.tag}_static_S2_x1_s0'
+    )
     assert '--config_name configs/lfm2.json' in run.flags
     assert '--text_config_overrides hidden_size=256,num_hidden_layers=4,num_attention_heads=4 ' in run.flags
     decay = round(0.3 * steps('0.353'))
     assert f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{decay},' in run.flags
-    default = next(run for run in expand(lr_sweep_grid()) if run.name == 'p1lr_d0.353_static_S2_x1_s0')
+    default = next(run for run in expand(lr_sweep_grid()) if run.name == f'p1lr_d0.353_{T}_static_S2_x1_s0')
     default_decay = round(0.3 * steps('0.353'))
     assert (
         f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{default_decay},'
@@ -174,3 +178,40 @@ def test_the_body_and_the_schedule_are_arguments() -> None:
     assert 'num_key_value_heads=4,intermediate_size=683' in default.flags
     with pytest.raises(ValueError, match='cosine'):
         Recipe(schedule='linear:0').schedule_flags(10)
+
+
+def test_a_changed_recipe_names_other_runs_and_its_fit_refuses_a_mixed_table() -> None:
+    wsd, cosine = Recipe(), Recipe(schedule='cosine:0.1')
+    assert wsd.tag != cosine.tag
+    assert not {run.name for run in expand(lr_sweep_grid(recipe=wsd))} & {
+        run.name for run in expand(lr_sweep_grid(recipe=cosine))
+    }
+    row = {
+        'learning_rate': '1e-3',
+        'dev_ce': '4.0',
+        'params_trainable': '1',
+        'config_name': 'c',
+        'data': 'token_blocks',
+        'lr_scheduler_type': 'warmup_stable_decay',
+    }
+    two_recipes = [
+        row | {'run': f'p1lr_d0.353_{wsd.tag}_static_S0_x1_s0'},
+        row | {'run': f'p1lr_d0.353_{cosine.tag}_static_S0_x1_s0'},
+    ]
+    with pytest.raises(ValueError, match='2 recipes'):
+        fit_lr(two_recipes)
+    mixed = [
+        row | {'run': f'p1lr_d0.353_{T}_static_S0_x1_s0'},
+        row | {'run': f'p1lr_d0.353_{T}_static_S1_x1_s0', 'data': 'text'},
+    ]
+    with pytest.raises(ValueError, match='mixes data'):
+        fit_lr(mixed)
+    with pytest.raises(ValueError, match='fitted on the sweep of recipe'):
+        column_grid('0.706', {'recipe_tag': cosine.tag, 'static': {}, 'twin': {}}, recipe=wsd)
+
+
+def test_an_absolute_model_config_is_refused() -> None:
+    with pytest.raises(ValueError, match='relative to the run root'):
+        Recipe(model_config='/home/someone/configs/body.json')
+    with pytest.raises(SystemExit):
+        main(['grid', 'lr_sweep', '--model_config', '/home/someone/configs/body.json'])

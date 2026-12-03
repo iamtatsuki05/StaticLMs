@@ -16,8 +16,10 @@ the sweep, then the power law fitted to the sweep's best rates.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,6 +119,20 @@ class Recipe:
     )
     schedule: str = 'wsd:0.3'
 
+    def __post_init__(self) -> None:
+        if Path(self.model_config).is_absolute():
+            # A grid file goes to W&B and may be committed: it names files relative to the run root only.
+            raise ValueError(
+                f'model_config must be relative to the run root, not an absolute path: {self.model_config}'
+            )
+
+    @property
+    def tag(self) -> str:
+        """Six hex digits of the recipe, in every run name, so that runs of another body or schedule never take
+        the place of these."""
+        text = json.dumps([self.model_config, self.size_overrides, self.schedule])
+        return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
+
     def overrides(self, size: Size) -> str:
         return self.size_overrides.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
 
@@ -209,13 +225,19 @@ def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe()) -> dict[str,
         'lr': dict.fromkeys(LR_MULTIPLIERS, ''),
         'seed': {'s0': '--seed 0'},
     }
-    return _grid(f'p1lr_d{budget}', 'p1-pilot', axes, rules + _seed_rules(), recipe)
+    return _grid(f'p1lr_d{budget}_{recipe.tag}', 'p1-pilot', axes, rules + _seed_rules(), recipe)
 
 
 def column_grid(
-    budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int, ...] = (0,), recipe: Recipe = Recipe()
+    budget: str, fit: dict[str, Any], seeds: tuple[int, ...] = (0,), recipe: Recipe = Recipe()
 ) -> dict[str, Any]:
-    """One data budget of the grid at every size, both families, with each family's fitted rate."""
+    """One data budget of the grid at every size, both families, with each family's fitted rate.
+
+    Raises:
+        ValueError: `fit` was fitted on a sweep of another recipe.
+    """
+    if fit.get('recipe_tag') not in (None, recipe.tag):
+        raise ValueError(f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}')
     rules: list[dict[str, Any]] = []
     for size in SIZES:
         for family in FAMILIES:
@@ -231,7 +253,7 @@ def column_grid(
         'size': {size.name: '' for size in SIZES},
         'seed': {f's{seed}': f'--seed {seed}' for seed in seeds},
     }
-    return _grid(f'p1_d{budget}', 'p1-grid', axes, rules + _seed_rules(), recipe)
+    return _grid(f'p1_d{budget}_{recipe.tag}', 'p1-grid', axes, rules + _seed_rules(), recipe)
 
 
 def fitted_lr(fit: dict[str, float], trainable: int) -> float:
@@ -252,19 +274,38 @@ def best_lr(points: list[tuple[float, float]]) -> tuple[float, bool]:
     return float(math.exp(x[argmin])), at_edge
 
 
+SWEEP_RUN = re.compile(r'^p1lr_d(?P<budget>[0-9.]+)_(?P<tag>r[0-9a-f]{6})_(?P<family>[a-z]+)_(?P<size>S[0-9]+)_')
+RECIPE_COLUMNS = ('config_name', 'lr_scheduler_type', 'data')
+"""Columns of the export that must agree within one family's sweep (the schedule's kwargs differ only with the budget)."""
+
+
 def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
     """Per family, the best rate of each size's sweep and the line `log LR* = intercept + slope log N_trainable`
     through them, from the rows of `staticlm_research.export` (`run`, `learning_rate`, `dev_ce`,
-    `params_trainable`) of the runs of `lr_sweep_grid(budget)`."""
-    result: dict[str, Any] = {}
+    `params_trainable` and the recipe columns) of the runs of one `lr_sweep_grid(budget, recipe)`.
+
+    Raises:
+        ValueError: The rows hold sweeps of several recipes (run name tags), or rows of one sweep disagree on the
+            model config, the schedule or the data path; or a family has fewer than 3 complete sizes.
+    """
+    sweep = [(match, row) for row in rows if (match := SWEEP_RUN.match(row['run'])) and match['budget'] == budget]
+    tags = sorted({match['tag'] for match, _ in sweep})
+    if len(tags) > 1:
+        raise ValueError(
+            f'the table holds sweeps of {len(tags)} recipes ({tags}); export one: --runs "p1lr_d{budget}_<tag>_*"'
+        )
+    result: dict[str, Any] = {'recipe_tag': tags[0] if tags else None}
     for family in FAMILIES:
+        mine = [(match, row) for match, row in sweep if match['family'] == family]
+        for column in RECIPE_COLUMNS:
+            values = sorted({row.get(column, '') for _, row in mine})
+            if len(values) > 1:
+                raise ValueError(f'{family}: the sweep mixes {column} values {values}')
         points: dict[str, list[tuple[float, float]]] = {}
         params: dict[str, int] = {}
-        for row in rows:
-            if row['run'].startswith(f'p1lr_d{budget}_{family}_'):
-                size = row['run'].split('_')[3]
-                points.setdefault(size, []).append((float(row['learning_rate']), float(row['dev_ce'])))
-                params[size] = int(row['params_trainable'])
+        for match, row in mine:
+            points.setdefault(match['size'], []).append((float(row['learning_rate']), float(row['dev_ce'])))
+            params[match['size']] = int(row['params_trainable'])
         if not points:
             continue
         # A size whose sweep lacks a rate (a run that failed or never finished) is left out of the fit, by name.
@@ -321,8 +362,11 @@ def main(argv: list[str] | None = None) -> None:
         json.dump(fit_lr(rows, args.budget), sys.stdout, indent=2)
         print()
         return
-    recipe = Recipe(args.model_config, args.size_overrides, args.schedule)
-    recipe.schedule_flags(1)  # fails here on a malformed schedule
+    try:
+        recipe = Recipe(args.model_config, args.size_overrides, args.schedule)
+        recipe.schedule_flags(1)  # fails here on a malformed schedule
+    except ValueError as error:
+        parser.error(str(error))
     if args.kind == 'lr_sweep':
         out = lr_sweep_grid(args.budget, recipe)
     else:
