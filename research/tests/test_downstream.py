@@ -146,16 +146,16 @@ def test_training_logs_the_suite_beside_the_dev_loss_at_its_steps(
 
     monkeypatch.setattr(downstream, 'evaluate', fake_evaluate)
     config = train_config | {'eval_strategy': 'steps', 'eval_steps': 10, 'downstream_eval_suite': 'training'}
-    trainer = build_trainer(parse(config | {'downstream_eval_steps': 20}))
+    trainer = build_trainer(parse(config | {'downstream_eval_steps': 20, 'max_steps': 45}))
     trainer.train()
 
     eval_steps = [entry['step'] for entry in trainer.state.log_history if 'eval_loss' in entry]
     downstream_logs = [entry for entry in trainer.state.log_history if 'eval_sciq_0shot/acc' in entry]
-    assert eval_steps == [10, 20, 30, 40]
-    assert [entry['step'] for entry in downstream_logs] == [20, 40]
+    assert eval_steps == [10, 20, 30, 40, 45]
+    assert [entry['step'] for entry in downstream_logs] == [20, 40, 45]  # and the last step
     assert downstream_logs[0]['eval_lambada_openai_0shot/acc'] == 0.25
     assert 'eval_downstream_seconds' in downstream_logs[0]
-    assert scored_at == [[spec.name for spec in downstream.SUITES['training']]] * 2
+    assert scored_at == [[spec.name for spec in downstream.SUITES['training']]] * 3
     assert trainer.model is not None and trainer.model.training
 
 

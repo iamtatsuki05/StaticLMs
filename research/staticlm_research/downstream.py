@@ -163,7 +163,8 @@ def flat_scores(scores: Mapping[str, Mapping[str, float]]) -> dict[str, float]:
 
 
 class DownstreamEvalCallback(TrainerCallback):
-    """Score the model on `specs` after the dev-loss evaluation of every `every_steps`-th step and log the scores as
+    """Score the model on `specs` after the dev-loss evaluation of every `every_steps`-th step and of the last step,
+    and log the scores as
     `eval_<spec name>/<metric>` (W&B: `eval/...`), with `eval_downstream_seconds`, the wall time they took.
 
     Only the main process scores; the others wait at the next collective operation.
@@ -178,7 +179,8 @@ class DownstreamEvalCallback(TrainerCallback):
     def on_evaluate(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        if not state.is_world_process_zero or state.global_step % self.every_steps:
+        last = state.global_step == state.max_steps
+        if not state.is_world_process_zero or (state.global_step % self.every_steps and not last):
             return
         model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
         tokenizer = self.trainer.processing_class
