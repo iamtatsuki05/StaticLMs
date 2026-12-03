@@ -9,9 +9,9 @@ batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF
 
 import logging
 from functools import partial
-from itertools import chain
 from typing import Annotated, Any, ClassVar, Literal
 
+import pyarrow as pa
 import pyarrow.compute as pc
 from datasets import Dataset, Features, IterableDataset, List, Value, load_dataset
 from pydantic import ConfigDict, Field
@@ -218,17 +218,16 @@ def resolve_block_size(block_size: int | None, max_position_embeddings: int) -> 
     return block_size
 
 
-def group_texts(examples: dict[str, list[list[int]]], block_size: int) -> dict[str, list[list[int]]]:
-    """`run_clm.py`'s `group_texts`: concatenate the texts of a batch and cut them into blocks of `block_size`.
+def group_texts(texts: pa.Table, block_size: int) -> pa.Table:
+    """`run_clm.py`'s `group_texts` on Arrow: concatenate the `input_ids` of a batch of texts and cut them into
+    blocks of `block_size`, without turning the ids into Python lists.
 
     The tokens after the last full block of the batch are dropped. Unlike `run_clm.py`'s, the blocks hold no `labels`:
     `staticlm.data_collator.causal_lm_collator` copies them from `input_ids` in each batch.
     """
-    concatenated = {key: list(chain(*values)) for key, values in examples.items()}
-    total_length = len(concatenated['input_ids']) // block_size * block_size
-    return {
-        key: [ids[i : i + block_size] for i in range(0, total_length, block_size)] for key, ids in concatenated.items()
-    }
+    ids = texts['input_ids'].combine_chunks().flatten()
+    blocks = pa.FixedSizeListArray.from_arrays(ids.slice(0, len(ids) // block_size * block_size), block_size)
+    return pa.table({'input_ids': blocks})
 
 
 def _token_count(rows: Dataset) -> int:
@@ -289,7 +288,10 @@ def tokenize_into_blocks(
     if args.packing:
         assert isinstance(tokenized, Dataset)  # packing refuses streaming
         return pack_documents(tokenized, block_size, args.packing_strategy, map_kwargs)
-    return tokenized.map(partial(group_texts, block_size=block_size), batched=True, features=features, **map_kwargs)
+    blocks = tokenized.with_format('arrow').map(
+        partial(group_texts, block_size=block_size), batched=True, features=features, **map_kwargs
+    )
+    return blocks.with_format(None)
 
 
 def first_blocks(blocks: TextDataset, count: int | None) -> TextDataset:

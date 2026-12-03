@@ -36,9 +36,9 @@ def _blocks(args: DataArguments, tokenizer: BertTokenizer, block_size: int) -> l
 
 
 def test_group_texts_concatenates_a_batch_and_drops_its_remainder() -> None:
-    examples = {'input_ids': [[1, 2, 3], [4, 5], [6, 7, 8, 9]]}
-    assert group_texts(examples, 4) == {'input_ids': [[1, 2, 3, 4], [5, 6, 7, 8]]}
-    assert group_texts(examples, 10) == {'input_ids': []}
+    texts = pa.table({'input_ids': pa.chunked_array([[[1, 2, 3]], [[4, 5], [6, 7, 8, 9]]])})
+    assert group_texts(texts, 4).to_pydict() == {'input_ids': [[1, 2, 3, 4], [5, 6, 7, 8]]}
+    assert group_texts(texts, 10).to_pydict() == {'input_ids': []}
 
 
 def test_blocks_are_the_tokens_of_the_non_empty_lines_in_order(tmp_path: Path, tokenizer: BertTokenizer) -> None:
