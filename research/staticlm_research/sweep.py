@@ -159,7 +159,8 @@ def to_submit(
         if free_slots - len(chosen) <= 0:
             break
         lower = [run for run in runs if run.tier < tier]
-        if any(not states[run.name].done and not states[run.name].queued and run not in given_up for run in lower):
+        waiting = [run for run in lower if not states[run.name].done and not states[run.name].queued]
+        if any(run not in given_up and run not in chosen for run in waiting):
             break
         for run in runs:
             if run.tier != tier or len(chosen) >= free_slots:
@@ -171,9 +172,9 @@ def to_submit(
 
 
 def queued_job_names() -> list[str]:
-    """Names of this user's jobs in the queue (pending or running)."""
+    """Names of this user's jobs in the queue (pending or running), one per task of a job array."""
     result = subprocess.run(
-        ['squeue', '--me', '--noheader', '--format=%j'], capture_output=True, text=True, check=True
+        ['squeue', '--me', '--array', '--noheader', '--format=%j'], capture_output=True, text=True, check=True
     )
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
@@ -189,12 +190,17 @@ def launch(
     max_attempts: int = 2,
     dry_run: bool = False,
     ignore_job: str | None = None,
+    share: int | None = None,
+    others: tuple[str, ...] = (),
+    min_jobs: int = 2,
     queued: Callable[[], list[str]] = queued_job_names,
     submit: Callable[[list[str]], str] | None = None,
 ) -> list[str]:
     """Submit what the queue has room for; returns the names of the runs submitted (or that would be).
 
-    `ignore_job` is a job name not to count as queued: the job that runs the launcher as it ends.
+    `ignore_job` is a job name not to count as queued: the job that runs the launcher as it ends. With `share`, the
+    cap is what the jobs of `others` (name prefixes of other workers' jobs, each task of an array counted) leave of a
+    share of the GPUs, between `min_jobs` and `max_jobs`.
     """
     name, runs = load_grid(grid_path)
     runs_dir = root / 'runs' / name
@@ -206,17 +212,19 @@ def launch(
         if ignore_job in jobs:
             jobs.remove(ignore_job)
         mine = [job for job in jobs if job.startswith(f'{job_prefix}-')]
+        cap = max_jobs
+        if share is not None:
+            theirs = sum(job.startswith(others) for job in jobs) if others else 0
+            cap = max(min_jobs, min(max_jobs, share - theirs))
         states = {
             run.name: run_state(root / 'outputs', run.name, done_file, f'{job_prefix}-{run.name}' in jobs)
             for run in runs
         }
-        chosen, given_up = to_submit(runs, states, max_jobs - len(mine), max_attempts)
+        chosen, given_up = to_submit(runs, states, cap - len(mine), max_attempts)
         for run in given_up:
             print(f'given up after {states[run.name].failures} failures: {run.name}')
         done = sum(state.done for state in states.values())
-        print(
-            f'{name}: {len(runs)} runs, {done} done, {len(mine)} of {max_jobs} jobs queued, submitting {len(chosen)}'
-        )
+        print(f'{name}: {len(runs)} runs, {done} done, {len(mine)} of {cap} jobs queued, submitting {len(chosen)}')
         for run in chosen:
             runs_file = runs_dir / f'{run.name}.txt'
             runs_file.write_text(run.line() + '\n')
@@ -260,6 +268,9 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument('--root', type=Path, required=True, help='Run root: outputs/ and runs/ are under it.')
     go.add_argument('--job_prefix', required=True, help='Job names are <prefix>-<run>; the cap counts these.')
     go.add_argument('--max_jobs', type=int, required=True)
+    go.add_argument('--share', type=int, help='GPUs shared with other workers; the cap is what their jobs leave.')
+    go.add_argument('--others', nargs='+', default=[], help="Name prefixes of the other workers' jobs.")
+    go.add_argument('--min_jobs', type=int, default=2, help='The cap never goes below this with --share.')
     go.add_argument('--script', required=True, help='The runner sbatch script; it reads W and RUNS.')
     go.add_argument('--sbatch_args', default='', help='Options for every sbatch (partition, time, mail ...).')
     go.add_argument('--done_file', default='eval.json')
@@ -282,6 +293,9 @@ def main(argv: list[str] | None = None) -> None:
         args.max_attempts,
         args.dry_run,
         args.ignore_job,
+        args.share,
+        tuple(args.others),
+        args.min_jobs,
     )
 
 
