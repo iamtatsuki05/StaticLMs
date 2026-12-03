@@ -48,10 +48,11 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
         raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
     if model_args.config_name is not None:
         config = AutoConfig.from_pretrained(model_args.config_name)
-        check_known_keys(type(config), config.to_dict(), model_args.config_name)
-        if isinstance(config, StaticLMConfig):
+        if isinstance(config, StaticLMConfig):  # whose own keys it checks when it is read
             text_config = config.get_text_config()
             check_known_keys(type(text_config), text_config.to_dict(), f'text_config of {model_args.config_name}')
+        else:
+            check_known_keys(type(config), config.to_dict(), model_args.config_name)
     else:
         config = AutoConfig.for_model(model_args.model_type)
     if model_args.config_overrides is not None:

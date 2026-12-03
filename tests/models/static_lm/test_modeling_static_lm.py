@@ -688,7 +688,7 @@ def test_config_rejects_unknown_embeddings() -> None:
 
 
 def test_config_rejects_transformer_fields_outside_text_config() -> None:
-    with pytest.raises(StrictDataclassClassValidationError, match='belong in text_config'):
+    with pytest.raises(ValueError, match='num_hidden_layers describes the Transformer and belongs in text_config'):
         AutoConfig.for_model('static_lm', num_hidden_layers=4)
 
 

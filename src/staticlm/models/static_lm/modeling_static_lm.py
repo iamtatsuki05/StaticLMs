@@ -27,7 +27,7 @@ from transformers.models.auto.modeling_auto import MODEL_MAPPING
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 
 from staticlm.model_card import write_model_card
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
+from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.static_table import read_static_table, static_model_file
 
 if TYPE_CHECKING:
@@ -533,7 +533,6 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                 'StaticLMForCausalLM, StaticLMForMaskedLM or StaticLMForSequenceClassification'
             )
         if config is None:
-            check_known_keys(StaticLMConfig, config_kwargs, 'from_model2vec')
             config = StaticLMConfig(**config_kwargs)
         elif not isinstance(config, StaticLMConfig):
             raise TypeError(f'config must be a StaticLMConfig, got {type(config).__name__}')
