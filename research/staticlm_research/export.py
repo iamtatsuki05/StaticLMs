@@ -48,6 +48,9 @@ def parameters_by_part(weights: Path) -> dict[str, int]:
     counts = dict.fromkeys(('frozen', 'input', 'position', 'body', 'output'), 0)
     with safe_open(str(weights), framework='numpy') as tensors:
         for key in tensors.keys():  # noqa: SIM118  safe_open is not a mapping
+            # An integer tensor is a buffer, not a parameter: the token-to-row map of a partly learned input.
+            if tensors.get_slice(key).get_dtype().startswith(('I', 'U')):
+                continue
             size = 1
             for dim in tensors.get_slice(key).get_shape():
                 size *= dim

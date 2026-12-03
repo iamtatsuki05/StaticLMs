@@ -19,6 +19,7 @@ from staticlm.cli.arguments import (
 from staticlm.data import DataArguments
 from staticlm.evaluation import EvaluationResult
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm_research import input_variants
 from staticlm_research.evaluation import (
     ResearchEvalArguments,
     flow_generation,
@@ -67,6 +68,7 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
 
 def main(argv: list[str] | None = None) -> None:
     """Evaluate from a flat YAML, JSON or TOML file plus flags, as `staticlm eval` does."""
+    input_variants.register()
     try:
         args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
     except ArgumentsError as error:

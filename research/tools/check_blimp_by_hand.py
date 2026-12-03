@@ -15,6 +15,7 @@ import torch
 from datasets import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from staticlm_research import input_variants
 from staticlm_research.downstream import TaskSpec, evaluate
 
 
@@ -31,6 +32,7 @@ def main() -> None:
     parser.add_argument('--paradigm', default='anaphor_gender_agreement')
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
+    input_variants.register()
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path).to(args.device).eval()
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
 
