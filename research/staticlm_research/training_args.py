@@ -61,6 +61,13 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     decay_all_parameters: bool = field(
         default=False, metadata={'help': 'Apply weight decay to biases and LayerNorm weights too.'}
     )
+    resume_despite_changes: bool = field(
+        default=False,
+        metadata={
+            'help': 'With max_train_hours, resume even when the code commit or the arguments differ from those the run '
+            'started with (recorded in output_dir/run_identity.json).'
+        },
+    )
     downstream_eval_suite: str | None = field(
         default=None,
         metadata={

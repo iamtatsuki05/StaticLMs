@@ -24,6 +24,7 @@ def test_a_stopped_run_resumes_to_the_weights_of_an_unbroken_run(
 
     resumed = train(parse(config | {'max_train_hours': 1.0}))
     assert not (resumed / INCOMPLETE).exists()
+    assert not list(resumed.glob('checkpoint-*'))  # only kept to resume
     expected, got = load_file(unbroken / 'model.safetensors'), load_file(resumed / 'model.safetensors')
     assert expected.keys() == got.keys()
     for name in expected:
@@ -48,3 +49,28 @@ def test_a_run_killed_before_its_time_limit_is_left_resumable(
     with pytest.raises(KeyboardInterrupt):
         train(parse(config))
     assert (tmp_path / 'killed' / INCOMPLETE).exists()
+
+
+def test_a_chunk_with_other_arguments_does_not_resume_unless_told_to(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    config = train_config | {'output_dir': str(tmp_path / 'run')}
+    train(parse(config | {'max_train_hours': 1e-9}))
+
+    with pytest.raises(ValueError, match=r'training\.learning_rate.*--resume_despite_changes true'):
+        train(parse(config | {'max_train_hours': 1.0, 'learning_rate': 1e-3}))
+    resumed = train(parse(config | {'max_train_hours': 1.0, 'learning_rate': 1e-3, 'resume_despite_changes': True}))
+    assert (resumed / 'model.safetensors').exists()
+
+
+def test_a_chunk_of_other_code_does_not_resume(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import staticlm_research.train as module
+
+    config = train_config | {'output_dir': str(tmp_path / 'run')}
+    monkeypatch.setattr(module, 'code_commit', lambda: 'aaaa')
+    train(parse(config | {'max_train_hours': 1e-9}))
+    monkeypatch.setattr(module, 'code_commit', lambda: 'bbbb')
+    with pytest.raises(ValueError, match=r'commit \(aaaa -> bbbb\)'):
+        train(parse(config | {'max_train_hours': 1.0}))

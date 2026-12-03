@@ -355,7 +355,7 @@ research/staticlm_research/
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
-| `max_train_hours` | `null` | 学習がこの時間を超えたら、`output_dir` に checkpoint とファイル `incomplete` を残して止まる(モデルは保存しない)。同じ引数で再び起動すると `output_dir` の最後の checkpoint から再開する。時間制限のある job 用 |
+| `max_train_hours` | `null` | 学習がこの時間を超えたら、`output_dir` に checkpoint とファイル `incomplete` を残して止まる(モデルは保存しない)。同じ引数とコードで再び起動すると `output_dir` の最後の checkpoint から再開する(`output_dir/run_identity.json` に記録した commit や引数と違う chunk は、`resume_despite_changes` を指定しない限り再開しない)。終わった run は checkpoint を消す。時間制限のある job 用 |
 | `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
 | `downstream_eval_steps` | `null` | step がこの値の倍数になる評価のときだけ suite を採点する。未指定なら毎回の評価で採点する |
 

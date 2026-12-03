@@ -355,7 +355,7 @@ The shipped training configs are in `research/config/train/`: `default.yaml` and
 |---|---|---|
 | `custom_lr_scheduler` | `null` | A schedule transformers does not ship (`prelim_cosine`). Used in place of `lr_scheduler_type`; a non-default `lr_scheduler_type` or a non-empty `lr_scheduler_kwargs` alongside it is an error |
 | `decay_all_parameters` | `false` | Apply weight decay to biases and LayerNorm weights as well |
-| `max_train_hours` | `null` | Stop after this many hours of training with a checkpoint and the file `incomplete` in `output_dir`, instead of a saved model; started again with the same arguments, the run resumes from the last checkpoint of `output_dir`. For jobs with a time limit |
+| `max_train_hours` | `null` | Stop after this many hours of training with a checkpoint and the file `incomplete` in `output_dir`, instead of a saved model; started again with the same arguments and code, the run resumes from the last checkpoint of `output_dir` (a chunk with another commit or other arguments than `output_dir/run_identity.json` records is refused unless `resume_despite_changes` is set). A finished run deletes its checkpoints. For jobs with a time limit |
 | `downstream_eval_suite` | `null` | A suite of `staticlm_research.downstream.SUITES` (`training`) scored after the dev-loss evaluation and logged beside it as `eval_<task>_<shots>shot/<metric>` (`eval/...` in W&B), with `eval_downstream_seconds`. Needs the `downstream` extra |
 | `downstream_eval_steps` | `null` | Score the suite only at the evaluations whose step is a multiple of this; at every evaluation when unset |
 
