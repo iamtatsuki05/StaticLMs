@@ -60,7 +60,7 @@ staticlm train examples/config/train/lm_baseline_fineweb_blocks.yaml
 
 中身は、上の手順 1〜3 が同じ `static_model_name_or_path`、`block_size`、`add_special_tokens`、`keep_linebreaks`、`preprocessing_num_workers` でファイル全体から切るブロックです。ファイル全体を入れるのは、`validation_file` を指定したときに `staticlm train` が `train_file` を読むのと同じです。`validation_file` がなければ、`staticlm train` は先頭の 5% を validation に回します。ディレクトリの形は `datasets.Dataset.save_to_disk` が書くもので、`input_ids` の列が 1 つあり、各行が `block_size` 個の id を持ちます。id は語彙が収まる最小の符号なし整数型で保存します(potion の tokenizer の 29,528 トークンなら uint16)。最後に `token_blocks.json` を書きます。ここには、テキストのファイル、static なモデル、語彙の大きさとそのトークン列の SHA-256、設定、ブロック数を記録します。FineWeb の `000_00000.parquet` の先頭 19,990 文書(512 トークンのブロック 26,726 個、13.7M トークン)では、ディレクトリは 1 トークンあたり 2.0 バイトでした。テキストで学習したときに残る `datasets` のキャッシュは 12.6 バイトです。
 
-`cache_dir` には、`datasets` の Arrow ファイルとキャッシュ(この標本で 1 トークンあたり 14.6 バイト)と、`hf://` のファイルのダウンロードが入ります。`HF_DATASETS_CACHE` にも Hub のキャッシュにも書かず、`output_dir` には結果だけを書きます。`cache_dir` はノードのローカルディスクに置き、終わったら消してください。`output_dir` は存在しないか、空でなければなりません。
+`cache_dir` には、`datasets` の Arrow ファイルとキャッシュ(この標本で 1 トークンあたり 14.6 バイト)と、static なモデルの tokenizer と `hf://` のファイルのダウンロード(`cache_dir/hub`)が入ります。インターネットにつながらないノードでは、先にそこへダウンロードしておいてください。`HF_DATASETS_CACHE` にも Hub のキャッシュにも書かず、`output_dir` には結果だけを書きます。`cache_dir` はノードのローカルディスクに置き、終わったら消してください。`output_dir` は存在しないか、空でなければなりません。
 
 `train_blocks` と `validation_blocks` には、ディレクトリを 1 つ以上指定します。指定した順に連結し、memory map で読みます。id は Python の int として出てくるので、batch はテキストから作るものと同じです。`max_train_samples` と `max_eval_samples` は、連結したものの先頭のブロックを残します。`staticlm eval` は `validation_blocks` を受け取り、出力の JSON に記録します。
 

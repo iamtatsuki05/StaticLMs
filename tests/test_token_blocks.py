@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,38 @@ def test_tokenize_writes_the_result_alone_and_its_intermediates_to_cache_dir(
         len(_text_blocks(text, tokenizer)),
     )
     assert (info['add_special_tokens'], info['preprocessing_num_workers']) == (True, 2)
+
+
+def test_an_hf_file_is_downloaded_into_cache_dir_once(
+    tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = _write_lines(tmp_path / 'train.txt', 50, seed=0)
+    downloads: list[str] = []
+
+    def get_file(self: object, rpath: str, lpath: str, **kwargs: Any) -> None:
+        downloads.append(rpath)
+        shutil.copy(text, lpath)
+
+    monkeypatch.setattr('huggingface_hub.HfFileSystem.get_file', get_file)
+    monkeypatch.setattr('huggingface_hub.constants.HF_HUB_CACHE', str(tmp_path / 'hub_cache'))
+    remote, cache = 'hf://datasets/org/corpus/train.txt', tmp_path / 'cache'
+    for name in ('a', 'b'):
+        tokenize(
+            TokenizeArguments(
+                text_file=remote,
+                static_model_name_or_path=str(tmp_path / 'tokenizer'),
+                output_dir=str(tmp_path / name),
+                cache_dir=str(cache),
+                block_size=8,
+            )
+        )
+
+    assert downloads == [remote]
+    assert (cache / 'hub' / 'datasets' / 'org' / 'corpus' / 'train.txt').read_text() == text.read_text()
+    assert not list(cache.rglob('*.incomplete')) and not (tmp_path / 'hub_cache').exists()
+    assert json.loads((tmp_path / 'b' / TOKEN_BLOCKS_INFO).read_text())['text_file'] == remote
+    blocks = read_token_blocks([str(tmp_path / 'b')], tokenizer, 8, True, count=None)
+    assert list(blocks['input_ids']) == _text_blocks(text, tokenizer)
 
 
 def test_tokenize_refuses_a_directory_that_holds_something(tmp_path: Path, tokenizer: BertTokenizer) -> None:

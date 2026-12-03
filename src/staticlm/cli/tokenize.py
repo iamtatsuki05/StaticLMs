@@ -40,7 +40,7 @@ def tokenize(args: TokenizeArguments) -> TokenBlocksInfo:
     """Cut the whole of `args.text_file` into blocks, as `staticlm train` cuts a `validation_file` (or a
     `train_file` next to one) with the same settings, and write them to `args.output_dir` (`save_token_blocks`).
 
-    Every intermediate file goes to `args.cache_dir`.
+    Every intermediate file, the tokenizer's download included, goes to `args.cache_dir`.
 
     Returns:
         What `output_dir` holds, as written to its `TOKEN_BLOCKS_INFO`.
@@ -48,7 +48,9 @@ def tokenize(args: TokenizeArguments) -> TokenBlocksInfo:
     output_dir = Path(args.output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
         raise FileExistsError(f'{output_dir} is not empty; staticlm tokenize writes a new token block directory')
-    tokenizer = AutoTokenizer.from_pretrained(args.static_model_name_or_path, revision=args.static_model_revision)
+    tokenizer = AutoTokenizer.from_pretrained(
+        args.static_model_name_or_path, revision=args.static_model_revision, cache_dir=Path(args.cache_dir) / 'hub'
+    )
     # A validation_file is read whole, as staticlm train reads a train_file when a validation_file is named.
     data_args = DataArguments(
         validation_file=_local_file(args.text_file, args.cache_dir),

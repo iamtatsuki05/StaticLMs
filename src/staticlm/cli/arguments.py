@@ -429,8 +429,8 @@ class TokenizeArguments:
         str,
         Field(
             description='Where the Arrow files and the caches of datasets go, about 15 bytes per token, and the '
-            'download of an hf:// file; put it on a local disk. Neither the datasets cache nor the Hub cache is '
-            'written.'
+            'downloads of the tokenizer and of an hf:// file; put it on a local disk. Neither the datasets cache '
+            'nor the Hub cache is written.'
         ),
     ]
     block_size: Annotated[

@@ -397,7 +397,9 @@ def save_token_blocks(blocks: Dataset, info: TokenBlocksInfo, output_dir: Path) 
     """
     features = Features({'input_ids': List(Value(token_id_type(info.vocab_size)), length=info.block_size)})
     blocks.cast(features).save_to_disk(output_dir)
-    (output_dir / TOKEN_BLOCKS_INFO).write_text(info.model_dump_json(indent=2) + '\n')
+    incomplete = output_dir / f'{TOKEN_BLOCKS_INFO}.incomplete'
+    incomplete.write_text(info.model_dump_json(indent=2) + '\n')
+    incomplete.rename(output_dir / TOKEN_BLOCKS_INFO)
 
 
 def read_token_blocks(
