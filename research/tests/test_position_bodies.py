@@ -1,13 +1,21 @@
 """The position variants of `staticlm_research.position_bodies` (from the prototype of draft PR #80, for the lfm2 and
 Llama bodies of the grid)."""
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.position_bodies import Lfm2NoRopeModel, Lfm2SinusoidalModel, LlamaNoRopeModel
+from staticlm_research.export import parameters_by_part
+from staticlm_research.position_bodies import (
+    GPT2NoPosModel,
+    GPT2SinusoidalModel,
+    Lfm2NoRopeModel,
+    Lfm2SinusoidalModel,
+    LlamaNoRopeModel,
+)
 
 V, D, H = 13, 4, 8
 LLAMA: dict[str, Any] = {
@@ -29,14 +37,30 @@ LFM2: dict[str, Any] = LLAMA | {
     'pad_token_id': None,
 }
 LFM2.pop('attention_dropout')
+GPT2: dict[str, Any] = {
+    'n_embd': H,
+    'n_layer': 2,
+    'n_head': 2,
+    'n_positions': 32,
+    'resid_pdrop': 0.0,
+    'embd_pdrop': 0.0,
+    'attn_pdrop': 0.0,
+    'summary_first_dropout': 0.0,
+    'vocab_size': 1,
+}
 BODIES: dict[str, tuple[dict[str, Any], type | None]] = {
+    'gpt2': ({'model_type': 'gpt2', **GPT2}, None),
+    'gpt2_nopos': ({'model_type': 'gpt2_nopos', **GPT2}, GPT2NoPosModel),
+    'gpt2_sinusoidal': ({'model_type': 'gpt2_sinusoidal', **GPT2}, GPT2SinusoidalModel),
     'llama': ({'model_type': 'llama', **LLAMA}, None),
     'llama_norope': ({'model_type': 'llama_norope', **LLAMA}, LlamaNoRopeModel),
     'lfm2': ({'model_type': 'lfm2', **LFM2}, None),
     'lfm2_norope': ({'model_type': 'lfm2_norope', **LFM2}, Lfm2NoRopeModel),
     'lfm2_sinusoidal': ({'model_type': 'lfm2_sinusoidal', **LFM2}, Lfm2SinusoidalModel),
 }
-VARIANTS = ('llama_norope', 'lfm2_norope', 'lfm2_sinusoidal')
+VARIANTS = ('llama_norope', 'lfm2_norope', 'lfm2_sinusoidal', 'gpt2_nopos', 'gpt2_sinusoidal')
+FIXED = ('positions.table', 'wpe.table')
+"""The sinusoids, a buffer of the variant that its base body does not have."""
 
 
 def _model(name: str) -> StaticLMForCausalLM:
@@ -55,15 +79,24 @@ def test_text_config_builds_the_variant_with_the_parameters_and_weights_of_its_b
     base = _model(name.split('_')[0]).model.text_model.state_dict()
     body = model.model.text_model
     assert isinstance(body, torch.nn.Module)
-    variant = {key: value for key, value in body.state_dict().items() if key != 'positions.table'}
-    assert variant.keys() == base.keys() - {'rotary_emb.inv_freq', 'rotary_emb.original_inv_freq'}
+    variant = {key: value for key, value in body.state_dict().items() if key not in FIXED}
+    assert variant.keys() == base.keys() - {'rotary_emb.inv_freq', 'rotary_emb.original_inv_freq', 'wpe.weight'}
     for key, value in variant.items():
         torch.testing.assert_close(value, base[key], rtol=0, atol=0, msg=key)
 
 
 @pytest.mark.parametrize(
     ('name', 'positional'),
-    [('llama', True), ('lfm2', True), ('lfm2_sinusoidal', True), ('llama_norope', False), ('lfm2_norope', False)],
+    [
+        ('llama', True),
+        ('lfm2', True),
+        ('lfm2_sinusoidal', True),
+        ('gpt2', True),
+        ('gpt2_sinusoidal', True),
+        ('llama_norope', False),
+        ('lfm2_norope', False),
+        ('gpt2_nopos', False),
+    ],
 )
 def test_logits_depend_on_the_positions_only_with_position_information(name: str, positional: bool) -> None:
     model = _model(name)
@@ -75,8 +108,9 @@ def test_logits_depend_on_the_positions_only_with_position_information(name: str
     assert torch.allclose(a, b, atol=1e-6) is not positional
 
 
-def test_sinusoids_are_those_of_the_formula() -> None:
-    table = _model('lfm2_sinusoidal').model.text_model.positions.table
+@pytest.mark.parametrize(('name', 'module'), [('lfm2_sinusoidal', 'positions'), ('gpt2_sinusoidal', 'wpe')])
+def test_sinusoids_are_those_of_the_formula(name: str, module: str) -> None:
+    table = _model(name).model.text_model.get_buffer(f'{module}.table')
     position, i = 7, 2
     angle = torch.tensor(position / 10000 ** (2 * i / H))
     torch.testing.assert_close(table[position, 2 * i : 2 * i + 2], torch.stack((angle.sin(), angle.cos())))
@@ -90,3 +124,14 @@ def test_a_sinusoidal_body_generates_from_a_cache_at_the_positions_it_was_scored
         prefix = model(x[:, :-1], use_cache=True)
         step = model(x[:, -1:], cache=prefix.cache, use_cache=True).logits[:, -1]
     torch.testing.assert_close(step, whole, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize('name', VARIANTS)
+def test_the_export_counts_what_a_variant_trains(tmp_path: Path, name: str) -> None:
+    model = _model(name)
+    model.save_pretrained(tmp_path)
+
+    counts = parameters_by_part(tmp_path / 'model.safetensors')
+
+    assert counts['params_trainable'] == model.num_parameters(only_trainable=True)
+    assert counts['params_position'] == 0 and counts['params_frozen'] == V * D  # the static table, not the sinusoids
