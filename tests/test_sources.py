@@ -254,6 +254,31 @@ def test_stopping_early_ends_the_stream_at_once(tmp_path: Path, tokenizer: BertT
     assert time.monotonic() - start < 10
 
 
+def test_stopping_does_not_wait_for_a_download_in_an_outage(
+    tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first file holds more than a chunk of blocks, so that the first rows arrive before the second is needed.
+    local = _parquet(tmp_path / 'big.parquet', _texts(np.random.default_rng(5), 600, FIRST_WORD_ID, V))
+    memory = fsspec.filesystem('memory')
+    good, down = 'memory://outage-test/0.parquet', 'memory://outage-test/1.parquet'
+    memory.pipe(good, Path(local).read_bytes())
+    memory.pipe(down, Path(local).read_bytes())
+    original = type(memory).get_file
+
+    def failing(self: Any, path: str, *args: Any, **kwargs: Any) -> Any:
+        if path.endswith('1.parquet'):
+            raise ConnectionError('host unreachable')
+        return original(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(type(memory), 'get_file', failing)
+    stream = _stream(tokenizer, [Source('web', (good, down))], cache_dir=tmp_path / 'cache')
+    iterator = stream.__iter__()
+    next(iterator)
+    start = time.monotonic()
+    iterator.close()
+    assert time.monotonic() - start < 10
+
+
 def _block_dir(tmp_path: Path, low: int, high: int) -> str:
     rng = np.random.default_rng(7)
     text = write_text(tmp_path / 'b.txt', [rng.integers(low, high, rng.integers(1, 12)).tolist() for _ in range(900)])

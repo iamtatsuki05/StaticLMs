@@ -271,12 +271,12 @@ class Downloads:
     download in progress, which removes its file when it ends.
     """
 
-    def __init__(self, cache_dir: Path) -> None:
+    def __init__(self, cache_dir: Path, closed: threading.Event) -> None:
         self.cache_dir = cache_dir
         cache_dir.mkdir(parents=True, exist_ok=True)
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._futures: dict[str, Future[str]] = {}
-        self._closed = threading.Event()
+        self._closed = closed
         self.status = ''
 
     def _fetch(self, url: str) -> str:
@@ -318,7 +318,14 @@ class Downloads:
         if not _is_remote(url):
             return url
         self.prefetch([url])
-        return self._futures[url].result()
+        future = self._futures[url]
+        while True:  # waiting in steps, so that closing does not wait for a download in an outage
+            if self._closed.is_set():
+                raise OSError(f'stopped while waiting for the download of {url}')
+            try:
+                return future.result(timeout=1)
+            except TimeoutError:
+                continue
 
     def release(self, url: str) -> None:
         future = self._futures.pop(url, None)
@@ -520,7 +527,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         pool: ProcessPoolExecutor | None = None
         try:
             cache_dir = self.cache_dir or Path(tempfile.mkdtemp(prefix='staticlm-sources-'))
-            downloads = self._downloads = Downloads(cache_dir)
+            downloads = self._downloads = Downloads(cache_dir, stop)
             pool = ProcessPoolExecutor(
                 self.workers,
                 mp_context=_worker_context(),
@@ -551,7 +558,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                         raise RuntimeError(f'source {self.sources[index].name} ended before its share of the budget')
                     buffers[index], offsets[index] = following, 0
                 # One source: as many rows at once as the chunk and the buffer allow; several: one at a time.
-                take = 1 if len(self.pattern) > 1 else CHUNK_BLOCKS - filled
+                take = 1 if len(self.sources) > 1 else CHUNK_BLOCKS - filled
                 if self.total_blocks is not None:
                     take = min(take, self.total_blocks - position)
                 rows = buffers[index][offsets[index] : offsets[index] + take]

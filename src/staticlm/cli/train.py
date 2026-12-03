@@ -201,15 +201,19 @@ def build_train_stream(
 
     Raises:
         ValueError: `dataloader_num_workers` is not 0 (the stream runs its own processes), or the processes of a
-            distributed run would each read the stream (`dispatch_batches` false, DeepSpeed AutoTP): only the main
-            process reads it, and hands each process its share.
+            distributed run would each read the stream (`dispatch_batches` false) or share batches (DeepSpeed AutoTP,
+            `parallelism_config`): only the main process reads it, and hands each process a share of its own.
     """
     assert data_args.train_sources is not None
     dispatch = (
         args.accelerator_config.dispatch_batches if isinstance(args.accelerator_config, AcceleratorConfig) else None
     )
-    if dispatch is False or autotp_size(load_deepspeed_config(args.deepspeed)) > 1:
-        raise ValueError('train_sources is read by the main process alone: not with dispatch_batches false or AutoTP')
+    shared = autotp_size(load_deepspeed_config(args.deepspeed)) > 1 or args.parallelism_config is not None
+    if dispatch is False or shared:
+        raise ValueError(
+            'train_sources is read by the main process alone, one share per process: not with dispatch_batches false, '
+            'AutoTP or parallelism_config'
+        )
     if args.dataloader_num_workers:
         raise ValueError(
             f'train_sources tokenizes in processes of its own (source_workers), so dataloader_num_workers must be 0, '

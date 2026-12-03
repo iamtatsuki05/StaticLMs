@@ -254,6 +254,12 @@ def optimizer_state_metrics(optimizer: torch.optim.Optimizer) -> dict[str, float
     return metrics
 
 
+def blocks_per_step(args: TrainingArguments) -> int:
+    """Blocks a `SourceStream` gives per optimizer step: every process reads blocks of its own (the stream refuses
+    tensor, context and sequence parallelism, whose processes would share them)."""
+    return args.train_batch_size * args.gradient_accumulation_steps * args.world_size
+
+
 def perplexity(loss: float) -> float:
     try:
         return math.exp(loss)
@@ -332,7 +338,7 @@ class StaticLMTrainer(Trainer):
     @staticmethod
     def _fit_steps_to_stream(stream: SourceStream, args: TrainingArguments) -> None:
         # A stream has no length to count the steps from: they follow from its blocks, or must not outrun them.
-        per_step = args.train_batch_size * args.gradient_accumulation_steps * args.world_size
+        per_step = blocks_per_step(args)
         if args.max_steps <= 0:
             if stream.total_blocks is None:
                 raise ValueError('training on train_sources needs max_train_samples or max_steps')
@@ -353,7 +359,7 @@ class StaticLMTrainer(Trainer):
         step = 0
         if isinstance(resume, str) and (Path(resume) / TRAINER_STATE_NAME).is_file():
             step = TrainerState.load_from_json(str(Path(resume) / TRAINER_STATE_NAME)).global_step
-        stream.start_block = step * self.get_total_train_batch_size(self.args)
+        stream.start_block = step * blocks_per_step(self.args)
         self.args.ignore_data_skip = True
         logger.info(f'the sources start at block {stream.start_block} (step {step})')
 
@@ -587,7 +593,7 @@ class StaticLMTrainer(Trainer):
         if 'loss' in logs:
             logs.update(self.training_metrics(logs['loss']))
             if isinstance(self.train_dataset, SourceStream):
-                read = self.state.global_step * self.get_total_train_batch_size(self.args)
+                read = self.state.global_step * blocks_per_step(self.args)
                 for name, blocks in self.train_dataset.blocks_by_source(read).items():
                     logs[f'source_tokens/{name}'] = blocks * self.train_dataset.block_size
         if 'learning_rate' in logs and self.args.use_muon and self.optimizer is not None:
