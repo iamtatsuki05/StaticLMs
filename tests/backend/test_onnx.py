@@ -610,9 +610,10 @@ def test_provider_options_reach_onnx_runtime_with_the_provider(
         str(exported), backend='onnx', model_kwargs=kwargs | {'provider_options': cpu_options}
     )
 
-    assert len(sessions) == 1
-    assert sessions[0]['providers'] == ['CPUExecutionProvider']
-    assert sessions[0]['provider_options'] == [cpu_options]
+    # An export in memory first opens a session of its own, which checks the graph's scores on the CPU.
+    assert len(sessions) == (2 if kwargs.get('export') else 1)
+    assert sessions[-1]['providers'] == ['CPUExecutionProvider']
+    assert sessions[-1]['provider_options'] == [cpu_options]
 
 
 def test_num_threads_and_session_options_together_are_refused(exported: Path) -> None:
