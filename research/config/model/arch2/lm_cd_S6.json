@@ -1,0 +1,29 @@
+{
+  "model_type": "static_lm",
+  "vocab_size": 29528,
+  "embedding_size": 256,
+  "input_embedding": "static_small",
+  "output_embedding": "learned",
+  "text_config": {
+    "model_type": "mixer_body",
+    "mixers": [
+      "conv",
+      "delta",
+      "conv",
+      "delta",
+      "conv",
+      "delta",
+      "conv",
+      "delta",
+      "conv",
+      "delta"
+    ],
+    "hidden_size": 640,
+    "ffn": "swiglu",
+    "intermediate_size": 1587,
+    "head_dim": 64,
+    "conv_kernel": 3,
+    "lora_rank": 32,
+    "max_position_embeddings": 512
+  }
+}

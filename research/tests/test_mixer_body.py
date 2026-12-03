@@ -1,0 +1,234 @@
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from transformers import AutoModelForCausalLM
+
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm_research import MixerBody
+from staticlm_research.mixer_body import (
+    CHUNK,
+    MixerBodyConfig,
+    MixerStep,
+    body_parameters,
+    decode,
+    dplr_chunked,
+    dplr_step,
+    matched_intermediate,
+)
+from staticlm_research.scaling import (
+    ABLATION_FAMILIES,
+    ARCH2_BODIES,
+    ARCH2_CONFIG,
+    ARCH2_FAMILIES,
+    ARCH2_RATES,
+    FAMILIES,
+    SIZE,
+    SIZES,
+    arch2_grid,
+    lr_centre,
+)
+from staticlm_research.sweep import expand
+from staticlm_research.train import parse_arguments, train
+from tests.text_data import FIRST_WORD_ID
+
+sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
+from mixer_step_onnx import MixerRunner, export_step, session
+
+V, D, H = 13, 4, 32
+BODIES = {
+    'cd': (['conv', 'delta', 'conv', 'delta'], 'swiglu'),
+    'rwkv7': (['rwkv7'] * 3, 'rwkv'),
+    'mlstm': (['mlstm'] * 2, 'swiglu'),
+    'hymba': (['hymba'] * 2, 'swiglu'),
+}
+
+
+def _model(body: str, perturb: float = 0.3) -> StaticLMForCausalLM:
+    """A small model of `body`, its body's weights moved off their initialisation (some start at zero, which would
+    hide a wrong state)."""
+    torch.manual_seed(0)
+    mixers, ffn = BODIES[body]
+    text_config = {
+        'model_type': 'mixer_body',
+        'mixers': mixers,
+        'hidden_size': H,
+        'head_dim': 16,
+        'intermediate_size': 24,
+        'ffn': ffn,
+        'lora_rank': 4,
+    }
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding='static_small',
+        output_embedding='learned',
+        text_config=text_config,
+    )
+    model = StaticLMForCausalLM(config, torch.randn(V, D)).eval()
+    with torch.no_grad():
+        for p in model.model.text_model.parameters():
+            p.add_(torch.randn_like(p) * perturb)
+    return model
+
+
+@pytest.mark.parametrize('length', [1, CHUNK - 1, CHUNK, 3 * CHUNK + 5])
+def test_the_chunked_recurrence_is_the_step_recurrence(length: int) -> None:
+    generator = torch.Generator().manual_seed(0)
+
+    def r(*shape: int) -> torch.Tensor:
+        return torch.randn(*shape, generator=generator, dtype=torch.float64)
+
+    q, k, v = r(2, 3, length, 8), r(2, 3, length, 8) / 8**0.5, r(2, 3, length, 5)
+    log_w = -0.6 * torch.sigmoid(r(2, 3, length, 8))
+    removal = torch.nn.functional.normalize(r(2, 3, length, 8), dim=-1)
+    a, b = -removal, removal * torch.sigmoid(r(2, 3, length, 8))
+    state = torch.zeros(2, 3, 5, 8, dtype=torch.float64)
+    expected = []
+    for t in range(length):
+        out, state = dplr_step(state, q[:, :, t], k[:, :, t], v[:, :, t], log_w[:, :, t], a[:, :, t], b[:, :, t])
+        expected.append(out)
+    # dplr_chunked computes in float32 whatever its inputs.
+    got = dplr_chunked(q, k, v, log_w, a, b)
+    torch.testing.assert_close(got.double(), torch.stack(expected, 2), rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize('body', BODIES)
+def test_a_body_builds_from_text_config_and_survives_saving(body: str, tmp_path: Path) -> None:
+    model = _model(body)
+    assert isinstance(model.model.text_model, MixerBody)
+    model.save_pretrained(tmp_path)
+    loaded = AutoModelForCausalLM.from_pretrained(tmp_path).eval()
+    x = torch.randint(0, V, (2, 7))
+    assert model(x).logits.shape == (2, 7, V)
+    torch.testing.assert_close(loaded(x).logits, model(x).logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('body', BODIES)
+def test_logits_do_not_depend_on_later_tokens(body: str) -> None:
+    model = _model(body)
+    x = torch.randint(0, V, (2, 2 * CHUNK + 3))
+    changed = x.clone()
+    changed[:, 20:] = (changed[:, 20:] + 1) % V
+    with torch.no_grad():
+        a, b = model(x).logits, model(changed).logits
+    torch.testing.assert_close(a[:, :20], b[:, :20], rtol=0, atol=0)
+    assert not torch.allclose(a[:, 20:], b[:, 20:])
+
+
+@pytest.mark.parametrize('body', BODIES)
+def test_one_step_at_a_time_gives_the_logits_of_the_whole_sequence(body: str) -> None:
+    model = _model(body)
+    x = torch.randint(0, V, (2, 2 * CHUNK + 5))
+    with torch.no_grad():
+        torch.testing.assert_close(decode(MixerStep(model), x), model(x).logits, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize('body', BODIES)
+def test_the_exported_step_scores_as_the_model(body: str, tmp_path: Path) -> None:
+    model = _model(body, perturb=0.05)
+    step = MixerStep(model).eval()
+    path = tmp_path / 'step.onnx'
+    export_step(step, path)
+    x = torch.randint(0, V, (3, 2 * CHUNK + 5))
+    runner = MixerRunner(session(path, 1), step, 3)
+    scores = np.stack([runner.logits(x[:, t : t + 1].numpy()) for t in range(x.shape[1])], axis=1)
+    with torch.no_grad():
+        np.testing.assert_allclose(scores, model(x).logits.numpy(), rtol=1e-4, atol=1e-4)
+
+
+def test_padding_and_a_cache_are_refused() -> None:
+    model = _model('cd')
+    x = torch.randint(0, V, (1, 4))
+    with pytest.raises(ValueError, match='no cache'):
+        model(x, use_cache=True)
+    with pytest.raises(ValueError, match='padding'):
+        model(x, attention_mask=torch.tensor([[1, 1, 1, 0]]))
+
+
+def test_unknown_mixers_are_refused() -> None:
+    with pytest.raises(Exception, match='mixers must name'):
+        MixerBodyConfig(mixers=['conv', 'attention'])
+
+
+@pytest.mark.parametrize('body', ARCH2_BODIES)
+@pytest.mark.parametrize('size', SIZES[:4], ids=lambda size: size.name)
+def test_each_round2_body_holds_the_llama_bodys_count(body: str, size) -> None:  # type: ignore[no-untyped-def]
+    target = size.body('llama')
+    assert abs(size.body(body) - target) / target < 0.001
+    config = size.arch2_text_config(body)
+    width = config['intermediate_size']
+    assert config['mixers'] == ARCH2_BODIES[body][0](size.n_layer)
+    # The width is the nearest: one wider or narrower is no nearer.
+    fields = {k: v for k, v in config.items() if k != 'model_type'}
+    for other in (width - 1, width + 1):
+        assert abs(body_parameters(MixerBodyConfig(**fields | {'intermediate_size': other})) - target) >= abs(
+            size.body(body) - target
+        )
+    assert matched_intermediate({k: config[k] for k in ('mixers', 'hidden_size', 'ffn')}, target) == width
+
+
+def test_the_round2_config_files_are_the_generators() -> None:
+    root = Path(__file__).parents[2]
+    for body in ARCH2_BODIES:
+        for size in SIZES:
+            path = root / ARCH2_CONFIG.format(body=body).format(size=size.name)
+            assert json.loads(path.read_text()) == size.arch2_config(body)
+
+
+def test_the_round2_families_stay_out_of_the_ablation_table() -> None:
+    assert set(ARCH2_FAMILIES) == {f'{body}{suffix}' for body in ARCH2_BODIES for suffix in ('', '-twin')}
+    assert not (set(ARCH2_FAMILIES) | {'llama-twin'}) & set(ABLATION_FAMILIES)
+    assert {FAMILIES[f'{body}-twin'].input for body in ARCH2_BODIES} == {'learned'}
+    assert {FAMILIES[body].input for body in ARCH2_BODIES} == {'static_small'}
+
+
+def test_the_pilot_grid_runs_each_family_at_its_three_rates() -> None:
+    runs = expand(arch2_grid(['cd', 'cd-twin', 'llama-twin']))
+    centre = lr_centre(SIZE['S2'])
+    rates = {run.name: float(run.flags.split('--learning_rate ')[1].split()[0]) for run in runs}
+    names = sorted(name.split('_r')[1].split('_', 1)[1] for name in rates)
+    assert names == sorted(
+        f'{family}_S2_{label}_s0'
+        for family, labels in (
+            ('cd', ('x1', 'x2', 'x4')),
+            ('cd-twin', ('x0.71', 'x1.41', 'x2.83')),
+            ('llama-twin', ('x0.71', 'x1.41', 'x2.83')),
+        )
+        for label in labels
+    )
+    for name, rate in rates.items():
+        label = name.split('_S2_')[1].split('_')[0]
+        assert rate == pytest.approx(centre * ARCH2_RATES[label], rel=1e-3)
+    assert all('--max_train_samples 689024 ' in run.flags for run in runs)  # 0.353B
+    assert all('arch2/lm_cd_S2.json' in run.flags for run in runs if run.name.split('_')[3].startswith('cd'))
+
+
+def test_research_train_reads_a_mixer_body_from_a_config_file(train_config: dict, tmp_path: Path) -> None:  # type: ignore[type-arg]
+    config = {
+        'model_type': 'static_lm',
+        'input_embedding': 'static_small',
+        'output_embedding': 'learned',
+        'text_config': {
+            'model_type': 'mixer_body',
+            'mixers': ['conv', 'delta'],
+            'hidden_size': 32,
+            'head_dim': 16,
+            'intermediate_size': 32,
+            'max_position_embeddings': 8,
+        },
+    }
+    model_file = tmp_path / 'model.json'
+    model_file.write_text(json.dumps(config))
+    train_config = {key: value for key, value in train_config.items() if key not in ('model_type', 'config_overrides')}
+    train_config |= {'config_name': str(model_file), 'max_steps': 60, 'logging_steps': 60, 'custom_lr_scheduler': None}
+    flags = [arg for key, value in train_config.items() if value is not None for arg in (f'--{key}', str(value))]
+    output_dir = train(parse_arguments(flags))
+    model = AutoModelForCausalLM.from_pretrained(output_dir)
+    assert isinstance(model.model.text_model, MixerBody)
+    # The text is one repeated line of distinct tokens, which a trained model predicts well below chance (ln 40, 3.7).
+    blocks = torch.arange(FIRST_WORD_ID, FIRST_WORD_ID + 8)[None]
+    assert model(blocks, labels=blocks).loss.item() < 2.0

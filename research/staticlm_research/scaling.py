@@ -59,6 +59,18 @@ attention, alternating from a convolution, SwiGLU FFN, its width chosen so that 
 the Llama body of that size. `llama`: RoPE attention with as many key/value heads as heads, SwiGLU of width
 round(8 d / 3); the fallback and an ablation. Both: head dimension 64, no biases, RMSNorm."""
 
+ARCH2_BODIES: dict[str, tuple[Callable[[int], list[str]], str]] = {
+    'cd': (lambda layers: ['conv' if i % 2 == 0 else 'delta' for i in range(layers)], 'swiglu'),
+    'rwkv7': (lambda layers: ['rwkv7'] * layers, 'rwkv'),
+    'mlstm': (lambda layers: ['mlstm'] * layers, 'swiglu'),
+    'hymba': (lambda layers: ['hymba'] * layers, 'swiglu'),
+}
+"""The bodies of the round-2 exploration (`p1-arch-exploration-2.md`), `staticlm_research.mixer_body` with these
+mixers by depth and this FFN, at the Llama body's count: `cd` our own (LFM2's alternation, a gated delta rule in
+place of attention), `rwkv7` RWKV-7, `mlstm` xLSTM's mLSTM block, `hymba` attention and delta-rule heads in parallel.
+Research bodies of families only, not of a recipe."""
+ARCH2_CONFIG = 'research/config/model/arch2/lm_{body}_{{size}}.json'
+
 
 @dataclass(frozen=True)
 class Size:
@@ -103,7 +115,40 @@ class Size:
             return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
         if body == 'lstm':
             return self.lstm_layers() * self._lstm_layer() + 2 * d
+        if body in ARCH2_BODIES:
+            from staticlm_research.mixer_body import MixerBodyConfig, body_parameters
+
+            return body_parameters(MixerBodyConfig(**self.arch2_text_config(body)))
         return self._lfm2_body(self.lfm2_intermediate())
+
+    def arch2_text_config(self, body: str) -> dict[str, Any]:
+        """The `text_config` of a round-2 body (`ARCH2_BODIES`, `staticlm_research.mixer_body`) at this size: its
+        mixers, and the FFN width whose body comes nearest the Llama body's count."""
+        from staticlm_research.mixer_body import matched_intermediate
+
+        mixers, ffn = ARCH2_BODIES[body]
+        config = {'mixers': mixers(self.n_layer), 'hidden_size': self.d_model, 'ffn': ffn}
+        return {
+            'model_type': 'mixer_body',
+            **config,
+            'intermediate_size': matched_intermediate(config, self.body('llama')),
+            'head_dim': 64,
+            'conv_kernel': 3,
+            'lora_rank': 32,
+            'max_position_embeddings': CONTEXT,
+        }
+
+    def arch2_config(self, body: str) -> dict[str, Any]:
+        """The StaticLM model config of a round-2 body at this size (StaticLM's layers; a family's flags change
+        them)."""
+        return {
+            'model_type': 'static_lm',
+            'vocab_size': VOCAB,
+            'embedding_size': STATIC_DIM,
+            'input_embedding': 'static_small',
+            'output_embedding': 'learned',
+            'text_config': self.arch2_text_config(body),
+        }
 
     def _lstm_layer(self) -> int:
         # The LSTM's input and hidden matrices (4d x d each) and their two biases, and the LayerNorm before it.
@@ -291,13 +336,28 @@ FAMILIES = {
     # words rather than the topic of the document).
     'nextchunk': Family('static_small', objective='--next_chunk_loss_weight 0.2 --next_chunk_size 16'),
     'meap': Family('static_small', objective='--input_mask_rate 0.15'),
+    # The twin of the Llama body: a reference of the round-2 pilots (the grid's controlled comparison runs on it).
+    'llama-twin': Family('learned', law='twin', body='llama', config='research/config/model/lm_llama.json'),
+    # The round-2 bodies (ARCH2_BODIES), each with StaticLM's input and the twin's.
+    **{
+        name: Family(layer, law=law, body=body, config=ARCH2_CONFIG.format(body=body))
+        for body in ARCH2_BODIES
+        for name, layer, law in ((body, 'static_small', 'static'), (f'{body}-twin', 'learned', 'twin'))
+    },
 }
 """The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
 its law's fitted rate read at its own trained count."""
 GRID_FAMILIES = ('static', 'twin')
 OBJECTIVE_FAMILIES = ('nextchunk', 'meap')
+ARCH2_FAMILIES = tuple(name for name, family in FAMILIES.items() if family.body in ARCH2_BODIES)
+ARCH2_REFERENCES = ('static', 'twin', 'llama', 'llama-twin')
+"""Families the round-2 pilots may add as references: lfm2 (the recipe's body) and Llama, both input families."""
 ABLATION_FAMILIES = tuple(
-    name for name in FAMILIES if name not in ('trained', 'tied', 'normperm') and name not in OBJECTIVE_FAMILIES
+    name
+    for name in FAMILIES
+    if name not in ('trained', 'tied', 'normperm', 'llama-twin')
+    and name not in OBJECTIVE_FAMILIES
+    and name not in ARCH2_FAMILIES
 )
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
@@ -328,6 +388,7 @@ BODY_DEFAULTS = {
     'lfm2': ('code/research/config/model/lfm2/lm_lfm2_{size}.json', ''),
     'llama': ('code/research/config/model/lm_llama.json', LLAMA_OVERRIDES),
     'lstm': ('code/research/config/model/lm_lstm6.json', 'hidden_size={d},num_hidden_layers={lstm_layers}'),
+    **{body: (f'code/{ARCH2_CONFIG.format(body=body)}', '') for body in ARCH2_BODIES},
 }
 """Per body: the model config (run-root relative; `{size}` is the size's name) and the `text_config_overrides` of a
 size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3), `{lstm_layers}`); `lstm` is a family's body only, not a
@@ -702,6 +763,57 @@ def canary_grid(
     )
 
 
+ARCH2_RATES = {
+    'x0.71': LR_MULTIPLIERS['x0.71'],
+    'x1': 1.0,
+    'x1.41': LR_MULTIPLIERS['x1.41'],
+    'x2': 2.0,
+    'x2.83': 2.0 * 2**0.5,
+    'x4': 4.0,
+    'x5.66': 4.0 * 2**0.5,
+}
+"""The rates of the round-2 pilots, as multiples of the sweep's centre; the labels and values of the sweep's own runs
+(`LR_MULTIPLIERS`, `extension_steps`), so that a pilot's rate is one of the references'."""
+ARCH2_DEFAULT_RATES = {'static': ('x1', 'x2', 'x4'), 'twin': ('x0.71', 'x1.41', 'x2.83')}
+"""Three rates a factor of 2 apart around the best rate of the lfm2 sweep at S2 (StaticLM x2.83, twin x1.41)."""
+
+
+def arch2_grid(
+    families: Sequence[str],
+    budget: str = '0.353',
+    sizes: Sequence[Size] = (SIZE['S2'],),
+    rates: Mapping[str, Sequence[str]] = ARCH2_DEFAULT_RATES,
+    seeds: tuple[int, ...] = (0,),
+    recipe: Recipe = Recipe(),
+) -> dict[str, Any]:
+    """The round-2 pilots (`p1-arch-exploration-2.md` section 7): round-2 families at the sweep's recipe and budget,
+    each family at the rates its law's entry of `rates` names (multiples of the sweep's centre, `ARCH2_RATES`).
+
+    Raises:
+        ValueError: A family is not a round-2 family, or a rate label is unknown.
+    """
+    unknown = sorted(set(families) - set(ARCH2_FAMILIES) - set(ARCH2_REFERENCES))
+    labels = {label for chosen in rates.values() for label in chosen}
+    if unknown or labels - set(ARCH2_RATES):
+        raise ValueError(f'families {unknown} or rates {sorted(labels - set(ARCH2_RATES))} are not of round 2')
+    grid = _cell_grid(
+        f'p1arch2_d{budget}_{recipe.tag}',
+        'p1-arch2',
+        budget,
+        families,
+        sizes,
+        lambda size, family: lr_centre(size, recipe.body),
+        recipe,
+        seeds,
+        lr_multipliers={label: ARCH2_RATES[label] for label in ARCH2_RATES if label in labels},
+    )
+    for family in families:
+        skipped = sorted(labels - set(rates[FAMILIES[family].law]))
+        if skipped:
+            grid['rules'].append({'when': {'family': [family], 'lr': skipped}, 'skip': True})
+    return grid
+
+
 def fitted_lr(fit: dict[str, float], trainable: int) -> float:
     return math.exp(fit['intercept'] + fit['slope'] * math.log(trainable))
 
@@ -818,6 +930,7 @@ KIND_OPTIONS = {
     'ablation': {'lr_fit', 'seeds'},
     'objective': {'seeds'},
     'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
+    'arch2': {'budget', 'families', 'sizes', 'seeds', 'static_rates', 'twin_rates'},
 }
 """The options of `grid` that each kind takes (the recipe's options apply to every kind)."""
 
@@ -826,7 +939,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
-    grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary', 'objective'))
+    grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary', 'objective', 'arch2'))
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
     grid.add_argument('--seeds', type=int, nargs='+', help='Initialisation seeds (default: 0; the ablations 0 1 2).')
@@ -838,6 +951,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     grid.add_argument('--data_seeds', type=int, nargs='+', default=[], help='Data orders (--data_seed).')
     grid.add_argument('--steps', type=int, default=300, help='Steps of a canary.')
+    for law, chosen in ARCH2_DEFAULT_RATES.items():
+        grid.add_argument(
+            f'--{law}_rates', nargs='+', choices=list(ARCH2_RATES), default=list(chosen), help=f'arch2: {law} rates.'
+        )
     grid.add_argument('--body', choices=BODIES, default=Recipe.body)
     grid.add_argument('--model_config', default='', help="A model config other than the body's ({size}: S0-S7).")
     grid.add_argument('--size_overrides', help="text_config_overrides of a size other than the body's.")
@@ -851,6 +968,8 @@ def main(argv: list[str] | None = None) -> None:
     table.add_argument('--body', choices=BODIES, default=Recipe.body)
     configs = commands.add_parser('configs', help='Write the model config of every size of the lfm2 body.')
     configs.add_argument('output_dir', type=Path)
+    arch2_configs = commands.add_parser('arch2-configs', help='Write the model configs of the round-2 bodies.')
+    arch2_configs.add_argument('output_dir', type=Path)
     fit = commands.add_parser('fit', help='Fit the learning rate to size from an exported table of the LR sweep.')
     fit.add_argument('table', type=Path)
     fit.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
@@ -873,6 +992,14 @@ def main(argv: list[str] | None = None) -> None:
                 name = model_type.replace('lfm2', 'lm_lfm2', 1)
                 path = args.output_dir / f'{name}_{size.name}.json'
                 path.write_text(json.dumps(size.lfm2_config(model_type), indent=2) + '\n')
+                print(path)
+        return
+    if args.command == 'arch2-configs':
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        for body in ARCH2_BODIES:
+            for size in SIZES:
+                path = args.output_dir / Path(ARCH2_CONFIG.format(body=body).format(size=size.name)).name
+                path.write_text(json.dumps(size.arch2_config(body), indent=2) + '\n')
                 print(path)
         return
     if args.command == 'fit':
@@ -909,6 +1036,12 @@ def main(argv: list[str] | None = None) -> None:
         out = canary_grid(families, args.steps, recipe, args.input_lr_multipliers, args.data_seeds)
     elif args.kind == 'objective':
         out = objective_grid(tuple(args.seeds or (0, 1, 2)), recipe)
+    elif args.kind == 'arch2':
+        if args.families is None:
+            parser.error(f'arch2 needs --families (of {" ".join(ARCH2_FAMILIES + ARCH2_REFERENCES)})')
+        sizes = [SIZE[name] for name in args.sizes] if args.sizes else [SIZE['S2']]
+        rates = {'static': args.static_rates, 'twin': args.twin_rates}
+        out = arch2_grid(families, args.budget, sizes, rates, tuple(args.seeds or (0,)), recipe)
     else:
         if args.lr_fit is None:
             parser.error(f'{args.kind} needs --lr_fit')
