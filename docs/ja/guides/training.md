@@ -292,7 +292,7 @@ trainer.train()
 
 ### 生成の backend で採点する
 
-`backend: torch` か `backend: onnx` を指定すると、`staticlm eval` は `StaticLMGenerator` と同じ方法でモデルを動かしてブロックを採点します。CPU 上で cache を使いながら 1 トークンずつ入力し、`ce` に加えて decode の 1 step の時間 `decode_step_ms` を出します。`onnx` の設定も引数で指定できます。[コマンドラインで backend を測る](generation.md#コマンドラインで-backend-を測る) を参照してください。
+`backend: torch` か `backend: onnx` を指定すると、`staticlm eval` は `StaticLMGenerator` と同じ方法でモデルを動かしてブロックを採点します。CPU 上で cache を使いながら 1 トークンずつ入力し、`ce` に加えて、batch の decode の 1 step の時間 `decode_step_ms`(平均と区間は batch について)を出します。`onnx` の設定も引数で指定できます。[コマンドラインで backend を測る](generation.md#コマンドラインで-backend-を測る) を参照してください。
 
 ### 結果の JSON
 
@@ -312,7 +312,7 @@ trainer.train()
 }
 ```
 
-`metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。`backend` を指定すると、JSON の `metrics` のあとに `backend` と `backend_settings`(指定した backend の設定)が加わります。形は `staticlm.evaluation.EvaluationResult` が定めます(`EvaluationResult.model_json_schema()`)。
+`metrics` の各項目は同じ 3 つの値を持ちます。上の数値は形を示すためのものです。`backend` を指定すると、JSON の `metrics` のあとに `backend`、`backend_settings`(指定した backend の設定)、`backend_batch_size`、`backend_num_threads` が加わります。形は `staticlm.evaluation.EvaluationResult` が定めます(`EvaluationResult.model_json_schema()`)。
 
 ### Python から
 

@@ -55,8 +55,9 @@ class EvaluationResult(BaseModel):
         staticlm_version (`str`):
             The staticlm version that scored the model.
         metrics (`dict[str, dict[str, float]]`):
-            Each metric by name, such as `ce`, and `decode_step_ms` with `backend`: its `mean` over the blocks and
-            95% bootstrap interval (`ci_low`, `ci_high`).
+            Each metric by name, such as `ce`: its `mean` over the blocks and 95% bootstrap interval (`ci_low`,
+            `ci_high`). With `backend`, `decode_step_ms`, the time of one step of a batch, has its mean and interval
+            over the batches instead.
         packing_strategy (`str`, *optional*):
             How the texts were packed into rows; left out of the JSON for blocks.
         packing_mask_document_starts (`bool`, *optional*):
@@ -67,6 +68,12 @@ class EvaluationResult(BaseModel):
         backend_settings (`dict[str, int | str | bool]`, *optional*):
             The backend's settings that were given, such as `num_threads` and `quantize`; left out of the JSON
             without `backend`.
+        backend_batch_size (`int`, *optional*):
+            Blocks per batch, whose step `decode_step_ms` times; left out of the JSON without `backend`.
+        backend_num_threads (`int`, *optional*):
+            The thread count the backend ran with: `torch.get_num_threads()` for `torch`, the session's
+            `intra_op_num_threads` for `onnx` (0 for ONNX Runtime's own default); left out of the JSON without
+            `backend`, or for a backend that does not report one.
     """
 
     model_config = ConfigDict(frozen=True, extra='forbid')
@@ -84,8 +91,8 @@ class EvaluationResult(BaseModel):
     device: str = Field(description='The GPU name, or the device type.')
     staticlm_version: str = Field(description='The staticlm version that scored the model.')
     metrics: dict[str, Interval] = Field(
-        description='Each metric by name, such as ce, and decode_step_ms with backend: its mean over the blocks and '
-        '95% bootstrap interval.'
+        description='Each metric by name, such as ce: its mean over the blocks and 95% bootstrap interval. With '
+        'backend, decode_step_ms, the time of one step of a batch, has its mean and interval over the batches.'
     )
     packing_strategy: str | None = Field(
         default=None,
@@ -108,6 +115,17 @@ class EvaluationResult(BaseModel):
         exclude_if=lambda value: value is None,
         description="The backend's settings that were given, such as num_threads and quantize; left out of the JSON "
         'without backend.',
+    )
+    backend_batch_size: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='Blocks per batch, whose step decode_step_ms times; left out of the JSON without backend.',
+    )
+    backend_num_threads: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='The thread count the backend ran with: torch.get_num_threads() for torch, the session '
+        "intra_op_num_threads for onnx (0 for ONNX Runtime's own default); left out of the JSON without backend.",
     )
 
 

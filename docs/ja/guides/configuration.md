@@ -120,7 +120,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 - `packing` では `ce` が詰めた行ごとの平均の平均になり、ブロックの `ce` とは比べられません。`packing` は `streaming` とも生成とも併用できません([training.md](training.md#packing) を参照)。
 - `temperatures` は 1 つのフラグのあとに値を並べ(`--temperatures 1.0 0.7`)、同じ値を 2 回書くことはできません。
 - `prefix_length + max_new_tokens` は、ブロックの長さにも、評価に使うモデルの位置の数にも収まる必要があります。収まらないときは、評価に使うモデルを読んだあとで止まります(`prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`)。
-- `backend` を指定すると、ブロックを生成の backend で採点します([generation.md](generation.md#コマンドラインで-backend-を測る) を参照)。`num_threads`、`quantize`、`file_name`、`provider`、`export` は `backend: onnx` の設定で、`backend` なしではエラーです。`backend: torch` に設定はありません。`backend` と一緒に `bf16`、`packing`、`evaluator_name_or_path` を指定するとエラーになります。既定値と同じ値でも同じです。
+- `backend` を指定すると、ブロックを生成の backend で採点します([generation.md](generation.md#コマンドラインで-backend-を測る) を参照)。`num_threads`、`quantize`、`file_name`、`provider`、`export` は `backend: onnx` の設定で、`backend` なしではエラーです。`backend: torch` に設定はありません。既定値と同じ値の設定は `backend` なしでも受け付けます。`backend` と一緒に `packing`、`evaluator_name_or_path` を指定するとエラーになり、既定値と同じ値でも同じです。`bf16` は CPU のときと同じく無視されます。
 
 研究用のモデルの引数と指標(`noise_ratios`、`greedy`、`flow_steps`)は研究用の入口のものです([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 

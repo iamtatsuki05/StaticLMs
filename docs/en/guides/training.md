@@ -292,7 +292,7 @@ The labels are `gold` (the reference continuation; `nll` and `distinct` only), a
 
 ### Through a generation backend
 
-With `backend: torch` or `backend: onnx`, `staticlm eval` scores the blocks as `StaticLMGenerator` runs the model, one token at a time with its cache on the CPU, and adds `decode_step_ms`, the time of a decode step, to `ce`. The `onnx` settings are arguments too. See [Measure a backend from the command line](generation.md#measure-a-backend-from-the-command-line).
+With `backend: torch` or `backend: onnx`, `staticlm eval` scores the blocks as `StaticLMGenerator` runs the model, one token at a time with its cache on the CPU, and adds `decode_step_ms`, the time of one decode step of a batch (its mean and interval over the batches), to `ce`. The `onnx` settings are arguments too. See [Measure a backend from the command line](generation.md#measure-a-backend-from-the-command-line).
 
 ### Result schema
 
@@ -312,7 +312,7 @@ With `backend: torch` or `backend: onnx`, `staticlm eval` scores the blocks as `
 }
 ```
 
-Every entry in `metrics` has the same three fields. The numbers above only show the shape. With `backend`, the JSON adds `backend` and `backend_settings` (the backend's settings that were given) after `metrics`. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
+Every entry in `metrics` has the same three fields. The numbers above only show the shape. With `backend`, the JSON adds `backend`, `backend_settings` (the backend's settings that were given), `backend_batch_size` and `backend_num_threads` after `metrics`. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
 
 ### From Python
 

@@ -191,10 +191,11 @@ BACKEND_SETTINGS: dict[str, tuple[str, ...]] = {
     'torch': (),
     'onnx': ('num_threads', 'quantize', 'file_name', 'provider', 'export'),
 }
-"""Backend name -> the `EvalArguments` fields that `staticlm eval` passes to its `from_pretrained`."""
+"""Backend name -> the `EvalArguments` fields that `staticlm eval` passes to its `from_pretrained`. A backend not
+listed takes none."""
 
-NOT_FOR_BACKENDS = ('bf16', 'evaluator_name_or_path', 'packing')
-"""Arguments of `staticlm eval` that do not apply when `backend` is set."""
+NOT_FOR_BACKENDS = ('evaluator_name_or_path', 'packing')
+"""Arguments of `staticlm eval` that change what is measured and do not apply when `backend` is set."""
 
 
 @dataclass(config=ConfigDict(extra='forbid'))
@@ -215,7 +216,9 @@ class EvalArguments:
     model_name_or_path: Annotated[str, Field(description='Directory written by save_pretrained, or a Hub id.')]
     output_file: Annotated[str, Field(description='Where to write the JSON result.')]
     per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Blocks per forward pass.')] = 256
-    bf16: Annotated[bool, Field(description='Run under bfloat16 autocast on CUDA. Ignored on CPU.')] = True
+    bf16: Annotated[
+        bool, Field(description='Run under bfloat16 autocast on CUDA. Ignored on CPU and with backend.')
+    ] = True
     bootstrap_samples: Annotated[int, Field(ge=1, description='Resamples for the confidence intervals.')] = 1000
     seed: Annotated[int, Field(description='Seed for the noise, the sampling and the bootstrap.')] = 0
     evaluator_name_or_path: Annotated[
@@ -239,8 +242,8 @@ class EvalArguments:
         BackendName | None,
         Field(
             description='Score the blocks as StaticLMGenerator runs the model: through this backend, on the CPU, one '
-            'token at a time with its cache, adding the time of a decode step (decode_step_ms) to ce. Unset, ce comes '
-            "from the model's full forward."
+            'token at a time with its cache, adding decode_step_ms, the time of one decode step of a batch (mean and '
+            "interval over the batches), to ce. Unset, ce comes from the model's full forward."
         ),
     ] = None
     num_threads: Annotated[
@@ -284,7 +287,8 @@ class EvalArguments:
         if self.backend is not None and self.evaluator_name_or_path is not None:
             raise ValueError('evaluator_name_or_path does not apply with backend, which generates nothing')
         settings = dict.fromkeys(name for names in BACKEND_SETTINGS.values() for name in names)
-        taken = BACKEND_SETTINGS[self.backend] if self.backend is not None else ()
+        # A backend registered in GENERATION_BACKENDS after staticlm takes no setting from the command line.
+        taken = BACKEND_SETTINGS.get(self.backend, ()) if self.backend is not None else ()
         stray = [name for name in settings if self._is_set(name) and name not in taken]
         if stray and self.backend is None:
             raise ValueError(f'{stray} are backend settings, which need backend')
@@ -299,7 +303,7 @@ class EvalArguments:
     def backend_settings(self) -> dict[str, Any]:
         """The settings of `backend` that are set, as keyword arguments of its `from_pretrained`."""
         assert self.backend is not None
-        return {name: getattr(self, name) for name in BACKEND_SETTINGS[self.backend] if self._is_set(name)}
+        return {name: getattr(self, name) for name in BACKEND_SETTINGS.get(self.backend, ()) if self._is_set(name)}
 
 
 class ParsedArguments(NamedTuple):
@@ -507,10 +511,9 @@ def parse_eval_arguments(
     unused = [name for name in generation_arguments if name in given]
     if unused and given.get('evaluator_name_or_path') is None:
         problems.append(f'(eval): {unused} only apply to generation, which needs evaluator_name_or_path')
-    # By presence, not value: bf16 defaults to true, and the default path keeps that default.
     not_for_backend = [name for name in NOT_FOR_BACKENDS if name in given]
     if not_for_backend and given.get('backend') is not None:
-        problems.append(f'(eval): {not_for_backend} do not apply with backend, which scores blocks on the CPU')
+        problems.append(f'(eval): {not_for_backend} do not apply with backend, which scores the blocks alone')
     if given.get('dataset_name') is None and given.get('validation_file') is None:
         problems.append('(data): set dataset_name or validation_file')
     if problems:
