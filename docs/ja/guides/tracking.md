@@ -26,7 +26,7 @@ staticlm train examples/config/train/lm_static.yaml --report_to wandb
 
 ## run の名前
 
-`run_name` は W&B の run 名で、指定しなければ W&B が名前を付けます。TensorBoard では使われません。TensorBoard の書き込み先は、`TENSORBOARD_LOGGING_DIR` を設定していなければ Trainer の既定のディレクトリ `<output_dir>/runs/<日時>_<ホスト名>/` です。再開した run は W&B では別の run になるので、1 つの実験の起動は同じ W&B の group(`WANDB_RUN_GROUP`)にまとめてください。
+`run_name` は W&B の run 名で、指定しなければ W&B が名前を付けます。TensorBoard では使われません。TensorBoard の書き込み先は、`TENSORBOARD_LOGGING_DIR` を設定していなければ Trainer の既定のディレクトリ `<output_dir>/runs/<日時>_<ホスト名>/` です。Trainer の push はこの `runs/` を上げません([保存と共有](training.md#保存と共有)を参照)。自分で呼ぶ `upload_folder` は上げます。再開した run は W&B では別の run になるので、1 つの実験の起動は同じ W&B の group(`WANDB_RUN_GROUP`)にまとめてください。
 
 ## W&B の指定
 

@@ -6,8 +6,9 @@ import torch
 from huggingface_hub import ModelCard
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
-from staticlm.model_card import PLACEHOLDER
+from staticlm.model_card import MARKER, PLACEHOLDER, write_model_card
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.hub import FakeHub
 
 V, D = 11, 4
 COMMIT, SHA256 = 'c' * 40, 'd' * 64
@@ -168,3 +169,51 @@ def test_a_trainer_checkpoint_gets_no_card(tmp_path: Path) -> None:
     _model(StaticLMForCausalLM).save_pretrained(tmp_path / 'checkpoint-2')
 
     assert not (tmp_path / 'checkpoint-2' / 'README.md').exists()
+
+
+@pytest.mark.parametrize('model_class', [StaticLMForCausalLM, StaticLMModel])
+def test_push_to_hub_uploads_the_staticlm_card_naming_the_repository(hub: FakeHub, model_class: Any) -> None:
+    _model(model_class).push_to_hub('user/tiny', tags=['mine'])
+
+    card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
+    assert MARKER in card.content and card.data.library_name == 'staticlm'
+    assert card.data.tags == ['staticlm', 'static-embeddings', model_class.card_pipeline_tag, 'mine']
+    assert '# user/tiny' in card.text and PLACEHOLDER not in card.text
+    assert hub.files('user/tiny') == [
+        'README.md',
+        'config.json',
+        *(['generation_config.json'] * (model_class is StaticLMForCausalLM)),
+        'model.safetensors',
+    ]
+
+
+def test_save_pretrained_with_push_to_hub_uploads_the_staticlm_card_it_keeps(hub: FakeHub, tmp_path: Path) -> None:
+    _model(StaticLMForCausalLM).save_pretrained(tmp_path / 'tiny', push_to_hub=True, repo_id='user/tiny')
+
+    card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
+    assert MARKER in card.content and card.data.library_name == 'staticlm'
+    assert "model='user/tiny'" in card.text
+    assert (tmp_path / 'tiny' / 'README.md').read_text() == hub.text('user/tiny')
+
+
+def test_push_to_hub_keeps_a_hub_card_staticlm_did_not_write_and_adds_the_tags(hub: FakeHub) -> None:
+    hub.repos['user/tiny'] = {'README.md': b'---\nlicense: mit\ntags:\n- mine\n---\n\nMy own words.\n'}
+
+    _model(StaticLMForCausalLM).push_to_hub('user/tiny')
+
+    card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
+    assert card.text.strip() == 'My own words.'
+    assert card.data.license == 'mit' and card.data.tags == ['mine', 'staticlm']
+
+
+def test_push_to_hub_keeps_a_card_the_trainer_wrote(hub: FakeHub, tmp_path: Path) -> None:
+    model = _model(StaticLMForCausalLM)
+    model.save_pretrained(tmp_path)
+    write_model_card(model, tmp_path, model_id='user/tiny', license='mit', hyperparameters={'learning_rate': 0.002})
+    hub.repos['user/tiny'] = {'README.md': (tmp_path / 'README.md').read_bytes()}
+
+    model.push_to_hub('user/tiny', tags=['mine'])
+
+    card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
+    assert MARKER in card.content and card.data.license == 'mit' and '- learning_rate: 0.002' in card.text
+    assert card.data.tags == ['staticlm', 'static-embeddings', 'text-generation', 'mine']

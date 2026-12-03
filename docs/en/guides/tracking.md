@@ -26,7 +26,7 @@ staticlm train examples/config/train/lm_static.yaml --report_to wandb
 
 ## Run name
 
-`run_name` is the W&B run name; without it, W&B picks one. TensorBoard does not use it: it writes to the Trainer's default directory, `<output_dir>/runs/<date-time>_<hostname>/`, unless `TENSORBOARD_LOGGING_DIR` is set. A resumed run is a new W&B run; put the launches of one experiment in the same W&B group (`WANDB_RUN_GROUP`).
+`run_name` is the W&B run name; without it, W&B picks one. TensorBoard does not use it: it writes to the Trainer's default directory, `<output_dir>/runs/<date-time>_<hostname>/`, unless `TENSORBOARD_LOGGING_DIR` is set. A push by the Trainer leaves that `runs/` directory out (see [Saving and sharing](training.md#saving-and-sharing)); `upload_folder` called by hand uploads it. A resumed run is a new W&B run; put the launches of one experiment in the same W&B group (`WANDB_RUN_GROUP`).
 
 ## W&B settings
 

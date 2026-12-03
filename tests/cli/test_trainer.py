@@ -1,6 +1,7 @@
 import json
 import math
 import sys
+import threading
 import time
 from collections.abc import Callable
 from itertools import accumulate
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 import torch
+import transformers.trainer
 from accelerate import Accelerator
 from datasets import Dataset
 from torch.overrides import TorchFunctionMode
@@ -22,7 +24,7 @@ from transformers import (
 
 import staticlm.trainer
 from staticlm.cli.train import build_trainer
-from staticlm.trainer import InputTokenCounter, StaticLMTrainer, optimizer_state_metrics
+from staticlm.trainer import InputTokenCounter, StaticLMTrainer, _leaving_out_unpushed, optimizer_state_metrics
 from staticlm.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
 
@@ -396,3 +398,32 @@ def test_throughput_after_a_resume_leaves_out_the_skipped_data(
     intervals = [e['seconds_per_step'] for e in resumed.state.log_history if 'loss' in e and e['step'] > 10]
     assert len(intervals) == 2
     assert max(intervals) < SLOW / 5 / 2
+
+
+def test_pushes_from_two_threads_leave_the_trainers_hub_api_as_it_was() -> None:
+    original = transformers.trainer.hf_api
+    first_in, first_may_leave, first_left, second_in = (threading.Event() for _ in range(4))
+
+    def first() -> None:
+        with _leaving_out_unpushed():
+            first_in.set()
+            first_may_leave.wait()
+        first_left.set()
+
+    def second() -> None:
+        with _leaving_out_unpushed():
+            second_in.set()
+            first_left.wait()
+
+    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    threads[0].start()
+    first_in.wait()
+    threads[1].start()
+    # Without the lock the second push starts within the first, which then ends first: the order in which the
+    # second would put back the first one's replacement. With it, the second waits, and the wait times out.
+    second_in.wait(timeout=2)
+    first_may_leave.set()
+    for thread in threads:
+        thread.join()
+
+    assert transformers.trainer.hf_api is original

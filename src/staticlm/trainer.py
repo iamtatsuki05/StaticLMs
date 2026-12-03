@@ -1,11 +1,15 @@
 import hashlib
 import math
+import threading
 import time
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any, cast
 
 import torch
+import transformers.trainer
 from accelerate import Accelerator
+from huggingface_hub import CommitInfo, HfApi
 from torch import nn
 from transformers import (
     PreTrainedModel,
@@ -17,6 +21,7 @@ from transformers import (
     TrainingArguments,
 )
 from transformers.modelcard import extract_hyperparameters_from_trainer
+from transformers.trainer import TRAINING_ARGS_NAME
 
 from staticlm.model_card import write_model_card
 from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
@@ -25,6 +30,42 @@ from staticlm.training_args import StaticLMTrainingArguments
 
 RESULT_KEYS = ('train_loss', 'eval_loss', 'eval_perplexity', 'num_input_tokens_seen')
 """The logged values a model card lists, each the last one logged."""
+
+NOT_PUSHED = ('runs/*', TRAINING_ARGS_NAME)
+"""What the Trainer's pushes leave out besides transformers' `checkpoint-*` and `_*`, in `output_dir` and in an
+uploaded checkpoint: TensorBoard's default log directory, whose names hold the host name, and the pickled training
+arguments, which hold `output_dir` as given and `hub_token` when it is set. Both stay on disk."""
+
+
+class _HubApiWithout:
+    """The Trainer's `HfApi`, whose `upload_folder` also leaves out `NOT_PUSHED`. The other calls go to the `HfApi`
+    itself, whose one upload thread keeps the pushes of a run in order."""
+
+    def __init__(self, api: HfApi) -> None:
+        self._api = api
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._api, name)
+
+    def upload_folder(self, *, ignore_patterns: list[str] | None = None, **kwargs: Any) -> Any:
+        return self._api.upload_folder(ignore_patterns=[*(ignore_patterns or []), *NOT_PUSHED], **kwargs)
+
+
+_PUSH_LOCK = threading.RLock()
+"""Held through a push, so that pushes from threads of one process do not restore each other's `hf_api`."""
+
+
+@contextmanager
+def _leaving_out_unpushed() -> Iterator[None]:
+    # Trainer.push_to_hub and Trainer._push_from_checkpoint fix their ignore patterns and upload through this
+    # module-level function; replacing it during the call is the one place that reaches all three uploads.
+    with _PUSH_LOCK:
+        hf_api = transformers.trainer.hf_api
+        transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api()))
+        try:
+            yield
+        finally:
+            transformers.trainer.hf_api = hf_api
 
 
 def input_tokens(inputs: Mapping[str, Any]) -> torch.Tensor | int:
@@ -201,6 +242,8 @@ class StaticLMTrainer(Trainer):
     `num_input_tokens_seen`, counted by `InputTokenCounter` unless `include_num_input_tokens_seen` turns on the
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
+    Every push to the Hub, at the end (`push_to_hub`) and during training (`hub_strategy`), leaves out `NOT_PUSHED`.
+
     Args:
         card_datasets (`list[str]`, *optional*):
             Hub ids of the training datasets, which the model card (`create_model_card`) lists.
@@ -336,6 +379,15 @@ class StaticLMTrainer(Trainer):
             results=results,
             best_step=best,
         )
+
+    def push_to_hub(self, *args: Any, **kwargs: Any) -> CommitInfo:
+        """`Trainer.push_to_hub`, which leaves `NOT_PUSHED` out of the upload as well."""
+        with _leaving_out_unpushed():
+            return super().push_to_hub(*args, **kwargs)
+
+    def _push_from_checkpoint(self, checkpoint_folder: str) -> None:
+        with _leaving_out_unpushed():
+            super()._push_from_checkpoint(checkpoint_folder)
 
     def _check_static_tables_match(self) -> None:
         # DDP and DeepSpeed broadcast no buffer, the static tables included, so each process trains with the tables
