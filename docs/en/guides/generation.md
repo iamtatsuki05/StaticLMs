@@ -198,6 +198,22 @@ Decode step in ms with trained weights in float32, batch 1, a prompt of 16 token
 
 Against the fastest setting of each run, ONNX Runtime's default took 1.6 to 9.7 times as long under the restricted CPU set and 1.0 to 1.3 times on the whole machine. 4 threads took 1.0 to 1.2 times everywhere, and 1 thread up to 2.2 times. More threads do not always help at batch 1: each decode step is a few small matrix-vector products, and threads add their own overhead. The fastest count depends on the machine and the model: in the measurement at the top of this page, 2 threads were fastest for `small_only` with 64 learned columns and for `static` over potion-base-2M. Measure yours, with `num_threads` of 1, 2, 4 and 8 and with `0`.
 
+## Measure a backend from the command line
+
+`staticlm eval --backend` scores held-out blocks the way the generator runs the model, and times its decode step:
+
+```bash
+staticlm eval --model_name_or_path outputs/causal_lm --output_file eval.json --validation_file dev.parquet \
+    --backend onnx --num_threads 4 --quantize output --per_device_eval_batch_size 1 --max_eval_samples 100
+```
+
+The model is loaded with `StaticLMGenerator.from_pretrained(..., backend=...)`, and each block is fed to the backend one token at a time with its cache, on the CPU, as `generate` feeds it but with the block's own next token in place of a generated one. The `onnx` settings are flags of the same names: `num_threads`, `quantize`, `file_name`, `provider` and `export`. `session_options` and `provider_options` are objects, so they are set from Python only. `torch` takes no setting: its thread count is a setting of the whole process (`torch.set_num_threads`), which a command line flag would change for the caller of `evaluate` too, so set `OMP_NUM_THREADS` in the environment instead. `bf16`, `packing` and `evaluator_name_or_path` do not apply and are refused with `--backend`. The result records `backend` and the settings given (`backend_settings`), and holds two metrics:
+
+- `ce`: the mean cross-entropy of each block's next tokens, the first token not scored, defined as without `--backend`. With `--backend torch` and a float32 model it is the `ce` of the full forward up to float rounding.
+- `decode_step_ms`: the mean wall time of one call of the backend over the steps of a block but the first, whose context is 2 to `block_size - 1` tokens. The first step, on an empty cache, is left out. The steps are teacher-forced over the whole block, so the context runs to 511 tokens for blocks of 512; the step times in the tables above come from a prompt of 16 tokens and 256 new tokens, and do not compare with it. The time is that of a batch: with `--per_device_eval_batch_size 1`, the time for one text.
+
+The loss an int8 graph adds is the difference of two runs on the same blocks: `ce` with `--quantize output` minus `ce` with `--backend onnx` alone. It depends on the batch size, because ONNX Runtime's dynamic quantization takes one scale for the activations of the whole batch. On the `learned` model of the table above, on an Apple M1 Max, over 100 blocks of 512 tokens (`--add_special_tokens false`, as measured there), `--backend onnx` gave 4.2028, the `ce` of the full forward, and `--quantize output` gave 4.2056 (+0.0028) with `--per_device_eval_batch_size 1` and 4.2070 (+0.0043) with 20, the batch size of the Apple M1 Max measurement above, which it reproduces. Batch 1 is what the generation of one text sees. The step time depends on the load of the machine; compare runs made one after another, and read them as ratios.
+
 ## Add a backend
 
 See [extending.md](extending.md#add-a-generation-backend).

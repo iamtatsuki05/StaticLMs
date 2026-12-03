@@ -290,6 +290,10 @@ With `evaluator_name_or_path` set, `staticlm eval` also continues each block and
 
 The labels are `gold` (the reference continuation; `nll` and `distinct` only), and `sample_t<T>` for a `static_lm` sampled at each of `temperatures`. The evaluator scores in float32 even with `bf16: true`, as in the prototype. Differences from the prototype: `distinct` gets a per-block interval (the prototype averaged it per batch of 64). `temperatures` must be distinct, positive values.
 
+### Through a generation backend
+
+With `backend: torch` or `backend: onnx`, `staticlm eval` scores the blocks as `StaticLMGenerator` runs the model, one token at a time with its cache on the CPU, and adds `decode_step_ms`, the time of a decode step, to `ce`. The `onnx` settings are arguments too. See [Measure a backend from the command line](generation.md#measure-a-backend-from-the-command-line).
+
 ### Result schema
 
 ```json
@@ -308,7 +312,7 @@ The labels are `gold` (the reference continuation; `nll` and `distinct` only), a
 }
 ```
 
-Every entry in `metrics` has the same three fields. The numbers above only show the shape. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
+Every entry in `metrics` has the same three fields. The numbers above only show the shape. With `backend`, the JSON adds `backend` and `backend_settings` (the backend's settings that were given) after `metrics`. The schema is `staticlm.evaluation.EvaluationResult` (`EvaluationResult.model_json_schema()`).
 
 ### From Python
 

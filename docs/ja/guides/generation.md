@@ -198,6 +198,22 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 各計測で最速の設定と比べると、ONNX Runtime の既定は、CPU を制限した環境で 1.6〜9.7 倍、マシン全体を使える環境で 1.0〜1.3 倍の時間がかかりました。4 スレッドはどの環境でも 1.0〜1.2 倍、1 スレッドは最大 2.2 倍です。batch 1 では、スレッドを増やすほど速いとは限りません。decode の 1 step は小さな行列とベクトルの積がいくつかで、スレッドにはそれ自体の負担があります。最速のスレッド数はマシンとモデルで変わります。このページの最初の計測では、学習する列 64 の `small_only` と potion-base-2M を読む `static` は 2 スレッドが最速でした。`num_threads` を 1、2、4、8 と `0` にして、自分の環境で測ってください。
 
+## コマンドラインで backend を測る
+
+`staticlm eval --backend` は、生成と同じ方法でモデルを動かして held-out のブロックを採点し、decode の 1 step の時間を測ります。
+
+```bash
+staticlm eval --model_name_or_path outputs/causal_lm --output_file eval.json --validation_file dev.parquet \
+    --backend onnx --num_threads 4 --quantize output --per_device_eval_batch_size 1 --max_eval_samples 100
+```
+
+モデルは `StaticLMGenerator.from_pretrained(..., backend=...)` で読み込みます。各ブロックは CPU 上で cache を使いながら 1 トークンずつ backend に入力します。`generate` と同じ入れ方ですが、生成したトークンの代わりにブロック自身の次のトークンを入れます。`onnx` の設定は同じ名前の引数で指定できます(`num_threads`、`quantize`、`file_name`、`provider`、`export`)。`session_options` と `provider_options` はオブジェクトなので、Python からしか指定できません。`torch` に設定はありません。torch のスレッド数はプロセス全体の設定(`torch.set_num_threads`)で、引数にすると `evaluate` を呼んだ側のスレッド数まで変わってしまうためです。変えたいときは環境変数 `OMP_NUM_THREADS` を設定してください。`--backend` と一緒に `bf16`、`packing`、`evaluator_name_or_path` を指定するとエラーになります。結果には `backend` と、指定した設定(`backend_settings`)が記録され、次の 2 つの指標が入ります。
+
+- `ce`: 各ブロックの次トークンの cross-entropy の平均で、ブロックの最初のトークンは採点しません。`--backend` なしと同じ定義です。`--backend torch` で float32 のモデルなら、full forward の `ce` と浮動小数点の丸めの範囲で一致します。
+- `decode_step_ms`: ブロックの最初を除く各 step での backend の 1 回の呼び出しにかかった実時間の平均です。context は 2〜`block_size - 1` トークンです。cache が空の最初の step は含めません。ブロック全体を teacher forcing で進めるので、512 トークンのブロックなら context は 511 トークンまで伸びます。上の表の step の時間は prompt 16 トークンと新しいトークン 256 で測ったもので、これとは比べられません。時間は batch あたりなので、`--per_device_eval_batch_size 1` なら 1 テキストあたりの時間です。
+
+int8 のグラフで増える損失は、同じブロックでの 2 回の実行の差で読みます。`--quantize output` の `ce` から、`--backend onnx` だけの `ce` を引きます。この差は batch の大きさで変わります。ONNX Runtime の動的量子化は、batch 全体の activation に 1 つの scale を使うためです。上の表の `learned` のモデルを Apple M1 Max で、512 トークンのブロック 100 個(上の計測と同じく `--add_special_tokens false`)で測ると、`--backend onnx` は full forward の `ce` と同じ 4.2028、`--quantize output` は `--per_device_eval_batch_size 1` で 4.2056(+0.0028)、20 で 4.2070(+0.0043)でした。20 は上の Apple M1 Max の計測の batch の大きさで、その値を再現しています。1 テキストを生成するときに当たるのは batch 1 です。step の時間はマシンの負荷で変わるので、続けて実行した結果どうしを比で読んでください。
+
 ## backend を足す
 
 [extending.md](extending.md#生成の-backend-を足す) を見てください。
