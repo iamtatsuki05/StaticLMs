@@ -5,7 +5,7 @@
     python -m staticlm_research.scaling fit TABLE.csv --budget 0.353 > fit.json
 
 The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
-dimension 64 and d_model / n_layer = 64 (Llama by default, 2026-12-03; another body is an argument); seven data
+dimension 64 and d_model / n_layer = 64, the lfm2 body (decided 2026-12-03; the Llama body is an ablation); seven data
 budgets, 1/8 to 8 FineWeb files, the first blocks of the token block directories in file order, so that a smaller
 budget is the start of a larger one; batch 128 x 512 (S4-S7 as 64 x 2); the schedule warmup_stable_decay with a
 linear decay to 0 over the last 30% of the run's steps (`wsd:0.3`, 2026-12-03: three cosine runs, to 0 and to 10%,
@@ -43,9 +43,8 @@ TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008')
 """The training files in the order a run reads their blocks; 007 is held out (its first blocks are the dev set)."""
 MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
-300-step pilots: at 128, S3 runs on a 3090 (14.8 GiB peak) and S4 runs out of memory there (the fp32 loss over the
-logits asks for 7.2 GiB more); S7 at 64 x 2 peaks at 16.5 GiB on an A6000. So with these micro-batches
-every size fits an A100, A6000 or 3090."""
+300-step pilots of the lfm2 body, StaticLM, on a 3090: S3 at 128 x 1 peaks at 18.4 GiB, S4 at 64 x 2 at 10.3, S7
+at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every size fits an A100, A6000 or 3090."""
 
 
 BODIES = ('lfm2', 'llama')
@@ -107,7 +106,7 @@ class Size:
         d = self.d_model
         return self.body(body) + VOCAB * d + d * VOCAB + VOCAB
 
-    def flops_per_token(self, body: str = 'lfm2') -> int:
+    def flops_per_token(self, body: str = 'lfm2', family: str = 'static') -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
         512-token context, in the attention layers only."""
@@ -118,7 +117,9 @@ class Size:
             types = self.layer_types()
             conv, attention = types.count('conv'), types.count('full_attention')
             blocks = self.n_layer * (4 * d * d + 3 * d * self.lfm2_intermediate()) + conv * 3 * d
-        matrices = blocks + (STATIC_DIM + SMALL_DIM) * d + d * VOCAB
+        # The twin looks its input up in a table: no projection.
+        projection = (STATIC_DIM + SMALL_DIM) * d if family == 'static' else 0
+        matrices = blocks + projection + d * VOCAB
         return 6 * matrices + 6 * attention * CONTEXT * d
 
     def lfm2_config(self) -> dict[str, Any]:
@@ -155,6 +156,8 @@ TOKENS_PER_STEP = BATCH * CONTEXT
 
 
 def lr_centre(size: Size, body: str = 'lfm2') -> float:
+    """The centre of a size's sweep: 3e-3, the best rate measured at S2 (GPT-2 body, 12.85M trainable), scaled by
+    Porian et al.'s N^-0.36. Only a centre: the sweep spans x0.5 to x2 around it and the fit replaces it."""
     return 3e-3 * (size.trainable_static(body) / 12.85e6) ** -0.36
 
 
@@ -180,6 +183,16 @@ size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3)); the lfm2 sizes have 
 (`python -m staticlm_research.scaling configs`)."""
 
 
+OPTIMISATION_DEFAULTS = {
+    'batch': BATCH,
+    'adam_beta1': 0.9,
+    'adam_beta2': 0.95,
+    'weight_decay': 0.01,
+    'max_grad_norm': 1.0,
+}
+"""The optimisation settings of the first tagged sweep (p1lr_d0.353_r78fb0b, lfm2, wsd:0.3)."""
+
+
 @dataclass(frozen=True)
 class Recipe:
     """What a sweep and its grid are run with: the body (one of `BODIES`, which also sets the parameter counts the
@@ -191,6 +204,11 @@ class Recipe:
     model_config: str = ''
     size_overrides: str | None = None
     schedule: str = 'wsd:0.3'
+    batch: int = BATCH
+    adam_beta1: float = 0.9
+    adam_beta2: float = 0.95
+    weight_decay: float = 0.01
+    max_grad_norm: float = 1.0
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
@@ -198,18 +216,29 @@ class Recipe:
         config, overrides = BODY_DEFAULTS[self.body]
         object.__setattr__(self, 'model_config', self.model_config or config)
         object.__setattr__(self, 'size_overrides', overrides if self.size_overrides is None else self.size_overrides)
-        if Path(self.model_config).is_absolute():
-            # A grid file goes to W&B and may be committed: it names files relative to the run root only.
-            raise ValueError(
-                f'model_config must be relative to the run root, not an absolute path: {self.model_config}'
-            )
+        path = Path(self.model_config)
+        if path.is_absolute() or self.model_config.startswith('~') or '..' in path.parts:
+            # A grid file goes to W&B and may be committed: it names files inside the run root only.
+            raise ValueError(f'model_config must be a path inside the run root: {self.model_config}')
 
     @property
     def tag(self) -> str:
         """Six hex digits of the recipe, in every run name, so that runs of another body or schedule never take
         the place of these."""
-        text = json.dumps([self.body, self.model_config, self.size_overrides, self.schedule])
+        fields = [self.body, self.model_config, self.size_overrides, self.schedule]
+        # The optimisation settings enter only where they differ from those of the first tagged sweep, so that its
+        # tag (and its finished runs) stay valid; a change of any of them gives other names.
+        changed = {
+            name: getattr(self, name) for name, first in OPTIMISATION_DEFAULTS.items() if getattr(self, name) != first
+        }
+        text = json.dumps([*fields, changed] if changed else fields)
         return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
+
+    def optimisation_flags(self) -> str:
+        return (
+            f'--adam_beta1 {self.adam_beta1} --adam_beta2 {self.adam_beta2} --weight_decay {self.weight_decay} '
+            f'--max_grad_norm {self.max_grad_norm}'
+        )
 
     def config(self, size: Size) -> str:
         return self.model_config.format(size=size.name)
@@ -232,8 +261,7 @@ class Recipe:
 
 COMMON = (
     f'--validation_blocks {BLOCKS.format("007")} --block_size 512 --num_train_epochs 1 '
-    f'--per_device_train_batch_size {BATCH} --dataloader_drop_last true '
-    '--adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 --max_grad_norm 1.0 --bf16 true --torch_compile true '
+    '--dataloader_drop_last true --bf16 true --torch_compile true '
     '--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 --downstream_eval_suite training '
     '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
 )
@@ -245,20 +273,18 @@ def run_flags(size: Size, budget: str, lr: float, recipe: Recipe = Recipe()) -> 
 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
-    total = steps(budget)
+    samples = steps(budget) * BATCH  # the budget's blocks, whatever the batch
+    total = samples // recipe.batch
     overrides = f'--text_config_overrides {recipe.overrides(size)} ' if recipe.overrides(size) else ''
     files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
     eval_steps = max(1, math.ceil(total / 20))
-    micro = MICRO_BATCH.get(size.name, BATCH)
-    batch = (
-        f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {BATCH // micro}'
-        if micro < BATCH
-        else ''
-    )
+    micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+    batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
     return (
         f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
         f'--config_name {recipe.config(size)} {overrides}{recipe.schedule_flags(total)} '
-        f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget, recipe.body)} '
+        f'--max_train_samples {samples} --warmup_steps {warmup_steps(size, budget, recipe.body) * BATCH // recipe.batch} '
+        f'{recipe.optimisation_flags()} '
         f'--learning_rate {lr:.3e} '
         f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
     )
@@ -360,8 +386,26 @@ def best_lr(points: list[tuple[float, float]]) -> tuple[float, bool]:
 
 
 SWEEP_RUN = re.compile(r'^p1lr_d(?P<budget>[0-9.]+)_(?P<tag>r[0-9a-f]{6})_(?P<family>[a-z]+)_(?P<size>S[0-9]+)_')
-RECIPE_COLUMNS = ('config_name', 'lr_scheduler_type', 'data')
-"""Columns of the export that must agree within one family's sweep (the schedule's kwargs differ only with the budget)."""
+RECIPE_COLUMNS = (
+    'config_name',
+    'lr_scheduler_type',
+    'lr_scheduler_kwargs',
+    'data',
+    'adam_beta1',
+    'adam_beta2',
+    'weight_decay',
+    'max_grad_norm',
+    'max_train_samples',
+)
+"""Columns of the export that every row of a sweep must have, and that must agree within one family (the model
+config with its size's name taken out: the lfm2 body has one file per size)."""
+
+
+def recipe_values(row: dict[str, str]) -> tuple[str, ...]:
+    values = {column: row.get(column) or '' for column in RECIPE_COLUMNS}
+    values['config_name'] = re.sub(r'S[0-9]+', '{size}', values['config_name'])
+    batch = int(row.get('per_device_train_batch_size') or 0) * int(row.get('gradient_accumulation_steps') or 1)
+    return (*values.values(), str(batch))
 
 
 def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
@@ -380,12 +424,20 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
             f'the table holds sweeps of {len(tags)} recipes ({tags}); export one: --runs "p1lr_d{budget}_<tag>_*"'
         )
     result: dict[str, Any] = {'recipe_tag': tags[0] if tags else None}
+    for match, row in sweep:
+        missing_columns = [column for column in RECIPE_COLUMNS if not row.get(column)]
+        if missing_columns:
+            raise ValueError(f'{row["run"]} has no {missing_columns}: export it again with this code')
     for family in FAMILIES:
         mine = [(match, row) for match, row in sweep if match['family'] == family]
-        for column in RECIPE_COLUMNS:
-            values = sorted({row.get(column, '') for _, row in mine})
-            if len(values) > 1:
-                raise ValueError(f'{family}: the sweep mixes {column} values {values}')
+        recipes = sorted({recipe_values(row) for _, row in mine})
+        if len(recipes) > 1:
+            differing = [
+                name
+                for index, name in enumerate([*RECIPE_COLUMNS, 'batch'])
+                if len({recipe[index] for recipe in recipes}) > 1
+            ]
+            raise ValueError(f'{family}: the sweep mixes values of {differing}')
         points: dict[str, list[tuple[float, float]]] = {}
         params: dict[str, int] = {}
         for match, row in mine:

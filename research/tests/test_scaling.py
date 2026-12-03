@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from transformers import LlamaConfig, LlamaModel
 
+from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
     SIZES,
     SMALL_DIM,
@@ -61,28 +62,6 @@ def test_the_lr_sweep_has_five_rates_per_size_and_family_and_holds_s7_back() -> 
     assert all('input_embedding=learned' in run.flags for run in runs if '_twin_' in run.name)
 
 
-def test_the_fit_recovers_a_power_law_of_the_best_rates() -> None:
-    rows = []
-    for size in SIZES[:5]:
-        n = size.trainable_static()
-        best = math.exp(-1.0 - 0.4 * math.log(n))
-        for m in (0.5, 0.71, 1, 1.41, 2):
-            lr = best * m * 1.1  # the true best is off the centre
-            loss = 4.0 + 0.3 * math.log(lr / best) ** 2
-            rows.append(
-                {
-                    'run': f'p1lr_d0.353_{T}_static_{size.name}_x{m}_s0',
-                    'learning_rate': str(lr),
-                    'dev_ce': str(loss),
-                    'params_trainable': str(n),
-                }
-            )
-    fit = fit_lr(rows)['static']
-    assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
-    assert fit['intercept'] == pytest.approx(-1.0, abs=1e-5)
-    assert not any(best['at_edge'] for best in fit['best'].values())
-
-
 def test_each_familys_column_reads_its_law_at_its_own_parameter_count() -> None:
     fit = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
     runs = {run.name: run for run in expand(column_grid('0.706', fit))}
@@ -121,7 +100,10 @@ def test_the_largest_sizes_accumulate_to_the_same_step() -> None:
     s7 = runs[f'p1lr_d0.353_{T}_static_S7_x1_s0'].flags
     assert s7.split('--per_device_train_batch_size ')[-1].split()[0] == '64'
     assert '--gradient_accumulation_steps 2' in s7
-    assert '--gradient_accumulation_steps' not in runs[f'p1lr_d0.353_{T}_static_S3_x1_s0'].flags
+    assert (
+        '--per_device_train_batch_size 128 --gradient_accumulation_steps 1'
+        in runs[f'p1lr_d0.353_{T}_static_S3_x1_s0'].flags
+    )
 
 
 def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
@@ -135,29 +117,6 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
     assert blocks('1.41') == ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']
     assert blocks('5.65')[-2:] == ['data/token_blocks/fineweb_006', 'data/token_blocks/fineweb_008']  # not 007
     assert '--validation_blocks data/token_blocks/fineweb_007' in next(iter(expand(column_grid('0.088', fit)))).flags
-
-
-def test_a_size_with_an_incomplete_sweep_is_left_out_of_the_fit_by_name() -> None:
-    rows = []
-    for size in SIZES[:4]:
-        n = size.trainable_static()
-        best = math.exp(-1.0 - 0.4 * math.log(n))
-        multipliers = (0.5, 0.71, 1, 1.41, 2) if size.name != 'S1' else (0.5, 1)  # S1 lost three runs
-        for m in multipliers:
-            lr = best * m * 1.1
-            rows.append(
-                {
-                    'run': f'p1lr_d0.353_{T}_static_{size.name}_x{m}_s0',
-                    'learning_rate': str(lr),
-                    'dev_ce': str(4.0 + 0.3 * math.log(lr / best) ** 2),
-                    'params_trainable': str(n),
-                }
-            )
-    fit = fit_lr(rows)['static']
-    assert fit['incomplete_sizes'] == ['S1'] and 'S1' not in fit['best']
-    assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
-    with pytest.raises(ValueError, match='at least 3'):
-        fit_lr([row for row in rows if '_S0_' in row['run'] or '_S1_' in row['run']])
 
 
 def test_the_body_and_the_schedule_are_arguments() -> None:
@@ -188,39 +147,10 @@ def test_the_body_and_the_schedule_are_arguments() -> None:
         Recipe(schedule='linear:0').schedule_flags(10)
 
 
-def test_a_changed_recipe_names_other_runs_and_its_fit_refuses_a_mixed_table() -> None:
-    wsd, cosine = Recipe(), Recipe(schedule='cosine:0.1')
-    assert wsd.tag != cosine.tag
-    assert not {run.name for run in expand(lr_sweep_grid(recipe=wsd))} & {
-        run.name for run in expand(lr_sweep_grid(recipe=cosine))
-    }
-    row = {
-        'learning_rate': '1e-3',
-        'dev_ce': '4.0',
-        'params_trainable': '1',
-        'config_name': 'c',
-        'data': 'token_blocks',
-        'lr_scheduler_type': 'warmup_stable_decay',
-    }
-    two_recipes = [
-        row | {'run': f'p1lr_d0.353_{wsd.tag}_static_S0_x1_s0'},
-        row | {'run': f'p1lr_d0.353_{cosine.tag}_static_S0_x1_s0'},
-    ]
-    with pytest.raises(ValueError, match='2 recipes'):
-        fit_lr(two_recipes)
-    mixed = [
-        row | {'run': f'p1lr_d0.353_{T}_static_S0_x1_s0'},
-        row | {'run': f'p1lr_d0.353_{T}_static_S1_x1_s0', 'data': 'text'},
-    ]
-    with pytest.raises(ValueError, match='mixes data'):
-        fit_lr(mixed)
-    with pytest.raises(ValueError, match='fitted on the sweep of recipe'):
-        column_grid('0.706', {'recipe_tag': cosine.tag, 'static': {}, 'twin': {}}, recipe=wsd)
-
-
 def test_an_absolute_model_config_is_refused() -> None:
-    with pytest.raises(ValueError, match='relative to the run root'):
-        Recipe(model_config='/home/someone/configs/body.json')
+    for path in ('/home/someone/configs/body.json', '../../../home/someone/body.json', '~someone/body.json'):
+        with pytest.raises(ValueError, match='inside the run root'):
+            Recipe(model_config=path)
     with pytest.raises(SystemExit):
         main(['grid', 'lr_sweep', '--model_config', '/home/someone/configs/body.json'])
 
@@ -250,3 +180,77 @@ def test_the_lfm2_config_files_are_the_generators() -> None:
     for size in SIZES:
         assert json.loads((directory / f'lm_lfm2_{size.name}.json').read_text()) == size.lfm2_config()
     assert SIZES[2].lfm2_config()['text_config']['layer_types'] == ['conv', 'full_attention'] * 2
+
+
+def sweep_table(recipe: Recipe, sizes: list[Size], lost: tuple[str, ...] = ()) -> list[dict[str, str]]:
+    """Export rows of `lr_sweep_grid(recipe)`'s static runs at `sizes`, their recipe columns read from the runs'
+    own flags as the export reads them, with dev CEs from a known law: the best rate exp(-1) N^-0.4, 1.1 x off each
+    sweep's centre. `lost` names runs that never finished."""
+    rows = []
+    for run in expand(lr_sweep_grid(recipe=recipe)):
+        size = next((size for size in sizes if f'_static_{size.name}_' in run.name), None)
+        if size is None or run.name in lost:
+            continue
+        flags = flag_values(run.flags)
+        n = size.trainable_static(recipe.body)
+        best = math.exp(-1.0 - 0.4 * math.log(n))
+        multiplier = float(run.name.split('_x')[1].split('_')[0])
+        lr = best * multiplier * 1.1
+        rows.append(
+            flags
+            | {
+                'run': run.name,
+                'learning_rate': str(lr),
+                'params_trainable': str(n),
+                'data': 'token_blocks',
+                'dev_ce': str(4.0 + 0.3 * math.log(lr / best) ** 2),
+            }
+        )
+    return rows
+
+
+def test_the_fit_of_an_lfm2_sweep_recovers_a_power_law_of_the_best_rates() -> None:
+    # The lfm2 body has one model config per size: the fit must take that for one recipe.
+    fit = fit_lr(sweep_table(Recipe(), SIZES[:5]))
+    assert fit['recipe_tag'] == Recipe().tag
+    assert fit['static']['slope'] == pytest.approx(-0.4, abs=1e-6)
+    assert fit['static']['intercept'] == pytest.approx(-1.0, abs=1e-5)
+    assert not any(best['at_edge'] for best in fit['static']['best'].values())
+    llama = fit_lr(sweep_table(Recipe(body='llama'), SIZES[:5]))
+    assert llama['static']['slope'] == pytest.approx(-0.4, abs=1e-6)
+
+
+def test_a_size_with_an_incomplete_sweep_is_left_out_of_the_fit_by_name() -> None:
+    lost = tuple(f'p1lr_d0.353_{T}_static_S1_x{m}_s0' for m in ('0.71', '1.41', '2'))
+    fit = fit_lr(sweep_table(Recipe(), SIZES[:4], lost))['static']
+    assert fit['incomplete_sizes'] == ['S1'] and 'S1' not in fit['best']
+    assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
+    with pytest.raises(ValueError, match='at least 3'):
+        fit_lr(sweep_table(Recipe(), SIZES[:2]))
+
+
+def test_a_changed_recipe_names_other_runs_and_its_fit_refuses_a_mixed_table() -> None:
+    wsd, cosine, beta = Recipe(), Recipe(schedule='cosine:0.1'), Recipe(adam_beta2=0.99)
+    assert len({wsd.tag, cosine.tag, beta.tag}) == 3
+    assert not {run.name for run in expand(lr_sweep_grid(recipe=wsd))} & {
+        r.name for r in expand(lr_sweep_grid(recipe=beta))
+    }
+    with pytest.raises(ValueError, match='2 recipes'):
+        fit_lr(sweep_table(wsd, SIZES[:3]) + sweep_table(cosine, SIZES[3:5]))
+    rows = sweep_table(wsd, SIZES[:3])
+    rows[0] = rows[0] | {'adam_beta2': '0.99'}  # one run of another optimiser under the same tag
+    with pytest.raises(ValueError, match='adam_beta2'):
+        fit_lr(rows)
+    rows = sweep_table(wsd, SIZES[:3])
+    rows[1] = {key: value for key, value in rows[1].items() if key != 'lr_scheduler_kwargs'}  # an old export
+    with pytest.raises(ValueError, match='export it again'):
+        fit_lr(rows)
+    with pytest.raises(ValueError, match='fitted on the sweep of recipe'):
+        column_grid('0.706', {'recipe_tag': cosine.tag, 'static': {}, 'twin': {}}, recipe=wsd)
+
+
+def test_the_twin_has_no_input_projection_in_its_flops() -> None:
+    s0 = SIZES[0]
+    assert (
+        s0.flops_per_token('lfm2', 'static') - s0.flops_per_token('lfm2', 'twin') == 6 * (STATIC_DIM + SMALL_DIM) * 128
+    )

@@ -232,3 +232,14 @@ def test_progress_resets_the_failure_count_of_a_long_chain(root: Path) -> None:
     assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
     crash(root, slurm, 'g_S0_s0', 'started\n')  # failure 1 again since the progress, not 2
     assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+
+
+def test_reaching_again_a_step_already_reached_is_no_progress(root: Path) -> None:
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    crash(root, slurm, 'g_S0_s0', '100\n')  # progress
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', 'started\n')  # failure 1, the checkpoint lost
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', '100\n')  # back at 100: not further than before, failure 2
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s1']
