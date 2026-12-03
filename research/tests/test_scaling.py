@@ -7,7 +7,11 @@ from transformers import LlamaConfig, LlamaModel
 
 from staticlm_research.scaling import (
     SIZES,
+    SMALL_DIM,
+    STATIC_DIM,
+    VOCAB,
     Recipe,
+    Size,
     best_lr,
     column_grid,
     fit_lr,
@@ -34,7 +38,7 @@ def test_the_body_count_is_the_llama_models_without_its_token_table(size) -> Non
         vocab_size=1,
     )
     model = LlamaModel(config)
-    assert size.body() == sum(p.numel() for p in model.parameters()) - model.embed_tokens.weight.numel()
+    assert size.body('llama') == sum(p.numel() for p in model.parameters()) - model.embed_tokens.weight.numel()
 
 
 def test_budgets_warmup_and_rates_follow_the_design() -> None:
@@ -158,14 +162,15 @@ def test_a_size_with_an_incomplete_sweep_is_left_out_of_the_fit_by_name() -> Non
 
 def test_the_body_and_the_schedule_are_arguments() -> None:
     recipe = Recipe(
-        model_config='configs/lfm2.json',
+        body='llama',
+        model_config='configs/other.json',
         size_overrides='hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads}',
         schedule='wsd:0.3',
     )
     run = next(
         run for run in expand(lr_sweep_grid(recipe=recipe)) if run.name == f'p1lr_d0.353_{recipe.tag}_static_S2_x1_s0'
     )
-    assert '--config_name configs/lfm2.json' in run.flags
+    assert '--config_name configs/other.json' in run.flags
     assert '--text_config_overrides hidden_size=256,num_hidden_layers=4,num_attention_heads=4 ' in run.flags
     decay = round(0.3 * steps('0.353'))
     assert f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{decay},' in run.flags
@@ -175,7 +180,10 @@ def test_the_body_and_the_schedule_are_arguments() -> None:
         f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{default_decay},'
         in default.flags
     )
-    assert 'num_key_value_heads=4,intermediate_size=683' in default.flags
+    assert '--config_name code/research/config/model/lfm2/lm_lfm2_S2.json ' in default.flags  # the lfm2 body
+    assert '--text_config_overrides' not in default.flags
+    llama = next(r for r in expand(lr_sweep_grid(recipe=Recipe(body='llama'))) if r.name.endswith('_static_S2_x1_s0'))
+    assert 'num_key_value_heads=4,intermediate_size=683' in llama.flags
     with pytest.raises(ValueError, match='cosine'):
         Recipe(schedule='linear:0').schedule_flags(10)
 
@@ -215,3 +223,30 @@ def test_an_absolute_model_config_is_refused() -> None:
         Recipe(model_config='/home/someone/configs/body.json')
     with pytest.raises(SystemExit):
         main(['grid', 'lr_sweep', '--model_config', '/home/someone/configs/body.json'])
+
+
+@pytest.mark.parametrize('size', [SIZES[0], SIZES[4]], ids=lambda size: size.name)
+def test_the_lfm2_counts_are_the_real_models(size: Size) -> None:
+    import torch
+    from transformers import Lfm2Config, Lfm2Model
+
+    text = dict(size.lfm2_config()['text_config'])
+    text.pop('model_type')
+    with torch.device('meta'):
+        model = Lfm2Model(Lfm2Config(**text))
+    real = sum(p.numel() for p in model.parameters()) - model.embed_tokens.weight.numel()
+    assert size.body('lfm2') == real
+    # Matched to the Llama body of the size within 0.1%.
+    assert abs(real - size.body('llama')) / size.body('llama') < 1e-3
+    # The FLOPs: every weight of the blocks but the RMSNorms, 6 FLOPs each, the convolution kernels included.
+    weights = sum(p.numel() for name, p in model.named_parameters() if 'norm' not in name and 'embed' not in name)
+    attention = size.layer_types().count('full_attention')
+    extra = 6 * ((STATIC_DIM + SMALL_DIM) * size.d_model + size.d_model * VOCAB) + 6 * attention * 512 * size.d_model
+    assert size.flops_per_token('lfm2') == 6 * weights + extra
+
+
+def test_the_lfm2_config_files_are_the_generators() -> None:
+    directory = Path(__file__).parents[1] / 'config' / 'model' / 'lfm2'
+    for size in SIZES:
+        assert json.loads((directory / f'lm_lfm2_{size.name}.json').read_text()) == size.lfm2_config()
+    assert SIZES[2].lfm2_config()['text_config']['layer_types'] == ['conv', 'full_attention'] * 2

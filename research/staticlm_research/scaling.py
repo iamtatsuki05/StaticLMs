@@ -48,10 +48,16 @@ logits asks for 7.2 GiB more); S7 at 64 x 2 peaks at 16.5 GiB on an A6000. So wi
 every size fits an A100, A6000 or 3090."""
 
 
+BODIES = ('lfm2', 'llama')
+"""The bodies of the ladder. `lfm2` (the decision of 2026-12-03): LFM2's gated short convolutions (kernel 3) and full
+attention, alternating from a convolution, SwiGLU FFN, its width chosen so that the body holds as many parameters as
+the Llama body of that size. `llama`: RoPE attention with as many key/value heads as heads, SwiGLU of width
+round(8 d / 3); the fallback and an ablation. Both: head dimension 64, no biases, RMSNorm."""
+
+
 @dataclass(frozen=True)
 class Size:
-    """A Llama body (RoPE, RMSNorm, SwiGLU, as many key/value heads as attention heads, no biases) of width
-    `d_model` and depth `n_layer`, head dimension 64, FFN width round(8 d / 3)."""
+    """A body of width `d_model` and depth `n_layer`, head dimension 64."""
 
     name: str
     d_model: int
@@ -63,63 +69,135 @@ class Size:
 
     @property
     def intermediate(self) -> int:
+        """The Llama body's FFN width."""
         return round(8 * self.d_model / 3)
 
-    def body(self) -> int:
-        """N_body: the blocks (attention, SwiGLU, two RMSNorms each) and the final RMSNorm; RoPE has no weights."""
-        d = self.d_model
-        return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
+    def layer_types(self) -> list[str]:
+        """The lfm2 body's layers: a convolution first, then alternating with full attention."""
+        return ['conv' if i % 2 == 0 else 'full_attention' for i in range(self.n_layer)]
 
-    def trainable_static(self) -> int:
+    def _lfm2_body(self, intermediate: int) -> int:
+        d, types = self.d_model, self.layer_types()
+        conv, attention = types.count('conv'), types.count('full_attention')
+        # A convolution layer: in_proj d -> 3d, the depthwise kernel of 3, out_proj; an attention layer: q, k, v, out
+        # and the RMSNorms of the query and the key (head dimension each); every layer: SwiGLU and two RMSNorms.
+        mixers = conv * (4 * d * d + 3 * d) + attention * (4 * d * d + 2 * 64)
+        return mixers + self.n_layer * (3 * d * intermediate + 2 * d) + d
+
+    def lfm2_intermediate(self) -> int:
+        """The lfm2 FFN width whose body comes nearest the Llama body's count (the smaller width on a tie)."""
+        target = self.body('llama')
+        return min(range(1, 4 * self.d_model), key=lambda width: (abs(self._lfm2_body(width) - target), width))
+
+    def body(self, body: str = 'lfm2') -> int:
+        """N_body: the blocks and the final RMSNorm, no token table; neither body has position weights."""
+        d = self.d_model
+        if body == 'llama':
+            return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
+        return self._lfm2_body(self.lfm2_intermediate())
+
+    def trainable_static(self, body: str = 'lfm2') -> int:
         """Trainable parameters of the StaticLM of this body: the body, the 64-d learned table with the projection
         of the static and learned rows, the output layer with its bias."""
         d = self.d_model
-        return self.body() + VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d + d * VOCAB + VOCAB
+        return self.body(body) + VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d + d * VOCAB + VOCAB
 
-    def trainable_twin(self) -> int:
+    def trainable_twin(self, body: str = 'lfm2') -> int:
         """The learned-input twin: a trainable V x d input table in place of the 64-d table and the projection."""
         d = self.d_model
-        return self.body() + VOCAB * d + d * VOCAB + VOCAB
+        return self.body(body) + VOCAB * d + d * VOCAB + VOCAB
 
-    def flops_per_token(self) -> int:
+    def flops_per_token(self, body: str = 'lfm2') -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
-        input projection and the output layer) plus the attention scores and their use over a 512-token context."""
+        convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
+        512-token context, in the attention layers only."""
         d = self.d_model
-        matrices = self.n_layer * (4 * d * d + 3 * d * self.intermediate) + (STATIC_DIM + SMALL_DIM) * d + d * VOCAB
-        return 6 * matrices + 6 * self.n_layer * CONTEXT * d
+        if body == 'llama':
+            blocks, attention = self.n_layer * (4 * d * d + 3 * d * self.intermediate), self.n_layer
+        else:
+            types = self.layer_types()
+            conv, attention = types.count('conv'), types.count('full_attention')
+            blocks = self.n_layer * (4 * d * d + 3 * d * self.lfm2_intermediate()) + conv * 3 * d
+        matrices = blocks + (STATIC_DIM + SMALL_DIM) * d + d * VOCAB
+        return 6 * matrices + 6 * attention * CONTEXT * d
+
+    def lfm2_config(self) -> dict[str, Any]:
+        """The StaticLM model config of the lfm2 body at this size (`packing` stays off: LFM2's convolution reads
+        across a packed row's document boundary)."""
+        return {
+            'model_type': 'static_lm',
+            'vocab_size': VOCAB,
+            'embedding_size': STATIC_DIM,
+            'input_embedding': 'static_small',
+            'output_embedding': 'learned',
+            'text_config': {
+                'model_type': 'lfm2',
+                'hidden_size': self.d_model,
+                'num_hidden_layers': self.n_layer,
+                'num_attention_heads': self.heads,
+                'num_key_value_heads': self.heads,
+                'intermediate_size': self.lfm2_intermediate(),
+                'layer_types': self.layer_types(),
+                'max_position_embeddings': CONTEXT,
+                'conv_L_cache': 3,
+                'block_auto_adjust_ff_dim': False,
+                'tie_word_embeddings': False,
+                'vocab_size': 1,
+                'bos_token_id': None,
+                'eos_token_id': None,
+                'pad_token_id': None,
+            },
+        }
 
 
 SIZES = [Size(f'S{i}', d, d // 64) for i, d in enumerate((128, 192, 256, 320, 384, 512, 640, 768))]
 TOKENS_PER_STEP = BATCH * CONTEXT
 
 
-def lr_centre(size: Size) -> float:
-    return 3e-3 * (size.trainable_static() / 12.85e6) ** -0.36
+def lr_centre(size: Size, body: str = 'lfm2') -> float:
+    return 3e-3 * (size.trainable_static(body) / 12.85e6) ** -0.36
 
 
 def steps(budget: str) -> int:
     return round(FILE_STEPS * BUDGETS[budget])
 
 
-def warmup_steps(size: Size, budget: str) -> int:
-    return max(1, round(min(size.trainable_static(), 0.2 * steps(budget) * TOKENS_PER_STEP) / TOKENS_PER_STEP))
+def warmup_steps(size: Size, budget: str, body: str = 'lfm2') -> int:
+    trainable = size.trainable_static(body)
+    return max(1, round(min(trainable, 0.2 * steps(budget) * TOKENS_PER_STEP) / TOKENS_PER_STEP))
+
+
+LLAMA_OVERRIDES = (
+    'hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads},num_key_value_heads={heads},'
+    'intermediate_size={ffn}'
+)
+BODY_DEFAULTS = {
+    'lfm2': ('code/research/config/model/lfm2/lm_lfm2_{size}.json', ''),
+    'llama': ('code/research/config/model/lm_llama.json', LLAMA_OVERRIDES),
+}
+"""Per body: the model config (run-root relative; `{size}` is the size's name) and the `text_config_overrides` of a
+size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3)); the lfm2 sizes have a config file each
+(`python -m staticlm_research.scaling configs`)."""
 
 
 @dataclass(frozen=True)
 class Recipe:
-    """What the decisions still open may change, as arguments: the body (a model config, run-root relative, and the
-    `text_config_overrides` of a size, with `{d}`, `{layers}`, `{heads}` and `{ffn}` = round(8d/3)) and the schedule:
-    `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear decay
-    to 0 over that share of the run's steps."""
+    """What a sweep and its grid are run with: the body (one of `BODIES`, which also sets the parameter counts the
+    learning rate and the warmup are read from), its model config and overrides when not the body's own, and the
+    schedule: `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear
+    decay to 0 over that share of the run's steps."""
 
-    model_config: str = 'code/research/config/model/lm_llama.json'
-    size_overrides: str = (
-        'hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads},num_key_value_heads={heads},'
-        'intermediate_size={ffn}'
-    )
+    body: str = 'lfm2'
+    model_config: str = ''
+    size_overrides: str | None = None
     schedule: str = 'wsd:0.3'
 
     def __post_init__(self) -> None:
+        if self.body not in BODIES:
+            raise ValueError(f'body {self.body!r} is not one of {BODIES}')
+        config, overrides = BODY_DEFAULTS[self.body]
+        object.__setattr__(self, 'model_config', self.model_config or config)
+        object.__setattr__(self, 'size_overrides', overrides if self.size_overrides is None else self.size_overrides)
         if Path(self.model_config).is_absolute():
             # A grid file goes to W&B and may be committed: it names files relative to the run root only.
             raise ValueError(
@@ -130,10 +208,14 @@ class Recipe:
     def tag(self) -> str:
         """Six hex digits of the recipe, in every run name, so that runs of another body or schedule never take
         the place of these."""
-        text = json.dumps([self.model_config, self.size_overrides, self.schedule])
+        text = json.dumps([self.body, self.model_config, self.size_overrides, self.schedule])
         return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
 
+    def config(self, size: Size) -> str:
+        return self.model_config.format(size=size.name)
+
     def overrides(self, size: Size) -> str:
+        assert self.size_overrides is not None  # set by __post_init__
         return self.size_overrides.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
 
     def schedule_flags(self, total_steps: int) -> str:
@@ -164,6 +246,7 @@ def run_flags(size: Size, budget: str, lr: float, recipe: Recipe = Recipe()) -> 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
     total = steps(budget)
+    overrides = f'--text_config_overrides {recipe.overrides(size)} ' if recipe.overrides(size) else ''
     files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
     eval_steps = max(1, math.ceil(total / 20))
     micro = MICRO_BATCH.get(size.name, BATCH)
@@ -174,8 +257,9 @@ def run_flags(size: Size, budget: str, lr: float, recipe: Recipe = Recipe()) -> 
     )
     return (
         f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
-        f'--text_config_overrides {recipe.overrides(size)} {recipe.schedule_flags(total)} '
-        f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget)} --learning_rate {lr:.3e} '
+        f'--config_name {recipe.config(size)} {overrides}{recipe.schedule_flags(total)} '
+        f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget, recipe.body)} '
+        f'--learning_rate {lr:.3e} '
         f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
     )
 
@@ -189,7 +273,7 @@ def _grid(
         'entry': 'research',
         'evals': '512',
         'train_config': 'code/examples/config/train/lm_baseline_fineweb_blocks.yaml',
-        'flags': f'--config_name {recipe.model_config} {COMMON}',
+        'flags': COMMON,
         'axes': axes,
         'rules': rules,
     }
@@ -216,7 +300,7 @@ def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe()) -> dict[str,
             rules.append(
                 {
                     'when': {'size': [size.name], 'lr': [label]},
-                    'flags': run_flags(size, budget, lr_centre(size) * multiplier, recipe),
+                    'flags': run_flags(size, budget, lr_centre(size, recipe.body) * multiplier, recipe),
                 }
             )
     axes = {
@@ -242,7 +326,8 @@ def column_grid(
     for size in SIZES:
         for family in FAMILIES:
             # Each family's law is fitted on its own runs' trainable parameters, so it is read at its own count.
-            trainable = size.trainable_static() if family == 'static' else size.trainable_twin()
+            body = recipe.body
+            trainable = size.trainable_static(body) if family == 'static' else size.trainable_twin(body)
             lr = fitted_lr(fit[family], trainable)
             flags = run_flags(size, budget, lr, recipe)
             rules.append({'when': {'size': [size.name], 'family': [family]}, 'flags': flags})
@@ -339,23 +424,34 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column.')
     grid.add_argument('--seeds', type=int, nargs='+', default=[0])
-    grid.add_argument(
-        '--model_config', default=Recipe.model_config, help='The body: a model config, run-root relative.'
-    )
-    grid.add_argument('--size_overrides', default=Recipe.size_overrides, help='text_config_overrides of a size.')
+    grid.add_argument('--body', choices=BODIES, default=Recipe.body)
+    grid.add_argument('--model_config', default='', help="A model config other than the body's ({size}: S0-S7).")
+    grid.add_argument('--size_overrides', help="text_config_overrides of a size other than the body's.")
     grid.add_argument('--schedule', default=Recipe.schedule, help='cosine:<floor> or wsd:<decay share>.')
-    commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
+    table = commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
+    table.add_argument('--body', choices=BODIES, default=Recipe.body)
+    configs = commands.add_parser('configs', help='Write the model config of every size of the lfm2 body.')
+    configs.add_argument('output_dir', type=Path)
     fit = commands.add_parser('fit', help='Fit the learning rate to size from an exported table of the LR sweep.')
     fit.add_argument('table', type=Path)
     fit.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     args = parser.parse_args(argv)
     if args.command == 'table':
+        body = args.body
         print('size\td_model\tn_layer\theads\tffn\tN_body\ttrainable_static\ttrainable_twin\tMFLOP_per_token')
         for size in SIZES:
+            ffn = size.intermediate if body == 'llama' else size.lfm2_intermediate()
             print(
-                f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{size.intermediate}\t{size.body()}\t'
-                f'{size.trainable_static()}\t{size.trainable_twin()}\t{size.flops_per_token() / 1e6:.1f}'
+                f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{ffn}\t{size.body(body)}\t'
+                f'{size.trainable_static(body)}\t{size.trainable_twin(body)}\t{size.flops_per_token(body) / 1e6:.1f}'
             )
+        return
+    if args.command == 'configs':
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        for size in SIZES:
+            path = args.output_dir / f'lm_lfm2_{size.name}.json'
+            path.write_text(json.dumps(size.lfm2_config(), indent=2) + '\n')
+            print(path)
         return
     if args.command == 'fit':
         rows = list(csv.DictReader(args.table.open()))
@@ -363,7 +459,7 @@ def main(argv: list[str] | None = None) -> None:
         print()
         return
     try:
-        recipe = Recipe(args.model_config, args.size_overrides, args.schedule)
+        recipe = Recipe(args.body, args.model_config, args.size_overrides, args.schedule)
         recipe.schedule_flags(1)  # fails here on a malformed schedule
     except ValueError as error:
         parser.error(str(error))
