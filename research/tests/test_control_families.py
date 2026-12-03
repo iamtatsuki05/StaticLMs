@@ -18,6 +18,7 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm.static_table import read_static_table
 from staticlm_research import input_variants
+from staticlm_research.export import RUN_FAMILY, parameters_by_part
 from staticlm_research.input_variants import INPUT_NORM_GAIN
 from staticlm_research.scaling import FAMILIES, SIZE, VOCAB, Recipe, column_grid
 from staticlm_research.stratified_table import strata, stratified_permutation, write
@@ -327,3 +328,23 @@ def test_a_familys_flags_name_its_layers_and_tables() -> None:
     assert '--config_name code-x/research/config/model/lm_llama.json ' in flags  # the recipe's checkout
     train_config = column_grid('0.706', FIT | {'recipe_tag': recipe.tag}, recipe=recipe)['train_config']
     assert train_config == 'code-x/examples/config/train/lm_baseline_fineweb_blocks.yaml'
+
+
+@pytest.mark.usefixtures('registered')
+@pytest.mark.parametrize('text_type', ['lfm2_sinusoidal', 'lfm2_norope'])
+def test_the_export_counts_what_a_position_variant_trains(tmp_path: Path, text_type: str) -> None:
+    model = _tiny('static_small', text_type=text_type)
+    model.save_pretrained(tmp_path)
+
+    counts = parameters_by_part(tmp_path / 'model.safetensors')
+
+    assert counts['params_trainable'] == model.num_parameters(only_trainable=True)
+    assert counts['params_frozen'] == 40 * 8  # the static table alone, not the sinusoids
+
+
+def test_the_export_names_a_runs_family_and_its_note() -> None:
+    assert RUN_FAMILY.search('p1_d0.706_r78fb0b_factored_S2_s0')['family'] == 'factored'  # type: ignore[index]
+    assert RUN_FAMILY.search('p1lr_d0.353_r78fb0b_lfm2-nope_S0_x1_s0')['family'] == 'lfm2-nope'  # type: ignore[index]
+    assert '0.51% at S2' in FAMILIES['factored'].note
+    s2 = SIZE['S2']
+    assert FAMILIES['static'].trainable(s2) - FAMILIES['factored'].trainable(s2) == 254 * 256

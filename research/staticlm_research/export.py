@@ -3,7 +3,8 @@
     python -m staticlm_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']
 
 reads every `RUN_ROOT/outputs/<run>/` that matches `--runs` and has `eval.json` and writes
-`PAPER_DIR/data/<name>.csv`, one row per run: the run's flags that set its shape and recipe, its parameters by part
+`PAPER_DIR/data/<name>.csv`, one row per run: its family in the grid's run names (`family`, with the family's
+`family_note` of `staticlm_research.scaling.FAMILIES`), the run's flags that set its shape and recipe, its parameters by part
 (read from the saved weights), tokens seen, training time and rate, peak GPU memory, GPU, dev CE, every downstream
 score (`downstream*.json`, columns `<task>_<shots>shot/<metric>`), the W&B run id, and the Slurm jobs and code
 commits of all its jobs. A run split into jobs by `max_train_hours` counts the training time and the rate over all
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from safetensors import safe_open
+
+from staticlm_research.scaling import FAMILIES
 
 FLAGS = (
     'text_config_overrides',
@@ -50,6 +53,10 @@ FLAGS = (
 (a table of its own, a separate output table, a rate of the input layer, a data order)."""
 PARTS = {'input': ('model.input_embedding',), 'position': ('.wpe.',), 'output': ('lm_head',)}
 FROZEN = ('static_table',)
+FIXED = ('.positions.table',)
+"""Saved buffers that are neither trained nor a static table: the fixed sinusoids of `lfm2_sinusoidal`."""
+RUN_FAMILY = re.compile(r'_(?P<family>[a-z0-9-]+)_S[0-9]+_')
+"""The family label in a grid run's name (`staticlm_research.scaling`)."""
 
 
 def parameters_by_part(weights: Path) -> dict[str, int]:
@@ -59,7 +66,7 @@ def parameters_by_part(weights: Path) -> dict[str, int]:
     with safe_open(str(weights), framework='numpy') as tensors:
         for key in tensors.keys():  # noqa: SIM118  safe_open is not a mapping
             # An integer tensor is a buffer, not a parameter: the token-to-row map of a partly learned input.
-            if tensors.get_slice(key).get_dtype().startswith(('I', 'U')):
+            if tensors.get_slice(key).get_dtype().startswith(('I', 'U')) or key.endswith(FIXED):
                 continue
             size = 1
             for dim in tensors.get_slice(key).get_shape():
@@ -179,9 +186,13 @@ def row(out: Path) -> dict[str, Any]:
     weights = out / 'model.safetensors'
     # A run whose weights were not kept leaves its counts in params_by_part.json.
     params = parameters_by_part(weights) if weights.exists() else json.loads((out / 'params_by_part.json').read_text())
+    match = RUN_FAMILY.search(out.name)
+    family = match['family'] if match and match['family'] in FAMILIES else None
     return {
         'run': out.name,
         'group': record.get('group'),
+        'family': family,
+        'family_note': FAMILIES[family].note if family else None,
         # Runs on token block directories are not bit-identical to runs on the text's datasets cache.
         'data': data_path(out, record),
         **flag_values(record.get('args', '')),

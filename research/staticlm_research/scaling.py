@@ -213,13 +213,15 @@ OUTPUTS = {
 class Family:
     """A model family of the grid: its input and output layers, the family whose fitted rate law it reads (its own
     name when it has a sweep of its own), and, for a body other than the recipe's, the body and the model config
-    (relative to the recipe's checkout, `{size}` the size's name)."""
+    (relative to the recipe's checkout, `{size}` the size's name). `note` says how the family departs from what its
+    name promises; the export writes it beside each of its runs."""
 
     input: str
     output: str = 'learned'
     law: str = 'static'
     body: str | None = None
     config: str = ''
+    note: str = ''
 
     def trainable(self, size: Size, body: str = 'lfm2') -> int:
         """Trained parameters: the body (this family's, else `body`), the input layer and the output layer."""
@@ -237,7 +239,13 @@ FAMILIES = {
     'twin': Family('learned', law='twin'),
     # The controls of the round-1 review (review/round1/experiments.md of the paper).
     'trained': Family('static_small_trained', law='twin'),  # E1: StaticLM with its static rows trained
-    'factored': Family('small_only_norm', law='static'),  # E2a: learned narrow rows at StaticLM's trained count
+    # E2a: learned narrow rows and the projection in place of StaticLM's input, at about its trained count.
+    'factored': Family(
+        'small_only_norm',
+        law='static',
+        note='trains 254 d fewer parameters than StaticLM at width d (0.51% at S2, 0.18% at S7): the projection '
+        'reads no 256 static dimensions, and the norm after it adds a gain and a bias of width d',
+    ),
     'tied': Family('learned', 'tied', law='tied'),  # E2b: the twin with one table for input and output
     'normperm': Family('static_small_normperm', law='static'),  # E3: rows permuted within strata of row length
     # The ablations (E7): one part of StaticLM changed at a time.
@@ -331,6 +339,9 @@ class Recipe:
         if path.is_absolute() or self.model_config.startswith('~') or '..' in path.parts:
             # A grid file goes to W&B and may be committed: it names files inside the run root only.
             raise ValueError(f'model_config must be a path inside the run root: {self.model_config}')
+        if path.parts[1:3] != ('research', 'config'):
+            # The checkout, the first part, also gives the train config and the families' own model configs.
+            raise ValueError(f'model_config must lie in a checkout: <checkout>/research/config/..., not {path}')
 
     @property
     def tag(self) -> str:
@@ -726,6 +737,24 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
     return result
 
 
+KIND_OPTIONS = {
+    'lr_sweep': {'budget', 'families', 'extend'},
+    'column': {
+        'budget',
+        'lr_fit',
+        'seeds',
+        'families',
+        'sizes',
+        'lr_multipliers',
+        'input_lr_multipliers',
+        'data_seeds',
+    },
+    'ablation': {'lr_fit', 'seeds'},
+    'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
+}
+"""The options of `grid` that each kind takes (the recipe's options apply to every kind)."""
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
@@ -788,6 +817,14 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as error:
         parser.error(str(error))
     families = tuple(args.families or GRID_FAMILIES)
+    # An option the kind does not take is refused rather than ignored.
+    ignored = sorted(
+        name
+        for name in set().union(*KIND_OPTIONS.values()) - KIND_OPTIONS[args.kind]
+        if getattr(args, name) != grid.get_default(name)
+    )
+    if ignored:
+        parser.error(f'grid {args.kind} does not take {", ".join("--" + name for name in ignored)}')
     if args.kind == 'lr_sweep':
         out = lr_sweep_grid(args.budget, recipe, families, tuple(args.extend))
     elif args.kind == 'canary':
@@ -816,7 +853,7 @@ def main(argv: list[str] | None = None) -> None:
     # The arguments, not the command line: --lr_fit names a file of the machine.
     budget = '' if args.kind in ('canary', 'ablation') else f' --budget {args.budget}'
     print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget} {recipe}')
-    print(f'# families {" ".join(families)}')
+    print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
 

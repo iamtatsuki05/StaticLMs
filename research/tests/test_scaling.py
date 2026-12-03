@@ -128,14 +128,14 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
 def test_the_body_and_the_schedule_are_arguments() -> None:
     recipe = Recipe(
         body='llama',
-        model_config='configs/other.json',
+        model_config='code/research/config/other.json',
         size_overrides='hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads}',
         schedule='wsd:0.3',
     )
     run = next(
         run for run in expand(lr_sweep_grid(recipe=recipe)) if run.name == f'p1lr_d0.353_{recipe.tag}_static_S2_x1_s0'
     )
-    assert '--config_name configs/other.json' in run.flags
+    assert '--config_name code/research/config/other.json' in run.flags
     assert '--text_config_overrides hidden_size=256,num_hidden_layers=4,num_attention_heads=4 ' in run.flags
     decay = round(0.3 * steps('0.353'))
     assert f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{decay},' in run.flags
@@ -157,6 +157,8 @@ def test_an_absolute_model_config_is_refused() -> None:
     for path in ('/home/someone/configs/body.json', '../../../home/someone/body.json', '~someone/body.json'):
         with pytest.raises(ValueError, match='inside the run root'):
             Recipe(model_config=path)
+    with pytest.raises(ValueError, match='lie in a checkout'):
+        Recipe(model_config='lm.json')  # the train config would be looked for in lm.json/examples/
     with pytest.raises(SystemExit):
         main(['grid', 'lr_sweep', '--model_config', '/home/someone/configs/body.json'])
 
@@ -355,3 +357,17 @@ def flag_pairs(flags: str) -> list[str]:
     """`--name value` of each flag with one value."""
     tokens = flags.split()
     return [f'{a} {b}' for a, b in itertools.pairwise(tokens) if a.startswith('--') and not b.startswith('--')]
+
+
+def test_a_grid_kind_refuses_the_options_it_does_not_take(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps(FIT))
+    for argv in (
+        ['ablation', '--lr_fit', str(fit), '--sizes', 'S5'],
+        ['canary', '--families', 'tied', '--seeds', '1'],
+    ):
+        with pytest.raises(SystemExit):
+            main(['grid', *argv])
+        assert 'does not take' in capsys.readouterr().err
+    main(['grid', 'ablation', '--lr_fit', str(fit)])
+    assert '# families static twin factored static-init' in capsys.readouterr().out

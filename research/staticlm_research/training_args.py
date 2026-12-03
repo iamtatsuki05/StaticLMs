@@ -88,8 +88,9 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     input_lr_multiplier: float | None = field(
         default=None,
         metadata={
-            'help': "Train the input layer's parameters (model.model.input_embedding) at learning_rate times this, in "
-            'parameter groups of their own that the schedule scales like the others. Not with use_muon.'
+            'help': "Train the input layer's parameters (model.input_embedding.*) at learning_rate times this, in "
+            'parameter groups of their own that the schedule scales like the others; with a tied output, its table is '
+            'also the output matrix. Not with use_muon, and not under FSDP.'
         },
     )
     downstream_eval_steps: int | None = field(
