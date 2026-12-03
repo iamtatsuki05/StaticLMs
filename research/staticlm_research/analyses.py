@@ -11,35 +11,40 @@ body whose decode step the ONNX export does not write (the position and recurren
 
 The ONNX graphs (`GRAPHS`), each the decode step of `staticlm.export_onnx_model`: `fp32`; `int8_output` and
 `int8_linear`, ONNX Runtime's dynamic quantization of the output layer or of every linear layer (signed int8 weights
-per tensor; each call quantizes a linear layer's input with a scale computed from that input); `int8_static`, ONNX
-Runtime's static quantization of every linear layer (QDQ: int8 weights per tensor, uint8 inputs whose scale and zero
-point are fixed by MinMax calibration on `CALIBRATION_BLOCKS` training blocks, the first of `--train_blocks`, fed as
-prompts). The embedding tables stay float32 in all. Every analysis of the graphs needs `--train_blocks`.
+per tensor; each call quantizes a linear layer's input with one scale computed from the whole input tensor, so a row's
+scores depend on the other rows of its batch); `int8_static`, ONNX Runtime's static quantization of every linear layer
+(QDQ: int8 weights per tensor, uint8 inputs whose scale and zero point are fixed by MinMax calibration on
+`CALIBRATION_BLOCKS` training blocks, the first of `--train_blocks`, fed as prompts; the products' outputs stay float,
+as the dynamic graphs' do). The embedding tables stay float32 in all. Every analysis of the graphs needs
+`--train_blocks`.
 
 The timed analyses run every graph in turn, the order reversed every round, a warm-up round and `REPS` timed rounds,
-and report the median over rounds and the rounds' range over it (`_spread`), at 1 and 4 intra-op threads.
+and report the median over rounds and the rounds' range over it (`_spread`), at 1 and 4 intra-op threads. `REPS` is
+even, so that every graph takes each place in the order as often as the place opposite it.
 
 - `latency` (E8): the decode step, one dev text of 512 tokens fed one token at a time from an empty cache, batch 1,
   the mean step time in each range of context lengths (`STEP_RANGES`). Per byte: the time per token divided by the dev
   texts' UTF-8 bytes per token (the original text, before the uncased tokenizer normalises it; special tokens not
   counted). Also each graph's file size.
 - `prefill`: the time to the first token, one call that scores a prompt of `PROMPTS` tokens (the start of the same
-  text) from an empty cache, beside the same prompt fed one token at a time (`stepwise`, the sum of the first steps of
-  a `latency` pass). Tokenization and sampling are not timed.
+  text) from an empty cache, the mean of `PROMPT_CALLS` calls in a row, beside the same prompt fed one token at a time
+  (`stepwise`, the sum of the first steps of a decode pass of the same round). Tokenization and sampling are not
+  timed.
 - `throughput`: the decode step at batch `BATCHES` (one dev text of 512 tokens per row, all fed together), its time
   per step and the tokens per second it gives, `1000 * batch / ms`, by range of context.
 - `memory`: the peak resident memory of a process that runs one graph with onnxruntime and numpy alone
-  (`staticlm_research.ort_probe`, one intra-op thread), after the imports, after opening the session and after
-  decoding 512 positions at batch `MEMORY_BATCHES`; the bytes of the cache those positions fill, and of the graph's
-  weights.
+  (`staticlm_research.ort_probe`, one intra-op thread): the peak so far after the imports, after opening the session
+  and after decoding 512 positions at batch `MEMORY_BATCHES`; the bytes of the cache those positions fill, and of the
+  graph's weights. The probe allocates the cache once for all positions; `OnnxBackend` grows it with copies.
 - `profile` (E8): ONNX Runtime's profile of one decode pass after a warm-up pass, one thread, each graph: the
   milliseconds per step and the share of kernel time by operator type, and the share of the nodes that write a
   vocabulary-wide output (the output layer's products and bias; the quantization of its input is not counted).
-- `int8`: the dev cross-entropy of each graph, scored by feeding the dev blocks one position at a time as a deployment
-  decodes them (batches of `QUALITY_BATCH` rows), its change from `fp32` with a 95% bootstrap interval over the blocks,
-  and the cross-entropy of the model in PyTorch (`ce_torch`), against which `fp32` checks the scoring.
+- `int8`: on the first `QUALITY_BLOCKS` dev blocks, the cross-entropy of each graph, scored by feeding each block one
+  position at a time at batch 1 as a single request decodes, its change from `fp32` with a 95% bootstrap interval over
+  the blocks, and the cross-entropy of the model in PyTorch (`ce_torch`); `fp32` more than `FP32_TOLERANCE` from it is
+  an error.
 - `int8_suite`: the `training` downstream suite of `staticlm_research.downstream` (the subsets scored during
-  training) scored through each graph and through PyTorch (`torch_...`). Needs the `downstream` extra.
+  training) scored through each graph at batch 1 and through PyTorch (`torch_...`). Needs the `downstream` extra.
 - `table` (E8): the frozen static table stored in fp16 and in int8 (symmetric, one fp32 scale per row): the size of
   `model.safetensors` with the table so stored, and the change of dev cross-entropy when the model reads the table
   after that round trip, with a 95% bootstrap interval over the blocks.
@@ -94,17 +99,19 @@ training blocks (ties to the smaller id). Fixed so that every cell is cut the sa
 STEP_RANGES = ((1, 65), (65, 273), (448, 511))
 """Context lengths whose decode steps are averaged, as in the earlier CPU jobs (`bench_step.py`)."""
 THREADS = (1, 4)
-REPS = 3
+REPS = 4
+PROMPT_CALLS = 10
 PROMPTS = (16, 64, 256, 511)
 BATCHES = (1, 8, 32)
 """Batch sizes of `throughput`: one request, and the 8 and 32 requests a reviewer asked for."""
 MEMORY_BATCHES = (1, 32)
 CALIBRATION_BLOCKS = 32
 CALIBRATION_BATCH = 4
-QUALITY_BATCH = 32
+QUALITY_BLOCKS = 512
+FP32_TOLERANCE = 1e-3
 SUITE_BATCH = 16
-"""Rows per call of `int8_suite`, whose harness holds the scores of every position of a batch: 16 x 512 x 29,528
-float32 is 0.97 GB."""
+"""Rows per call of `int8_suite` in PyTorch, whose harness holds the scores of every position of a batch: 16 x 512 x
+29,528 float32 is 0.97 GB. The graphs score one row at a time."""
 DYNAMIC: dict[str, QuantizedLayers] = {'int8_output': 'output', 'int8_linear': 'linear'}
 GRAPH_FILES = {
     'fp32': ONNX_FILE_NAME,
@@ -187,7 +194,7 @@ def token_losses(model: StaticLMForCausalLM, blocks: torch.Tensor, batch_size: i
     return torch.cat(losses)
 
 
-def onnx_token_losses(backend: OnnxBackend, blocks: torch.Tensor, batch_size: int = QUALITY_BATCH) -> torch.Tensor:
+def onnx_token_losses(backend: OnnxBackend, blocks: torch.Tensor, batch_size: int = 1) -> torch.Tensor:
     """`(N, T - 1)` float32 cross-entropy of each next token of the blocks, the graph fed one position at a time."""
     losses = []
     for batch in blocks.split(batch_size):
@@ -350,6 +357,7 @@ def quantize_static_graph(directory: Path, calibration: np.ndarray) -> None:
         per_channel=False,
         activation_type=QuantType.QUInt8,
         weight_type=QuantType.QInt8,
+        extra_options={'OpTypesToExcludeOutputQuantization': ['MatMul', 'Gemm']},
     )
     int8 = onnx.TensorProto.INT8
     made = sum(t.data_type == int8 and len(t.dims) == 2 for t in onnx.load(path).graph.initializer)
@@ -408,15 +416,20 @@ def decode_pass(backend: OnnxBackend, ids: np.ndarray) -> list[float]:
     return times
 
 
-def prompt_seconds(backend: OnnxBackend, ids: np.ndarray) -> float:
-    """Seconds of one call that scores the prompt `ids` `(B, T)` from an empty cache."""
-    backend.reset()
-    positions = np.broadcast_to(np.arange(ids.shape[1], dtype=np.int64), ids.shape).copy()
-    start = time.perf_counter()
-    scores = backend.logits(ids, positions)
-    seconds = time.perf_counter() - start
-    checked(scores)
-    return seconds
+def prefill_round(backend: OnnxBackend, ids: np.ndarray) -> dict[str, float]:
+    """One round of `prefill`: a decode pass over `ids` `(1, T)`, then `PROMPT_CALLS` calls on each of `PROMPTS`; the
+    milliseconds of the first steps of the pass (`stepwise<P>`) and of one call (`ttft<P>`)."""
+    times = decode_pass(backend, ids)
+    result = {f'stepwise{prompt}': 1000 * sum(times[:prompt]) for prompt in PROMPTS}
+    for prompt in PROMPTS:
+        positions = np.arange(prompt, dtype=np.int64)[None]
+        start = time.perf_counter()
+        for _ in range(PROMPT_CALLS):
+            backend.reset()
+            scores = backend.logits(ids[:, :prompt], positions)
+        result[f'ttft{prompt}'] = 1000 * (time.perf_counter() - start) / PROMPT_CALLS
+        checked(scores)
+    return result
 
 
 def alternate[T](
@@ -468,15 +481,13 @@ def prefill_metrics(directory: Path, ids: np.ndarray) -> dict[str, float]:
     metrics = {}
     for threads in THREADS:
         backends = {graph: open_backend(directory, graph, threads) for graph in GRAPHS}
-        steps = alternate(backends, partial(decode_pass, ids=ids), REPS)
-        for prompt in PROMPTS:
-            calls = alternate(backends, partial(prompt_seconds, ids=ids[:, :prompt]), REPS)
-            for graph in GRAPHS:
+        for graph, rounds in alternate(backends, partial(prefill_round, ids=ids), REPS).items():
+            for prompt in PROMPTS:
                 key = f'{graph}_t{threads}_p{prompt}'
-                ttft, spread = median_spread([1000 * seconds for seconds in calls[graph]])
+                ttft, spread = median_spread([result[f'ttft{prompt}'] for result in rounds])
                 metrics[f'{key}_ttft_ms'] = ttft
                 metrics[f'{key}_spread'] = spread
-                metrics[f'{key}_stepwise_ms'] = statistics.median(1000 * sum(t[:prompt]) for t in steps[graph])
+                metrics[f'{key}_stepwise_ms'] = statistics.median(result[f'stepwise{prompt}'] for result in rounds)
     return metrics
 
 
@@ -559,6 +570,8 @@ def int8_metrics(directory: Path, model: StaticLMForCausalLM, blocks: torch.Tens
     reference = token_losses(model, blocks)
     metrics = {'ce_torch': reference.mean().item()}
     losses = {graph: onnx_token_losses(open_backend(directory, graph, threads), blocks) for graph in GRAPHS}
+    if not abs(losses['fp32'].mean().item() - metrics['ce_torch']) <= FP32_TOLERANCE:
+        raise ValueError(f'the fp32 graph scores {losses["fp32"].mean().item()}, PyTorch {metrics["ce_torch"]}')
     for graph, graph_losses in losses.items():
         metrics[f'{graph}_ce'] = graph_losses.mean().item()
         metrics[f'{graph}_file_mb'] = graph_file(directory, graph).stat().st_size / 1e6
@@ -576,7 +589,7 @@ def int8_suite_metrics(
     harnesses = {'torch': downstream.StaticLMHarnessModel(model, tokenizer, SUITE_BATCH)}
     for graph in GRAPHS:
         backend = open_backend(directory, graph, threads)
-        harnesses[graph] = downstream.OnnxHarnessModel(model, tokenizer, SUITE_BATCH, backend)
+        harnesses[graph] = downstream.OnnxHarnessModel(model, tokenizer, 1, backend)
     metrics: dict[str, float] = {}
     for name, harness in harnesses.items():
         for spec, scores in downstream.evaluate_harness(harness, specs).items():
@@ -603,12 +616,12 @@ def graph_conditions(analysis: str) -> dict[str, Any]:
     ranges: dict[str, Any] = {'step_ranges': [f'{low}-{high - 1}' for low, high in STEP_RANGES]}
     protocols: dict[str, dict[str, Any]] = {
         'latency': timed | ranges | {'batch': 1, 'tokens_fed': BLOCK - 1},
-        'prefill': timed | {'batch': 1, 'prompts': list(PROMPTS)},
+        'prefill': timed | {'batch': 1, 'prompts': list(PROMPTS), 'calls_per_prompt': PROMPT_CALLS},
         'throughput': timed | ranges | {'batches': list(BATCHES), 'tokens_fed': BLOCK - 1},
         'memory': {'threads': [1], 'batches': list(MEMORY_BATCHES), 'positions': BLOCK},
         'profile': {'threads': [1], 'reps': 1, 'batch': 1, 'tokens_fed': BLOCK - 1},
-        'int8': {'batch': QUALITY_BATCH},
-        'int8_suite': {'suite': 'training', 'batch': SUITE_BATCH},
+        'int8': {'batch': 1, 'dev_blocks': QUALITY_BLOCKS},
+        'int8_suite': {'suite': 'training', 'batch': 1, 'torch_batch': SUITE_BATCH},
     }
     return protocols[analysis]
 
@@ -635,8 +648,7 @@ def run_graphs(
             conditions['intra_op_threads'] = usable
             if analysis == 'int8_suite':
                 return int8_suite_metrics(directory, model, tokenizer, usable), conditions
-            blocks = dev_blocks(validation_file, tokenizer)
-            conditions['dev_blocks'] = len(blocks)
+            blocks = dev_blocks(validation_file, tokenizer, QUALITY_BLOCKS)
             return int8_metrics(directory, model, blocks, usable), conditions
         texts = dev_texts(validation_file)
         rows = {'throughput': max(BATCHES), 'memory': max(MEMORY_BATCHES)}.get(analysis, 1)

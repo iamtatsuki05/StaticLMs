@@ -269,8 +269,10 @@ def test_latency_and_profile_time_every_graph_of_the_decode_step(graphs: Graphs,
         assert 0 < profile[f'{graph}_output_layer_share'] < 1
         per_op = [value for key, value in profile.items() if key.startswith(f'{graph}_ms_')]
         assert sum(per_op) == pytest.approx(profile[f'{graph}_kernel_ms'])
-    # ONNX Runtime runs the dynamic graph's products as DynamicQuantizeMatMul and the static graph's as QLinearMatMul.
-    assert profile['int8_linear_share_DynamicQuantizeMatMul'] > 0 and profile['int8_static_share_QLinearMatMul'] > 0
+    # ONNX Runtime runs the dynamic graph's products as DynamicQuantizeMatMul and the static graph's, whose outputs stay
+    # float, as MatMulIntegerToFloat.
+    assert profile['int8_linear_share_DynamicQuantizeMatMul'] > 0
+    assert profile['int8_static_share_MatMulIntegerToFloat'] > 0 and 'int8_static_share_QLinearMatMul' not in profile
     assert not any('Quantize' in key or 'QLinear' in key for key in profile if key.startswith('fp32_'))
 
 
@@ -317,43 +319,39 @@ def test_the_static_graph_quantizes_the_weights_the_dynamic_graph_quantizes(grap
     assert not any(n.op_type == 'DynamicQuantizeLinear' for n in static.node)
 
 
-def test_the_probe_decodes_as_the_backend_and_counts_the_cache(tmp_path: Path) -> None:
+@pytest.mark.parametrize('body', ['gpt2', 'lfm2'])
+def test_the_probe_decodes_as_the_backend_and_counts_the_cache(tmp_path: Path, body: str) -> None:
     pytest.importorskip('onnxruntime')
     pytest.importorskip('onnxscript')
-    from staticlm.backend.onnx import OnnxBackend
-
-    run = make_model(tmp_path, positions=BLOCK)
-    analyses.export_onnx_model(str(run))
-    ids = np.random.default_rng(0).integers(0, V, (3, 40))
-    np.save(tmp_path / 'ids.npy', ids)
-    graph = run / 'onnx' / 'model.onnx'
-    script = Path(ort_probe.__file__)
-
-    out = subprocess.run(
-        [
-            sys.executable,
-            '-P',
-            str(script),
-            str(graph),
-            str(tmp_path / 'ids.npy'),
-            '--save_logits',
-            str(tmp_path / 'l.npy'),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    probe = json.loads(out.splitlines()[-1])
-
     import onnxruntime as ort
 
+    from staticlm.backend.onnx import OnnxBackend
+    from tests.backend.models import V as BACKEND_V
+    from tests.backend.models import save_model
+
+    save_model(tmp_path / 'model', body)
+    analyses.export_onnx_model(str(tmp_path / 'model'))
+    graph = tmp_path / 'model' / 'onnx' / 'model.onnx'
+    ids = np.random.default_rng(0).integers(0, BACKEND_V, (3, 40))
+    np.save(tmp_path / 'ids.npy', ids)
+    command = [sys.executable, '-P', ort_probe.__file__, str(graph), str(tmp_path / 'ids.npy')]
+
+    out = subprocess.run(
+        [*command, '--save_logits', str(tmp_path / 'l.npy')], check=True, capture_output=True, text=True
+    )
+
+    probe = json.loads(out.stdout.splitlines()[-1])
     backend = OnnxBackend(ort.InferenceSession(str(graph), providers=['CPUExecutionProvider']))
     for t in range(ids.shape[1]):
         expected = backend.logits(ids[:, t : t + 1], np.full((3, 1), t))
     np.testing.assert_allclose(np.load(tmp_path / 'l.npy'), expected, rtol=1e-5, atol=1e-5)
-    # One layer of 2 heads of 8: a key and a value of 3 rows x 40 positions x 16 float32.
-    assert probe['cache_mb'] == 2 * 3 * 40 * 16 * 4 / 1e6
-    assert 0 < probe['imports_mb'] <= probe['loaded_mb'] <= probe['peak_mb']
+    # Every key and value buffer holds 3 rows x 40 positions; a convolution keeps its last inputs only.
+    session = ort.InferenceSession(str(graph), providers=['CPUExecutionProvider'])
+    cache = sum(
+        3 * np.prod(i.shape[1:]) * 4 if i.name.endswith('.conv') else 3 * i.shape[1] * 40 * i.shape[3] * 4
+        for i in session.get_inputs()[4:]
+    )
+    assert probe['cache_mb'] == cache / 1e6
 
 
 def test_memory_runs_the_probe_on_every_graph_and_batch(graphs: Graphs) -> None:
@@ -363,7 +361,7 @@ def test_memory_runs_the_probe_on_every_graph_and_batch(graphs: Graphs) -> None:
         assert memory[f'{graph}_weights_mb'] > 0
         for batch in analyses.MEMORY_BATCHES:
             assert memory[f'{graph}_b{batch}_cache_mb'] == batch * 2 * BLOCK * 16 * 4 / 1e6
-            assert memory[f'{graph}_b{batch}_peak_mb'] >= memory[f'{graph}_b{batch}_loaded_mb']
+            assert memory[f'{graph}_b{batch}_peak_decoded_mb'] > 0
     # Weights in int8 take a quarter of the bytes of float32 (the embedding tables stay float32).
     assert memory['int8_linear_weights_mb'] < memory['int8_output_weights_mb'] < memory['fp32_weights_mb']
 

@@ -3,8 +3,8 @@
     python -P ort_probe.py GRAPH IDS.npy [--save_logits OUT.npy]
 
 decodes the `(B, T)` ids of `IDS.npy` one position at a time from an empty cache and prints, as JSON, the peak resident
-memory of the process (MB) after importing numpy and onnxruntime, after opening the session and after the last step,
-and the bytes of the cache. `staticlm_research.analyses memory` runs it in a child process, so that what it measures
+memory of the process so far (MB, `ru_maxrss`) after importing numpy and onnxruntime, after opening the session and
+after the last step, and the bytes of the cache. `staticlm_research.analyses memory` runs it in a child process, so that what it measures
 holds no torch, transformers or staticlm, which a process serving the graph does not import. Run with `-P`: the
 script's directory holds modules whose names could shadow others.
 
@@ -95,7 +95,8 @@ def main(argv: list[str] | None = None) -> None:
     scores, cache = decode(session, ids)
     if args.save_logits:
         np.save(args.save_logits, scores)
-    print(json.dumps({'imports_mb': imports, 'loaded_mb': loaded, 'peak_mb': peak_mb(), 'cache_mb': cache / 1e6}))
+    peaks = {'peak_imports_mb': imports, 'peak_loaded_mb': loaded, 'peak_decoded_mb': peak_mb()}
+    print(json.dumps(peaks | {'cache_mb': cache / 1e6}))
 
 
 if __name__ == '__main__':
