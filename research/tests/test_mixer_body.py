@@ -37,9 +37,6 @@ from staticlm_research.sweep import expand
 from staticlm_research.train import parse_arguments, train
 from tests.text_data import FIRST_WORD_ID
 
-sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
-from mixer_step_onnx import MixerRunner, export_step, session
-
 V, D, H = 13, 4, 32
 BODIES = {
     'cd': (['conv', 'delta', 'conv', 'delta'], 'swiglu'),
@@ -131,6 +128,11 @@ def test_one_step_at_a_time_gives_the_logits_of_the_whole_sequence(body: str) ->
 
 @pytest.mark.parametrize('body', BODIES)
 def test_the_exported_step_scores_as_the_model(body: str, tmp_path: Path) -> None:
+    for module in ('onnx', 'onnxruntime', 'onnxscript'):  # the onnx extra
+        pytest.importorskip(module)
+    sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
+    from mixer_step_onnx import MixerRunner, export_step, session
+
     model = _model(body, perturb=0.05)
     step = MixerStep(model).eval()
     path = tmp_path / 'step.onnx'
