@@ -23,7 +23,8 @@ gives one run per combination, named `<name>_<label>_<label>...`, so a run keeps
 writes one runs file per run (`ROOT/runs/<grid name>/<run>.txt`, the line format of the root's runner) and submits
 the runs that are neither done nor queued, in tier and file order, until `max_jobs` jobs with the prefix are queued.
 It is idempotent: a done run (`outputs/<run>/<done_file>`) is skipped, a queued one is left alone, a failed one is
-submitted again until it has failed `max_attempts` times. Run it again at any time, for example at the end of each
+submitted again until it has failed `max_attempts` times, and one that its time limit stopped is submitted again
+until it is done. Run it again at any time, for example at the end of each
 job, to keep the queue full.
 """
 
@@ -39,6 +40,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from staticlm_research.train import INCOMPLETE
 
 LABEL = re.compile(r'[A-Za-z0-9.-]+')
 
@@ -132,11 +135,12 @@ class RunState:
 
 def run_state(outputs: Path, name: str, done_file: str, queued: bool) -> RunState:
     """`failures` counts the attempts the runner moved aside (`<run>.failed-*`) and an unfinished output directory
-    that no queued job is writing."""
+    that no queued job is writing, unless the time limit stopped it (`max_train_hours`), which is no failure: the
+    run resumes from its checkpoint when it is submitted again."""
     out = outputs / name
     done = (out / done_file).exists()
     failures = len(list(outputs.glob(f'{name}.failed-*')))
-    if out.exists() and not done and not queued:
+    if out.exists() and not done and not queued and not (out / INCOMPLETE).exists():
         failures += 1
     return RunState(done=done, queued=queued, failures=failures)
 

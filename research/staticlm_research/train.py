@@ -5,8 +5,13 @@ The run is built from staticlm's parts in the order of `staticlm.cli.train.build
 whole spans for a span_lm model, and the flow standardization fitted on training blocks before training.
 """
 
+import json
 import logging
+import shutil
+import subprocess
 import sys
+import time
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,7 +19,16 @@ from typing import Any
 import torch
 import transformers
 from datasets import Dataset
-from transformers import AutoTokenizer, PreTrainedModel, set_seed
+from transformers import (
+    AutoTokenizer,
+    PreTrainedModel,
+    TrainerCallback,
+    TrainerControl,
+    TrainerState,
+    TrainingArguments,
+    set_seed,
+)
+from transformers.trainer_utils import get_last_checkpoint
 
 from staticlm.cli import set_up_logging
 from staticlm.cli.arguments import (
@@ -38,6 +52,77 @@ logger = logging.getLogger('staticlm_research.train')
 
 FIT_BLOCKS = 256
 """Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
+
+INCOMPLETE = 'incomplete'
+"""The file in `output_dir` of a run that `max_train_hours` stopped; it holds the step it stopped at."""
+
+IDENTITY = 'run_identity.json'
+"""The file in `output_dir` that records the code commit and the arguments a chunked run started with."""
+
+UNRECORDED = ('logging_dir', 'max_train_hours', 'resume_despite_changes', 'resume_from_checkpoint')
+"""Training arguments a resumed chunk may change: the log directory's default holds the time, the time limit is the
+job's, not the run's."""
+
+
+def code_commit() -> str | None:
+    """The commit of the checkout this module runs from, with `+dirty` when it has changes; None outside git."""
+    here = Path(__file__).parent
+    try:
+        head = subprocess.run(
+            ['git', '-C', str(here), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True
+        )
+        status = subprocess.run(
+            ['git', '-C', str(here), 'status', '--porcelain'], capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return head.stdout.strip() + ('+dirty' if status.stdout.strip() else '')
+
+
+def run_identity(arguments: ParsedArguments) -> dict[str, Any]:
+    """The code commit and the parsed arguments of a run, without those a chunk may change (`UNRECORDED`)."""
+    model_args, data_args, args = arguments
+    training = {key: value for key, value in args.to_dict().items() if key not in UNRECORDED}
+    identity = {'commit': code_commit(), 'model': asdict(model_args), 'data': asdict(data_args), 'training': training}
+    return json.loads(json.dumps(identity, default=str))
+
+
+def check_same_run(recorded: dict[str, Any], current: dict[str, Any]) -> None:
+    """Raise unless a resumed chunk runs the code and arguments its run started with."""
+    changed = [
+        f'{group}.{key}'
+        for group in ('model', 'data', 'training')
+        for key in sorted(set(recorded[group]) | set(current[group]))
+        if recorded[group].get(key) != current[group].get(key)
+    ]
+    if recorded['commit'] != current['commit']:
+        changed.insert(0, f'commit ({recorded["commit"]} -> {current["commit"]})')
+    if changed:
+        raise ValueError(
+            f'this run started with other code or arguments than this chunk has: {", ".join(changed)}. Resume with '
+            f'the recorded ones ({IDENTITY} in output_dir), pass --resume_despite_changes true to resume anyway, or '
+            'move output_dir away to start over'
+        )
+
+
+class TimeLimitCallback(TrainerCallback):
+    """Save a checkpoint and stop once training has run `hours`, before its last step."""
+
+    def __init__(self, hours: float) -> None:
+        self.seconds = hours * 3600
+        self.start = time.monotonic()
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self.start = time.monotonic()
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if time.monotonic() - self.start > self.seconds and state.global_step < state.max_steps:
+            control.should_save = True
+            control.should_training_stop = True
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
@@ -144,6 +229,8 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
         processing_class=tokenizer,
     )
+    if args.max_train_hours is not None:
+        trainer.add_callback(TimeLimitCallback(args.max_train_hours))
     if downstream_specs is not None:
         from staticlm_research.downstream import DownstreamEvalCallback
 
@@ -163,12 +250,48 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
 def train(arguments: ParsedArguments) -> Path:
     """Train a model and save it at the root of `output_dir`, as `staticlm train` does.
 
+    With `max_train_hours`, a run stopped by the time limit leaves its checkpoint and the file `incomplete` in
+    `output_dir` instead of a saved model, and a later call with the same arguments and code resumes it from that
+    checkpoint (`run_identity.json` records them; `resume_despite_changes` overrides the check). A finished run
+    deletes its checkpoints.
+
     Returns:
-        `output_dir`, the directory of the saved model.
+        `output_dir`, the directory of the saved model (or of the checkpoint of a stopped run).
     """
     trainer = build_trainer(arguments)
-    trainer.train(resume_from_checkpoint=trainer.args.resume_from_checkpoint)
-    return save_final_model(trainer)
+    args = trainer.args
+    assert isinstance(args, ResearchTrainingArguments) and args.output_dir is not None
+    output_dir = Path(args.output_dir)
+    resume = args.resume_from_checkpoint
+    if args.max_train_hours is not None and resume is None and output_dir.is_dir():
+        resume = get_last_checkpoint(str(output_dir))
+        if resume is not None:
+            logger.info(f'resuming from {resume}')
+    if args.max_train_hours is not None:
+        identity = run_identity(arguments)
+        if resume is not None and (output_dir / IDENTITY).exists():
+            recorded = json.loads((output_dir / IDENTITY).read_text())
+            if args.resume_despite_changes:
+                logger.warning('resuming with --resume_despite_changes; the run started with %s', recorded)
+            else:
+                check_same_run(recorded, identity)
+        else:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / IDENTITY).write_text(json.dumps(identity, indent=2) + '\n')
+        # Written before training, so that a job killed before it stops on its own still leaves a resumable run.
+        (output_dir / INCOMPLETE).write_text('started\n')
+    trainer.train(resume_from_checkpoint=resume)
+    if trainer.state.global_step < trainer.state.max_steps:
+        (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
+        logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
+        return output_dir
+    (output_dir / INCOMPLETE).unlink(missing_ok=True)
+    saved = save_final_model(trainer)
+    if args.max_train_hours is not None:
+        # The checkpoints only served to resume; the finished model is saved at the root.
+        for checkpoint in output_dir.glob('checkpoint-*'):
+            shutil.rmtree(checkpoint)
+    return saved
 
 
 def main(argv: list[str] | None = None) -> None:

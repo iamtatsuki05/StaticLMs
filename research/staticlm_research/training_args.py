@@ -46,7 +46,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     `custom_lr_scheduler` selects a schedule from `staticlm_research.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
     parameter instead of skipping biases and LayerNorm weights. `downstream_eval_suite` scores a suite of
-    `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set). A DeepSpeed config with `tensor_parallel.autotp_size`
+    `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set).
+    `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
     above 1 splits the Transformer blocks over that many processes, which then read one batch.
     """
 
@@ -60,11 +61,26 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     decay_all_parameters: bool = field(
         default=False, metadata={'help': 'Apply weight decay to biases and LayerNorm weights too.'}
     )
+    resume_despite_changes: bool = field(
+        default=False,
+        metadata={
+            'help': 'With max_train_hours, resume even when the code commit or the arguments differ from those the run '
+            'started with (recorded in output_dir/run_identity.json).'
+        },
+    )
     downstream_eval_suite: str | None = field(
         default=None,
         metadata={
             'help': 'Suite of staticlm_research.downstream.SUITES (for example training) scored after the dev-loss '
             'evaluation and logged beside it. Needs the downstream extra.'
+        },
+    )
+    max_train_hours: float | None = field(
+        default=None,
+        metadata={
+            'help': 'Stop after this many hours of training, with a checkpoint and the file incomplete in '
+            'output_dir, and resume from the last checkpoint of output_dir when started again: for jobs with a time '
+            'limit. Without a checkpoint in output_dir the run starts from the beginning.'
         },
     )
     downstream_eval_steps: int | None = field(
@@ -77,6 +93,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.max_train_hours is not None and self.max_train_hours <= 0:
+            raise ValueError(f'max_train_hours must be positive, got {self.max_train_hours}')
         if self.downstream_eval_steps is not None:
             if self.downstream_eval_suite is None:
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')

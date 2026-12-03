@@ -355,6 +355,7 @@ research/staticlm_research/
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
+| `max_train_hours` | `null` | 学習がこの時間を超えたら、`output_dir` に checkpoint とファイル `incomplete` を残して止まる(モデルは保存しない)。同じ引数とコードで再び起動すると `output_dir` の最後の checkpoint から再開する(`output_dir/run_identity.json` に記録した commit や引数と違う chunk は、`resume_despite_changes` を指定しない限り再開しない)。終わった run は checkpoint を消す。時間制限のある job 用 |
 | `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
 | `downstream_eval_steps` | `null` | step がこの値の倍数になる評価のときだけ suite を採点する。未指定なら毎回の評価で採点する |
 
@@ -422,7 +423,7 @@ python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x
   --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
 ```
 
-`launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します(`--share N --others PREFIX ...` を付けると、他の worker の queue にある job が N から残した数まで。ただし `--min_jobs` より下げない)。`--max_attempts` 回失敗した run(`outputs/<run>.failed-*` の directory、または queue に job がないのに終わっていない `outputs/<run>`)は諦めます。後の tier の run は、それより下の tier に投入を待つ run がないときだけ投入します。下の tier が使わない枠だけを使います。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。
+`launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します(`--share N --others PREFIX ...` を付けると、他の worker の queue にある job が N から残した数まで。ただし `--min_jobs` より下げない)。`--max_attempts` 回失敗した run(`outputs/<run>.failed-*` の directory、または queue に job がないのに終わっていない `outputs/<run>`)は諦めます。後の tier の run は、それより下の tier に投入を待つ run がないときだけ投入します。下の tier が使わない枠だけを使います。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。 `max_train_hours` で止まった run(終わっておらず `outputs/<run>/incomplete` がある)は失敗に数えず、再投入して checkpoint から再開します。Trainer は重み、optimizer、schedule、乱数の状態、データの位置を戻すので、CPU では再開した run が中断のない run と同じ重みで終わります(`research/tests/test_time_limit.py`)。GPU では `torch.compile` と bf16 の kernel がビット単位で決定的ではないため、近い重みで終わります。
 
 ## DeepSpeed AutoTP
 
