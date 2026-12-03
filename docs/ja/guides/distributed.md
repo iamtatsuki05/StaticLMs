@@ -77,6 +77,8 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train path/to/tens
 - モデルは `StaticLMForCausalLM` で、Transformer は `llama` か `lfm2`。attention の head 数と key/value の head 数(`lfm2` では hidden size も)が `tp_size` で割り切れること。
 - `tp_size` はプロセス数と同じ。1 つのグループが 1 つの batch を読み、データ並列との併用には対応していません。`dp_replicate_size`、`dp_shard_size`、`cp_size`、`sp_size` は 1 のままにします。
 - `use_muon`(Muon は重み行列全体を直交化する)、`deepspeed`、`torch_compile`(分けたモデルでは確かめていない)とは併用できません。accelerate 1.12 以降が必要です。
+- 途中からの再開はできません。transformers は分けた重みを保存できますが、分けたモデルへ読み戻せません。`save_strategy: 'no'` にするか、重みだけを保存する `save_only_model: true` にします。`resume_from_checkpoint` はエラーです。
+- `learned` の出力層では、全プロセスが行を持てるだけの `vocab_size` が必要です。
 - 学習専用です。分けたモデルは各プロセスの分の logits を返すので、生成と評価は保存したモデルで行います。
 
 accelerate が `parallelism_config` を受け付けるのは GPU のときだけで、CPU のプロセスでは accelerate のエラーになります。GPU での速度はまだ測っていません。

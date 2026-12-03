@@ -77,6 +77,8 @@ Constraints (each an error otherwise):
 - The model is a `StaticLMForCausalLM` with a `llama` or `lfm2` Transformer; attention heads and key/value heads (and for `lfm2` the hidden size) divisible by `tp_size`.
 - `tp_size` equals the number of processes: one group reads one batch, and data parallelism beside it is not supported. `dp_replicate_size`, `dp_shard_size`, `cp_size` and `sp_size` stay 1.
 - Not with `use_muon` (Muon orthogonalizes whole weight matrices), `deepspeed` or `torch_compile` (not checked with the split model); accelerate 1.12 or later.
+- No resuming: transformers saves the split weights but cannot load them back into a split model. Set `save_strategy: 'no'`, or `save_only_model: true` for checkpoints of the weights alone; `resume_from_checkpoint` is refused.
+- `vocab_size` large enough that every process holds rows of a `learned` output layer.
 - Training only: the split model returns each process's slice of the logits, so generate and score with the saved model.
 
 accelerate takes a `parallelism_config` only on GPUs; on CPU processes it is an error from accelerate. The speed on GPUs has not been measured yet.

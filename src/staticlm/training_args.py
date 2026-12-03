@@ -210,6 +210,14 @@ class StaticLMTrainingArguments(TrainingArguments):
             problems.append('deepspeed wraps the model in its own engine')
         if self.torch_compile:
             problems.append('torch_compile has not been checked with the split model')
+        # transformers saves the split weights, but neither it nor accelerate loads them back into the split model.
+        if self.save_strategy != 'no' and not self.save_only_model:
+            problems.append(
+                'a run split this way cannot resume from a checkpoint; set save_strategy no, or save_only_model true '
+                'for checkpoints of the weights alone'
+            )
+        if self.resume_from_checkpoint is not None:
+            problems.append('a run split this way cannot resume from a checkpoint')
         if not is_accelerate_available(ACCELERATE_FOR_TENSOR_PARALLEL):
             problems.append(f'needs accelerate>={ACCELERATE_FOR_TENSOR_PARALLEL}')
         if problems:

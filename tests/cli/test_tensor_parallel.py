@@ -74,6 +74,8 @@ def test_tensor_parallel_training_equals_one_process(
         eval_steps=3,
         gradient_accumulation_steps=2,
         per_device_train_batch_size=8,
+        # 24 validation blocks in batches of 5: a short last batch, which a gather over the group would miscount.
+        per_device_eval_batch_size=5,
         max_grad_norm=0.5,
     )
     single = run_workers(train_config | {'output_dir': str(tmp_path / 'one')}, tmp_path / 'one', 1, num_batches=0)
@@ -126,12 +128,22 @@ def test_a_body_that_does_not_split_is_refused(text_config: dict[str, Any], matc
         tensor_parallel_plan(StaticLMForCausalLM(config, torch.randn(20, 4)), 4)
 
 
+def test_a_vocabulary_that_leaves_a_process_no_output_rows_is_refused() -> None:
+    # 6 rows over 4 processes are split 2, 2, 2, 0.
+    text_config = BODIES['llama'] | {'num_key_value_heads': 4}
+    config = StaticLMConfig(vocab_size=6, embedding_size=4, text_config=text_config)
+    with pytest.raises(ValueError, match='vocab_size=6 leaves a process without rows'):
+        tensor_parallel_plan(StaticLMForCausalLM(config, torch.randn(6, 4)), 4)
+
+
 @pytest.mark.parametrize(
     ('settings', 'match'),
     [
         ({}, r'tp_size \(2\) must equal the number of processes \(1\)'),
         ({'use_muon': True}, 'use_muon orthogonalizes whole weight matrices'),
         ({'parallelism_config': {'tp_size': 2, 'dp_replicate_size': 2}}, 'dp_replicate_size=2: only tp_size'),
+        ({'save_strategy': 'steps'}, 'cannot resume from a checkpoint; set save_strategy no'),
+        ({'resume_from_checkpoint': 'out/checkpoint-3'}, 'cannot resume from a checkpoint'),
     ],
 )
 def test_settings_tensor_parallelism_cannot_run_are_refused(

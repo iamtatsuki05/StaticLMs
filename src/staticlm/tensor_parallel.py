@@ -129,6 +129,11 @@ def tensor_parallel_plan(model: StaticLMForCausalLM, tp_size: int) -> dict[str, 
     if uneven:
         raise ValueError(f'tensor parallelism over {tp_size} processes needs {", ".join(uneven)} divisible by it')
     plan = {f'model.text_model.{name}': style for name, style in BODY_PLANS[body].items()}
+    vocab_size = model.config.vocab_size
+    if isinstance(model.lm_head, LearnedOutput) and -(-vocab_size // tp_size) * (tp_size - 1) >= vocab_size:
+        raise ValueError(
+            f'vocab_size={vocab_size} leaves a process without rows of the output layer at tp_size={tp_size}'
+        )
     if isinstance(model.lm_head, LearnedOutput):
         # Each process scores its slice of the vocabulary; `vocab_parallel_loss` reads the slices.
         plan['lm_head'] = 'colwise'
@@ -162,8 +167,8 @@ class _VocabParallelCrossEntropy(torch.autograd.Function):
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None]:  # type: ignore[override]
         softmax, index, here = ctx.saved_tensors
-        softmax.scatter_add_(-1, index, -here.unsqueeze(-1).to(softmax.dtype))
-        return softmax * grad.unsqueeze(-1), None, None, None
+        gradient = softmax.scatter_add(-1, index, -here.unsqueeze(-1).to(softmax.dtype))
+        return gradient * grad.unsqueeze(-1), None, None, None
 
 
 def vocab_parallel_loss(
