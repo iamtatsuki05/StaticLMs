@@ -128,6 +128,8 @@ def row(out: Path) -> dict[str, Any]:
     return {
         'run': out.name,
         'group': record.get('group'),
+        # Runs on token block directories are not bit-identical to runs on the text's datasets cache.
+        'data': 'token_blocks' if '--train_blocks' in record.get('args', '') else 'text',
         **flag_values(record.get('args', '')),
         **params,
         'steps': stats.get('steps'),

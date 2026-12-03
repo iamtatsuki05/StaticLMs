@@ -104,3 +104,13 @@ def test_a_run_without_its_weights_takes_its_counts_from_params_by_part(tmp_path
     (out / 'model.safetensors').unlink()
     [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
     assert int(row['params_trainable']) == expected['params_trainable']
+
+
+def test_the_table_says_which_data_path_a_run_read(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    make_run(outputs, 'text_run', tmp_path)
+    make_run(outputs, 'blocks_run', tmp_path)
+    record = outputs / 'blocks_run' / 'run_record.txt'
+    record.write_text(record.read_text().replace('args=', 'args=--train_blocks data/token_blocks/fineweb_000 '))
+    rows = {row['run']: row for row in csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open())}
+    assert (rows['text_run']['data'], rows['blocks_run']['data']) == ('text', 'token_blocks')
