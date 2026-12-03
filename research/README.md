@@ -422,7 +422,7 @@ python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x
   --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
 ```
 
-`launch` writes each run as one line (`name|wandb group|entry|eval block sizes|train config file|flags`) to `RUN_ROOT/runs/<grid name>/<run>.txt`, and submits `--script` with `W` and `RUNS` in its environment, as job `<job_prefix>-<run>`. It skips a run whose `outputs/<run>/eval.json` exists or whose job is queued, submits the rest in tier and grid order until `--max_jobs` jobs with the prefix are queued, and gives a run up after `--max_attempts` failures (an `outputs/<run>.failed-*` directory, or an unfinished `outputs/<run>` with no queued job). A tier starts once every run of the lower tiers is done or given up. It is safe to run at any time; running it at the end of each job keeps the queue full.
+`launch` writes each run as one line (`name|wandb group|entry|eval block sizes|train config file|flags`) to `RUN_ROOT/runs/<grid name>/<run>.txt`, and submits `--script` with `W` and `RUNS` in its environment, as job `<job_prefix>-<run>`. It skips a run whose `outputs/<run>/eval.json` exists or whose job is queued, submits the rest in tier and grid order until `--max_jobs` jobs with the prefix are queued, and gives a run up after `--max_attempts` failures (an `outputs/<run>.failed-*` directory, or an unfinished `outputs/<run>` with no queued job). A run of a later tier is submitted only when no run of a lower tier waits to be submitted, so it takes only the slots the lower tiers leave free. It is safe to run at any time; running it at the end of each job keeps the queue full.
 
 ## DeepSpeed AutoTP
 

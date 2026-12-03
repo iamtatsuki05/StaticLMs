@@ -422,7 +422,7 @@ python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x
   --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
 ```
 
-`launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します。`--max_attempts` 回失敗した run(`outputs/<run>.failed-*` の directory、または queue に job がないのに終わっていない `outputs/<run>`)は諦めます。ある tier は、それより下の tier の run がすべて終わるか諦められてから始まります。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。
+`launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)にして `RUN_ROOT/runs/<grid name>/<run>.txt` に書き、環境変数 `W` と `RUNS` を付けて `--script` を job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` がある run と job が queue にある run は飛ばし、残りを tier と格子の順に、prefix の付いた job が `--max_jobs` 個になるまで投入します。`--max_attempts` 回失敗した run(`outputs/<run>.failed-*` の directory、または queue に job がないのに終わっていない `outputs/<run>`)は諦めます。後の tier の run は、それより下の tier に投入を待つ run がないときだけ投入します。下の tier が使わない枠だけを使います。いつ実行しても安全で、各 job の終わりに実行すれば queue が埋まり続けます。
 
 ## DeepSpeed AutoTP
 

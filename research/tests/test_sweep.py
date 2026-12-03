@@ -97,9 +97,7 @@ def test_the_launcher_fills_the_queue_and_skips_what_is_done_or_queued(root: Pat
     assert start(root, slurm) == ['g_S0_s0', 'g_S0_s1']
     assert start(root, slurm) == []  # both queued, queue full
     finish(root, slurm, 'g_S0_s0')
-    # S7 is a later tier: it waits until g_S0_s1 is done.
-    assert start(root, slurm) == []
-    finish(root, slurm, 'g_S0_s1')
+    # S7 is a later tier, but no run of the lower tier waits to be submitted (g_S0_s1 is queued): the free slot is its.
     assert start(root, slurm) == ['g_S7_s0']
     command = slurm.commands[-1]
     assert command[:3] == ['sbatch', '--parsable', '--job-name=slm-x-g_S7_s0']
@@ -132,3 +130,10 @@ def test_the_job_that_runs_the_launcher_as_it_ends_leaves_its_slot(root: Path) -
     (root / 'outputs' / 'g_S0_s0' / 'eval.json').write_text('{}')  # done, its job still in the queue
     assert start(root, slurm, max_jobs=1) == []
     assert start(root, slurm, max_jobs=1, ignore_job='slm-x-g_S0_s0') == ['g_S0_s1']
+
+
+def test_a_later_tier_waits_while_a_lower_run_waits_for_a_slot(root: Path) -> None:
+    slurm = FakeSlurm()
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    finish(root, slurm, 'g_S0_s0')
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s1']  # not g_S7_s0

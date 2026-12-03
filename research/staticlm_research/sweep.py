@@ -17,7 +17,7 @@ gives one run per combination, named `<name>_<label>_<label>...`, so a run keeps
       - when: {gpu: [a100]}
         sbatch: --gres=gpu:a100:1
       - when: {size: [S7]}
-        tier: 1                     # submitted only once every run of a lower tier is done or given up
+        tier: 1                     # submitted only when no run of a lower tier waits to be submitted
 
 `python -m staticlm_research.sweep launch GRID --root ROOT --job_prefix slm-v10-w3 --max_jobs 4 --script RUNNER`
 writes one runs file per run (`ROOT/runs/<grid name>/<run>.txt`, the line format of the root's runner) and submits
@@ -146,7 +146,8 @@ def to_submit(
 ) -> tuple[list[Run], list[Run]]:
     """The runs to submit now, in tier and grid order, and the runs given up after `max_attempts` failures.
 
-    A run of a tier waits until every run of the lower tiers is done or given up.
+    A run of a tier waits while a run of a lower tier waits to be submitted (neither done, queued nor given up):
+    a later tier only takes the slots the lower tiers leave free.
     """
     given_up = [run for run in runs if not states[run.name].done and states[run.name].failures >= max_attempts]
     chosen: list[Run] = []
@@ -154,7 +155,7 @@ def to_submit(
         if free_slots - len(chosen) <= 0:
             break
         lower = [run for run in runs if run.tier < tier]
-        if any(not states[run.name].done and run not in given_up for run in lower):
+        if any(not states[run.name].done and not states[run.name].queued and run not in given_up for run in lower):
             break
         for run in runs:
             if run.tier != tier or len(chosen) >= free_slots:
