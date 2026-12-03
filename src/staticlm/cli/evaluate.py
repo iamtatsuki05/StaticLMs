@@ -13,13 +13,7 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTra
 
 from staticlm.backend.onnx import OnnxBackend
 from staticlm.cli.arguments import EvalArguments
-from staticlm.data import (
-    DataArguments,
-    first_blocks,
-    load_raw_dataset,
-    resolve_block_size,
-    tokenize_into_blocks,
-)
+from staticlm.data import DataArguments, load_blocks, resolve_block_size
 from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.evaluation import (
     EvaluationResult,
@@ -259,8 +253,7 @@ def _score_and_write(
     tokenizer: PreTrainedTokenizerBase,
     block_size: int,
 ) -> EvaluationResult:
-    raw = load_raw_dataset(data_args, 'validation')
-    dataset = first_blocks(tokenize_into_blocks(raw, tokenizer, block_size, data_args), data_args.max_eval_samples)
+    dataset = load_blocks(data_args, 'validation', tokenizer, block_size, data_args.max_eval_samples)
     try:
         result = score(dataset)
     except NoBlocksError as error:
@@ -271,6 +264,7 @@ def _score_and_write(
             'dataset_name': data_args.dataset_name,
             'dataset_config_name': data_args.dataset_config_name,
             'validation_file': data_args.validation_file,
+            'validation_blocks': data_args.validation_blocks,
             'block_size': block_size,
             'packing_strategy': data_args.packing_strategy if data_args.packing else None,
         }
