@@ -92,6 +92,16 @@ SUITES: dict[str, tuple[TaskSpec, ...]] = {
         TaskSpec('sciq', 0, _CHOICE, limit=300),
         TaskSpec('arc_easy', 0, _CHOICE, limit=300),
     ),
+    # `training` and the cheap tasks of `p1` for long runs: PIQA and HellaSwag on their first 500 items, the whole of
+    # WikiText. BLiMP is left out: its 67 subtasks cost a task setup each, about 220 s of a point at any limit.
+    'training_wide': (
+        TaskSpec('lambada_openai', 0, ('acc', 'perplexity'), limit=500),
+        TaskSpec('sciq', 0, _CHOICE, limit=300),
+        TaskSpec('arc_easy', 0, _CHOICE, limit=300),
+        TaskSpec('piqa', 0, _CHOICE, limit=500),
+        TaskSpec('hellaswag', 0, _CHOICE, limit=500),
+        TaskSpec('wikitext', 0, ('word_perplexity', 'bits_per_byte')),
+    ),
 }
 
 
@@ -229,35 +239,91 @@ def flat_scores(scores: Mapping[str, Mapping[str, float]]) -> dict[str, float]:
     }
 
 
+def doubling_steps(first: int, last: int) -> set[int]:
+    """`first`, then each step about 1.41 times the one before (`first` x 2^(k/2), rounded), below `last`, and `last`:
+    points evenly spaced on a log axis of tokens, at the same steps in every run that starts from the same `first`."""
+    steps, k = {last}, 0
+    while (step := round(first * 2 ** (k / 2))) < last:
+        steps.add(step)
+        k += 1
+    return steps
+
+
+FIRST_SCORED_STEP = 64
+"""The first step of the doubling grid every run's in-training scores fall on (`doubling_steps`)."""
+
+
+def first_step_for(
+    total_steps: int,
+    train_seconds: float,
+    share: float = 0.03,
+    point_seconds: float = 21.0,
+    setup_seconds: float = 40.0,
+    floor: int = 2,
+) -> int:
+    """The `downstream_eval_first_step` of a run of `total_steps` that trains for `train_seconds`: the earliest step
+    of the grid `FIRST_SCORED_STEP` x 2^j whose `doubling_steps` cost at most `share` of the training time, at
+    `point_seconds` a point and `setup_seconds` once (lm_eval's task index, the first loading of the datasets), and
+    never fewer than `floor` points. Starting from a power-of-two multiple keeps every run's points on the same steps.
+    The defaults are `training_wide` on an A100 at S2 (job 83226: 20.9-22.1 s a point, the first 62 s)."""
+    budget = max(floor, int((share * train_seconds - setup_seconds) // point_seconds))
+    first = FIRST_SCORED_STEP
+    while len(doubling_steps(first, total_steps)) > budget and first < total_steps:
+        first *= 2
+    return min(first, total_steps)
+
+
 class DownstreamEvalCallback(TrainerCallback):
     """Score the model on `specs` after the dev-loss evaluation of every `every_steps`-th step and of the last step,
-    and log the scores as
-    `eval_<spec name>/<metric>` (W&B: `eval/...`), with `eval_downstream_seconds`, the wall time they took.
+    or, with `first_step`, at `doubling_steps(first_step, max_steps)` (with a dev-loss evaluation there too), and log
+    the scores as `eval_<spec name>/<metric>` (W&B: `eval/...`), with `eval_downstream_seconds`, the wall time they
+    took. The steps depend on the step alone, so a resumed run scores the steps an unbroken run scores.
 
-    Only the main process scores; the others wait at the next collective operation.
+    Only the main process scores; the others wait for it in the log that follows.
     """
 
-    def __init__(self, trainer: Trainer, specs: tuple[TaskSpec, ...], every_steps: int, batch_size: int = 64) -> None:
+    def __init__(
+        self,
+        trainer: Trainer,
+        specs: tuple[TaskSpec, ...],
+        every_steps: int,
+        batch_size: int = 64,
+        first_step: int | None = None,
+    ) -> None:
         self.trainer = trainer
         self.specs = specs
         self.every_steps = every_steps
         self.batch_size = batch_size
+        self.first_step = first_step
+
+    def scores_at(self, state: TrainerState) -> bool:
+        if self.first_step is not None:
+            return state.global_step in doubling_steps(self.first_step, state.max_steps)
+        return state.global_step % self.every_steps == 0 or state.global_step == state.max_steps
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if self.first_step is not None and self.scores_at(state):
+            control.should_evaluate = True
 
     def on_evaluate(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        last = state.global_step == state.max_steps
-        if not state.is_world_process_zero or (state.global_step % self.every_steps and not last):
+        if not self.scores_at(state):
             return
-        model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
-        tokenizer = self.trainer.processing_class
-        assert isinstance(tokenizer, PreTrainedTokenizerBase)
         start = time.perf_counter()
-        try:
-            scores = evaluate(model, tokenizer, self.specs, self.batch_size, bootstrap_iters=0)
-        finally:
-            model.train()
-        logs = {f'eval_{key}': value for key, value in flat_scores(scores).items()}
+        logs: dict[str, float] = {}
+        if state.is_world_process_zero:
+            model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
+            tokenizer = self.trainer.processing_class
+            assert isinstance(tokenizer, PreTrainedTokenizerBase)
+            try:
+                scores = evaluate(model, tokenizer, self.specs, self.batch_size, bootstrap_iters=0)
+            finally:
+                model.train()
+            logs = {f'eval_{key}': value for key, value in flat_scores(scores).items()}
+        # Every process logs: the Trainer's log sums the token count over processes, a collective operation.
         self.trainer.log(logs | {'eval_downstream_seconds': time.perf_counter() - start})
 
 

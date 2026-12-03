@@ -1,6 +1,14 @@
+import dataclasses
+import logging
+import os
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import torch
+from accelerate.utils import DDPCommunicationHookType
 from torch import nn
 from transformers import PreTrainedModel
 
@@ -11,8 +19,55 @@ from staticlm_research.objectives import mask_inputs, next_chunk_loss, next_chun
 from staticlm_research.schedulers import build_custom_scheduler
 from staticlm_research.training_args import ResearchTrainingArguments
 
+logger = logging.getLogger(__name__)
+
 INPUT_PREFIX = 'model.input_embedding.'
 """Parameter names of the input layer of a staticlm head model, which `input_lr_multiplier` scales."""
+
+INCOMPLETE = 'incomplete'
+"""The file in `output_dir` of a run that `max_train_hours` stopped or a kill ended; it holds the step of its last
+complete checkpoint (`started` before the first)."""
+COMPLETE = 'checkpoint_complete'
+"""The file the trainer writes into a checkpoint directory once every file of it is on disk (fsynced): a directory
+without it is a checkpoint whose write was cut off."""
+KEPT_CHECKPOINTS = 2
+"""Complete checkpoints kept in output_dir; older ones and cut-off ones are deleted after each save. Two, so that a
+newest checkpoint the filesystem lost (a node crash before the server stored it) still leaves one to resume from."""
+
+
+SAVE_ATTEMPTS = 3
+SAVE_WAIT = 30.0
+"""Attempts at writing a checkpoint, this many seconds apart, before the run goes on without it."""
+
+
+def _mark_complete(checkpoint: Path, step: int) -> None:
+    for path in checkpoint.rglob('*'):
+        if path.is_file():
+            _fsync(path)
+    # Written aside and renamed, so that the marker never stands in a checkpoint without being on disk itself.
+    marker = checkpoint / f'{COMPLETE}.partial'
+    marker.write_text(f'{step}\n')
+    _fsync(marker)
+    marker.replace(checkpoint / COMPLETE)
+
+
+def checkpoint_step(path: Path) -> int:
+    return int(path.name.removeprefix('checkpoint-'))
+
+
+def complete_checkpoints(output_dir: Path) -> list[Path]:
+    """The complete checkpoints of `output_dir`, oldest first."""
+    return sorted(
+        (path for path in output_dir.glob('checkpoint-*') if (path / COMPLETE).exists()), key=checkpoint_step
+    )
+
+
+def _fsync(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 class ResearchTrainer(StaticLMTrainer):
@@ -28,6 +83,9 @@ class ResearchTrainer(StaticLMTrainer):
     a generator reseeded at every evaluation so that each scores the same masks; the model config records
     `block_diffusion_size` and `mask_token_id` for the sampler and the bound.
 
+    Each checkpoint is marked complete (`COMPLETE`) once its files are on disk, and only the newest
+    `KEPT_CHECKPOINTS` complete ones are kept, whatever `save_total_limit` says.
+
     Raises:
         ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
             model that holds its static table, masking a tokenizer with a mask token, block diffusion a
@@ -42,6 +100,8 @@ class ResearchTrainer(StaticLMTrainer):
         self.next_chunk_head: nn.Linear | None = None
         self._last_hidden: torch.Tensor | None = None
         self._next_chunk_losses: list[torch.Tensor] = []
+        self.checkpoint_complete = False
+        """Whether the last checkpoint written was marked complete, the same in every process."""
         if self.args.next_chunk_loss_weight is not None:
             model = self.model
             if not isinstance(model, StaticLMHeadModel) or model.static_table is None:
@@ -80,6 +140,13 @@ class ResearchTrainer(StaticLMTrainer):
             self.bound_generator = torch.Generator(device=self.args.device)
             self._micro, self._micro_step = 0, -1
 
+    def _build_accelerator_args(self, **kwargs: Any) -> dict[str, Any]:
+        args = super()._build_accelerator_args(**kwargs)
+        if self.args.ddp_bf16_gradients:
+            [handler] = args['kwargs_handlers']
+            args['kwargs_handlers'] = [dataclasses.replace(handler, comm_hook=DDPCommunicationHookType.BF16)]
+        return args
+
     def _keep_last_hidden(self, module: nn.Module, args: tuple[Any, ...]) -> None:
         self._last_hidden = args[0]
 
@@ -88,6 +155,60 @@ class ResearchTrainer(StaticLMTrainer):
         if resume and self.next_chunk_head is not None:
             raise ValueError('the next-chunk head is not saved in checkpoints, so a run with it cannot resume')
         return super().train(*args, **kwargs)
+
+    def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
+        # The Trainer's own rotation (save_total_limit) runs before the marker below, so a kill between the two would
+        # leave no complete checkpoint; only the rotation after the marker deletes checkpoints.
+        limit, self.args.save_total_limit = self.args.save_total_limit, None
+        try:
+            # Under DDP the save holds collective operations: a process that tried again alone would pair them with
+            # the others' next ones, so there a failed write ends the run, which resumes from its last checkpoint.
+            if self.args.world_size > 1:
+                super()._save_checkpoint(model, trial)
+                saved = True
+            else:
+                saved = self._try_to_save(lambda: super(ResearchTrainer, self)._save_checkpoint(model, trial))
+        finally:
+            self.args.save_total_limit = limit
+        # Every process has written its files (its RNG state among them) before the marker says they are all there.
+        self.accelerator.wait_for_everyone()
+        complete = saved and self.args.should_save and self._mark_and_rotate(Path(self._get_output_dir(trial)))
+        if self.args.world_size > 1:
+            # The main process's outcome for all: another process could not see the marker yet.
+            outcome = [complete]
+            torch.distributed.broadcast_object_list(outcome, src=0)
+            complete = bool(outcome[0])
+        self.checkpoint_complete = complete
+
+    def _mark_and_rotate(self, output_dir: Path) -> bool:
+        """Mark the checkpoint just written complete, record its step in `incomplete` and delete all but the newest
+        `KEPT_CHECKPOINTS` complete checkpoints; whether it was marked."""
+        checkpoint = output_dir / f'checkpoint-{self.state.global_step}'
+        if not self._try_to_save(lambda: _mark_complete(checkpoint, self.state.global_step)):
+            return False
+        if self.args.max_train_hours is not None:
+            # The step a job killed from now on has reached, for a launcher that counts progress.
+            self._try_to_save(lambda: (output_dir / INCOMPLETE).write_text(f'{self.state.global_step}\n'))
+        keep = complete_checkpoints(output_dir)[-KEPT_CHECKPOINTS:]
+        for path in output_dir.glob('checkpoint-*'):
+            if path not in keep:
+                # The marker first: a deletion cut off midway leaves a checkpoint that is not taken for complete.
+                (path / COMPLETE).unlink(missing_ok=True)
+                shutil.rmtree(path, ignore_errors=True)
+        return True
+
+    def _try_to_save(self, save: Callable[[], object]) -> bool:
+        """Run `save` up to `SAVE_ATTEMPTS` times; a filesystem that fails each time costs this checkpoint, not the run,
+        which resumes from its last complete one if it is killed before the next."""
+        for attempt in range(1, SAVE_ATTEMPTS + 1):
+            try:
+                save()
+                return True
+            except OSError as error:
+                logger.warning(f'checkpoint at step {self.state.global_step}, attempt {attempt}: {error}')
+                if attempt < SAVE_ATTEMPTS:
+                    time.sleep(SAVE_WAIT)
+        return False
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         created = self.optimizer is None

@@ -28,7 +28,8 @@ from transformers import (
     TrainingArguments,
     set_seed,
 )
-from transformers.trainer_utils import get_last_checkpoint
+from transformers.trainer import TRAINER_STATE_NAME
+from transformers.trainer_utils import IntervalStrategy
 
 from staticlm.cli import set_up_logging
 from staticlm.cli.arguments import (
@@ -45,7 +46,7 @@ from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
 from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
-from staticlm_research.trainer import ResearchTrainer
+from staticlm_research.trainer import COMPLETE, INCOMPLETE, ResearchTrainer, complete_checkpoints
 from staticlm_research.training_args import ResearchTrainingArguments
 
 # Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
@@ -54,14 +55,13 @@ logger = logging.getLogger('staticlm_research.train')
 FIT_BLOCKS = 256
 """Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
 
-INCOMPLETE = 'incomplete'
-"""The file in `output_dir` of a run that `max_train_hours` stopped; it holds the step it stopped at."""
 
 IDENTITY = 'run_identity.json'
 """The file in `output_dir` that records the code commit and the arguments a chunked run started with."""
 
-UNRECORDED = ('max_train_hours', 'resume_despite_changes', 'resume_from_checkpoint')
-"""Training arguments a resumed chunk may change: the time limit is the job's, not the run's."""
+UNRECORDED = ('max_train_hours', 'checkpoint_hours', 'resume_despite_changes', 'resume_from_checkpoint')
+"""Training arguments a resumed chunk may change: the time limit and the checkpoint interval are the job's, not the
+run's."""
 
 
 def code_commit() -> str | None:
@@ -106,23 +106,112 @@ def check_same_run(recorded: dict[str, Any], current: dict[str, Any]) -> None:
 
 
 class TimeLimitCallback(TrainerCallback):
-    """Save a checkpoint and stop once training has run `hours`, before its last step."""
+    """Save a checkpoint and stop once training has run `hours`, before its last step, and save one after every
+    `checkpoint_hours` before that.
 
-    def __init__(self, hours: float) -> None:
+    Both happen only at a step the Trainer logs at: a run resumed from a checkpoint between two logging steps would
+    log the mean loss of the steps since the resume in place of the mean over `logging_steps`, and the steps before it
+    nowhere. Under DDP the processes take the decision of any of them, since each reads its own clock and a process
+    that saves or stops alone leaves the others waiting at their next collective operation.
+    """
+
+    def __init__(self, trainer: ResearchTrainer, hours: float, checkpoint_hours: float | None = None) -> None:
+        self.trainer = trainer
         self.seconds = hours * 3600
-        self.start = time.monotonic()
+        self.checkpoint_seconds = None if checkpoint_hours is None else checkpoint_hours * 3600
+        self.start = self.saved = time.monotonic()
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        self.start = time.monotonic()
+        self.start = self.saved = time.monotonic()
 
     def on_step_end(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
-        if time.monotonic() - self.start > self.seconds and state.global_step < state.max_steps:
+        if state.global_step >= state.max_steps:
+            return
+        if args.logging_strategy == IntervalStrategy.STEPS and state.global_step % state.logging_steps:
+            return
+        now = time.monotonic()
+        decision = 2 if now - self.start > self.seconds else 0  # 2: save and stop, 1: save
+        if not decision and self.checkpoint_seconds is not None and now - self.saved > self.checkpoint_seconds:
+            decision = 1
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            agreed = torch.tensor([decision], device=args.device)
+            torch.distributed.all_reduce(agreed, op=torch.distributed.ReduceOp.MAX)
+            decision = int(agreed.item())
+        if decision:
             control.should_save = True
+        if decision == 2:
             control.should_training_stop = True
+
+    def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
+        if self.trainer.checkpoint_complete:  # a failed save leaves the next one due at once
+            self.saved = time.monotonic()
+
+
+SNAPSHOT = 'snapshot-{}'
+"""The directory in output_dir of the weights saved at a step of `weight_snapshot_fractions`."""
+KEPT = 'kept-checkpoint-{}'
+"""The directory in output_dir of the copy of the checkpoint saved at a step of `kept_checkpoint_fractions`."""
+
+
+def fraction_steps(fractions: list[float] | None, max_steps: int, logging_steps: int) -> set[int]:
+    """The step of each fraction of the run, rounded down to a logging step, so that a run resumed from a checkpoint
+    there logs what the run it branches from logged."""
+    return {max(logging_steps, int(f * max_steps) // logging_steps * logging_steps) for f in fractions or ()}
+
+
+class KeepCallback(TrainerCallback):
+    """Save the weights at `weight_snapshot_fractions` of the run (`SNAPSHOT`), and a checkpoint at
+    `kept_checkpoint_fractions` copied to `KEPT`, a full resume state that no rotation deletes: a later run restarts
+    from it with `--resume_from_checkpoint`."""
+
+    def __init__(self, trainer: ResearchTrainer) -> None:
+        self.trainer = trainer
+        self.output_dir = Path(str(trainer.args.output_dir))
+
+    def steps(self, state: TrainerState) -> tuple[set[int], set[int]]:
+        args = self.trainer.args
+        logging = state.logging_steps if args.logging_strategy == IntervalStrategy.STEPS else 1
+        return (
+            fraction_steps(args.weight_snapshot_fractions, state.max_steps, logging),
+            fraction_steps(args.kept_checkpoint_fractions, state.max_steps, logging),
+        )
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        # A job killed between the checkpoint of a kept step and its copy resumes from that checkpoint.
+        for step in self.steps(state)[1]:
+            if step <= state.global_step:
+                self.keep(step, state)
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        snapshots, kept = self.steps(state)
+        if state.global_step in snapshots:
+            self.trainer.save_model(str(self.output_dir / SNAPSHOT.format(state.global_step)))
+        if state.global_step in kept:
+            control.should_save = True
+
+    def on_save(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any) -> None:
+        if state.global_step in self.steps(state)[1]:
+            self.keep(state.global_step, state)
+
+    def keep(self, step: int, state: TrainerState) -> None:
+        kept, checkpoint = self.output_dir / KEPT.format(step), self.output_dir / f'checkpoint-{step}'
+        if not state.is_world_process_zero or kept.exists():
+            return
+        if not (checkpoint / COMPLETE).exists():
+            logger.warning(f'no kept state at step {step}: its checkpoint was not written')
+            return
+        partial = kept.with_name(kept.name + '.partial')
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(checkpoint, partial)
+        partial.rename(kept)  # a copy cut off by a kill is never taken for a kept state
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
@@ -243,7 +332,9 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         processing_class=tokenizer,
     )
     if args.max_train_hours is not None:
-        trainer.add_callback(TimeLimitCallback(args.max_train_hours))
+        trainer.add_callback(TimeLimitCallback(trainer, args.max_train_hours, args.checkpoint_hours))
+    if args.weight_snapshot_fractions or args.kept_checkpoint_fractions:
+        trainer.add_callback(KeepCallback(trainer))
     if args.encoder_probe_steps is not None:
         if not isinstance(model, StaticLMForMaskedLM):
             raise ValueError(
@@ -255,7 +346,11 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     if downstream_specs is not None:
         from staticlm_research.downstream import DownstreamEvalCallback
 
-        trainer.add_callback(DownstreamEvalCallback(trainer, downstream_specs, args.downstream_eval_steps or 1))
+        trainer.add_callback(
+            DownstreamEvalCallback(
+                trainer, downstream_specs, args.downstream_eval_steps or 1, first_step=args.downstream_eval_first_step
+            )
+        )
     if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
         # nn.DataParallel.
@@ -266,6 +361,32 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
             'accelerate launch'
         )
     return trainer
+
+
+ABSENT_CHECKS = 3
+ABSENT_WAIT = 10.0
+"""A run directory found absent is looked for this many times, this many seconds apart, before the run starts over: an
+automounted volume that does not answer for a moment must not be taken for a run with no checkpoint."""
+
+
+def settled_is_dir(path: Path) -> bool:
+    """Whether `path` is a directory, found absent `ABSENT_CHECKS` times in a row before it is said not to be one; a
+    filesystem error other than absence is retried as often and then raised."""
+    for attempt in range(ABSENT_CHECKS):
+        try:
+            if path.is_dir():
+                return True
+            path.stat()  # a dangling symlink or a file raises or returns here
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if attempt == ABSENT_CHECKS - 1:
+                raise
+        else:
+            return False
+        if attempt < ABSENT_CHECKS - 1:
+            time.sleep(ABSENT_WAIT)
+    return False
 
 
 def train(arguments: ParsedArguments) -> Path:
@@ -279,35 +400,69 @@ def train(arguments: ParsedArguments) -> Path:
     Returns:
         `output_dir`, the directory of the saved model (or of the checkpoint of a stopped run).
     """
-    trainer = build_trainer(arguments)
-    args = trainer.args
+    args = arguments.training_args
     assert isinstance(args, ResearchTrainingArguments) and args.output_dir is not None
     output_dir = Path(args.output_dir)
+    # Looked for before the Trainer, which creates output_dir: an empty one would read as a run with no checkpoint.
+    existing = args.max_train_hours is not None and settled_is_dir(output_dir)
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        # One decision for all processes: they would otherwise start from different steps.
+        agreed = [existing]
+        torch.distributed.broadcast_object_list(agreed, src=0)
+        existing = bool(agreed[0])
+    trainer = build_trainer(arguments)
+    if (
+        args.should_save  # alone: it writes run_identity.json after this, which another process could see first
+        and args.max_train_hours is not None
+        and not existing
+        and ((output_dir / IDENTITY).exists() or any(output_dir.glob('checkpoint-*')))
+    ):
+        raise ValueError(
+            f'{output_dir} was absent when the run started and holds a run now: the volume did not answer for a '
+            'while. Start the job again'
+        )
     resume = args.resume_from_checkpoint
-    if args.max_train_hours is not None and resume is None and output_dir.is_dir():
-        resume = get_last_checkpoint(str(output_dir))
-        if resume is not None:
+    if existing:
+        complete = complete_checkpoints(output_dir)
+        unmarked = sorted(set(output_dir.glob('checkpoint-*')) - set(complete))
+        if resume is None and not complete and any((path / TRAINER_STATE_NAME).exists() for path in unmarked):
+            raise ValueError(
+                f'{output_dir} holds checkpoints without the mark of a complete one ({COMPLETE}) and none with it: '
+                'written by older code, or cut off just before the mark. Check one and resume it with '
+                '--resume_from_checkpoint, or move output_dir away to start over'
+            )
+        if complete:
+            # A later chunk of a run started from resume_from_checkpoint (a kept state) resumes from its own checkpoint.
+            if resume is not None and Path(resume) != complete[-1]:
+                logger.warning(f'resuming from {complete[-1]}, the newest complete checkpoint, not from {resume}')
+            resume = str(complete[-1])
             logger.info(f'resuming from {resume}')
+        if unmarked:
+            logger.warning(f'not resuming from checkpoints whose write was cut off: {[str(p) for p in unmarked]}')
     if args.max_train_hours is not None:
         identity = run_identity(arguments)
-        if resume is not None and (output_dir / IDENTITY).exists():
+        if (output_dir / IDENTITY).exists():
             recorded = json.loads((output_dir / IDENTITY).read_text())
             if args.resume_despite_changes:
                 logger.warning('resuming with --resume_despite_changes; the run started with %s', recorded)
             else:
                 check_same_run(recorded, identity)
-        else:
+        elif args.should_save:  # the main process writes the run's files, under DDP too
             output_dir.mkdir(parents=True, exist_ok=True)
             (output_dir / IDENTITY).write_text(json.dumps(identity, indent=2) + '\n')
-        # Written before training, so that a job killed before it stops on its own still leaves a resumable run.
-        (output_dir / INCOMPLETE).write_text('started\n')
+        # Written before training, so that a job killed before it stops on its own still leaves a resumable run; a
+        # later chunk keeps the step of the last complete checkpoint there.
+        if args.should_save and not (output_dir / INCOMPLETE).exists():
+            (output_dir / INCOMPLETE).write_text('started\n')
     trainer.train(resume_from_checkpoint=resume)
     if trainer.state.global_step < trainer.state.max_steps:
-        (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
+        # incomplete holds the step of the stop's checkpoint, written once it was complete.
         logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
         return output_dir
     saved = save_final_model(trainer)
     # After the save: a save that fails or is killed leaves the run resumable from its last checkpoint.
+    if not args.should_save:
+        return saved
     (output_dir / INCOMPLETE).unlink(missing_ok=True)
     if args.max_train_hours is not None:
         # The checkpoints only served to resume; the finished model is saved at the root.

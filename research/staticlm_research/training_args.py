@@ -52,7 +52,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     `next_chunk_loss_weight` and `input_mask_rate` add the training-only objectives of `staticlm_research.objectives`.
     `block_diffusion_size` trains a block-diffusion denoiser (`staticlm_research.block_diffusion`) in place of
     next-token prediction.
-    `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
+    `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`), with a checkpoint
+    every `checkpoint_hours` against a job killed without warning. A DeepSpeed config with `tensor_parallel.autotp_size`
     above 1 splits the Transformer blocks over that many processes, which then read one batch.
     """
 
@@ -88,6 +89,36 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             'limit. Without a checkpoint in output_dir the run starts from the beginning.'
         },
     )
+    checkpoint_hours: float | None = field(
+        default=None,
+        metadata={
+            'help': 'With max_train_hours, also save a checkpoint after every this many hours of training, so that a '
+            'job killed without warning loses at most that much. The newest two complete checkpoints are kept.'
+        },
+    )
+    weight_snapshot_fractions: list[float] | None = field(
+        default=None,
+        metadata={
+            'help': 'Save the weights at these fractions of the run (each rounded down to a logging step) in '
+            'output_dir/snapshot-<step>, which no checkpoint rotation deletes.'
+        },
+    )
+    kept_checkpoint_fractions: list[float] | None = field(
+        default=None,
+        metadata={
+            'help': 'Save a checkpoint at these fractions of the run (each rounded down to a logging step) and keep a '
+            'copy in output_dir/kept-checkpoint-<step>: a full resume state that a later run restarts from with '
+            '--resume_from_checkpoint.'
+        },
+    )
+    ddp_bf16_gradients: bool = field(
+        default=False,
+        metadata={
+            'help': 'Under DDP, all-reduce the gradients in bf16 (torch.distributed bf16_compress_hook): half the '
+            'bytes of the all-reduce that limits the speed-up of a small model, at bf16 precision of the averaged '
+            'gradient.'
+        },
+    )
     input_lr_multiplier: float | None = field(
         default=None,
         metadata={
@@ -101,6 +132,14 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         metadata={
             'help': 'Score downstream_eval_suite only at the evaluations whose step is a multiple of this; at every '
             'evaluation when unset.'
+        },
+    )
+    downstream_eval_first_step: int | None = field(
+        default=None,
+        metadata={
+            'help': 'Score downstream_eval_suite at this step and at each step about 1.41 times the one before '
+            '(staticlm_research.downstream.doubling_steps), evaluating the dev loss there too, and at the last step: '
+            'points evenly spaced in log tokens, in place of downstream_eval_steps.'
         },
     )
     encoder_probe_steps: int | None = field(
@@ -181,6 +220,14 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             raise ValueError(f'input_mask_rate must lie between 0 and 1, got {self.input_mask_rate}')
         if self.max_train_hours is not None and self.max_train_hours <= 0:
             raise ValueError(f'max_train_hours must be positive, got {self.max_train_hours}')
+        for name in ('weight_snapshot_fractions', 'kept_checkpoint_fractions'):
+            if any(not 0 < f < 1 for f in getattr(self, name) or ()):
+                raise ValueError(f'{name} must lie between 0 and 1, got {getattr(self, name)}')
+        if self.checkpoint_hours is not None:
+            if self.max_train_hours is None:
+                raise ValueError('checkpoint_hours saves checkpoints to resume from, which needs max_train_hours')
+            if self.checkpoint_hours <= 0:
+                raise ValueError(f'checkpoint_hours must be positive, got {self.checkpoint_hours}')
         if self.input_lr_multiplier is not None:
             if self.input_lr_multiplier <= 0:
                 raise ValueError(f'input_lr_multiplier must be positive, got {self.input_lr_multiplier}')
@@ -191,6 +238,15 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')
             if self.downstream_eval_steps < 1:
                 raise ValueError(f'downstream_eval_steps must be at least 1, got {self.downstream_eval_steps}')
+        if self.downstream_eval_first_step is not None:
+            if self.downstream_eval_suite is None or self.downstream_eval_steps is not None:
+                raise ValueError(
+                    'downstream_eval_first_step applies with downstream_eval_suite, without downstream_eval_steps'
+                )
+            if self.downstream_eval_first_step < 1:
+                raise ValueError(
+                    f'downstream_eval_first_step must be at least 1, got {self.downstream_eval_first_step}'
+                )
         if self.encoder_probe_steps is not None and self.encoder_probe_steps < 1:
             raise ValueError(f'encoder_probe_steps must be at least 1, got {self.encoder_probe_steps}')
         if self.custom_lr_scheduler is None:

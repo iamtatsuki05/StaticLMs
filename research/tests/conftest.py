@@ -28,6 +28,14 @@ def datasets_cache(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest
     return cache
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_for_absent_run_directories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new run's directory is absent; the tests need not look for it again for 20 s."""
+    import staticlm_research.train
+
+    monkeypatch.setattr(staticlm_research.train, 'ABSENT_WAIT', 0.0)
+
+
 @pytest.fixture
 def train_config(tmp_path: Path) -> dict[str, Any]:
     """A tiny CPU run of a ReScan decoder: a repeating token pattern it can learn in a few dozen steps.
