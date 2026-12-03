@@ -6,7 +6,7 @@ staticlm にはモデルが 2 つあります。言語モデル(`StaticLMForCaus
 
 | 名前 | 形 | 意味 |
 |---|---|---|
-| static 埋め込みの表 `E` | `(V, D)` | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。方式がこの表を読むとき、モデルの buffer `static_table`(学習しない。`num_parameters()` に数えない)として持ち、重みと一緒に保存する([registry](#registry) を参照)。dtype はモデルのほかの部分と同じで、作ったときは float32、`from_pretrained` に `dtype` を渡せばその dtype。DeepSpeed の bf16 と fp16 はパラメータだけを変換し、表は float32 のまま残すので、モジュールは読んだ行を自分が計算する dtype に変換する。そうして学習した checkpoint は float32 の表と bfloat16 のパラメータを持ち、ほかの checkpoint と同じく読み込める |
+| static 埋め込みの表 `E` | `(V, D)` | トークンごとに 1 行。行ノルムの中央値が 1 になるように割ってある。行 `t` は model2vec のモデルがトークン `t` に与えるベクトルで、`model.safetensors` の `embeddings[mapping[t]] * weights[t]`。`mapping`(語彙の量子化)と `weights` は file にあるときだけ使い、ほかの tensor を持つ file は拒否する。方式がこの表を読むとき、モデルの buffer `static_table`(学習しない。`num_parameters()` に数えない)として持ち、重みと一緒に保存する([registry](#registry) を参照)。dtype はモデルのほかの部分と同じで、作ったときは float32、`from_pretrained` に `dtype` を渡せばその dtype。DeepSpeed の bf16 と fp16 はパラメータだけを変換し、表は float32 のまま残すので、モジュールは読んだ行を自分が計算する dtype に変換する。そうして学習した checkpoint は float32 の表と bfloat16 のパラメータを持ち、ほかの checkpoint と同じく読み込める |
 | `input_ids` | `(B, T)` long | トークンのブロック |
 | `labels` | `(B, T)` long | ふつうは `input_ids` と同じ。`-100` は loss で無視する |
 | `logits` | `(B, T, V)` | `logits[:, t]` がトークン `t + 1` を予測する(masked language model ではトークン `t`) |

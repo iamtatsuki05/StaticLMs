@@ -51,7 +51,11 @@ def static_model_file(model_name_or_path: str | Path, revision: str | None = Non
 
 
 def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tensor:
-    """Read the embedding matrix of a model2vec `model.safetensors` and scale it so that the median row norm is 1.
+    """Read the token vectors of a model2vec `model.safetensors` and scale them so that the median row norm is 1.
+
+    Row `t` is the vector model2vec gives token `t` alone: `embeddings[mapping[t]] * weights[t]`, where a file without
+    `mapping` (model2vec's vocabulary quantization) has one row of `embeddings` per token, and one without `weights`
+    weighs every token 1.
 
     Args:
         file: The `model.safetensors` (`static_model_file(...).path`).
@@ -59,9 +63,37 @@ def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tenso
             This is the random-table control.
 
     Returns:
-        `(V, D)` float32 table.
+        `(V, D)` float32 table, one row per token id.
+
+    Raises:
+        ValueError: The file holds a tensor other than `embeddings`, `weights` and `mapping`, or a `mapping` or
+            `weights` that does not give each token one row and one weight.
     """
-    table = torch.from_numpy(load_file(file)['embeddings'].astype(np.float32))
+    tensors = load_file(file)
+    others = sorted(tensors.keys() - {'embeddings', 'weights', 'mapping'})
+    if others:
+        raise ValueError(
+            f'{file} holds {others}, which staticlm does not read; it reads a model2vec table from embeddings, '
+            'weights and mapping'
+        )
+    rows = tensors['embeddings'].astype(np.float32)
+    mapping = tensors.get('mapping')
+    if mapping is not None:
+        if mapping.ndim != 1 or mapping.dtype.kind not in 'iu' or ((mapping < 0) | (mapping >= len(rows))).any():
+            raise ValueError(
+                f'mapping in {file} must give each token a row of the {len(rows)} embeddings, got {mapping.dtype} of '
+                f'shape {mapping.shape}'
+            )
+        rows = rows[mapping]
+    weights = tensors.get('weights')
+    if weights is not None:
+        if weights.shape != (len(rows),) or weights.dtype.kind != 'f':
+            raise ValueError(
+                f'weights in {file} must give each of the {len(rows)} tokens a float weight, got {weights.dtype} of '
+                f'shape {weights.shape}'
+            )
+        rows = rows * weights.astype(np.float32)[:, None]
+    table = torch.from_numpy(rows)
     if random_seed is not None:
         table = torch.randn(table.shape, generator=torch.Generator().manual_seed(random_seed))
     return table / table.norm(dim=1).median()
@@ -70,7 +102,10 @@ def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tenso
 def load_static_table(
     model_name_or_path: str | Path, revision: str | None = None, random_seed: int | None = None
 ) -> torch.Tensor:
-    """Load the embedding matrix of a model2vec model and scale it so that the median row norm is 1.
+    """Load the token vectors of a model2vec model and scale them so that the median row norm is 1.
+
+    Row `t` is the vector model2vec gives token `t` alone, with the model's `weights` and vocabulary `mapping` when
+    it has them (see `read_static_table`).
 
     Args:
         model_name_or_path (`str` or `os.PathLike`):
@@ -82,9 +117,10 @@ def load_static_table(
             random-table control.
 
     Returns:
-        `torch.Tensor`: `(V, D)` float32 table.
+        `torch.Tensor`: `(V, D)` float32 table, one row per token id.
 
     Raises:
-        ValueError: When `revision` is given with a local directory, which has no revisions.
+        ValueError: When `revision` is given with a local directory, which has no revisions, or the file holds
+            tensors `read_static_table` refuses.
     """
     return read_static_table(static_model_file(model_name_or_path, revision).path, random_seed)
