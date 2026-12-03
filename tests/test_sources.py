@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -225,6 +226,32 @@ def test_exhausted_source(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     twice = _blocks(_stream(tokenizer, [Source('web', tuple(files))], total_blocks=2 * epoch, on_exhausted='repeat'))
     first, second = twice[:epoch], twice[epoch:]
     assert not np.array_equal(first, second) and _multiset(first) == _multiset(second)
+
+
+@pytest.mark.parametrize('recorded', [True, False])
+def test_resume_in_a_later_epoch(tmp_path: Path, tokenizer: BertTokenizer, recorded: bool) -> None:
+    files = _files(tmp_path, 2)
+    epoch = len(_in_order(tokenizer, files))
+    stream = _stream(
+        tokenizer,
+        [Source('web', tuple(files))],
+        total_blocks=3 * epoch - 7,
+        on_exhausted='repeat',
+        record_dir=tmp_path / 'record' if recorded else None,
+    )
+    full = _blocks(stream)
+    assert len(full) == 3 * epoch - 7
+    for start in (epoch - 1, epoch, epoch + 5, 2 * epoch + 3):
+        np.testing.assert_array_equal(_blocks(stream, start), full[start:])
+
+
+def test_stopping_early_ends_the_stream_at_once(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    stream = _stream(tokenizer, [Source('web', tuple(_files(tmp_path, 6)))], on_exhausted='repeat')
+    iterator = iter(stream)
+    next(iterator)
+    start = time.monotonic()
+    iterator.close()  # as the Trainer leaves the loop at max_steps
+    assert time.monotonic() - start < 10
 
 
 def _block_dir(tmp_path: Path, low: int, high: int) -> str:

@@ -22,6 +22,7 @@ only takes rows from memory. The blocks of every unit read are counted in `recor
 its block without tokenizing what it read before.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -33,7 +34,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -266,7 +267,8 @@ class Downloads:
     """Local copies of remote files in `cache_dir`, fetched on threads of their own and removed when released.
 
     A failed download is tried again after a pause that starts at 2 s and doubles up to 5 minutes, each failure
-    logged, for `RETRY_SECONDS`; then `local` raises `OSError`.
+    logged, for `RETRY_SECONDS`; then `local` raises `OSError`. `close` stops the retries and does not wait for a
+    download in progress, which removes its file when it ends.
     """
 
     def __init__(self, cache_dir: Path) -> None:
@@ -274,6 +276,7 @@ class Downloads:
         cache_dir.mkdir(parents=True, exist_ok=True)
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._futures: dict[str, Future[str]] = {}
+        self._closed = threading.Event()
         self.status = ''
 
     def _fetch(self, url: str) -> str:
@@ -288,15 +291,21 @@ class Downloads:
                 fs.get_file(path, str(partial))
                 if partial.stat().st_size != size:
                     raise OSError(f'got {partial.stat().st_size} bytes of {size}')
+                if self._closed.is_set():
+                    partial.unlink()
+                    raise OSError('closed')
                 partial.rename(target)
                 return str(target)
             except Exception as error:
+                if self._closed.is_set():
+                    partial.unlink(missing_ok=True)
+                    raise OSError(f'the download of {url} was abandoned') from error
                 waited = time.monotonic() - start
                 if waited > RETRY_SECONDS:
                     raise OSError(f'could not download {url}: {attempt} attempts over {waited:.0f} s') from error
                 self.status = f'the download of {url} failed (attempt {attempt}): {error!r}'
                 logger.warning(f'{self.status}; trying again in {pause:.0f} s')
-                time.sleep(pause)
+                self._closed.wait(pause)
                 pause = min(2 * pause, 300.0)
 
     def prefetch(self, urls: Sequence[str]) -> None:
@@ -313,15 +322,14 @@ class Downloads:
 
     def release(self, url: str) -> None:
         future = self._futures.pop(url, None)
-        if future is not None and future.done() and future.exception() is None:
+        if future is not None and future.done() and not future.cancelled() and future.exception() is None:
             Path(future.result()).unlink(missing_ok=True)
 
     def close(self) -> None:
-        self._pool.shutdown(wait=True, cancel_futures=True)
+        self._closed.set()
+        self._pool.shutdown(wait=False, cancel_futures=True)
         for url in list(self._futures):
             self.release(url)
-        for partial in self.cache_dir.glob('*.part'):
-            partial.unlink()
 
 
 class UnitCounts:
@@ -507,15 +515,18 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                 except queue.Full:
                     continue
 
-        cache_dir = self.cache_dir or Path(tempfile.mkdtemp(prefix='staticlm-sources-'))
-        downloads = self._downloads = Downloads(cache_dir)
-        pool = ProcessPoolExecutor(
-            self.workers,
-            mp_context=_worker_context(),
-            initializer=_start_worker,
-            initargs=(self.tokenizer, self.block_size, self.add_special_tokens, (UNIT_ROWS, UNIT_BLOCKS)),
-        )
+        cache_dir: Path | None = None
+        downloads: Downloads | None = None
+        pool: ProcessPoolExecutor | None = None
         try:
+            cache_dir = self.cache_dir or Path(tempfile.mkdtemp(prefix='staticlm-sources-'))
+            downloads = self._downloads = Downloads(cache_dir)
+            pool = ProcessPoolExecutor(
+                self.workers,
+                mp_context=_worker_context(),
+                initializer=_start_worker,
+                initargs=(self.tokenizer, self.block_size, self.add_special_tokens, (UNIT_ROWS, UNIT_BLOCKS)),
+            )
             self.write_record()
             starts = blocks_by_source(self.pattern, len(self.sources), self.start_block)
             limits = (
@@ -531,11 +542,14 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             offsets = [0] * len(readers)
             position, chunk = self.start_block, []
             while self.total_blocks is None or position < self.total_blocks:
-                if stop.is_set():
-                    return
                 index = self.pattern[position % len(self.pattern)]
                 while offsets[index] == len(buffers[index]):
-                    buffers[index], offsets[index] = next(readers[index]), 0
+                    if stop.is_set():
+                        return
+                    following = next(readers[index], None)
+                    if following is None:
+                        raise RuntimeError(f'source {self.sources[index].name} ended before its share of the budget')
+                    buffers[index], offsets[index] = following, 0
                 chunk.append(buffers[index][offsets[index]])
                 offsets[index] += 1
                 position += 1
@@ -548,10 +562,13 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         except BaseException as error:  # noqa: BLE001  handed to the training loop, which raises it
             put(error)
         finally:
-            pool.shutdown(wait=True, cancel_futures=True)
-            downloads.close()
-            if self.cache_dir is None:
-                cache_dir.rmdir()
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+            if downloads is not None:
+                downloads.close()
+            if self.cache_dir is None and cache_dir is not None:
+                with contextlib.suppress(OSError):  # a download being abandoned still holds its file
+                    cache_dir.rmdir()
 
     def _units(self, index: int, counts: UnitCounts, downloads: Downloads) -> Iterator[_Unit]:
         """The units of source `index` in its order."""
@@ -580,14 +597,16 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         downloads: Downloads,
         stop: threading.Event,
     ) -> Iterator[np.ndarray]:
-        """The blocks of source `index` from its block `start` on, at most `limit` (when given), a window or the
-        rest of one at a time; past the last, `repeat` starts the next epoch, `error` raises."""
+        """The blocks of source `index` from its block `start` on, at most `limit` (when given) over all epochs, a
+        window or the rest of one at a time; past the last, `repeat` starts the next epoch, `error` raises. Ends when
+        `stop` is set."""
         source = self.sources[index]
         counts = UnitCounts(self.record_dir, source.name)
-        skip, epoch, read = start, 0, 0  # read: blocks of the source's order before the current window
-        while True:
-            units = self._units(index, counts, downloads)
-            windows = _windows_of(units)
+        progress = _Progress(skip=start, read=0)
+        epoch = 0
+        while not stop.is_set():
+            windows = _windows_of(self._units(index, counts, downloads))
+            before = progress.read
             # Windows whose blocks the counts know are passed over without tokenizing them.
             first = None
             for window in windows:
@@ -596,17 +615,19 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                     first = window
                     break
                 size = sum(k for k in known if k is not None)
-                size = size if limit is None else min(size, limit - read)
-                if size > skip or (limit is not None and read + size >= limit):
+                if limit is not None:
+                    size = min(size, limit - progress.read)
+                if size > progress.skip or (limit is not None and progress.read + size >= limit):
                     first = window
                     break
-                skip -= size
-                read += size
-            if first is not None and (
-                yield from self._read(index, epoch, first, windows, counts, skip, limit, read, pool, downloads, stop)
-            ):
+                progress.skip -= size
+                progress.read += size
+            if first is not None:
+                yield from self._read(index, epoch, first, windows, counts, progress, limit, pool, downloads, stop)
+            if stop.is_set() or (limit is not None and progress.read >= limit):
                 return
-            skip, read = 0, 0
+            if progress.read == before:
+                raise ValueError(f'source {source.name} gave no block in epoch {epoch}')
             if self.on_exhausted == 'error':
                 raise ValueError(
                     f'source {source.name} has no blocks left after epoch {epoch}: give it more files or a smaller '
@@ -622,19 +643,15 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         first: list[_Unit],
         windows: Iterator[list[_Unit]],
         counts: UnitCounts,
-        skip: int,
+        progress: '_Progress',
         limit: int | None,
-        read: int,
         pool: ProcessPoolExecutor,
         downloads: Downloads,
         stop: threading.Event,
-    ) -> Generator[np.ndarray, None, bool]:
-        """Tokenize the units of `first` and the windows after it ahead, shuffle each window's blocks (the first
-        `limit - read` of them in the last window) and yield them, the first `skip` left out.
-
-        Returns:
-            Whether the source's share of the budget was reached (else its files ran out, or `stop` was set).
-        """
+    ) -> Iterator[np.ndarray]:
+        """Tokenize the units of `first` and the windows after it ahead, shuffle each window's blocks (in the last
+        window of the budget, the first `limit - progress.read`) and yield them, the first `progress.skip` left
+        out, until the epoch's files or the budget end or `stop` is set."""
         source = self.sources[index]
         pending: deque[_Unit] = deque(first)
         boundaries: deque[int] = deque([first[-1].number])  # the last unit of each window queued
@@ -657,11 +674,15 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             futures.append((unit, pool.submit(_unit_blocks, path, directory, unit.index)))
             return True
 
-        while not stop.is_set():
-            while len(futures) < LOOKAHEAD_UNITS and submit():
+        def ahead() -> None:
+            # Past the budget's last window nothing more is read.
+            while len(futures) < LOOKAHEAD_UNITS and (limit is None or progress.read < limit) and submit():
                 pass
+
+        while not stop.is_set():
+            ahead()
             if not futures:
-                return False
+                return
             end, parts = boundaries.popleft(), []
             while True:
                 unit, future = futures.popleft()
@@ -672,23 +693,29 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                 while released < unit.file:  # the files before this unit's are read to the end
                     downloads.release(source.files[released])
                     released += 1
-                while len(futures) < LOOKAHEAD_UNITS and submit():
-                    pass
+                ahead()
                 if unit.number == end:
                     break
             blocks = np.concatenate(parts)
-            last = limit is not None and read + len(blocks) >= limit
             if limit is not None:
-                blocks = blocks[: limit - read]
-            read += len(blocks)
+                blocks = blocks[: limit - progress.read]
+            progress.read += len(blocks)
             # Number the windows by their last unit, which a resume finds the same way.
             blocks = blocks[_rng(self.seed, index, epoch, end).permutation(len(blocks))]
-            if skip < len(blocks):
-                yield blocks[skip:]
-            skip = max(0, skip - len(blocks))
-            if last:
-                return True
-        return False
+            if progress.skip < len(blocks):
+                yield blocks[progress.skip :]
+            progress.skip = max(0, progress.skip - len(blocks))
+            if limit is not None and progress.read >= limit:
+                return
+
+
+@dataclass
+class _Progress:
+    """Where a source's reading stands, over all its epochs: `skip`, blocks still to pass over before the first one
+    a resumed run yields; `read`, blocks of its order yielded or passed over (what its share of a budget counts)."""
+
+    skip: int
+    read: int
 
 
 def _windows_of(units: Iterator[_Unit]) -> Iterator[list[_Unit]]:

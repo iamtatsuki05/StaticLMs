@@ -76,6 +76,11 @@ def test_steps_follow_from_the_budget(source_config: dict[str, Any], parse: Pars
         build_trainer(parse(source_config))
 
 
+def test_sources_are_read_by_the_main_process_alone(source_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='main process alone'):
+        build_trainer(parse(source_config | {'accelerator_config': {'dispatch_batches': False}}))
+
+
 def test_sources_refuse_dataloader_workers(source_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='dataloader_num_workers must be 0'):
         build_trainer(parse(source_config | {'dataloader_num_workers': 2}))

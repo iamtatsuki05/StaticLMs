@@ -35,6 +35,7 @@ from staticlm.sources import SourceStream, build_sources
 from staticlm.static_table import load_static_table
 from staticlm.tensor_parallel import shard_model
 from staticlm.trainer import StaticLMTrainer
+from staticlm.training_args import autotp_size, load_deepspeed_config
 
 logger = logging.getLogger(__name__)
 
@@ -198,9 +199,13 @@ def build_train_stream(
     `<output_dir>/data_sources`.
 
     Raises:
-        ValueError: `dataloader_num_workers` is not 0: the stream runs its own processes.
+        ValueError: `dataloader_num_workers` is not 0 (the stream runs its own processes), or the processes of a
+            distributed run would each read the stream (`dispatch_batches` false, DeepSpeed AutoTP): only the main
+            process reads it, and hands each process its share.
     """
     assert data_args.train_sources is not None
+    if args.accelerator_config.dispatch_batches is False or autotp_size(load_deepspeed_config(args.deepspeed)) > 1:
+        raise ValueError('train_sources is read by the main process alone: not with dispatch_batches false or AutoTP')
     if args.dataloader_num_workers:
         raise ValueError(
             f'train_sources tokenizes in processes of its own (source_workers), so dataloader_num_workers must be 0, '
