@@ -15,12 +15,12 @@ import yaml
 from transformers.training_args import trainer_log_levels
 
 from staticlm.cli import main
-from staticlm.cli.arguments import EVAL_GROUPS, TRAIN_GROUPS
+from staticlm.cli.arguments import EVAL_GROUPS, TOKENIZE_GROUPS, TRAIN_GROUPS
 from staticlm.evaluation import EvaluationResult
 from tests.cli.test_evaluate import _lm_arguments
 from tests.slow_parquet import REPO_ROOT
 
-GROUPS = {'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS}
+GROUPS = {'tokenize': TOKENIZE_GROUPS, 'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS}
 
 
 def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
@@ -45,10 +45,12 @@ def test_the_help_of_train_and_eval_has_a_short_usage_and_a_heading_per_group(
 
 
 def test_the_help_of_schema_and_of_the_command_name_their_choices(capsys: pytest.CaptureFixture[str]) -> None:
-    assert _run(['schema', '--help'], capsys).startswith('Usage: staticlm schema [-h] {train,eval,serve,result}\n')
+    assert _run(['schema', '--help'], capsys).startswith(
+        'Usage: staticlm schema [-h] {tokenize,train,eval,serve,result}\n'
+    )
     out = _run(['--help'], capsys)
     assert out.startswith('Usage: staticlm [-h] COMMAND ...\n')
-    assert re.findall(r'^ {4}(\S+)', out, re.MULTILINE) == ['train', 'eval', 'serve', 'schema']
+    assert re.findall(r'^ {4}(\S+)', out, re.MULTILINE) == ['tokenize', 'train', 'eval', 'serve', 'schema']
 
 
 def _schema(of: str, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
@@ -62,7 +64,7 @@ def _description(cls: type[Any], field: dataclasses.Field[Any]) -> str:
     return info.description if info is not None else field.metadata['help'].replace('%%', '%')
 
 
-@pytest.mark.parametrize('command', ['train', 'eval'])
+@pytest.mark.parametrize('command', ['tokenize', 'train', 'eval'])
 def test_the_schema_of_a_config_file_describes_every_argument_and_checks_the_bundled_configs(
     command: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -84,7 +86,11 @@ def test_the_schema_of_a_config_file_describes_every_argument_and_checks_the_bun
     assert not validator.is_valid({'learnig_rate': 0.001})
     # Flags can give what a file leaves out, as --model_name_or_path to examples/config/eval/lm.yaml.
     assert validator.is_valid({})
-    defaults: dict[str, dict[str, Any]] = {'train': {'include_for_metrics': []}, 'eval': {'temperatures': [1.0, 0.7]}}
+    defaults: dict[str, dict[str, Any]] = {
+        'tokenize': {},
+        'train': {'include_for_metrics': []},
+        'eval': {'temperatures': [1.0, 0.7]},
+    }
     expected_defaults = defaults[command]
     assert {name: schema['properties'][name].get('default') for name in expected_defaults} == expected_defaults
 
@@ -126,10 +132,13 @@ def test_a_flag_before_the_command_is_an_error_that_says_where_flags_go(
 @pytest.mark.parametrize(
     ('argv', 'expected'),
     [
-        (['schema'], 'staticlm schema: error: the following arguments are required: {train,eval,serve,result}'),
+        (
+            ['schema'],
+            'staticlm schema: error: the following arguments are required: {tokenize,train,eval,serve,result}',
+        ),
         (
             ['schema', 'training'],
-            "staticlm schema: error: argument {train,eval,serve,result}: invalid choice: 'training'",
+            "staticlm schema: error: argument {tokenize,train,eval,serve,result}: invalid choice: 'training'",
         ),
         (['schema', 'train', 'extra'], 'staticlm schema: error: unrecognized arguments: extra'),
     ],
@@ -141,7 +150,7 @@ def test_an_error_of_schema_names_its_choices_and_shows_its_usage(
         main(argv)
     assert exit_info.value.code == 2
     err = capsys.readouterr().err
-    assert err.startswith('Usage: staticlm schema [-h] {train,eval,serve,result}\n')
+    assert err.startswith('Usage: staticlm schema [-h] {tokenize,train,eval,serve,result}\n')
     assert expected in err
 
 

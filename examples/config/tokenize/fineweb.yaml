@@ -1,0 +1,14 @@
+# Cut the training file of examples/config/train/lm_baseline_fineweb.yaml into blocks of 512 tokens once and store
+# them as a token block directory, which examples/config/train/lm_baseline_fineweb_blocks.yaml reads: 2 bytes per
+# token (uint16 ids for the 29,528 tokens of potion-base-8M), against about 12.6 bytes per token of the datasets
+# cache that training on the text leaves. The blocks are those staticlm train cuts from the file with the same
+# settings.
+# The held-out file: --text_file hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
+# --output_dir data/token_blocks/fineweb_007.
+text_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
+static_model_name_or_path: minishlab/potion-base-8M
+block_size: 512
+add_special_tokens: true
+output_dir: data/token_blocks/fineweb_000
+# The Arrow files and the caches (about 15 bytes per token) and the download: a local disk, removed afterwards.
+cache_dir: /tmp/staticlm-tokenize

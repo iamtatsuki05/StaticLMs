@@ -70,5 +70,5 @@ def test_generation_arguments_need_an_evaluator(tmp_path: Path, config: dict[str
 def test_a_dataset_name_replaces_the_validation_file() -> None:
     flags = ['--model_name_or_path=model', '--output_file=eval.json', '--dataset_name=Salesforce/wikitext']
     assert parse_arguments(flags)[1].dataset_name == 'Salesforce/wikitext'
-    with pytest.raises(ArgumentsError, match=r'\(data\): set dataset_name or validation_file'):
+    with pytest.raises(ArgumentsError, match=r'\(data\): set dataset_name, validation_file or validation_blocks'):
         parse_arguments(flags[:2])

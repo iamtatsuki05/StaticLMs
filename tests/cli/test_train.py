@@ -762,5 +762,5 @@ def test_the_old_data_settings_are_rejected(
 
 def test_training_data_is_required(train_config: dict[str, Any], parse: Parse) -> None:
     del train_config['train_file'], train_config['validation_file']
-    with pytest.raises(ValueError, match='set dataset_name or train_file'):
+    with pytest.raises(ValueError, match='set dataset_name, train_file or train_blocks'):
         parse(train_config)
