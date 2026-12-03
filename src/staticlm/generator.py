@@ -12,7 +12,11 @@ from staticlm.models.static_lm import StaticLMForCausalLM
 
 class GenerationBackend(Protocol):
     """What `StaticLMGenerator` needs from a backend: the next-token scores of a batch, keeping the keys and values of
-    the tokens it has seen."""
+    the tokens it has seen.
+
+    `staticlm serve` runs concurrent requests on shallow copies (`copy.copy`) of one loaded backend, never run
+    itself, so a backend must keep the model shared and its cache per copy: `reset` binds a new cache rather than
+    changing a shared one in place."""
 
     @classmethod
     def from_pretrained(cls, *args: Any, **kwargs: Any) -> Self:

@@ -17,7 +17,7 @@ from transformers import AutoTokenizer
 
 from staticlm.cli import main
 from staticlm.cli.arguments import ServeArguments
-from staticlm.cli.serve import UNSUPPORTED_FIELDS, build_app
+from staticlm.cli.serve import MIN_TEMPERATURE, UNSUPPORTED_FIELDS, build_app
 from staticlm.generator import StaticLMGenerator
 from tests.backend.models import MAX_POSITIONS, V, save_model
 from tests.text_data import save_tokenizer
@@ -46,6 +46,11 @@ def _app(path: Path, backend: str = 'torch', generator: StaticLMGenerator | None
     return build_app(generator, AutoTokenizer.from_pretrained(path), args)
 
 
+def _client(app: Any) -> TestClient:
+    """A client whose requests name localhost, which a server on 127.0.0.1 answers."""
+    return TestClient(app, base_url='http://localhost')
+
+
 def _expected(path: Path, prompt: str, max_new_tokens: int, backend: str = 'torch', **settings: Any) -> str:
     """What `StaticLMGenerator.generate` adds to the text of `prompt`, tokenized as the generation guide does."""
     tokenizer = AutoTokenizer.from_pretrained(path)
@@ -58,7 +63,7 @@ def _expected(path: Path, prompt: str, max_new_tokens: int, backend: str = 'torc
 
 
 def test_health_and_models(model: Path) -> None:
-    client = TestClient(_app(model))
+    client = _client(_app(model))
 
     assert client.get('/health').json() == {'status': 'ok'}
     models = client.get('/v1/models').json()
@@ -81,7 +86,7 @@ def test_a_completion_has_the_tokens_of_generate(
     model: Path, backend: str, request_settings: dict[str, Any], generate_settings: dict[str, Any]
 ) -> None:
     _needs(backend)
-    client = TestClient(_app(model, backend))
+    client = _client(_app(model, backend))
 
     response = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 12, **request_settings})
 
@@ -103,7 +108,7 @@ def test_a_completion_has_the_tokens_of_generate(
 def test_a_completion_stops_at_the_end_token(tmp_path: Path) -> None:
     save_model(tmp_path / 'free')
     save_tokenizer(tmp_path / 'free', V)
-    free = TestClient(_app(tmp_path / 'free')).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 20})
+    free = _client(_app(tmp_path / 'free')).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 20})
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'free')
     words = free.json()['choices'][0]['text'].split()
     eos = tokenizer.convert_tokens_to_ids(words[3])
@@ -111,7 +116,7 @@ def test_a_completion_stops_at_the_end_token(tmp_path: Path) -> None:
     save_model(tmp_path / 'eos', eos_token_id=eos)
     save_tokenizer(tmp_path / 'eos', V)
 
-    body = TestClient(_app(tmp_path / 'eos')).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 20})
+    body = _client(_app(tmp_path / 'eos')).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 20})
 
     assert body.json()['choices'][0]['text'] == ' ' + ' '.join(words[:first])
     assert body.json()['choices'][0]['finish_reason'] == 'stop'
@@ -126,7 +131,7 @@ def test_the_text_joins_the_prompt_into_the_decoded_whole(tmp_path: Path) -> Non
     vocab = ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', 'the', 'history', 'of'] + [f'##p{i}' for i in range(V - 8)]
     BertTokenizer(vocab={token: i for i, token in enumerate(vocab)}).save_pretrained(tmp_path)
     tokenizer = AutoTokenizer.from_pretrained(tmp_path)
-    client = TestClient(_app(tmp_path))
+    client = _client(_app(tmp_path))
 
     text = client.post('/v1/completions', json={'prompt': 'the history of', 'max_tokens': 8}).json()['choices'][0][
         'text'
@@ -139,7 +144,7 @@ def test_the_text_joins_the_prompt_into_the_decoded_whole(tmp_path: Path) -> Non
 
 
 def test_a_list_of_prompts_and_n_give_a_choice_each_in_order(model: Path) -> None:
-    client = TestClient(_app(model))
+    client = _client(_app(model))
 
     body = client.post('/v1/completions', json={'prompt': PROMPTS, 'max_tokens': 6, 'n': 2}).json()
 
@@ -151,7 +156,7 @@ def test_a_list_of_prompts_and_n_give_a_choice_each_in_order(model: Path) -> Non
 
 
 def test_n_samples_differ_and_a_seed_repeats_them(model: Path) -> None:
-    client = TestClient(_app(model))
+    client = _client(_app(model))
     request = {'prompt': PROMPTS[0], 'max_tokens': 12, 'n': 4, 'temperature': 1.5, 'top_k': 0, 'seed': 7}
 
     first = [choice['text'] for choice in client.post('/v1/completions', json=request).json()['choices']]
@@ -163,7 +168,7 @@ def test_n_samples_differ_and_a_seed_repeats_them(model: Path) -> None:
 
 @pytest.mark.parametrize('name', sorted(UNSUPPORTED_FIELDS))
 def test_an_unsupported_field_is_refused_by_name_unless_it_changes_nothing(model: Path, name: str) -> None:
-    client = TestClient(_app(model))
+    client = _client(_app(model))
     changed = {'stop': ['.'], 'logit_bias': {'5': 1}, 'logprobs': 1, 'user': 'u', 'suffix': 'x', 'stream_options': {}}
 
     refused = client.post('/v1/completions', json={'prompt': 'w1', name: changed.get(name, 2)})
@@ -186,6 +191,11 @@ def test_an_unsupported_field_is_refused_by_name_unless_it_changes_nothing(model
         ({'prompt': 'w1', 'max_tokens': 0}, 'max_tokens: Input should be greater than or equal to 1'),
         ({'prompt': 'w1', 'temperature': 2.5}, 'temperature: Input should be less than or equal to 2'),
         ({'prompt': 'w1', 'top_p': 0}, 'top_p: Input should be greater than 0'),
+        (
+            {'prompt': 'w1', 'temperature': MIN_TEMPERATURE / 2},
+            f'temperature: must be 0 (greedy) or at least {MIN_TEMPERATURE}',
+        ),
+        ({'prompt': 'w1', 'temperature': 1e-310}, f'temperature: must be 0 (greedy) or at least {MIN_TEMPERATURE}'),
         ({'prompt': 'w1', 'top_k': -1}, 'top_k: Input should be greater than or equal to 0'),
         ({'prompt': 'w1', 'seed': -1}, 'seed: Input should be greater than or equal to 0'),
         ({'prompt': 'w1', 'n': 0}, 'n: Input should be greater than or equal to 1'),
@@ -197,7 +207,7 @@ def test_an_unsupported_field_is_refused_by_name_unless_it_changes_nothing(model
     ],
 )
 def test_an_invalid_request_is_a_400_that_says_why(model: Path, body: dict[str, Any], message: str) -> None:
-    response = TestClient(_app(model, max_client_batch_size=8)).post('/v1/completions', json=body)
+    response = _client(_app(model, max_client_batch_size=8)).post('/v1/completions', json=body)
 
     assert response.status_code == 400
     assert message in response.json()['error']['message']
@@ -205,7 +215,7 @@ def test_an_invalid_request_is_a_400_that_says_why(model: Path, body: dict[str, 
 
 
 def test_a_prompt_and_max_tokens_must_fit_the_positions(model: Path) -> None:
-    client = TestClient(_app(model))
+    client = _client(_app(model))
     fits = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': MAX_POSITIONS - 2})
     too_long = client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': MAX_POSITIONS - 1})
 
@@ -218,15 +228,71 @@ def test_a_prompt_and_max_tokens_must_fit_the_positions(model: Path) -> None:
 
 
 def test_another_model_is_a_404(model: Path) -> None:
-    response = TestClient(_app(model)).post('/v1/completions', json={'prompt': 'w1', 'model': 'other'})
+    response = _client(_app(model)).post('/v1/completions', json={'prompt': 'w1', 'model': 'other'})
 
     assert response.status_code == 404
     assert 'other' in response.json()['error']['message']
 
 
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_prompts_of_one_length_in_one_request_get_the_tokens_of_single_requests(model: Path, backend: str) -> None:
+    _needs(backend)
+    prompts = ['w1 w2 w3', 'w4 w5 w6', 'w7 w8 w9', 'w10 w11 w12']  # one batch of 4 rows of 3 tokens
+    client = _client(_app(model, backend))
+
+    together = client.post('/v1/completions', json={'prompt': prompts, 'max_tokens': 24}).json()['choices']
+    alone = [
+        client.post('/v1/completions', json={'prompt': p, 'max_tokens': 24}).json()['choices'][0] for p in prompts
+    ]
+
+    assert [choice['text'] for choice in together] == [choice['text'] for choice in alone]
+
+
+def test_a_body_past_payload_limit_is_a_413_before_it_is_read(model: Path) -> None:
+    client = _client(_app(model, payload_limit=200))
+    body = b'{"prompt": "' + b'w1 ' * 100 + b'"}'
+
+    declared = client.post('/v1/completions', content=body, headers={'Content-Type': 'application/json'})
+    # A generator is sent with Transfer-Encoding: chunked and no Content-Length, so the bytes read are counted.
+    chunked = client.post(
+        '/v1/completions',
+        content=(body[i : i + 50] for i in range(0, len(body), 50)),
+        headers={'Content-Type': 'application/json'},
+    )
+    small = client.post('/v1/completions', json={'prompt': 'w1 w2', 'max_tokens': 2})
+
+    for response in (declared, chunked):
+        assert response.status_code == 413, response.text
+        assert response.json()['error']['message'] == 'the request body is larger than payload_limit=200 bytes'
+    assert small.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ('host', 'name', 'answered'),
+    [
+        ('127.0.0.1', 'localhost:8000', True),
+        ('127.0.0.1', '127.0.0.1:8000', True),
+        ('127.0.0.1', '[::1]:8000', True),
+        ('127.0.0.1', 'localhost', True),
+        ('127.0.0.1', 'attacker.example:8000', False),
+        ('127.0.0.1', 'localhost.attacker.example', False),
+        ('::1', 'attacker.example', False),
+        ('0.0.0.0', 'attacker.example:8000', True),
+    ],
+)
+def test_on_a_loopback_address_only_loopback_host_names_are_answered(
+    model: Path, host: str, name: str, answered: bool
+) -> None:
+    response = TestClient(_app(model, host=host)).get('/health', headers={'Host': name})
+
+    assert response.status_code == (200 if answered else 400)
+    if not answered:
+        assert 'not a loopback host name' in response.json()['error']['message']
+
+
 async def _post_all(app: Any, bodies: list[dict[str, Any]]) -> list[httpx.Response]:
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
+    async with httpx.AsyncClient(transport=transport, base_url='http://localhost') as client:
         return await asyncio.gather(*(client.post('/v1/completions', json=body) for body in bodies))
 
 
@@ -237,7 +303,7 @@ def test_concurrent_requests_get_the_answers_of_single_ones(model: Path, backend
         {'prompt': PROMPTS[i % 4], 'max_tokens': 20, **({'temperature': 0.9, 'seed': i} if i % 2 else {})}
         for i in range(16)
     ]
-    single = TestClient(_app(model, backend))
+    single = _client(_app(model, backend))
     expected = [single.post('/v1/completions', json=body).json()['choices'] for body in bodies]
 
     responses = asyncio.run(_post_all(_app(model, backend, max_running_requests=4), bodies))
@@ -273,7 +339,7 @@ def test_requests_past_max_concurrent_requests_are_a_503(model: Path) -> None:
 
     async def run() -> list[httpx.Response]:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://localhost') as client:
             running = asyncio.create_task(client.post('/v1/completions', json={'prompt': 'w1'}))
             await asyncio.to_thread(gate.entered.wait, 30)
             waiting = asyncio.create_task(client.post('/v1/completions', json={'prompt': 'w2'}))
@@ -299,5 +365,5 @@ def test_the_command_serves_the_model_with_its_backend_settings(
     main(['serve', str(model), '--port', '8001', '--max_running_requests', '2'])
 
     assert (served['host'], served['port']) == ('127.0.0.1', 8001)
-    response = TestClient(served['app']).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 5})
+    response = _client(served['app']).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 5})
     assert response.json()['choices'][0]['text'] == _expected(model, PROMPTS[0], 5)

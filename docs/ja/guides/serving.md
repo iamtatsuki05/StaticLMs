@@ -41,7 +41,7 @@ chat の endpoint はありません。対象は chat template を持たない�
 |---|---|---|
 | `prompt` | 必須 | 文字列、または文字列のリスト。[CPU での速い生成](generation.md) と同じく、特殊トークンを付けずにトークン化します。トークン id は受け付けません。 |
 | `max_tokens` | 16 | 追加するトークン数の上限。prompt のトークン数に `max_tokens` を足して 1 を引いた数が、モデルの `max_position_embeddings` に収まる必要があります。収まらなければ数値を添えて 400 を返します。 |
-| `temperature` | なし | 0 は greedy、0 より大きければ sampling します。 |
+| `temperature` | なし | 0 は greedy、0.01〜2 は sampling です。0 と 0.01 の間の値は 400 になります。その値で score を割るとあふれることがあるためです。 |
 | `top_p`、`top_k` | なし | `StaticLMGenerator.generate` と同じ意味です。`temperature` なしで指定すると、checkpoint の temperature(generation config が指定しなければ 1)で sampling します。 |
 | `seed` | なし | sampling の seed。同じリクエストを同じ seed で送れば同じ文が返ります。 |
 | `n` | 1 | prompt ごとの completion の数。 |
@@ -83,4 +83,6 @@ ONNX Runtime は 1 つの session を複数のスレッドから同時に動か�
 
 ## 運用
 
-サーバには認証、TLS、リクエストの大きさの上限がなく、既定では `127.0.0.1` で待ち受けます。ほかのマシンに公開するなら、この 3 つを加える reverse proxy(nginx、Caddy、クラウドの load balancer など)を前に置き、`--host` には proxy からしか届かないアドレスを指定します。1 つのリクエストが使う CPU は、prompt の数と `n` と `max_tokens` の積に比例し、`max_client_batch_size` とモデルの位置数がこれを抑えます。メモリに保持するリクエストの数は `max_concurrent_requests` が抑えます。クライアントが切断しても、リクエストは最後まで実行されます。
+サーバには認証も TLS もなく、既定では `127.0.0.1` で待ち受けます。ほかのマシンに公開するなら、この 2 つを加える reverse proxy(nginx、Caddy、クラウドの load balancer など)を前に置き、`--host` には proxy からしか届かないアドレスを指定します。loopback のアドレスで待ち受けるとき、サーバは `Host` ヘッダが `localhost`、`127.0.0.1`、`[::1]`(port は任意)のリクエストにだけ答えるので、Web ページが DNS rebinding で届くことはありません。ほかのアドレスでは、利用者が意図して公開したものとみなし、`Host` を検査しません。
+
+それでも、認証のないクライアントはサーバに仕事をさせられます。リクエストの body が `payload_limit` バイト(既定 2,000,000。text-embeddings-inference の名前と既定値)を超えると、解析する前に 413 を返します。`Content-Length` があればそれで判定し、なければ上限を超えて届いた時点で読むのをやめます。これで、1 つのリクエストがトークン化に使わせる時間とメモリが抑えられます。1 つのリクエストが使う CPU は、prompt の数と `n` と `max_tokens` の積に比例し、`max_client_batch_size` とモデルの位置数がこれを抑えます。メモリに保持するリクエストの数は `max_concurrent_requests` が抑えます。クライアントが切断しても、リクエストは最後まで実行されます。

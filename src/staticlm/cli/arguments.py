@@ -332,7 +332,8 @@ class ServeArguments(BackendArguments):
         str,
         Field(
             description='The address to listen on. The server has no authentication: before you listen on any '
-            'other address than 127.0.0.1, put a reverse proxy that authenticates in front of it.'
+            'other address than 127.0.0.1, put a reverse proxy that authenticates in front of it. On a loopback '
+            'address, a request whose Host header names another host is refused.'
         ),
     ] = '127.0.0.1'
     port: Annotated[int, Field(ge=0, le=65535, description='The port to listen on.')] = 8000
@@ -353,6 +354,14 @@ class ServeArguments(BackendArguments):
             'max_running_requests.',
         ),
     ] = 512
+    payload_limit: Annotated[
+        int,
+        Field(
+            ge=1,
+            description='The largest request body in bytes; a larger one is answered 413 before it is read whole, '
+            'which bounds the tokenization time and memory one request can cost.',
+        ),
+    ] = 2_000_000
     max_client_batch_size: Annotated[
         int,
         Field(ge=1, description='Completions one request may ask for: its prompts times n. More is answered 400.'),
