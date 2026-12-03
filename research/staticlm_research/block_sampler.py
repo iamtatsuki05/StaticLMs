@@ -152,12 +152,19 @@ class Denoiser(Protocol):
         `tokens[:, :start]` as committed blocks."""
         ...
 
+    def reset(self) -> None:
+        """Forget the last sequence (`block_generate` calls it first)."""
+        ...
+
 
 class TorchDenoiser:
     """Scores a block with a full forward over the committed blocks and the block, with no cache."""
 
     def __init__(self, model: StaticLMForCausalLM, block_size: int) -> None:
         self.model, self.block_size = model, block_size
+
+    def reset(self) -> None:
+        pass
 
     @torch.no_grad()
     def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
@@ -182,7 +189,10 @@ class OnnxDenoiser:
         if not backend.scores_chosen:
             raise ValueError("block decoding needs a graph exported with export_onnx_model(..., scores='chosen')")
         self.backend, self.block_size = backend, block_size
-        backend.reset()
+        self.reset()
+
+    def reset(self) -> None:
+        self.backend.reset()
         self.cached = 0
 
     def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
@@ -212,18 +222,20 @@ def block_generate(
     rng: np.random.Generator,
     temperature: float = 1.0,
     top_p: float = 1.0,
-) -> tuple[np.ndarray, int]:
-    """Continue `prompt` `(B, P)` by `new_tokens` tokens; return the `(B, P + new_tokens)` tokens and the calls made.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Continue `prompt` `(B, P)` by `new_tokens` tokens; return the `(B, P + new_tokens)` tokens and the `(B,)` calls
+    each row needed (the calls in which it still had a masked position, as it would decode alone).
 
     The rows advance block by block together; a row whose block is done waits (and still draws its uniforms).
     """
+    denoiser.reset()
     batch, length = prompt.shape
     total = length + new_tokens
     tokens = np.full((batch, total), mask_token_id, dtype=np.int64)
     tokens[:, :length] = prompt
     masked = np.zeros((batch, total), dtype=bool)
     masked[:, length:] = True
-    calls = 0
+    calls = np.zeros(batch, dtype=np.int64)
     for start in range(0, total, block_size):
         end = min(start + block_size, total)
         call = 0
@@ -233,7 +245,7 @@ def block_generate(
             # Each row's masked positions, padded with its first one so that the rows stack.
             wanted = np.stack([np.resize(np.flatnonzero(row) if row.any() else [0], count) for row in open_])
             scores = denoiser(tokens, start, end, wanted)
-            calls += 1
+            calls += open_.any(axis=1)
             uniforms = rng.random((batch, end - start))
             for row in range(batch):
                 where = np.flatnonzero(open_[row])

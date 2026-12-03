@@ -15,6 +15,7 @@ bound (`staticlm_research.block_diffusion`), so the grids score no downstream su
 
 import argparse
 import json
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -125,6 +126,17 @@ SKIPPED = {'g4ar': [{'family': ['static'], 'seed': ['s0']}]}
 """Cells a preset leaves to P1's grid."""
 
 
+def halve_micro_batch(flags: str) -> str:
+    """`flags` with half the micro-batch and twice the accumulation: a block-diffusion step reads 2N positions, so
+    P1's micro-batches, chosen for N in 24 GB, would not fit (not measured; a canary per size checks it)."""
+    match = re.search(r'--per_device_train_batch_size (\d+) --gradient_accumulation_steps (\d+)', flags)
+    assert match is not None
+    micro, steps = int(match[1]), int(match[2])
+    return flags.replace(
+        match[0], f'--per_device_train_batch_size {micro // 2} --gradient_accumulation_steps {steps * 2}'
+    )
+
+
 def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None = None) -> dict[str, Any]:
     """The grid file of preset `name`.
 
@@ -155,10 +167,13 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
         registry=registry,
         downstream=False,
     )
-    if init_from is not None:
-        for rule in out['rules']:
-            if 'flags' in rule:
-                rule['flags'] += f' --init_from {init_from.format(size=rule["when"]["size"][0])}'
+    for rule in out['rules']:
+        if 'flags' not in rule:
+            continue
+        if '--block_diffusion_size' in registry[rule['when']['family'][0]].objective:
+            rule['flags'] = halve_micro_batch(rule['flags'])
+        if init_from is not None:
+            rule['flags'] += f' --init_from {init_from.format(size=rule["when"]["size"][0])}'
     out['rules'] += [{'when': when, 'skip': True} for when in SKIPPED.get(name, [])]
     return out
 

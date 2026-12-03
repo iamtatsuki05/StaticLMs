@@ -103,7 +103,7 @@ def test_sampling_and_scoring_end_to_end(
     samples = np.load(tmp_path / 's.npz')['tokens']
     assert samples.shape == (6, 16) and (samples[:, :8] == references[:, :8]).all()
     assert out['setting']['block_diffusion_size'] == block
-    # Two batches of 4 and 2 rows: 8 calls per batch next-token, 2 blocks x 2 calls with block diffusion.
+    # Per sample: one call per token next-token; 2 blocks x 2 calls for 8 tokens with block diffusion.
     assert out['setting']['calls_per_token'] == (0.5 if block else 1.0)
     assert out['reference']['entropy']['mean'] == pytest.approx(unigram_entropy(references[:, 8:]).mean())
     assert len(out['sample']['family_nll']['values']) == 6

@@ -22,7 +22,10 @@ setting and thread count:
   probability (`gen_bdmax`: only committed positions sampled).
 
 Every round measures each value once in a fresh random order; a value is the median of `--repeats` runs after one
-untimed. Writes OUT/p3cpu.csv (`model,quantize,threads,what,context,positions,calls,round,ms`) and OUT/run.json.
+untimed. Writes OUT/p3cpu.csv (`model,quantize,threads,what,context,positions,calls,round,ms`; for a call `positions`
+is its new positions and `calls` 1; for a generation `positions` is L and `calls` the calls per block T, `context` the
+prompt, `ms` per generated token) and OUT/run.json. The tau rule is not timed here: its calls depend on the model's
+confidence, so its time is composed from these calls and the calls per sample `gen_eval sample` records.
 """
 
 import argparse
@@ -49,7 +52,8 @@ from staticlm_research.block_sampler import Commit, OnnxDenoiser, ar_generate, b
 from staticlm_research.scaling import SIZE, Size
 
 FIELDS = ['model', 'quantize', 'threads', 'what', 'context', 'positions', 'calls', 'round', 'ms']
-MASK = 4  # [MASK] of the potion tokenizer's BERT vocabulary
+MASK = 4
+"""[MASK] of the potion tokenizer's vocabulary, for a model whose config records no `mask_token_id`."""
 
 
 def llama_config(size: Size) -> dict[str, Any]:
@@ -104,7 +108,7 @@ def calls(backend: OnnxBackend, vocab: int, context: int, blocks: list[int], dra
     return out
 
 
-def generations(backend: OnnxBackend, args: argparse.Namespace, vocab: int) -> dict[tuple, Callable]:
+def generations(backend: OnnxBackend, args: argparse.Namespace, vocab: int, mask: int) -> dict[tuple, Callable]:
     prompt = np.random.default_rng(1).integers(5, vocab, (1, args.prompt))
 
     def ar() -> object:
@@ -119,7 +123,7 @@ def generations(backend: OnnxBackend, args: argparse.Namespace, vocab: int) -> d
 
                 def bd(size: int = size, commit: Commit = commit) -> object:
                     denoiser = OnnxDenoiser(backend, size)
-                    return block_generate(denoiser, prompt, args.new, size, MASK, commit, np.random.default_rng(0))
+                    return block_generate(denoiser, prompt, args.new, size, mask, commit, np.random.default_rng(0))
 
                 out[what, size, per_block] = bd
     return out
@@ -164,7 +168,8 @@ def main(argv: list[str] | None = None) -> int:
                 export_dynamic_quantized_onnx_model(str(directory), layers=quantize)
                 for threads in args.threads:
                     backend = OnnxBackend.from_pretrained(str(directory), quantize=quantize, num_threads=threads)
-                    vocab = StaticLMConfig.from_pretrained(str(directory)).vocab_size
+                    config = StaticLMConfig.from_pretrained(str(directory))
+                    vocab, mask = config.vocab_size, getattr(config, 'mask_token_id', None) or MASK
                     logits = np.random.default_rng(2).standard_normal((1, vocab)).astype(np.float32) * 3
                     for round_ in range(args.rounds):
                         # The calls first (they share one cache), then the generations, each in a random order.
@@ -175,10 +180,10 @@ def main(argv: list[str] | None = None) -> int:
                             rows.append([name, quantize, threads, what, args.context, positions, 1, round_, ms])
                         ms = median_ms(functools.partial(sample_rows, logits, np.array([0.5])), args.repeats)
                         rows.append([name, quantize, threads, 'sample', 0, 1, 0, round_, ms])
-                        gens = list(generations(backend, args, vocab).items())
+                        gens = list(generations(backend, args, vocab, mask).items())
                         random.Random(round_).shuffle(gens)
                         for (what, positions, per_block), fn in gens:
-                            ms = median_ms(fn, 1) / args.new
+                            ms = median_ms(fn, args.repeats) / args.new
                             rows.append([name, quantize, threads, what, args.prompt, positions, per_block, round_, ms])
     with (args.out / 'p3cpu.csv').open('w', newline='') as f:
         writer = csv.writer(f)

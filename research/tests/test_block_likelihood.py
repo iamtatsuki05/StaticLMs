@@ -41,7 +41,7 @@ def test_at_one_token_per_block_the_test_bound_is_the_next_token_cross_entropy(t
 
     bound = blocks_bound(model, blocks, draws=2)
 
-    np.testing.assert_allclose(bound, [np.mean(next_token_nll(model, row.tolist())) for row in blocks], atol=1e-5)
+    np.testing.assert_allclose(bound, [np.mean(next_token_nll(model, row.tolist())[1:]) for row in blocks], atol=1e-5)
 
 
 def test_at_one_token_per_block_the_continuation_bound_is_its_cross_entropy(tmp_path: Path) -> None:

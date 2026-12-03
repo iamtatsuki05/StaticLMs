@@ -1,6 +1,7 @@
 """The P3 grids of `staticlm_research.block_grid`."""
 
 import math
+import re
 
 import pytest
 
@@ -24,9 +25,14 @@ def test_a_block_family_is_p1s_run_with_the_block_flag_and_no_downstream_suite(l
     flags = flags_of(out, label, 'S2')
     rate = float(flags.split('--learning_rate ')[1].split()[0])
 
-    p1 = run_flags(SIZE['S2'], PRESETS[preset].budget, rate, RECIPE, downstream=False)
+    p1 = run_flags(SIZE['S2'], PRESETS[preset].budget, rate, RECIPE)
 
-    assert flags.replace(f' --block_diffusion_size {BLOCK_SIZES[label]}', '') == p1
+    # P1's own flags (the base function's default), less the downstream suite, with half the micro-batch.
+    expected = re.sub(r' --downstream_eval_steps \d+', '', p1).replace(
+        '--per_device_train_batch_size 128 --gradient_accumulation_steps 1',
+        '--per_device_train_batch_size 64 --gradient_accumulation_steps 2',
+    )
+    assert flags.replace(f' --block_diffusion_size {BLOCK_SIZES[label]}', '') == expected
     assert rate == pytest.approx(
         math.exp(-1.0 - 0.36 * math.log(FAMILIES['static'].trainable(SIZE['S2'], 'llama'))), rel=1e-3
     )
@@ -86,3 +92,11 @@ def test_each_size_of_an_initialised_ladder_starts_from_its_own_model() -> None:
         assert run.flags.endswith(f' --init_from outputs/p1_d1.41_{size}')
     with pytest.raises(ValueError, match='by {size}'):
         grid('g1init', FIT, RECIPE, 'outputs/p1run')
+
+
+def test_the_next_token_controls_keep_p1s_micro_batch() -> None:
+    out = grid('g4ar', FIT, RECIPE)
+    assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 2' in flags_of(out, 'twin', 'S5')
+    assert '--per_device_train_batch_size 32 --gradient_accumulation_steps 4' in flags_of(
+        grid('g4', FIT, RECIPE), 'bd4', 'S5'
+    )

@@ -140,12 +140,19 @@ def draw_masks(
     shape: torch.Size, block_size: int, rates: tuple[float, float], generator: torch.Generator
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Training masks: per block a rate t from U[rates], each token masked with probability t. Returns the `(B, N)`
-    mask and the `(B, N)` rate of each token's block."""
+    mask and the `(B, N)` rate of each token's block.
+
+    The rates of a batch's blocks are stratified (one uniform offset, the blocks spread evenly over the range, then
+    shuffled), as MDLM draws t: each block's rate is still uniform, and the batch never lacks small rates, whose 1 / t
+    weight would otherwise make rare, large steps."""
     batch, length = shape
     low, high = rates
     device = generator.device
-    t = low + (high - low) * torch.rand((batch, length // block_size), generator=generator, device=device)
-    t = t.repeat_interleave(block_size, dim=1)
+    count = batch * (length // block_size)
+    offset = torch.rand(1, generator=generator, device=device)
+    spread = (offset + torch.arange(count, device=device) / count) % 1
+    spread = spread[torch.randperm(count, generator=generator, device=device)]
+    t = (low + (high - low) * spread).reshape(batch, -1).repeat_interleave(block_size, dim=1)
     return torch.rand(shape, generator=generator, device=device) < t, t
 
 
@@ -210,11 +217,14 @@ def block_bound(
     generator: torch.Generator,
     draws: int = 1,
 ) -> torch.Tensor:
-    """The NELBO in nats per token, the mean of `draws` estimates of `draw_bound_masks`."""
-    estimates = [
-        weighted_loss(
-            model, input_ids, *draw_bound_masks(input_ids.shape, block_size, generator), block_size, mask_token_id
-        )
-        for _ in range(draws)
-    ]
-    return torch.stack(estimates).mean()
+    """The NELBO in nats per token of the tokens after the first of each row, the mean of `draws` estimates of
+    `draw_bound_masks` (the rows repeated `draws` times in one forward).
+
+    The first token is left out, as next-token cross-entropy leaves it out (it has no context): the bound and the
+    cross-entropy then score the same N - 1 tokens of a row."""
+    ids = input_ids.repeat_interleave(draws, dim=0)
+    eligible = torch.ones_like(ids, dtype=torch.bool)
+    eligible[:, 0] = False
+    masked, weight = draw_bound_masks(ids.shape, block_size, generator, eligible)
+    total = weighted_loss(model, ids, masked, weight, block_size, mask_token_id) * ids.numel()
+    return total / (ids.numel() - ids.shape[0])

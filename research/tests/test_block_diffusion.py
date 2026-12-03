@@ -119,11 +119,11 @@ def test_the_masks_follow_bd3_lm() -> None:
     ]
 
 
-def ar_cross_entropy(model: StaticLMForCausalLM, clean: torch.Tensor) -> torch.Tensor:
-    """Mean over tokens of -log p(x_i | x_<i) of the one-token block decoder: a causal forward over x_<i and a mask
-    token at i, scored at i."""
+def ar_cross_entropy(model: StaticLMForCausalLM, clean: torch.Tensor, first: int = 0) -> torch.Tensor:
+    """Mean over tokens from `first` of -log p(x_i | x_<i) of the one-token block decoder: a causal forward over x_<i
+    and a mask token at i, scored at i."""
     losses = []
-    for i in range(clean.shape[1]):
+    for i in range(first, clean.shape[1]):
         tokens = torch.cat([clean[:, :i], torch.full((clean.shape[0], 1), MASK)], dim=1)
         with torch.no_grad():
             logits = model(tokens).logits[:, -1]
@@ -145,14 +145,16 @@ def test_at_one_token_per_block_the_objective_and_the_bound_are_next_token_cross
         bound = block_bound(model, clean, 1, MASK, torch.Generator().manual_seed(5))
 
     torch.testing.assert_close(loss, expected, rtol=0, atol=1e-5)
-    torch.testing.assert_close(bound, expected, rtol=0, atol=1e-5)
+    # The bound leaves out the first token, as next-token cross-entropy does.
+    torch.testing.assert_close(bound, ar_cross_entropy(model, clean, first=1), rtol=0, atol=1e-5)
 
 
 def exact_bound_terms(model: StaticLMForCausalLM, clean: torch.Tensor, size: int) -> dict[tuple[int, ...], float]:
-    """Per masked subset of one block (the only block), the summed cross-entropy of its masked tokens."""
+    """Per masked subset of the positions after the first of one block (the only block), the summed cross-entropy of
+    its masked tokens."""
     terms = {}
-    for k in range(1, size + 1):
-        for subset in itertools.combinations(range(size), k):
+    for k in range(1, size):
+        for subset in itertools.combinations(range(1, size), k):
             masked = torch.zeros(clean.shape, dtype=torch.bool)
             masked[:, list(subset)] = True
             with torch.no_grad():
@@ -164,21 +166,22 @@ def exact_bound_terms(model: StaticLMForCausalLM, clean: torch.Tensor, size: int
 
 def test_the_bound_estimator_is_unbiased_for_the_u01_nelbo(tmp_path: Path) -> None:
     model = tiny(tmp_path, 'lfm2')
-    size = 3
+    size = 4
     clean = torch.randint(5, V, (1, size), generator=torch.Generator().manual_seed(3))
     terms = exact_bound_terms(model, clean, size)
-    # The NELBO under the masking rate t ~ U[0, 1], weight 1 / t: each subset of k masked tokens has probability
-    # t^k (1 - t)^(L - k), integrated numerically.
+    m = size - 1  # the first token is not scored
+    # The NELBO under the masking rate t ~ U[0, 1], weight 1 / t: each subset of k of the m masked tokens has
+    # probability t^k (1 - t)^(m - k), integrated numerically.
     grid = (np.arange(200_000) + 0.5) / 200_000
     integrand = np.zeros_like(grid)
     for subset, value in terms.items():
-        integrand += grid ** len(subset) * (1 - grid) ** (size - len(subset)) / grid * value
-    nelbo = float(integrand.mean()) / size
-    # The same in closed form: weight (k - 1)! (L - k)! / L! per subset.
+        integrand += grid ** len(subset) * (1 - grid) ** (m - len(subset)) / grid * value
+    nelbo = float(integrand.mean()) / m
+    # The same in closed form: weight (k - 1)! (m - k)! / m! per subset.
     closed = sum(
-        math.factorial(len(s) - 1) * math.factorial(size - len(s)) / math.factorial(size) * v for s, v in terms.items()
+        math.factorial(len(s) - 1) * math.factorial(m - len(s)) / math.factorial(m) * v for s, v in terms.items()
     )
-    assert nelbo == pytest.approx(closed / size, rel=1e-6)
+    assert nelbo == pytest.approx(closed / m, rel=1e-6)
 
     with torch.no_grad():
         estimate = block_bound(model, clean, size, MASK, torch.Generator().manual_seed(0), draws=4000)
@@ -302,3 +305,44 @@ def test_the_training_masks_follow_block_diffusion_rates(
     trainer.compute_loss(trainer.model.train(), dict(batch))
 
     assert seen == [(0.2, 0.6)]
+
+
+def test_bf16_training_runs_the_loss_under_autocast(lfm2_config: dict[str, Any], parse: Parse) -> None:
+    trainer = build_trainer(parse(lfm2_config, '--block_diffusion_size', '4', '--bf16', 'true'))
+    model = trainer.model
+    assert isinstance(model, StaticLMForCausalLM)
+    dtypes: list[torch.dtype] = []
+    model.lm_head.register_forward_hook(lambda module, args, out: dtypes.append(out.dtype))
+    batch = next(iter(trainer.get_train_dataloader()))
+
+    trainer.compute_loss(model.train(), dict(batch))
+    trainer.compute_loss(model.eval(), dict(batch))
+
+    assert dtypes == [torch.bfloat16, torch.bfloat16]
+
+
+def test_a_resumed_run_draws_the_masks_of_an_unsplit_run(
+    lfm2_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import staticlm_research.block_diffusion as bd
+
+    seen: list[torch.Tensor] = []
+    draw = bd.draw_masks
+
+    def recording(shape: Any, size: int, rates: tuple[float, float], generator: Any) -> Any:
+        masked, t = draw(shape, size, rates, generator)
+        seen.append(masked)
+        return masked, t
+
+    monkeypatch.setattr(bd, 'draw_masks', recording)
+    batch = None
+    for steps in ((0, 5), (5,)):  # a fresh run reaching step 5, and a job that resumes at step 5
+        trainer = build_trainer(parse(lfm2_config, '--block_diffusion_size', '4'))
+        assert trainer.model is not None
+        batch = batch or dict(next(iter(trainer.get_train_dataloader())))
+        for step in steps:
+            trainer.state.global_step = step
+            trainer.compute_loss(trainer.model.train(), batch)
+
+    fresh_step0, fresh_step5, resumed_step5 = seen
+    assert torch.equal(fresh_step5, resumed_step5) and not torch.equal(fresh_step0, fresh_step5)

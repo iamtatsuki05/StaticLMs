@@ -57,11 +57,10 @@ def continuation_nll(
     ids = torch.tensor([padded], device=model.device)
     eligible = torch.zeros(ids.shape, dtype=torch.bool, device=model.device)
     eligible[0, len(context) : len(tokens)] = True
-    estimates = []
-    for _ in range(draws):
-        masked, weight = draw_bound_masks(ids.shape, size, generator, eligible)
-        estimates.append(weighted_loss(model, ids, masked, weight, size, mask) * ids.numel())
-    return torch.stack(estimates).mean().item()
+    # The draws as rows of one batch.
+    ids, eligible = ids.repeat(draws, 1), eligible.repeat(draws, 1)
+    masked, weight = draw_bound_masks(ids.shape, size, generator, eligible)
+    return (weighted_loss(model, ids, masked, weight, size, mask) * ids.numel() / draws).item()
 
 
 def harness_class() -> type:
@@ -81,7 +80,8 @@ def harness_class() -> type:
             out = []
             for request in requests:
                 context, continuation = self._encode_pair(*request.args)
-                keep = self.max_length + 1 - len(continuation)
+                # Room for the mask tokens that pad the last block: no more positions than training saw.
+                keep = self.max_length - len(continuation) - (recorded(self._model)[0] - 1)
                 nll = continuation_nll(self._model, context[-keep:], continuation, self.draws, self.generator)
                 out.append((-nll, False))
             return out

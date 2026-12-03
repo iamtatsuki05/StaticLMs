@@ -104,7 +104,7 @@ def test_torch_and_onnx_give_the_same_tokens(
     )
 
     np.testing.assert_array_equal(onnx_tokens, torch_tokens)
-    assert onnx_calls == torch_calls
+    np.testing.assert_array_equal(onnx_calls, torch_calls)
     assert (torch_tokens[:, :prompt] == prompts).all()
 
 
@@ -126,7 +126,7 @@ def test_one_token_per_block_and_call_is_next_token_sampling_of_the_denoiser(tmp
         drawn, _ = sample_rows(logits, rng.random(3))
         expected = np.concatenate([expected, drawn[:, None]], 1)
     np.testing.assert_array_equal(tokens, expected)
-    assert calls == 6
+    assert (calls == 6).all()
 
 
 def test_the_tokens_of_one_call_follow_the_denoiser_distribution(tmp_path: Path) -> None:
@@ -195,8 +195,16 @@ def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeyp
     # Four masked positions, one confident (0.9 after softmax) and three flat: one committed per call at tau 0.5.
     scores = np.tile(np.array([[0.0] * 6]), (4, 1)).astype(np.float32)
     scores[2, 1] = 10.0
+
+    class Fixed:
+        def reset(self) -> None:
+            pass
+
+        def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
+            return scores[None, wanted[0]]
+
     tokens, calls = block_generate(
-        lambda tokens, start, end, wanted: scores[None, wanted[0]],
+        Fixed(),
         np.zeros((1, 4), dtype=np.int64),
         4,
         4,
@@ -205,4 +213,4 @@ def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeyp
         np.random.default_rng(0),
     )
 
-    assert tokens[0, 6] == 1 and calls == 4 and sampled == [1, 1, 1, 1]
+    assert tokens[0, 6] == 1 and calls.tolist() == [4] and sampled == [1, 1, 1, 1]

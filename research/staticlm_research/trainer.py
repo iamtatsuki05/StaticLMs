@@ -78,6 +78,7 @@ class ResearchTrainer(StaticLMTrainer):
             self.mask_token_id = mask_token_id
             self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
             self.bound_generator = torch.Generator(device=self.args.device)
+            self._micro, self._micro_step = 0, -1
 
     def _keep_last_hidden(self, module: nn.Module, args: tuple[Any, ...]) -> None:
         self._last_hidden = args[0]
@@ -156,23 +157,31 @@ class ResearchTrainer(StaticLMTrainer):
         return (loss, outputs) if return_outputs else loss
 
     def _block_diffusion_loss(self, input_ids: torch.Tensor, return_outputs: bool) -> Any:
-        # self.model, not the compiled or wrapped model the Trainer passes: the loss runs the modules itself.
+        # self.model, not the compiled or wrapped model the Trainer passes: the loss runs the modules itself, so it
+        # also enters the mixed-precision autocast itself, which accelerate applies only around the model's forward.
         model = self.model
         assert isinstance(model, StaticLMForCausalLM) and self.mask_token_id is not None
         size = self.args.block_diffusion_size
         assert size is not None
-        if model.training:
-            rates = self.args.block_diffusion_rates
-            loss = block_diffusion_loss(
-                model,
-                input_ids,
-                size,
-                self.mask_token_id,
-                self.mask_generator,
-                (rates[0], rates[1]) if rates else None,
-            )
-        else:
-            loss = block_bound(model, input_ids, size, self.mask_token_id, self.bound_generator)
+        with self.accelerator.autocast():
+            if model.training:
+                # Seeded by the step and the micro-batch, so that a run split into jobs draws the masks an unsplit
+                # run draws.
+                step = self.state.global_step
+                self._micro = self._micro + 1 if step == self._micro_step else 0
+                self._micro_step = step
+                self.mask_generator.manual_seed(self.args.seed * 1_000_003 + step * 1_009 + self._micro)
+                rates = self.args.block_diffusion_rates
+                loss = block_diffusion_loss(
+                    model,
+                    input_ids,
+                    size,
+                    self.mask_token_id,
+                    self.mask_generator,
+                    (rates[0], rates[1]) if rates else None,
+                )
+            else:
+                loss = block_bound(model, input_ids, size, self.mask_token_id, self.bound_generator)
         return (loss, {'loss': loss}) if return_outputs else loss
 
     def evaluate(self, *args: Any, **kwargs: Any) -> dict[str, float]:

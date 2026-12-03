@@ -105,7 +105,8 @@ def texts(tokenizer: PreTrainedTokenizerBase, tokens: np.ndarray, prompt: int) -
         head = str(tokenizer.decode(row[:prompt].tolist(), skip_special_tokens=True))
         whole = str(tokenizer.decode(row.tolist(), skip_special_tokens=True))
         prompts.append(head)
-        continuations.append(whole[len(head) :] if whole.startswith(head) else ' ' + whole)
+        tail = str(tokenizer.decode(row[prompt:].tolist(), skip_special_tokens=True))
+        continuations.append(whole[len(head) :] if whole.startswith(head) else ' ' + tail)
     return prompts, continuations
 
 
@@ -127,13 +128,13 @@ def sample(args: argparse.Namespace) -> None:
     model = StaticLMForCausalLM.from_pretrained(args.model).eval().to(args.device)
     rng = np.random.default_rng(args.seed)
     block = getattr(model.config, 'block_diffusion_size', None)
-    rows, calls = [], 0
+    rows, calls = [], []
     for start in range(0, len(prompts), args.batch):
         part = prompts[start : start + args.batch]
         if block is None:
             backend = TorchBackend(model)
             rows.append(ar_generate(backend.logits, part, new, rng, args.temperature, args.top_p))
-            calls += new
+            calls.append(np.full(len(part), new))
         else:
             commit = Commit(tau=args.tau, by=args.by) if args.calls is None else Commit(calls=args.calls, by=args.by)
             tokens, used = block_generate(
@@ -148,21 +149,22 @@ def sample(args: argparse.Namespace) -> None:
                 args.top_p,
             )
             rows.append(tokens)
-            calls += used
+            calls.append(used)
     setting = {
         'block_diffusion_size': block,
-        'tau': args.tau,
+        'tau': args.tau if args.calls is None else None,
         'calls': args.calls,
         'by': args.by,
         'temperature': args.temperature,
         'top_p': args.top_p,
         'seed': args.seed,
-        # Calls per generated token, counted per batch of rows that advance together.
-        'calls_per_token': calls / (new * -(-len(prompts) // args.batch)),
+        # The calls each sample needed, as it would decode alone, per generated token.
+        'calls_per_token': float(np.concatenate(calls).mean() / new),
     }
     np.savez(
         args.out,
         tokens=np.concatenate(rows),
+        calls=np.concatenate(calls),
         references=data['references'],
         prompt=prompt,
         setting=json.dumps(setting),
@@ -192,7 +194,10 @@ def score(args: argparse.Namespace) -> None:
         out['mauve'] = None
     else:
         sample_texts, reference_texts = (texts(tokenizer, rows, prompt)[1] for rows in systems.values())
-        result = mauve.compute_mauve(p_text=sample_texts, q_text=reference_texts, featurize_model_name=args.judge)
+        device = 0 if args.device.startswith('cuda') else -1
+        result = mauve.compute_mauve(
+            p_text=sample_texts, q_text=reference_texts, featurize_model_name=args.judge, device_id=device
+        )
         out['mauve'] = float(result.mauve)
     json.dump(out, sys.stdout)
     print()
