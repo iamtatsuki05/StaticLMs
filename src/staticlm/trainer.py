@@ -1,5 +1,6 @@
 import hashlib
 import math
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -50,17 +51,21 @@ class _HubApiWithout:
         return self._api.upload_folder(ignore_patterns=[*(ignore_patterns or []), *NOT_PUSHED], **kwargs)
 
 
+_PUSH_LOCK = threading.RLock()
+"""Held through a push, so that pushes from threads of one process do not restore each other's `hf_api`."""
+
+
 @contextmanager
 def _leaving_out_unpushed() -> Iterator[None]:
     # Trainer.push_to_hub and Trainer._push_from_checkpoint fix their ignore patterns and upload through this
-    # module-level function; replacing it during the call is the one place that reaches all three uploads. Pushes
-    # of two Trainers in threads of one process can restore each other's replacement.
-    hf_api = transformers.trainer.hf_api
-    transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api()))
-    try:
-        yield
-    finally:
-        transformers.trainer.hf_api = hf_api
+    # module-level function; replacing it during the call is the one place that reaches all three uploads.
+    with _PUSH_LOCK:
+        hf_api = transformers.trainer.hf_api
+        transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api()))
+        try:
+            yield
+        finally:
+            transformers.trainer.hf_api = hf_api
 
 
 def input_tokens(inputs: Mapping[str, Any]) -> torch.Tensor | int:

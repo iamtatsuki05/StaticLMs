@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from huggingface_hub import CommitOperationAdd, ModelCard
+from huggingface_hub import CommitOperationAdd, ModelCard, constants
 from huggingface_hub.errors import EntryNotFoundError
 
 
@@ -30,6 +30,8 @@ class FakeHub:
         monkeypatch.setattr('huggingface_hub.HfApi._validate_yaml', lambda api, content, **kwargs: ModelCard(content))
         monkeypatch.setattr('huggingface_hub.HfApi.file_exists', self._file_exists)
         monkeypatch.setattr('huggingface_hub.repocard.hf_hub_download', self._download)
+        # Any other call to the Hub raises OfflineModeIsEnabled before it sends a request.
+        monkeypatch.setattr(constants, 'HF_HUB_OFFLINE', True)
 
     def files(self, repo_id: str) -> list[str]:
         return sorted(self.repos[repo_id])

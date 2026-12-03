@@ -6,7 +6,7 @@ import torch
 from huggingface_hub import ModelCard
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
-from staticlm.model_card import MARKER, PLACEHOLDER
+from staticlm.model_card import MARKER, PLACEHOLDER, write_model_card
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.hub import FakeHub
 
@@ -206,11 +206,14 @@ def test_push_to_hub_keeps_a_hub_card_staticlm_did_not_write_and_adds_the_tags(h
     assert card.data.license == 'mit' and card.data.tags == ['mine', 'staticlm']
 
 
-def test_push_to_hub_replaces_a_hub_card_staticlm_wrote(hub: FakeHub, tmp_path: Path) -> None:
-    _model(StaticLMForCausalLM).push_to_hub('user/tiny')
+def test_push_to_hub_keeps_a_card_the_trainer_wrote(hub: FakeHub, tmp_path: Path) -> None:
+    model = _model(StaticLMForCausalLM)
+    model.save_pretrained(tmp_path)
+    write_model_card(model, tmp_path, model_id='user/tiny', license='mit', hyperparameters={'learning_rate': 0.002})
+    hub.repos['user/tiny'] = {'README.md': (tmp_path / 'README.md').read_bytes()}
 
-    _model(StaticLMForMaskedLM).push_to_hub('user/tiny')
+    model.push_to_hub('user/tiny', tags=['mine'])
 
     card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
-    assert card.data.pipeline_tag == 'fill-mask'
-    assert card.data.tags == ['staticlm', 'static-embeddings', 'fill-mask']
+    assert MARKER in card.content and card.data.license == 'mit' and '- learning_rate: 0.002' in card.text
+    assert card.data.tags == ['staticlm', 'static-embeddings', 'text-generation', 'mine']

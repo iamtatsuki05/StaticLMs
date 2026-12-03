@@ -21,7 +21,7 @@ from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 
-from staticlm.model_card import MARKER, write_model_card
+from staticlm.model_card import write_model_card
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.static_table import read_static_table, static_model_file
 
@@ -409,9 +409,10 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         The card names staticlm as the library (`staticlm.model_card.write_model_card`). It replaces only a card
         staticlm wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
         the training arguments; saving the model again in its directory goes back to the card without them. A Trainer
-        checkpoint (a directory named `checkpoint-*`) gets no card. With `push_to_hub=True`, the card is written before
-        the upload, as by `push_to_hub`: the staticlm card naming the repository, unless the repository holds a card
-        staticlm did not write, which is kept. The directory then holds the uploaded card.
+        checkpoint (a directory named `checkpoint-*`) gets no card. With `push_to_hub=True`, the card is chosen as by
+        `push_to_hub`: the staticlm card naming the repository when the repository has no card, else the
+        repository's card with the tags transformers adds. The directory's `README.md` is then the uploaded card,
+        also in place of a `README.md` of your own.
         """
         super().save_pretrained(save_directory, is_main_process, state_dict, push_to_hub, *args, **kwargs)
         # With push_to_hub, _upload_modified_files has already written the card it uploaded.
@@ -425,16 +426,14 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         """The upload of `push_to_hub` and `save_pretrained(..., push_to_hub=True)`, with the staticlm card.
 
         transformers has written `README.md` into `working_dir`: the card of the Hub repository with `model_tags`
-        added, or for a repository without a card its own. This replaces it with the staticlm card, with the tags
-        `model_tags` and `repo_id` in the usage examples, unless the repository holds a card staticlm did not write
-        (one without `MARKER`); that card is uploaded as transformers wrote it. A card staticlm wrote is replaced
-        whole, its tags included, as `save_pretrained` replaces it in a directory.
+        added, or for a repository without a card its own. In the second case this writes the staticlm card in its
+        place, with the tags `model_tags` and `repo_id` in the usage examples. A card the repository holds, staticlm's
+        or another, is uploaded as transformers wrote it, as transformers and sentence-transformers keep a card they
+        find. Like transformers, this reads the card of the default branch, also for a push to another `revision`.
         """
         readme = Path(working_dir) / 'README.md'
-        if MARKER in readme.read_text(encoding='utf-8') or not HfApi().file_exists(
-            repo_id, 'README.md', token=kwargs.get('token')
-        ):
-            readme.unlink()  # write_model_card keeps a card without MARKER
+        if not HfApi().file_exists(repo_id, 'README.md', token=kwargs.get('token')):
+            readme.unlink()  # write_model_card keeps a card without MARKER, such as transformers' own
             # PreTrainedModel.push_to_hub appends the tags it is given to model_tags.
             write_model_card(self, working_dir, model_id=repo_id, tags=self.model_tags)
         return super()._upload_modified_files(working_dir, repo_id, *args, **kwargs)
