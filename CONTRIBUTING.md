@@ -34,7 +34,7 @@ The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and a
 
 ## Docs site and releases
 
-The repository has two workflows that are ready but not switched on: `deploy-pages.yml` publishes the documentation to GitHub Pages, and `publish-pypi.yml` uploads the package to PyPI. Neither has run yet. This section lists what you set up by hand before their first run, and how a release goes after that.
+The repository has two publishing workflows. `deploy-pages.yml` publishes the documentation to GitHub Pages and is switched on: the site is at `https://iamtatsuki05.github.io/staticlm/`. `publish-pypi.yml` uploads the package to PyPI and has not run yet. This section lists what is set up by hand before a workflow's first run, and how a release goes after that.
 
 ### Before the first PyPI release: the package name
 
@@ -62,7 +62,7 @@ Both workflows need GitHub Actions to run on this repository. Check the Actions 
 2. Run the workflow by hand: on the **Actions** tab, choose **Deploy docs to GitHub Pages** and **Run workflow**, or run `gh workflow run deploy-pages.yml`.
 3. The site appears at `https://iamtatsuki05.github.io/staticlm/`, the `Documentation` URL in `pyproject.toml`, which opens the English site at `en/`; the Japanese one is at `ja/`.
 
-The workflow runs only by hand. Pages for a private repository needs a paid plan, and on most plans the site is public even when the repository is private, so a push trigger could publish the docs before the code is meant to be public. Once the repository is public, add `push: branches: [main]` to its `on:` block to rebuild the site on every merge.
+The workflow then runs on every push to `main`, so a merge rebuilds the site, and it can still be started by hand.
 
 #### PyPI Trusted Publishing
 

@@ -77,9 +77,22 @@ onnx = [
 packages = ["src/staticlm"]
 
 [tool.hatch.build.targets.sdist]
-# CI and the lock file are for working in the repository, not for building the package.
-# research/ holds the research models and tools, which staticlm does not ship.
-exclude = ["/.github", "/research", "/uv.lock"]
+# Only what is listed goes in (with pyproject.toml, README.md and LICENSE, which hatchling always adds), so a file
+# that is merely in the working tree, such as a local worktree or a scratch directory, cannot end up in a release.
+# Left out on purpose: .github and uv.lock, which are for working in the repository, and research/, which holds the
+# research models and tools that staticlm does not ship.
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/examples",
+    "/scripts",
+    "/tools",
+    "/CHANGELOG.md",
+    "/CONTRIBUTING.md",
+    "/README_JA.md",
+    "/tox.ini",
+]
 
 [tool.uv]
 default-groups = ["dev"]
