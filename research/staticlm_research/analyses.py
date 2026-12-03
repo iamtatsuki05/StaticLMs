@@ -365,15 +365,26 @@ def quantize_static_graph(directory: Path, calibration: np.ndarray) -> None:
         raise ValueError(f'static quantization made {made} matrices int8, not the {len(linear)} linear layers')
 
 
-def export_graphs(run_dir: Path, directory: Path, calibration: np.ndarray) -> None:
-    """Export the run's model to ONNX as each of `GRAPHS` in `directory`, so that the run directory is only read."""
+def export_graphs(
+    run_dir: Path, directory: Path, graphs: tuple[str, ...] = GRAPHS, calibration: np.ndarray | None = None
+) -> None:
+    """Export the run's model to ONNX as each of `graphs` in `directory`, so that the run directory is only read;
+    `int8_static` needs `calibration`.
+
+    Raises:
+        ValueError: `graphs` names `int8_static` and no `calibration` is given.
+    """
+    if 'int8_static' in graphs and calibration is None:
+        raise ValueError('int8_static needs calibration blocks')
     for path in run_dir.iterdir():
         if path.suffix == '.json' or path.name == 'model.safetensors':
             shutil.copy(path, directory)
     export_onnx_model(str(directory))
-    for layers in DYNAMIC.values():
-        export_dynamic_quantized_onnx_model(str(directory), layers=layers)
-    quantize_static_graph(directory, calibration)
+    for graph, layers in DYNAMIC.items():
+        if graph in graphs:
+            export_dynamic_quantized_onnx_model(str(directory), layers=layers)
+    if calibration is not None and 'int8_static' in graphs:
+        quantize_static_graph(directory, calibration)
 
 
 def open_backend(directory: Path, graph: str, threads: int = 1, options: Any = None) -> OnnxBackend:
@@ -642,7 +653,7 @@ def run_graphs(
     }
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
-        export_graphs(run_dir, directory, calibration_blocks(train_blocks, tokenizer))
+        export_graphs(run_dir, directory, calibration=calibration_blocks(train_blocks, tokenizer))
         if analysis in ('int8', 'int8_suite'):
             model = StaticLMForCausalLM.from_pretrained(run_dir).float().eval()
             conditions['intra_op_threads'] = usable

@@ -244,7 +244,7 @@ def graphs(tmp_path_factory: pytest.TempPathFactory) -> Graphs:
     tokenizer = AutoTokenizer.from_pretrained(run)
     directory = tmp_path / 'graphs'
     directory.mkdir()
-    analyses.export_graphs(run, directory, analyses.calibration_blocks(str(train), tokenizer))
+    analyses.export_graphs(run, directory, calibration=analyses.calibration_blocks(str(train), tokenizer))
     ids = analyses.timing_ids(analyses.dev_texts(str(valid)), tokenizer, rows=max(analyses.BATCHES))
     return Graphs(run, valid, train, directory, ids)
 
@@ -389,3 +389,20 @@ def test_int8_scores_each_graph_as_a_deployment_decodes_and_fp32_as_the_model(gr
 def test_an_analysis_of_the_graphs_needs_the_training_blocks(graphs: Graphs) -> None:
     with pytest.raises(ValueError, match='latency needs --train_blocks'):
         main(['latency', str(graphs.run), '--validation_file', str(graphs.valid)])
+
+
+def test_the_static_graph_needs_calibration_and_a_subset_of_graphs_exports_only_those(tmp_path: Path) -> None:
+    pytest.importorskip('onnxruntime')
+    pytest.importorskip('onnxscript')
+    run = make_model(tmp_path, positions=BLOCK)
+    with pytest.raises(ValueError, match='int8_static needs calibration'):
+        analyses.export_graphs(run, tmp_path)
+    directory = tmp_path / 'graphs'
+    directory.mkdir()
+
+    analyses.export_graphs(run, directory, graphs=('fp32', 'int8_output'))
+
+    assert sorted(path.name for path in (directory / 'onnx').glob('*.onnx')) == [
+        'model.onnx',
+        'model_qint8_output.onnx',
+    ]
