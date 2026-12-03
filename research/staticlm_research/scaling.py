@@ -338,6 +338,16 @@ FAMILIES = {
     'meap': Family('static_small', objective='--input_mask_rate 0.15'),
     # The twin of the Llama body: a reference of the round-2 pilots (the grid's controlled comparison runs on it).
     'llama-twin': Family('learned', law='twin', body='llama', config='research/config/model/lm_llama.json'),
+    # The round-2 probe: the Llama body after one residual causal convolution of its inputs, of kernel 4 or (the
+    # control: same layer, no neighbours) 1 (`staticlm_research.front_conv`); its count is the Llama body's, the
+    # convolution's 1,280 or 512 parameters at S2 aside.
+    **{
+        f'llama-conv{k}{suffix}': Family(
+            layer, law=law, body='llama', config=f'research/config/model/arch2/lm_llama_conv{k}.json'
+        )
+        for k in (4, 1)
+        for suffix, layer, law in (('', 'static_small', 'static'), ('-twin', 'learned', 'twin'))
+    },
     # The round-2 bodies (ARCH2_BODIES), each with StaticLM's input and the twin's.
     **{
         name: Family(layer, law=law, body=body, config=ARCH2_CONFIG.format(body=body))
@@ -352,12 +362,14 @@ OBJECTIVE_FAMILIES = ('nextchunk', 'meap')
 ARCH2_FAMILIES = tuple(name for name, family in FAMILIES.items() if family.body in ARCH2_BODIES)
 ARCH2_REFERENCES = ('static', 'twin', 'llama', 'llama-twin')
 """Families the round-2 pilots may add as references: lfm2 (the recipe's body) and Llama, both input families."""
+ARCH2_PROBES = tuple(name for name in FAMILIES if name.startswith('llama-conv'))
 ABLATION_FAMILIES = tuple(
     name
     for name in FAMILIES
     if name not in ('trained', 'tied', 'normperm', 'llama-twin')
     and name not in OBJECTIVE_FAMILIES
     and name not in ARCH2_FAMILIES
+    and name not in ARCH2_PROBES
 )
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
@@ -792,7 +804,7 @@ def arch2_grid(
     Raises:
         ValueError: A family is not a round-2 family, or a rate label is unknown.
     """
-    unknown = sorted(set(families) - set(ARCH2_FAMILIES) - set(ARCH2_REFERENCES))
+    unknown = sorted(set(families) - set(ARCH2_FAMILIES) - set(ARCH2_REFERENCES) - set(ARCH2_PROBES))
     labels = {label for chosen in rates.values() for label in chosen}
     if unknown or labels - set(ARCH2_RATES):
         raise ValueError(f'families {unknown} or rates {sorted(labels - set(ARCH2_RATES))} are not of round 2')
@@ -802,7 +814,7 @@ def arch2_grid(
         budget,
         families,
         sizes,
-        lambda size, family: lr_centre(size, recipe.body),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
         recipe,
         seeds,
         lr_multipliers={label: ARCH2_RATES[label] for label in ARCH2_RATES if label in labels},
@@ -1038,7 +1050,7 @@ def main(argv: list[str] | None = None) -> None:
         out = objective_grid(tuple(args.seeds or (0, 1, 2)), recipe)
     elif args.kind == 'arch2':
         if args.families is None:
-            parser.error(f'arch2 needs --families (of {" ".join(ARCH2_FAMILIES + ARCH2_REFERENCES)})')
+            parser.error(f'arch2 needs --families (of {" ".join(ARCH2_FAMILIES + ARCH2_REFERENCES + ARCH2_PROBES)})')
         sizes = [SIZE[name] for name in args.sizes] if args.sizes else [SIZE['S2']]
         rates = {'static': args.static_rates, 'twin': args.twin_rates}
         out = arch2_grid(families, args.budget, sizes, rates, tuple(args.seeds or (0,)), recipe)

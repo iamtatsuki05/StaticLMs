@@ -9,6 +9,7 @@ from transformers import AutoModelForCausalLM
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm_research import MixerBody
+from staticlm_research.front_conv import LlamaFrontConvModel
 from staticlm_research.mixer_body import (
     CHUNK,
     MixerBodyConfig,
@@ -24,6 +25,7 @@ from staticlm_research.scaling import (
     ARCH2_BODIES,
     ARCH2_CONFIG,
     ARCH2_FAMILIES,
+    ARCH2_PROBES,
     ARCH2_RATES,
     FAMILIES,
     SIZE,
@@ -181,7 +183,8 @@ def test_the_round2_config_files_are_the_generators() -> None:
 
 def test_the_round2_families_stay_out_of_the_ablation_table() -> None:
     assert set(ARCH2_FAMILIES) == {f'{body}{suffix}' for body in ARCH2_BODIES for suffix in ('', '-twin')}
-    assert not (set(ARCH2_FAMILIES) | {'llama-twin'}) & set(ABLATION_FAMILIES)
+    assert not (set(ARCH2_FAMILIES) | set(ARCH2_PROBES) | {'llama-twin'}) & set(ABLATION_FAMILIES)
+    assert set(ARCH2_PROBES) == {'llama-conv4', 'llama-conv4-twin', 'llama-conv1', 'llama-conv1-twin'}
     assert {FAMILIES[f'{body}-twin'].input for body in ARCH2_BODIES} == {'learned'}
     assert {FAMILIES[body].input for body in ARCH2_BODIES} == {'static_small'}
 
@@ -232,3 +235,38 @@ def test_research_train_reads_a_mixer_body_from_a_config_file(train_config: dict
     # The text is one repeated line of distinct tokens, which a trained model predicts well below chance (ln 40, 3.7).
     blocks = torch.arange(FIRST_WORD_ID, FIRST_WORD_ID + 8)[None]
     assert model(blocks, labels=blocks).loss.item() < 2.0
+
+
+@pytest.mark.parametrize('kernel', [4, 1])
+def test_the_front_convolution_starts_as_the_identity_and_reads_only_earlier_inputs(kernel: int) -> None:
+    config = json.loads(
+        (Path(__file__).parents[2] / f'research/config/model/arch2/lm_llama_conv{kernel}.json').read_text()
+    )
+    text_config = config['text_config'] | {
+        'hidden_size': 32,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'num_key_value_heads': 2,
+        'intermediate_size': 40,
+    }
+    static = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding='static_small',
+        output_embedding='learned',
+        text_config=text_config,
+    )
+    body = StaticLMForCausalLM(static, torch.randn(V, D)).model.text_model
+    assert isinstance(body, LlamaFrontConvModel)
+    assert not body.front.weight.any() and body.front.bias is not None and not body.front.bias.any()
+    torch.manual_seed(0)
+    with torch.no_grad():
+        body.front.weight.normal_()
+        x = torch.randn(1, 6, 32)
+        shifted = x.clone()
+        shifted[:, 2] += 1.0
+        mixed = body.front(torch.nn.functional.pad(x.transpose(1, 2), (kernel - 1, 0)))
+        mixed_shifted = body.front(torch.nn.functional.pad(shifted.transpose(1, 2), (kernel - 1, 0)))
+    changed = (mixed - mixed_shifted).abs().sum(1)[0] > 0
+    # Position 2's input reaches positions 2 .. 2 + kernel - 1 and no other.
+    assert changed.tolist() == [2 <= t < 2 + kernel for t in range(6)]

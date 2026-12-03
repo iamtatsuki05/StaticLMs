@@ -18,7 +18,8 @@ For each model, into a temporary directory (the run directories are only read):
    models are interleaved: every round runs one pass of every model, graph and thread count, so that a change of the
    node's load reaches all of them alike; the first round warms up. Reported per model, graph and thread count: the
    median over rounds of the mean step time over positions 1-64, 65-272, 448-510 and 1-510 (the step at index t reads
-   t earlier tokens), and the graph's node count.
+   t earlier tokens), and the graph's node count. `--length L` (above 512) decodes L random token ids instead, for
+   random-weight models whose configs accept L positions, and reports positions 1-64, the last 64 and all.
 """
 
 import argparse
@@ -46,6 +47,20 @@ from staticlm_research.mixer_body import MixerBody, MixerStep
 
 BLOCK = 512
 RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511), 'ctx1-510': (1, 511)}
+
+
+def ranges(length: int) -> dict[str, tuple[int, int]]:
+    """The positions whose step times are averaged: `RANGES` for a block of 512, else the first and last 64 steps
+    and all of them (the step at index t reads t earlier tokens)."""
+    if length == BLOCK:
+        return RANGES
+    return {
+        'ctx1-64': (1, 65),
+        f'ctx{length - 64}-{length - 2}': (length - 64, length - 1),
+        f'ctx1-{length - 2}': (1, length - 1),
+    }
+
+
 TOLERANCE = 1e-4
 CACHE_CHUNK = 64
 """Cache buffers grow by this many positions, as staticlm's `OnnxBackend` grows them."""
@@ -142,18 +157,22 @@ def check(model: StaticLMForCausalLM, step: MixerStep, path: Path, blocks: np.nd
     return total / (len(blocks) * (BLOCK - 1)), reference / len(blocks)
 
 
-def timing_ids(tokenizer: PreTrainedTokenizerBase, texts: list[str]) -> np.ndarray:
+def timing_ids(tokenizer: PreTrainedTokenizerBase, texts: list[str], length: int) -> np.ndarray:
+    """The first text of `length` tokens; for a length beyond a block, random ids (a step's cost does not depend on
+    the tokens, and the models timed that long are random-weight ones)."""
+    if length > BLOCK:
+        return np.random.default_rng(0).integers(0, tokenizer.vocab_size, (1, length), dtype=np.int64)
     for text in texts:
         ids = tokenizer(text, add_special_tokens=False)['input_ids']
-        if len(ids) >= BLOCK:
-            return np.asarray([ids[:BLOCK]], dtype=np.int64)
-    raise ValueError(f'no text holds {BLOCK} tokens')
+        if len(ids) >= length:
+            return np.asarray([ids[:length]], dtype=np.int64)
+    raise ValueError(f'no text holds {length} tokens')
 
 
 def one_pass(runner: Any, ids: np.ndarray, staticlm_backend: bool) -> list[float]:
     runner.reset()
     times = []
-    for t in range(BLOCK - 1):
+    for t in range(ids.shape[1] - 1):
         start = time.perf_counter()
         if staticlm_backend:
             scores = runner.logits(ids[:, t : t + 1], np.full((1, 1), t, dtype=np.int64))
@@ -172,6 +191,7 @@ def main() -> None:
     parser.add_argument('--check_blocks', type=int, default=100)
     parser.add_argument('--threads', type=int, nargs='+', default=[1, 4])
     parser.add_argument('--reps', type=int, default=3)
+    parser.add_argument('--length', type=int, default=BLOCK, help='Positions decoded per timed pass.')
     parser.add_argument('--output')
     args = parser.parse_args()
 
@@ -187,7 +207,7 @@ def main() -> None:
             directory.mkdir()
             model = AutoModelForCausalLM.from_pretrained(run, dtype=torch.float32).eval()
             tokenizer = AutoTokenizer.from_pretrained(run)
-            ids = timing_ids(tokenizer, texts) if ids is None else ids
+            ids = timing_ids(tokenizer, texts, args.length) if ids is None else ids
             if isinstance(model.model.text_model, MixerBody):
                 step = MixerStep(model).eval()
                 graphs = {'float': directory / 'step.onnx', 'int8-output': directory / 'step_qint8_output.onnx'}
@@ -223,13 +243,13 @@ def main() -> None:
                 if round_:  # the first round warms up
                     passes[i].append(times)
         for i, (name, graph, threads, _, _) in enumerate(runners):
-            row: dict[str, Any] = {'model': name, 'graph': graph, 'threads': threads}
-            for label, (low, high) in RANGES.items():
+            row: dict[str, Any] = {'model': name, 'graph': graph, 'threads': threads, 'length': args.length}
+            for label, (low, high) in ranges(args.length).items():
                 per_pass = [1000 * statistics.fmean(p[low:high]) for p in passes[i]]
                 row[f'{label}_ms'] = statistics.median(per_pass)
                 row[f'{label}_range'] = [min(per_pass), max(per_pass)]
             rows.append(row)
-            cells = '\t'.join(f'{label} {row[f"{label}_ms"]:.3f}' for label in RANGES)
+            cells = '\t'.join(f'{label} {row[f"{label}_ms"]:.3f}' for label in ranges(args.length))
             print(f'{name}\t{graph}\tthreads {threads}\t{cells}', flush=True)
     if args.output:
         with open(args.output, 'a') as f:
