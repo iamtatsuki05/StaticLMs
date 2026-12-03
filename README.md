@@ -17,7 +17,7 @@
 
 <p align="center">English / <a href="https://github.com/iamtatsuki05/staticlm/blob/main/README_JA.md">日本語</a></p>
 
-- Documentation: <https://iamtatsuki05.github.io/staticlm/> (guides and the API reference; in Japanese at <https://iamtatsuki05.github.io/staticlm/ja/>)
+- Documentation: <https://iamtatsuki05.github.io/staticlm/> (guides and the API reference; the guides in Japanese at <https://iamtatsuki05.github.io/staticlm/ja/>)
 - Repository: <https://github.com/iamtatsuki05/staticlm>
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - Changelog: [CHANGELOG.md](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)
@@ -198,7 +198,7 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 - [Extending](https://iamtatsuki05.github.io/staticlm/en/guides/extending.html): another Transformer, an input or output embedding or a head
 - [API reference](https://iamtatsuki05.github.io/staticlm/en/api/models.html): the models, the trainer, the generator, evaluation and the static tables
 
-The same pages in Japanese are on the [Japanese site](https://iamtatsuki05.github.io/staticlm/ja/). The research models, the reproduction of the preliminary experiment and AutoTP are documented in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md).
+The guides in Japanese are on the [Japanese site](https://iamtatsuki05.github.io/staticlm/ja/). The research models, the reproduction of the preliminary experiment and AutoTP are documented in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md).
 
 ## Development
 
