@@ -49,6 +49,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     layer's parameters. `downstream_eval_suite` scores a suite of
     `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set), and
     `encoder_probe_steps` runs the probes of `staticlm_research.probes` on a masked language model.
+    `next_chunk_loss_weight` and `input_mask_rate` add the training-only objectives of `staticlm_research.objectives`.
     `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
     above 1 splits the Transformer blocks over that many processes, which then read one batch.
     """
@@ -109,8 +110,31 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         },
     )
 
+    next_chunk_loss_weight: float | None = field(
+        default=None,
+        metadata={
+            'help': 'Add this weight times the next-chunk loss (staticlm_research.objectives) to the training loss: a '
+            'head on the last hidden state predicts the mean static row of the next next_chunk_size tokens. The head '
+            'is not saved with the model.'
+        },
+    )
+    next_chunk_size: int = field(default=16, metadata={'help': 'Tokens per chunk of next_chunk_loss_weight.'})
+    input_mask_rate: float | None = field(
+        default=None,
+        metadata={
+            'help': 'In training only, replace each input token by the mask token with this probability; the labels '
+            'keep the real tokens (MEAP).'
+        },
+    )
+
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.next_chunk_loss_weight is not None and self.next_chunk_loss_weight <= 0:
+            raise ValueError(f'next_chunk_loss_weight must be positive, got {self.next_chunk_loss_weight}')
+        if self.next_chunk_size < 1:
+            raise ValueError(f'next_chunk_size must be at least 1, got {self.next_chunk_size}')
+        if self.input_mask_rate is not None and not 0 < self.input_mask_rate < 1:
+            raise ValueError(f'input_mask_rate must lie between 0 and 1, got {self.input_mask_rate}')
         if self.max_train_hours is not None and self.max_train_hours <= 0:
             raise ValueError(f'max_train_hours must be positive, got {self.max_train_hours}')
         if self.input_lr_multiplier is not None:

@@ -1,8 +1,12 @@
+from typing import Any
+
 import torch
 from torch import nn
 from transformers import PreTrainedModel
 
+from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.trainer import StaticLMTrainer
+from staticlm_research.objectives import mask_inputs, next_chunk_loss, next_chunk_targets
 from staticlm_research.schedulers import build_custom_scheduler
 from staticlm_research.training_args import ResearchTrainingArguments
 
@@ -11,11 +15,59 @@ INPUT_PREFIX = 'model.input_embedding.'
 
 
 class ResearchTrainer(StaticLMTrainer):
-    """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters` and `input_lr_multiplier`."""
+    """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters`, `input_lr_multiplier` and the training-only objectives of
+    `staticlm_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
+
+    The next-chunk head is a module of the trainer, trained in an optimizer group of its own and left out of the saved
+    model and of checkpoints, so a run with it cannot resume. Its mean loss is logged as `next_chunk_loss`.
+
+    Raises:
+        ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
+            model that holds its static table, masking a tokenizer with a mask token.
+    """
 
     args: ResearchTrainingArguments
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.next_chunk_head: nn.Linear | None = None
+        self._last_hidden: torch.Tensor | None = None
+        self._next_chunk_losses: list[torch.Tensor] = []
+        if self.args.next_chunk_loss_weight is not None:
+            model = self.model
+            if not isinstance(model, StaticLMHeadModel) or model.static_table is None:
+                raise ValueError('next_chunk_loss_weight needs a static_lm model that holds its static table')
+            hidden = model.config.get_text_config().hidden_size
+            self.next_chunk_head = nn.Linear(hidden, model.static_table.shape[1]).to(self.args.device)
+            # The input of the output layer is the state the next token is predicted from, whatever the body.
+            model.lm_head.register_forward_pre_hook(self._keep_last_hidden)
+        self.mask_token_id: int | None = None
+        if self.args.input_mask_rate is not None:
+            self.mask_token_id = getattr(self.processing_class, 'mask_token_id', None)
+            if self.mask_token_id is None:
+                raise ValueError('input_mask_rate needs a tokenizer with a mask token')
+            # A generator of its own, so the masks do not draw from the random state of the rest of training.
+            self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
+
+    def _keep_last_hidden(self, module: nn.Module, args: tuple[Any, ...]) -> None:
+        self._last_hidden = args[0]
+
+    def train(self, *args: Any, **kwargs: Any) -> Any:
+        resume = kwargs.get('resume_from_checkpoint', args[0] if args else None)
+        if resume and self.next_chunk_head is not None:
+            raise ValueError('the next-chunk head is not saved in checkpoints, so a run with it cannot resume')
+        return super().train(*args, **kwargs)
+
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
+        created = self.optimizer is None
+        optimizer = self._create_model_optimizer(model)
+        if created and self.next_chunk_head is not None:
+            optimizer.add_param_group(
+                {'params': list(self.next_chunk_head.parameters()), 'weight_decay': self.args.weight_decay}
+            )
+        return optimizer
+
+    def _create_model_optimizer(self, model: PreTrainedModel | None) -> torch.optim.Optimizer:
         multiplier = self.args.input_lr_multiplier
         if multiplier is None or self.optimizer is not None:
             return super().create_optimizer(model)
@@ -35,6 +87,40 @@ class ResearchTrainer(StaticLMTrainer):
             optimizer.add_param_group({**group, 'params': inputs, 'lr': group['lr'] * multiplier})
         optimizer.param_groups[:] = [group for group in optimizer.param_groups if group['params']]
         return optimizer
+
+    def compute_loss(
+        self,
+        model: nn.Module,
+        inputs: dict[str, Any],
+        return_outputs: bool = False,
+        num_items_in_batch: torch.Tensor | int | None = None,
+    ) -> Any:
+        if not model.training:
+            return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
+        clean = inputs['input_ids']
+        if self.mask_token_id is not None:
+            assert self.args.input_mask_rate is not None
+            masked = mask_inputs(clean, self.args.input_mask_rate, self.mask_token_id, self.mask_generator)
+            inputs = {**inputs, 'input_ids': masked}
+        if self.next_chunk_head is None:
+            return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
+        loss, outputs = super().compute_loss(model, inputs, True, num_items_in_batch)
+        assert self._last_hidden is not None and isinstance(self.model, StaticLMHeadModel)
+        table = self.model.static_table
+        assert table is not None
+        targets = next_chunk_targets(clean, table, self.args.next_chunk_size)
+        auxiliary = next_chunk_loss(self.next_chunk_head(self._last_hidden.float()), targets)
+        self._last_hidden = None
+        self._next_chunk_losses.append(auxiliary.detach())
+        assert self.args.next_chunk_loss_weight is not None
+        loss = loss + self.args.next_chunk_loss_weight * auxiliary
+        return (loss, outputs) if return_outputs else loss
+
+    def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
+        if 'loss' in logs and self._next_chunk_losses:
+            logs['next_chunk_loss'] = torch.stack(self._next_chunk_losses).mean().item()
+            self._next_chunk_losses = []
+        super().log(logs, start_time)
 
     def get_decay_parameter_names(self, model: nn.Module) -> list[str]:
         if self.args.decay_all_parameters:
