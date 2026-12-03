@@ -186,8 +186,17 @@ def continuation_metrics(
 
     Yields `<label>/nll` (the evaluator's cross-entropy on the new tokens), `<label>/distinct` and, unless `label` is
     `gold`, `<label>/match_gold` (the fraction of new tokens equal to `reference` at the same position).
+
+    Raises:
+        ValueError: `tokens` has fewer than `prefix_length + max_new_tokens` columns, as `generate` returns when every
+            row stopped at an end token.
     """
     end = prefix_length + max_new_tokens
+    if tokens.shape[1] < end:
+        raise ValueError(
+            f'{label}: the rows hold {tokens.shape[1]} tokens, fewer than prefix_length + max_new_tokens = {end}; '
+            'a generation that stops a row at an end token returns fewer'
+        )
     # The evaluator scores in float32 even under bf16, as flow.py's nll() did outside autocast.
     with torch.autocast(tokens.device.type, enabled=False):
         logits = evaluator(tokens[:, :end]).logits

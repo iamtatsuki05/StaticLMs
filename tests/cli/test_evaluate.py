@@ -188,13 +188,19 @@ def test_generation_scores_samples_of_a_language_model(tmp_path: Path) -> None:
     assert all(0 < result.metrics[f'{label}/distinct']['mean'] <= 1 for label in labels)
 
 
-def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
-    # More tokens than transformers' default top_k=50, so a truncated distribution would draw other tokens.
-    vocab_size, prefix, new = 97, 8, 8
+def _generation_models(vocab_size: int) -> tuple[StaticLMForCausalLM, StaticLMForCausalLM, torch.Tensor]:
+    """A model, an evaluator and a batch of 4 blocks of 16 tokens."""
     config = StaticLMConfig(vocab_size=vocab_size, embedding_size=4, text_config=_text_config())
     torch.manual_seed(0)
     model, evaluator = (StaticLMForCausalLM(config, torch.randn(vocab_size, 4)).eval() for _ in range(2))
-    batch = torch.randint(0, vocab_size, (4, prefix + new))
+    return model, evaluator, torch.randint(0, vocab_size, (4, 16))
+
+
+def _assert_samples_of_the_full_softmax(
+    model: StaticLMForCausalLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor
+) -> torch.Tensor:
+    """Check `_lm_generation` against `max_new_tokens` draws from the softmax, and return the last temperature's."""
+    prefix = new = 8
     args = EvalArguments('unused', 'unused', prefix_length=prefix, max_new_tokens=new)
 
     torch.manual_seed(0)
@@ -209,6 +215,30 @@ def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
             tokens = torch.cat([tokens, torch.multinomial(torch.softmax(scores / temperature, dim=-1), 1)], dim=1)
         for name, value in continuation_metrics(f'sample_t{temperature}', tokens, batch, evaluator, prefix, new):
             torch.testing.assert_close(metrics[name], value, rtol=0, atol=0)
+    return tokens
+
+
+def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
+    # More tokens than transformers' default top_k=50, so a truncated distribution would draw other tokens.
+    _assert_samples_of_the_full_softmax(*_generation_models(97))
+
+
+def test_language_model_samples_run_past_the_end_token() -> None:
+    # staticlm train writes [SEP] as eos_token_id; generate would end a row there and fill the rest with [PAD].
+    model, evaluator, batch = _generation_models(20)
+    model.generation_config.eos_token_id, model.generation_config.pad_token_id = 3, 0
+    with torch.no_grad():
+        model.get_parameter('lm_head.bias')[3] = 3.0
+
+    tokens = _assert_samples_of_the_full_softmax(model, evaluator, batch)
+
+    assert (tokens[:, 8:-1] == 3).any(dim=1).all()
+
+
+def test_continuation_shorter_than_the_generation_is_refused() -> None:
+    _, evaluator, batch = _generation_models(20)
+    with pytest.raises(ValueError, match='sample_t1.0: the rows hold 12 tokens, fewer than .* = 16'):
+        dict(continuation_metrics('sample_t1.0', batch[:, :12], batch, evaluator, 8, 8))
 
 
 @pytest.mark.parametrize(('max_new_tokens', 'evaluator_positions'), [(9, 16), (8, 15)])

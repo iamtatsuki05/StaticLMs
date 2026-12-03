@@ -280,7 +280,7 @@ A language model gets `ce`, from blocks of `block_size` tokens (by default the m
 
 ### Generation quality
 
-With `evaluator_name_or_path` set, `staticlm eval` also continues each block and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `max_new_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. `examples/config/eval/lm_generation.yaml` uses 256 blocks, a 256-token prompt and 64 new tokens.
+With `evaluator_name_or_path` set, `staticlm eval` also continues each block and scores the new tokens, as the preliminary experiment's `flow.py` did. The first `prefix_length` tokens are the prompt, the model appends `max_new_tokens` tokens, and the evaluator (a separately trained `static_lm`, 8 layers in the prototype) scores them. As in the prototype, a sample does not stop at the checkpoint's `eos_token_id` (`[SEP]` after training with `add_special_tokens: true`): the reference continuation runs on into the next text of the block, and every sample has `max_new_tokens` tokens. `examples/config/eval/lm_generation.yaml` uses 256 blocks, a 256-token prompt and 64 new tokens.
 
 | Metric | Meaning |
 |---|---|

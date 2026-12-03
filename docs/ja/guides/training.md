@@ -280,7 +280,7 @@ trainer.train()
 
 ### 生成の質
 
-`evaluator_name_or_path` を指定すると、`staticlm eval` は予備実験の `flow.py` と同じく、各ブロックの続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `max_new_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。`examples/config/eval/lm_generation.yaml` はブロック 256 個、prompt 256 トークン、新しいトークン 64 個です。
+`evaluator_name_or_path` を指定すると、`staticlm eval` は予備実験の `flow.py` と同じく、各ブロックの続きを生成して採点します。先頭の `prefix_length` トークンを prompt とし、モデルが `max_new_tokens` トークンを足し、別に学習した `static_lm`(評価用モデル。試作では 8 層)が新しいトークンを採点します。試作と同じく、サンプルは checkpoint の `eos_token_id`(`add_special_tokens: true` で学習したときは `[SEP]`)で止まりません。正解の続きはブロックの中で次のテキストへ続くので、どのサンプルも `max_new_tokens` トークンです。`examples/config/eval/lm_generation.yaml` はブロック 256 個、prompt 256 トークン、新しいトークン 64 個です。
 
 | 指標 | 意味 |
 |---|---|

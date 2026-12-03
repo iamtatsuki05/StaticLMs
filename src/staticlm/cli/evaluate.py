@@ -55,13 +55,16 @@ def _lm_generation(
     prefix_length, max_new_tokens = args.prefix_length, args.max_new_tokens
     yield from continuation_metrics('gold', batch, batch, evaluator, prefix_length, max_new_tokens)
     for temperature in args.temperatures:
-        # top_k=0 turns off transformers' default top_k=50, so each token is drawn from the full softmax as in flow.py.
+        # As in flow.py, each token is drawn from the full softmax (top_k=0 turns off transformers' default top_k=50),
+        # and every row gets max_new_tokens of them: the reference runs on past a text's [SEP] into the next text, so a
+        # row that stopped at the checkpoint's eos_token_id would be scored on padding.
         tokens = model.generate(
             batch[:, :prefix_length],
             max_new_tokens=max_new_tokens,
             do_sample=True,
             temperature=temperature,
             top_k=0,
+            eos_token_id=None,
         )
         yield from continuation_metrics(
             f'sample_t{temperature}', tokens, batch, evaluator, prefix_length, max_new_tokens
