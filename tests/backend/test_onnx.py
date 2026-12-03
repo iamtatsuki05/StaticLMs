@@ -380,6 +380,81 @@ def test_a_negative_num_threads_is_refused(exported: Path) -> None:
         OnnxBackend.from_pretrained(str(exported), num_threads=-1)
 
 
+def record_sessions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record the arguments of every ONNX Runtime session opened from now on, as `{'path', 'options', 'providers',
+    'provider_options'}`."""
+    import onnxruntime
+
+    real = onnxruntime.InferenceSession
+    calls: list[dict[str, Any]] = []
+
+    def recording(path: str, options: Any = None, **kwargs: Any) -> Any:
+        calls.append({'path': path, 'options': options, **kwargs})
+        return real(path, options, **kwargs)
+
+    monkeypatch.setattr(onnxruntime, 'InferenceSession', recording)
+    return calls
+
+
+def option_values(options: Any) -> dict[str, str]:
+    names = [name for name in dir(options) if not name.startswith('_')]
+    return {name: str(getattr(options, name)) for name in names if not callable(getattr(options, name))}
+
+
+SESSION_PATHS = {
+    'saved': {},
+    'exported in memory': {'export': True},
+    'quantized in memory': {'quantize': 'output'},
+}
+"""The ways `OnnxBackend.from_pretrained` opens a session of the `exported` model, by test id, as `model_kwargs`."""
+
+
+@pytest.mark.parametrize('kwargs', SESSION_PATHS.values(), ids=SESSION_PATHS.keys())
+def test_session_options_are_used_as_given(
+    exported: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any]
+) -> None:
+    import onnxruntime
+
+    usable_cpus(monkeypatch, 2, 'affinity')
+    options = onnxruntime.SessionOptions()
+    options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
+    before = option_values(options)
+
+    generator = StaticLMGenerator.from_pretrained(
+        str(exported), backend='onnx', model_kwargs=kwargs | {'session_options': options}
+    )
+
+    assert isinstance(generator.backend, OnnxBackend)
+    running = generator.backend.session.get_session_options()
+    assert running.graph_optimization_level == onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
+    # Not the default of staticlm, 2 here: the options set no count, so ONNX Runtime's own applies.
+    assert running.intra_op_num_threads == 0
+    assert option_values(options) == before
+
+
+@pytest.mark.parametrize('kwargs', SESSION_PATHS.values(), ids=SESSION_PATHS.keys())
+def test_provider_options_reach_onnx_runtime_with_the_provider(
+    exported: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any]
+) -> None:
+    sessions = record_sessions(monkeypatch)
+    cpu_options = {'arena_extend_strategy': 'kSameAsRequested'}
+
+    StaticLMGenerator.from_pretrained(
+        str(exported), backend='onnx', model_kwargs=kwargs | {'provider_options': cpu_options}
+    )
+
+    assert len(sessions) == 1
+    assert sessions[0]['providers'] == ['CPUExecutionProvider']
+    assert sessions[0]['provider_options'] == [cpu_options]
+
+
+def test_num_threads_and_session_options_together_are_refused(exported: Path) -> None:
+    import onnxruntime
+
+    with pytest.raises(ValueError, match='not both: set intra_op_num_threads on the session options'):
+        OnnxBackend.from_pretrained(str(exported), num_threads=2, session_options=onnxruntime.SessionOptions())
+
+
 def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

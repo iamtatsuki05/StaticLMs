@@ -159,9 +159,12 @@ class StaticLMGenerator:
                 exported to ONNX in ONNX Runtime (`pip install 'staticlm[onnx]'`).
             model_kwargs (`dict[str, Any]`, *optional*):
                 Keyword arguments of the backend's `from_pretrained`. For `torch`, those of
-                `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `provider`, `export` and `num_threads`
-                (see `OnnxBackend.from_pretrained`). `num_threads` defaults to the smaller of 4 and the CPUs the
-                process may use; `0` takes ONNX Runtime's default.
+                `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `quantize`, `provider`,
+                `provider_options`, `session_options`, `export` and `num_threads` (see `OnnxBackend.from_pretrained`).
+                `quantize` (`'output'` or `'linear'`) runs the int8 graph of `export_dynamic_quantized_onnx_model`,
+                quantizing in memory when the file is missing. `num_threads` defaults to the smaller of 4 and the CPUs
+                the process may use; `0` takes ONNX Runtime's default. `session_options`, an
+                `onnxruntime.SessionOptions`, are used as given, in place of `num_threads` and its default.
             revision (`str`, *optional*):
                 The Hub revision (branch, tag or commit).
             token (`str` or `bool`, *optional*):

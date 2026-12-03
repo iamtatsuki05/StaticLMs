@@ -3,7 +3,7 @@
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 from huggingface_hub import HfApi
 from huggingface_hub.errors import LocalEntryNotFoundError, RemoteEntryNotFoundError
@@ -15,15 +15,15 @@ from staticlm.backend.onnx import (
     ONNX_FILE_NAME,
     QUANTIZED_FROM_KEY,
     WEIGHTS_NAME,
+    QuantizedLayers,
     _check_export_config,
     _download,
     _export,
+    _quantized_file,
     _sha256,
     export_onnx_model,
 )
 from staticlm.models.static_lm import StaticLMForCausalLM
-
-QuantizedLayers = Literal['output', 'linear']
 
 
 def _import_quantization() -> tuple[Any, Any, Any]:
@@ -112,6 +112,43 @@ def _quantize(float_path: Path, path: Path, layers: QuantizedLayers, weights_sha
     os.replace(partial, path)
 
 
+def _quantize_model(
+    model_name_or_path: str,
+    directory: Path,
+    layers: QuantizedLayers,
+    revision: str | None,
+    token: str | bool | None,
+    export: bool,
+) -> Path:
+    """Write the quantized graph of the model, a local directory or a Hub repository, under `directory` and return its
+    path: from the model's `onnx/model.onnx`, or, when it has none or with `export`, from an export written under
+    `directory` first.
+
+    Raises:
+        huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and `onnx/model.onnx` is not in the
+            cache, so whether it exists is unknown.
+    """
+    float_file = f'{ONNX_DIR}/{ONNX_FILE_NAME}'
+    float_path = None
+    if not export:
+        try:
+            float_path = _download(model_name_or_path, float_file, revision, token)
+        # First: LocalEntryNotFoundError is also a FileNotFoundError.
+        except LocalEntryNotFoundError:
+            raise
+        except (FileNotFoundError, RemoteEntryNotFoundError):
+            pass
+    if float_path is None:
+        weights_sha256 = _sha256(_download(model_name_or_path, WEIGHTS_NAME, revision, token))
+        model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+        float_path = _export(model, directory, weights_sha256)
+    else:
+        weights_sha256 = _check_export_config(model_name_or_path, float_file, revision, token).get('weights_sha256')
+    path = directory / _quantized_file(layers)
+    _quantize(float_path, path, layers, weights_sha256)
+    return path
+
+
 def export_dynamic_quantized_onnx_model(
     model_name_or_path: str,
     *,
@@ -122,7 +159,7 @@ def export_dynamic_quantized_onnx_model(
     """Write `onnx/model_qint8_<layers>.onnx`, the exported graph of a saved `StaticLMForCausalLM` with the weights of
     some matrices in int8 (ONNX Runtime's dynamic quantization, signed int8 per tensor), exporting `onnx/model.onnx`
     first if it is missing. Load it with `StaticLMGenerator.from_pretrained(path, backend='onnx',
-    model_kwargs={'file_name': 'onnx/model_qint8_output.onnx'})`.
+    model_kwargs={'quantize': layers})`, which makes the same graph in memory when the file is missing.
 
     The quantized graph does not give the greedy tokens of PyTorch; check its loss on your own data first (see
     docs/en/guides/generation.md).
@@ -150,7 +187,6 @@ def export_dynamic_quantized_onnx_model(
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
-    file_name = f'model_qint8_{layers}.onnx'
     float_file = f'{ONNX_DIR}/{ONNX_FILE_NAME}'
     if not push_to_hub:
         if create_pr:
@@ -163,20 +199,10 @@ def export_dynamic_quantized_onnx_model(
         if not (directory / float_file).is_file():
             export_onnx_model(model_name_or_path)
         weights_sha256 = _check_export_config(model_name_or_path, float_file, None, None).get('weights_sha256')
-        _quantize(directory / float_file, directory / ONNX_DIR / file_name, layers, weights_sha256)
+        _quantize(directory / float_file, directory / _quantized_file(layers), layers, weights_sha256)
         return
     with tempfile.TemporaryDirectory() as upload:
-        try:
-            float_path = _download(model_name_or_path, float_file, None, None)
-        # First: LocalEntryNotFoundError is also a FileNotFoundError.
-        except LocalEntryNotFoundError:
-            raise
-        except (FileNotFoundError, RemoteEntryNotFoundError):
-            weights_sha256 = _sha256(_download(model_name_or_path, WEIGHTS_NAME, None, None))
-            float_path = _export(StaticLMForCausalLM.from_pretrained(model_name_or_path), Path(upload), weights_sha256)
-        else:
-            weights_sha256 = _check_export_config(model_name_or_path, float_file, None, None).get('weights_sha256')
-        _quantize(float_path, Path(upload) / ONNX_DIR / file_name, layers, weights_sha256)
+        _quantize_model(model_name_or_path, Path(upload), layers, None, None, export=False)
         HfApi().upload_folder(
             repo_id=model_name_or_path,
             folder_path=Path(upload) / ONNX_DIR,

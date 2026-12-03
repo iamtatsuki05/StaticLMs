@@ -78,18 +78,18 @@ extra `onnx` は onnxruntime、onnx、onnxscript を入れます。2026-12-02 �
 
 ## int8 への量子化
 
-`export_dynamic_quantized_onnx_model` は、`onnx/model.onnx` の行列の重みを int8 にした複製を書きます(ディレクトリに `onnx/model.onnx` が無ければ先に書き出します)。量子化の方式は ONNX Runtime の動的量子化(`onnxruntime.quantization.quantize_dynamic`)です。重みは符号付き int8 で scale は行列ごとに 1 つ、活性は実行時に量子化されます。複製は `file_name` で読みます。
+`model_kwargs={'quantize': 'output'}` で出力層の重みを、`'linear'` ですべての線形層の重みを int8 にしたモデルを動かします。量子化の方式は ONNX Runtime の動的量子化(`onnxruntime.quantization.quantize_dynamic`)です。重みは符号付き int8 で scale は行列ごとに 1 つ、活性は実行時に量子化されます。backend が動かすのは `onnx/model_qint8_<quantize>.onnx` で、このファイルは `export_dynamic_quantized_onnx_model` がモデルのディレクトリに書きます(ディレクトリに `onnx/model.onnx` が無ければ先に書き出します)。
 
 ```python
 from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model
 
 export_dynamic_quantized_onnx_model('path/to/model')  # onnx/model_qint8_output.onnx を書く
-generator = StaticLMGenerator.from_pretrained(
-    'path/to/model', backend='onnx', model_kwargs={'file_name': 'onnx/model_qint8_output.onnx'}
-)
+generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', model_kwargs={'quantize': 'output'})
 ```
 
-`layers` で量子化する行列を選びます。
+ファイルが無いとき、backend は一時ディレクトリで同じ方式でモデルを量子化し(`onnx/model.onnx` も無ければ先に書き出します)、ファイルを保存する `export_dynamic_quantized_onnx_model` の呼び出しを warning で示します。量子化したファイルも書き出したファイルも、モデルのディレクトリや Hub のキャッシュには書きません。`export=True` では、ファイルがあっても書き出しと量子化をやり直します。`quantize` と `model.onnx` 以外の `file_name` を一緒に渡すと `ValueError` です。別の方式で量子化したファイルなど、自分で用意した ONNX のファイルは `file_name` だけで指定してください。
+
+`export_dynamic_quantized_onnx_model` の `layers` と `quantize` で、量子化する行列を選びます。
 
 - `'output'`(既定): 出力層の行列だけ。積の後に層を挟まずに scores になる行列で、1 つ(`static_small` では 2 つ)です。`onnx/model_qint8_output.onnx` を書きます。
 - `'linear'`: すべての線形層。入力の射影、Transformer の層、出力層です。`onnx/model_qint8_linear.onnx` を書きます。
@@ -131,9 +131,9 @@ import numpy as np
 from staticlm import StaticLMGenerator
 
 
-def cross_entropy(path: str, file_name: str, blocks: list[np.ndarray]) -> float:
+def cross_entropy(path: str, quantize: str | None, blocks: list[np.ndarray]) -> float:
     """Mean next-token cross-entropy over `blocks`, each a (1, T) int64 array of token ids."""
-    backend = StaticLMGenerator.from_pretrained(path, backend='onnx', model_kwargs={'file_name': file_name}).backend
+    backend = StaticLMGenerator.from_pretrained(path, backend='onnx', model_kwargs={'quantize': quantize}).backend
     total, count = 0.0, 0
     for block in blocks:
         backend.reset()
@@ -155,8 +155,8 @@ tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 ids = tokenizer(Path('held_out.txt').read_text(), add_special_tokens=False, return_tensors='np')['input_ids']
 blocks = [ids[:, i : i + 512] for i in range(0, ids.shape[1] - 511, 512)]
 export_dynamic_quantized_onnx_model('path/to/model', layers='linear')
-for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx', 'onnx/model_qint8_linear.onnx'):
-    print(file_name, cross_entropy('path/to/model', file_name, blocks))
+for quantize in (None, 'output', 'linear'):
+    print(quantize, cross_entropy('path/to/model', quantize, blocks))
 ```
 
 量子化したファイルも `onnx/model.onnx` と同じく確かめます。横の `export_config.json` を共有し、さらに量子化元の重みの SHA-256 を自身の metadata に記録します。それが `export_config.json` の記録と違えば `ValueError` で断ります。学習を続けて `onnx/model.onnx` を書き出し直したときがそうです。そのときは量子化し直してください。
@@ -168,7 +168,10 @@ for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx', 'onnx/model
 | key | 既定 | 意味 |
 |---|---|---|
 | `file_name` | `model.onnx` | ONNX のファイル。root か `onnx/` の下。`onnx/other.onnx` のような path でも書ける |
+| `quantize` | `None` | `'output'` か `'linear'`。`onnx/model_qint8_<quantize>.onnx` を動かし、無ければメモリ上で量子化する。ほかの `file_name` とは併用できない。[int8 への量子化](#int8-への量子化) を参照 |
 | `provider` | `CPUExecutionProvider` | ONNX Runtime の execution provider |
+| `provider_options` | `None` | `provider` の設定の dict。provider と一緒に ONNX Runtime に渡す |
+| `session_options` | `None` | `onnxruntime.SessionOptions`。そのまま使い、ONNX Runtime のすべての設定をここで指定できる。`num_threads` とは併用できず、既定のスレッド数は適用されない |
 | `export` | `False` | ONNX のファイルがあっても PyTorch の重みから書き出す |
 | `num_threads` | 4 と、プロセスが使える CPU の数の小さいほう | ONNX Runtime の `intra_op_num_threads`。`0` で ONNX Runtime の既定になる。[スレッド数](#スレッド数) を参照 |
 
@@ -180,7 +183,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 ## スレッド数
 
-`onnx` の backend は、既定では ONNX Runtime を 4 と、プロセスが使える CPU の数の小さいほうのスレッド数で動かします。使える CPU は、プラットフォームに CPU affinity があればそれ(Linux)、なければマシンの全 CPU です。`num_threads=0` で選べる ONNX Runtime 自身の既定は、マシンの物理コアごとにスレッドを 1 つ立て、それぞれをコアに固定します。Slurm のジョブ、CPU セットを指定したコンテナ、`taskset` の下のように、プロセスが CPU の一部しか使えないとき、この既定は遅く、ONNX Runtime は固定できなかったスレッドごとに `pthread_setaffinity_np failed` を出力します。スレッド数を明示すると、どのスレッドも固定しません。
+`onnx` の backend は、既定では ONNX Runtime を 4 と、プロセスが使える CPU の数の小さいほうのスレッド数で動かします。使える CPU は、プラットフォームに CPU affinity があればそれ(Linux)、なければマシンの全 CPU です。`num_threads=0` で選べる ONNX Runtime 自身の既定は、マシンの物理コアごとにスレッドを 1 つ立て、それぞれをコアに固定します。Slurm のジョブ、CPU セットを指定したコンテナ、`taskset` の下のように、プロセスが CPU の一部しか使えないとき、この既定は遅く、ONNX Runtime は固定できなかったスレッドごとに `pthread_setaffinity_np failed` を出力します。スレッド数を明示すると、どのスレッドも固定しません。`session_options` を渡すと backend はスレッド数を設定しないので、options に `intra_op_num_threads` を設定してください。設定しなければ、セッションは ONNX Runtime 自身の既定になり、上の遅さが出ます。
 
 学習済みの重み(float32)、batch 1、prompt 16 トークン、新しいトークン 256、5 回の中央値、onnxruntime 1.32.0、呼び出し側でのスレッド固定なしで測った decode の 1 step の時間(ms)です。AMD の行は 2 回の計測の範囲です。
 

@@ -7,7 +7,7 @@ import os
 import tempfile
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
-from typing import Any, Self
+from typing import Any, Literal, Self, get_args
 
 import httpx2
 import numpy as np
@@ -28,6 +28,8 @@ EXPORT_CONFIG_NAME = 'export_config.json'
 WEIGHTS_NAME = 'model.safetensors'
 QUANTIZED_FROM_KEY = 'quantized_from_weights_sha256'
 """The metadata key of a quantized graph that records the SHA-256 of the weights it was quantized from."""
+QuantizedLayers = Literal['output', 'linear']
+"""The matrices `export_dynamic_quantized_onnx_model` makes int8, and the `quantize` of the `onnx` backend."""
 _INSTALL = "pip install 'staticlm[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
@@ -72,6 +74,10 @@ class _WithCache(torch.nn.Module):
         out = self.model(input_ids, position_ids=position_ids, cache=cache, use_cache=True)
         present = [t for layer in out.cache.layers for t in (layer.keys, layer.values)]
         return (out.logits[:, -1], *present)
+
+
+def _quantized_file(layers: QuantizedLayers) -> str:
+    return f'{ONNX_DIR}/model_qint8_{layers}.onnx'
 
 
 def _cache_names(prefix: str, layers: int) -> list[str]:
@@ -300,26 +306,49 @@ class OnnxBackend:
         revision: str | None = None,
         token: str | bool | None = None,
         file_name: str = ONNX_FILE_NAME,
+        quantize: QuantizedLayers | None = None,
         provider: str = 'CPUExecutionProvider',
+        provider_options: dict[str, Any] | None = None,
+        session_options: Any = None,
         export: bool = False,
         num_threads: int | None = None,
     ) -> Self:
         """Open the exported model, exporting it first when the files have none.
 
         Args:
-            model_name_or_path: A local directory or a Hugging Face Hub repository id.
-            revision: The Hub revision.
-            token: The Hub token.
-            file_name: The ONNX file, looked up under the root and then under `onnx/`.
-            provider: The ONNX Runtime execution provider.
-            export: Export from the PyTorch weights even if the ONNX file exists. Without it, a missing
-                `onnx/model.onnx` is exported with a warning, and any other missing `file_name` is an error.
-            num_threads: ONNX Runtime's `intra_op_num_threads`. `None` uses the smaller of 4 and the CPUs this
-                process may use; `0` uses ONNX Runtime's default, a thread per physical core, each pinned to a core.
+            model_name_or_path (`str`):
+                A local directory or a Hugging Face Hub repository id.
+            revision (`str`, *optional*):
+                The Hub revision.
+            token (`str` or `bool`, *optional*):
+                The Hub token.
+            file_name (`str`, *optional*, defaults to `'model.onnx'`):
+                The ONNX file, looked up under the root and then under `onnx/`.
+            quantize (`Literal['output', 'linear']`, *optional*):
+                Run `onnx/model_qint8_<quantize>.onnx`, the graph `export_dynamic_quantized_onnx_model(...,
+                layers=quantize)` writes. When it is missing, the model is quantized the same way in a temporary
+                directory, after exporting it if `onnx/model.onnx` is missing too, with a warning that says how to
+                save the file; neither graph is written into the model's directory or the Hub cache.
+            provider (`str`, *optional*, defaults to `'CPUExecutionProvider'`):
+                The ONNX Runtime execution provider.
+            provider_options (`dict[str, Any]`, *optional*):
+                The options of `provider`, passed to ONNX Runtime with it.
+            session_options (`onnxruntime.SessionOptions`, *optional*):
+                The options the session is opened with, as given: staticlm does not change them, so its default
+                thread count does not apply, and the session takes ONNX Runtime's own unless they set
+                `intra_op_num_threads`.
+            export (`bool`, *optional*, defaults to `False`):
+                Export from the PyTorch weights even if the ONNX file exists, and, with `quantize`, quantize that
+                export. Without it, a missing `onnx/model.onnx` is exported with a warning, a missing quantized file
+                is made as `quantize` says, and any other missing `file_name` is an error.
+            num_threads (`int`, *optional*):
+                ONNX Runtime's `intra_op_num_threads`. `None` uses the smaller of 4 and the CPUs this process may
+                use; `0` uses ONNX Runtime's default, a thread per physical core, each pinned to a core.
 
         Raises:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
-            ValueError: `num_threads` is negative.
+            ValueError: `num_threads` is negative; `num_threads` and `session_options` are both given; `quantize` is
+                not `'output'` or `'linear'`, or is given with a `file_name` other than `model.onnx`.
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
                 `export_config.json` is missing or names another opset, it was exported from other weights than the
                 model's `model.safetensors` (checked on a Hub repository only when the Hub can be reached), or its
@@ -331,13 +360,31 @@ class OnnxBackend:
                 the cache.
         """
         ort = _import_onnxruntime()
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = _intra_op_threads(num_threads)
+        if session_options is not None and num_threads is not None:
+            raise ValueError(
+                'pass num_threads or session_options, not both: set intra_op_num_threads on the session options'
+            )
+        if session_options is None:
+            session_options = ort.SessionOptions()
+            session_options.intra_op_num_threads = _intra_op_threads(num_threads)
+        if quantize is not None:
+            if quantize not in get_args(QuantizedLayers):
+                raise ValueError(f"quantize must be 'output' or 'linear', not {quantize!r}")
+            if file_name != ONNX_FILE_NAME:
+                raise ValueError(
+                    f'pass file_name or quantize, not both: quantize={quantize!r} runs {_quantized_file(quantize)!r}'
+                )
+            file_name = _quantized_file(quantize)
+
+        def open_session(path: Path) -> Any:
+            return ort.InferenceSession(
+                str(path), session_options, providers=[provider], provider_options=[provider_options or {}]
+            )
+
         onnx_file = None if export else _find_onnx_file(model_name_or_path, file_name, revision, token)
         if onnx_file is not None:
             config = _check_export_config(model_name_or_path, onnx_file, revision, token)
-            path = _download(model_name_or_path, onnx_file, revision, token)
-            session = ort.InferenceSession(str(path), options, providers=[provider])
+            session = open_session(_download(model_name_or_path, onnx_file, revision, token))
             # Exporting model.onnx again rewrites export_config.json but leaves a quantized file as it was.
             quantized_from = session.get_modelmeta().custom_metadata_map.get(QUANTIZED_FROM_KEY)
             if quantized_from is not None and quantized_from != config.get('weights_sha256'):
@@ -348,25 +395,37 @@ class OnnxBackend:
                     'with export_dynamic_quantized_onnx_model'
                 )
             return cls(session)
-        if not export and file_name != ONNX_FILE_NAME:
+        if not export and quantize is None and file_name != ONNX_FILE_NAME:
             # Exporting would return the float model in place of the file asked for, such as a quantized one.
             raise FileNotFoundError(
                 f'No {file_name!r} found in {model_name_or_path!r}; write it with export_dynamic_quantized_onnx_model '
                 'for a quantized file, or check file_name'
             )
+        if quantize is None:
+            verb, done, doing = 'export', 'exported', 'Exporting the model to ONNX'
+            call = f'export_onnx_model({model_name_or_path!r}'
+        else:
+            verb, done, doing = 'quantize', 'quantized', 'Quantizing the model to int8'
+            call = f'export_dynamic_quantized_onnx_model({model_name_or_path!r}, layers={quantize!r}'
         if not export:
-            logger.warning(f'No {file_name!r} found in {model_name_or_path!r}. Exporting the model to ONNX.')
-        model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+            logger.warning(f'No {file_name!r} found in {model_name_or_path!r}. {doing}.')
         with tempfile.TemporaryDirectory() as directory:
-            session = ort.InferenceSession(str(_export(model, Path(directory), None)), options, providers=[provider])
+            if quantize is None:
+                model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+                path = _export(model, Path(directory), None)
+            else:
+                # Imported here: staticlm.backend.quantize imports this module.
+                from staticlm.backend.quantize import _quantize_model
+
+                path = _quantize_model(model_name_or_path, Path(directory), quantize, revision, token, export)
+            session = open_session(path)
         save = (
-            f'`export_onnx_model({model_name_or_path!r})`'
+            f'`{call})`'
             if Path(model_name_or_path).is_dir()
-            else f'`export_onnx_model({model_name_or_path!r}, push_to_hub=True, create_pr=True)` and merging the pull '
-            'request'
+            else f'`{call}, push_to_hub=True, create_pr=True)` and merging the pull request'
         )
         logger.warning(
-            'Saving the exported ONNX model is heavily recommended to avoid having to export it again. '
+            f'Saving the {done} ONNX model is heavily recommended to avoid having to {verb} it again. '
             f'Do so with {save}.'
         )
         return cls(session)
