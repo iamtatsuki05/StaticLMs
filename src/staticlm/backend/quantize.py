@@ -13,6 +13,8 @@ from staticlm.backend.onnx import (
     EXPORT_CONFIG_NAME,
     ONNX_DIR,
     ONNX_FILE_NAME,
+    ONNX_FORMAT,
+    QUANTIZED_FORMAT_KEY,
     QUANTIZED_FROM_KEY,
     WEIGHTS_NAME,
     QuantizedLayers,
@@ -104,7 +106,10 @@ def _quantize(float_path: Path, path: Path, layers: QuantizedLayers, weights_sha
             f'the quantizer made {integer_nodes} of the {len(selected)} selected matrices int8 (layers={layers!r}), '
             f'int8 shapes {made}, selected {expected}; no file was written'
         )
-    props = {p.key: p.value for p in quantized.metadata_props} | {QUANTIZED_FROM_KEY: weights_sha256}
+    props = {p.key: p.value for p in quantized.metadata_props} | {
+        QUANTIZED_FROM_KEY: weights_sha256,
+        QUANTIZED_FORMAT_KEY: str(ONNX_FORMAT),
+    }
     onnx.helper.set_model_props(quantized, props)
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f'{path.name}.partial')
@@ -181,8 +186,9 @@ def export_dynamic_quantized_onnx_model(
     Raises:
         ValueError: `layers` is not `'output'` or `'linear'`; without `push_to_hub`, `model_name_or_path` is not a
             local directory, or `create_pr` is set; `onnx/model.onnx` was exported from other weights than the
-            model's `model.safetensors`; its output layer is not found; or the quantizer made other matrices int8
-            than those selected.
+            model's `model.safetensors`, or is of another graph format; its output layer is not found; the quantizer
+            made other matrices int8 than those selected; or `onnx/model.onnx` is missing and `export_onnx_model`
+            refuses the model.
         ImportError: onnx or onnxruntime is not installed, or, to export, onnxscript.
     """
     if layers not in get_args(QuantizedLayers):

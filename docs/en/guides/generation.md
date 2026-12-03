@@ -34,7 +34,7 @@ Decode step in ms on an x86 CPU (AMD EPYC 7313P, 4 physical cores), with trained
 | `small_only`, 64 learned columns | 1.96 | 1.83 | 0.66 | 0.55 | 0.68 |
 | `static`, rows of potion-base-2M scaled to length 1 | 2.02 | 1.89 | 0.66 | 0.52 | 0.66 |
 
-`onnx` was 2.3 to 3.1 times as fast as `generate` on 1 thread, and 3.6 to 4.9 times at its best thread count. More threads did not make PyTorch faster. Measure your own model on your own machine before you rely on a number.
+`onnx` was 2.3 to 3.1 times as fast as `generate` on 1 thread, and 3.6 to 4.9 times at its best thread count. More threads did not make PyTorch faster. Measure your own model on your own machine before you rely on a number. The `onnx` times on this page, and the int8 counts of the same tokens, were measured with the graph of format 1, which copied the whole cache at every step (see [Export to ONNX](#export-to-onnx)). Format 2 quantizes the activations of a prompt's last position alone where format 1 quantized all of its positions together, so the int8 tokens after a prompt can differ from those counts.
 
 Both backends pick tokens the same way: the backend scores the next token, and `StaticLMGenerator` picks it with numpy. The greedy tokens of `torch` equal those of `StaticLMForCausalLM.generate`. Those of `onnx` equal them for a float32 checkpoint: the export is in float32, while `torch` keeps the dtype the checkpoint was saved in, so a bfloat16 checkpoint can give other tokens.
 
@@ -59,8 +59,12 @@ from staticlm import export_onnx_model
 export_onnx_model('path/to/model')
 ```
 
-- `onnx/model.onnx`: the model's forward, with the past keys and values as inputs and the present ones as outputs. The batch size, the input length and the past length are dynamic, so the same graph takes the whole prompt in one run and then one token per run. It is exported in float32 with the dynamo exporter (`torch.onnx.export(..., dynamo=True)`) at opset 20, which ONNX Runtime 1.20 and later run.
-- `onnx/export_config.json`: the opset, the versions of torch, onnx, onnxscript and onnxruntime, the names of the inputs and outputs, and the SHA-256 of the `model.safetensors` it was exported from.
+- `onnx/model.onnx`: one step of the model, written out from the modules of a GPT-2 or Llama Transformer. It takes the new tokens and their positions, each layer's cache of keys and values, and two attention biases, and returns the next-token scores of the last position and the keys and values of the new tokens alone. The backend keeps the cache in buffers that it grows 64 positions at a time, writes the new keys and values into them after each step, and passes them back as they are, so a step reads the cache where it lies rather than copying all of it. The keys are read through a product with the transposed keys, which ONNX Runtime turns into one product that reads them in place at its default optimization level; `session_options` with `graph_optimization_level` below `ORT_ENABLE_EXTENDED` leave a transpose, a copy of the keys at every step. The batch size, the input length and the buffer length are dynamic, so the same graph takes the whole prompt in one run and then one token per run. It is exported in float32 with the dynamo exporter (`torch.onnx.export(..., dynamo=True)`) at opset 20, which ONNX Runtime 1.20 and later run. `export_onnx_model` raises `ValueError` for a model whose step it does not write: another Transformer than GPT-2 or Llama, a GPT-2 with cross-attention, a Transformer that attends in both directions (`is_causal: false`) or within a window (`sliding_window`, or `layer_types` other than `full_attention`), or a rotary embedding of `rope_type` `'dynamic'`, whose frequencies change with the input's length. Run such a model with the `torch` backend. Before it writes the file, the export also runs the graph on a prompt of 4 tokens and then 3 tokens one at a time, and compares its scores with the model's own forward: a difference above 1e-3 times the largest score (at least 1) raises `ValueError`, so that a setting of the Transformer that the step does not read fails the export instead of giving other scores. Exports that score as the model differed by 2e-6 times the largest score or less. The check took 0.07 s of a 4.5 s export of the 4-layer model below on an Apple M1 Max.
+- `onnx/export_config.json`: the format of the graph's inputs and outputs (2), the opset, the versions of torch, onnx, onnxscript and onnxruntime, the names of the inputs and outputs, and the SHA-256 of the `model.safetensors` it was exported from.
+
+The attention biases hold 0 where a position may attend and minus infinity where it may not, per row: one over the cache buffers, `(batch, buffer length)`, and one among the new tokens, `(batch, new tokens, new tokens)`. So the rows of a batch may hold histories of different lengths. `OnnxBackend.logits(input_ids, position_ids, attention_mask)` takes an `attention_mask` of the new tokens, 1 for a token and 0 for padding: a padded position takes a place in every row's cache, but no later position of its row attends to it. `StaticLMGenerator` passes none, as its rows all have the same length.
+
+Against format 1, on an AMD EPYC 7313P with 4 CPUs (the two alternating, 3 rounds, medians), with the trained 4-layer GPT-2 of the tables on this page: a decode step at a context of 448 to 510 tokens took 13 to 24% less time, and at 1 to 64 tokens the change, -8% to +6%, was within the run-to-run range. Generating 256 tokens from a prompt of 16 took, per new token, 0.879 → 0.803 ms on 1 thread and 0.656 → 0.531 ms on 4 with the int8 output layer, and 1.761 → 1.642 ms and 1.101 → 0.987 ms in float32. With 6 layers: 1.283 → 1.173 ms and 1.043 → 0.870 ms (int8), 2.104 → 2.065 ms and 1.461 → 1.313 ms (float32). Both formats gave the same greedy tokens, in float32 and in int8.
 
 `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` exports a Hugging Face Hub model and uploads `onnx/` to its repository, as a pull request with `create_pr`.
 
@@ -68,7 +72,7 @@ export_onnx_model('path/to/model')
 
 An ONNX file is refused with `ValueError`, which says to export again or to pass `model_kwargs={'export': True}`, when:
 
-- it has no `export_config.json` beside it, or the config names another opset.
+- it has no `export_config.json` beside it, or the config names another graph format or opset. A file exported before the format was recorded has none, and is refused: its graph took the whole cache and returned it with the new keys and values at every step.
 - the model's `model.safetensors` is not the file it was exported from, as when you train on and save into the same directory. In a local directory the file's SHA-256 is compared. On the Hub, the hash the Hub records for the file is compared, without downloading it. When the Hub cannot be reached (offline, or a machine without internet), nothing is compared: the files of one cached revision come from one commit.
 - its inputs and outputs are not those `export_onnx_model` writes.
 
@@ -176,7 +180,7 @@ for quantize in (None, 'output', 'linear'):
     print(quantize, cross_entropy('path/to/model', quantize, blocks))
 ```
 
-A quantized file is checked like `onnx/model.onnx`: it shares the `export_config.json` beside it, and it also records in its metadata the SHA-256 of the weights it was quantized from. It is refused with `ValueError` when that differs from what `export_config.json` records, as after training on and exporting `onnx/model.onnx` again: quantize again then.
+A quantized file is checked like `onnx/model.onnx`: it shares the `export_config.json` beside it, and it also records in its metadata the SHA-256 of the weights it was quantized from. It is refused with `ValueError` when that differs from what `export_config.json` records, as after training on and exporting `onnx/model.onnx` again: quantize again then. It also records the format of the graph it was quantized from, and is refused when that is not the current one, as for an int8 file of format 1 left beside a float graph exported again.
 
 ## Options of the onnx backend
 

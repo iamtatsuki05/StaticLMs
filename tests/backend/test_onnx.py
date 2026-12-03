@@ -17,10 +17,12 @@ import pytest
 import torch
 from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
 
+import staticlm.backend.onnx as onnx_backend
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
-from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
+from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, OnnxBackend
 from staticlm.generator import TorchBackend
-from tests.backend.models import BODIES, OUTPUTS, prompt, save_model
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from tests.backend.models import BODIES, MAX_POSITIONS, OUTPUTS, prompt, save_model
 
 pytest.importorskip('onnxruntime')
 pytest.importorskip('onnxscript')
@@ -64,6 +66,17 @@ def retrain(directory: Path) -> None:
     model.save_pretrained(directory)
 
 
+def sharpen(directory: Path) -> None:
+    """Scale the matrices of the model in `directory` by 8 and save it again. The small random weights of the test
+    models attend almost evenly, so that a wrong scale of the attention scores barely moves the scores."""
+    model = StaticLMForCausalLM.from_pretrained(directory)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            if parameter.dim() >= 2:
+                parameter.mul_(8.0)
+    model.save_pretrained(directory)
+
+
 def step_logits(backend: Any, tokens: np.ndarray, prefill: int) -> np.ndarray:
     """`(B, T - prefill + 1, V)` scores along `tokens`: the first `prefill` tokens at once, then one at a time."""
     backend.reset()
@@ -92,6 +105,47 @@ def test_onnx_generates_what_torch_generates(tmp_path: Path, body: str, output: 
     np.testing.assert_allclose(step_logits(onnx_generator.backend, tokens, prefill), expected, rtol=0, atol=1e-4)
 
 
+BODY_OPTIONS = {
+    'gpt2 scaled by the inverse layer index': ('gpt2', {'scale_attn_by_inverse_layer_idx': True}),
+    'llama with a head size other than width / heads': ('llama', {'head_dim': 8}),
+    'llama with one kv head': ('llama', {'num_key_value_heads': 1}),
+}
+"""Transformer options that the step reads, by test id, as `(body, text_config fields)`."""
+
+
+@pytest.mark.parametrize(('body', 'options'), BODY_OPTIONS.values(), ids=BODY_OPTIONS.keys())
+def test_onnx_scores_as_torch_with_the_options_the_step_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, options: dict[str, Any]
+) -> None:
+    monkeypatch.setitem(BODIES, 'other', BODIES[body] | options)
+    save_model(tmp_path, 'other')
+    sharpen(tmp_path)
+    export_onnx_model(str(tmp_path))
+    ids = prompt().numpy()
+    torch_generator = StaticLMGenerator.from_pretrained(str(tmp_path))
+    onnx_generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+
+    tokens = torch_generator.generate(ids, max_new_tokens=NEW_TOKENS)
+
+    np.testing.assert_array_equal(onnx_generator.generate(ids, max_new_tokens=NEW_TOKENS), tokens)
+    expected = step_logits(torch_generator.backend, tokens, ids.shape[1])
+    np.testing.assert_allclose(step_logits(onnx_generator.backend, tokens, ids.shape[1]), expected, rtol=0, atol=1e-4)
+
+
+def test_an_export_whose_step_scores_otherwise_than_the_model_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_model(tmp_path)
+    sharpen(tmp_path)
+    attend = onnx_backend._attend
+    # A step that scales attention otherwise than the model, as a setting the step does not read would.
+    monkeypatch.setattr(onnx_backend, '_attend', lambda query, *args: attend(2 * query, *args))
+
+    with pytest.raises(ValueError, match='scores differ from the model by up to'):
+        export_onnx_model(str(tmp_path))
+    assert not (tmp_path / 'onnx' / 'model.onnx').exists()
+
+
 @pytest.mark.parametrize('body', sorted(BODIES))
 def test_a_prompt_at_once_scores_as_one_token_at_a_time(tmp_path: Path, body: str) -> None:
     save_model(tmp_path, body)
@@ -103,6 +157,112 @@ def test_a_prompt_at_once_scores_as_one_token_at_a_time(tmp_path: Path, body: st
         np.testing.assert_allclose(at_once, one_by_one, rtol=0, atol=1e-5)
 
 
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_onnx_generates_what_torch_generates_from_every_input(tmp_path: Path, body: str, input_embedding: str) -> None:
+    save_model(tmp_path, body, input_embedding=input_embedding)
+    export_onnx_model(str(tmp_path))
+    ids = prompt().numpy()
+
+    tokens = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=NEW_TOKENS)
+
+    onnx_generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+    np.testing.assert_array_equal(onnx_generator.generate(ids, max_new_tokens=NEW_TOKENS), tokens)
+
+
+@pytest.mark.parametrize(
+    ('text_config', 'match'),
+    [
+        (
+            {'model_type': 'qwen2', 'hidden_size': 16, 'num_hidden_layers': 1, 'num_attention_heads': 2,
+             'num_key_value_heads': 2, 'intermediate_size': 32, 'vocab_size': 1},
+            "exports a GPT-2 or Llama Transformer, not 'qwen2'; run this model with the torch backend",
+        ),
+        (
+            BODIES['gpt2'] | {'add_cross_attention': True},
+            r'does not export a GPT-2 with cross-attention \(add_cross_attention\)',
+        ),
+        (BODIES['gpt2'] | {'is_causal': False}, r'attends in both directions \(is_causal: False\)'),
+        (BODIES['llama'] | {'is_causal': False}, r'attends in both directions \(is_causal: False\)'),
+        (BODIES['gpt2'] | {'sliding_window': 4}, r'attends within a window \(sliding_window: 4\)'),
+        (BODIES['llama'] | {'sliding_window': 4}, r'attends within a window \(sliding_window: 4\)'),
+        (
+            BODIES['llama'] | {'sliding_window': 4, 'layer_types': ['sliding_attention', 'full_attention']},
+            r"attends within a window \(layer_types: \['sliding_attention', 'full_attention'\]\)",
+        ),
+        (
+            BODIES['llama'] | {'rope_parameters': {'rope_type': 'dynamic', 'factor': 2.0, 'rope_theta': 10000.0}},
+            r"rotary embedding of rope_type 'dynamic'",
+        ),
+    ],
+    ids=[
+        'qwen2', 'gpt2 with cross-attention', 'gpt2 not causal', 'llama not causal', 'gpt2 sliding window',
+        'llama sliding window', 'llama sliding layer', 'llama dynamic rope',
+    ],
+)  # fmt: skip
+def test_a_transformer_the_step_is_not_written_for_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text_config: dict[str, Any], match: str
+) -> None:
+    monkeypatch.setitem(BODIES, 'other', text_config)
+    save_model(tmp_path, 'other')
+
+    with pytest.raises(ValueError, match=match):
+        export_onnx_model(str(tmp_path))
+    assert not (tmp_path / 'onnx').exists()
+
+
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_onnx_generates_what_torch_generates_up_to_the_last_position(tmp_path: Path, body: str) -> None:
+    save_model(tmp_path, body)
+    export_onnx_model(str(tmp_path))
+    ids = prompt(batch=3).numpy()
+    new_tokens = MAX_POSITIONS - ids.shape[1] + 1
+
+    tokens = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=new_tokens)
+
+    onnx_generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+    np.testing.assert_array_equal(onnx_generator.generate(ids, max_new_tokens=new_tokens), tokens)
+
+
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_rows_with_histories_of_different_lengths_score_as_each_row_alone(tmp_path: Path, body: str) -> None:
+    save_model(tmp_path, body)
+    export_onnx_model(str(tmp_path))
+    backend = OnnxBackend.from_pretrained(str(tmp_path))
+    torch_generator = StaticLMGenerator.from_pretrained(str(tmp_path))
+    prompts = [prompt(1, length, seed=length).numpy()[0] for length in (6, 3, 1)]
+    width = max(map(len, prompts))
+    # Left-padded prompts; the second row then sits out the second step, a gap in the middle of its history.
+    ids = np.stack([np.pad(p, (width - len(p), 0)) for p in prompts])
+    mask = np.stack([np.arange(width) >= width - len(p) for p in prompts]).astype(np.int64)
+    positions = np.maximum(mask.cumsum(axis=1) - 1, 0)
+    steps = [np.ones(3, dtype=np.int64), np.array([1, 0, 1]), np.ones(3, dtype=np.int64), np.ones(3, dtype=np.int64)]
+
+    backend.reset()
+    scores = [backend.logits(ids, positions, mask)]
+    tokens: list[list[int]] = [[] for _ in prompts]
+    lengths = mask.sum(axis=1)
+    # The scores of each row's last token: a row that sits out a step has meaningless scores there.
+    last = scores[0]
+    for active in steps:
+        new = last.argmax(axis=-1)
+        for row in np.flatnonzero(active):
+            tokens[row].append(int(new[row]))
+        scores.append(backend.logits(new[:, None], lengths[:, None], active[:, None]))
+        last = np.where(active[:, None] == 1, scores[-1], last)
+        lengths = lengths + active
+
+    for row, p in enumerate(prompts):
+        backend.reset()
+        alone = [backend.logits(p[None], np.arange(len(p))[None])]
+        for position, token in enumerate(tokens[row], start=len(p)):
+            alone.append(backend.logits(np.array([[token]]), np.array([[position]])))
+        batched = [scores[0][row]] + [s[row] for s, active in zip(scores[1:], steps, strict=True) if active[row]]
+        np.testing.assert_allclose(np.stack(batched), np.concatenate(alone), rtol=0, atol=1e-5)
+        greedy = torch_generator.generate(p[None], max_new_tokens=len(tokens[row]) + 1)
+        np.testing.assert_array_equal(greedy[0, len(p) :], [*tokens[row], alone[-1].argmax()])
+
+
 def test_export_writes_the_model_and_its_config(tmp_path: Path) -> None:
     save_model(tmp_path)
 
@@ -110,13 +270,15 @@ def test_export_writes_the_model_and_its_config(tmp_path: Path) -> None:
 
     assert (tmp_path / 'onnx' / 'model.onnx').is_file()
     config = json.loads((tmp_path / 'onnx' / 'export_config.json').read_text())
+    assert config['format'] == ONNX_FORMAT == 2
     assert config['opset'] == ONNX_OPSET == 20
     assert config['torch'] == torch.__version__
     assert {'onnx', 'onnxscript', 'onnxruntime'} <= config.keys()
     assert config['input_names'] == [
-        'input_ids', 'position_ids', 'past.0.key', 'past.0.value', 'past.1.key', 'past.1.value',
+        'input_ids', 'position_ids', 'past_bias', 'new_bias',
+        'past.0.key', 'past.0.value', 'past.1.key', 'past.1.value',
     ]  # fmt: skip
-    assert config['output_names'] == ['logits', 'present.0.key', 'present.0.value', 'present.1.key', 'present.1.value']
+    assert config['output_names'] == ['logits', 'new.0.key', 'new.0.value', 'new.1.key', 'new.1.value']
 
 
 def test_a_missing_onnx_file_is_exported_with_a_warning_to_save_it(
@@ -259,7 +421,7 @@ def test_a_hub_onnx_file_is_checked_against_the_hub_hash_of_the_weights(
     OnnxBackend.from_pretrained('user/model')
 
 
-@pytest.mark.parametrize('change', ['no config', 'other opset'])
+@pytest.mark.parametrize('change', ['no config', 'earlier format', 'other opset'])
 def test_an_onnx_file_without_its_export_config_is_refused(tmp_path: Path, change: str) -> None:
     save_model(tmp_path)
     export_onnx_model(str(tmp_path))
@@ -267,6 +429,11 @@ def test_an_onnx_file_without_its_export_config_is_refused(tmp_path: Path, chang
     if change == 'no config':
         config_file.unlink()
         match = "has no 'onnx/export_config.json'"
+    elif change == 'earlier format':
+        # As staticlm 0.1.0 wrote it, whose graph took and returned the whole cache.
+        config = json.loads(config_file.read_text())
+        config_file.write_text(json.dumps({k: v for k, v in config.items() if k != 'format'}))
+        match = 'has the graph format 1, which this staticlm does not run .*export it again'
     else:
         config_file.write_text(json.dumps(json.loads(config_file.read_text()) | {'opset': 17}))
         match = 'is at opset 17, not 20'
@@ -443,9 +610,10 @@ def test_provider_options_reach_onnx_runtime_with_the_provider(
         str(exported), backend='onnx', model_kwargs=kwargs | {'provider_options': cpu_options}
     )
 
-    assert len(sessions) == 1
-    assert sessions[0]['providers'] == ['CPUExecutionProvider']
-    assert sessions[0]['provider_options'] == [cpu_options]
+    # An export in memory first opens a session of its own, which checks the graph's scores on the CPU.
+    assert len(sessions) == (2 if kwargs.get('export') else 1)
+    assert sessions[-1]['providers'] == ['CPUExecutionProvider']
+    assert sessions[-1]['provider_options'] == [cpu_options]
 
 
 def test_num_threads_and_session_options_together_are_refused(exported: Path) -> None:

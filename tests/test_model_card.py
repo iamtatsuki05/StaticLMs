@@ -59,6 +59,21 @@ def test_save_pretrained_writes_a_card_that_names_staticlm(tmp_path: Path, model
     )
 
 
+def test_the_card_of_a_language_model_the_onnx_export_refuses_leaves_out_the_onnx_backend(tmp_path: Path) -> None:
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding='static',
+        text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16, 'sliding_window': 4},
+    )
+    StaticLMForCausalLM(config, torch.randn(V, D)).save_pretrained(tmp_path)
+
+    card = ModelCard.load(tmp_path / 'README.md')
+    assert card.data.pipeline_tag == 'text-generation'
+    assert "pipeline('text-generation'" in card.text
+    assert "backend='onnx'" not in card.text and 'export_onnx_model' not in card.text
+
+
 def test_the_card_names_a_hub_table_as_the_base_model(tmp_path: Path) -> None:
     record = {'static_model_id': 'org/static', 'static_model_revision': COMMIT, 'static_model_sha256': SHA256}
     _model(StaticLMForCausalLM, **record).save_pretrained(tmp_path)

@@ -9,7 +9,7 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 
 V, D, D_OUT, H, S = 60, 8, 6, 16, 4
-MAX_POSITIONS = 64
+MAX_POSITIONS = 160
 BODIES: dict[str, dict[str, Any]] = {
     'gpt2': DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': MAX_POSITIONS},
     'llama': {
@@ -40,16 +40,16 @@ OUTPUTS: dict[str, dict[str, Any]] = {
 
 
 def save_model(directory: Path, body: str = 'gpt2', output: str = 'learned', **config: Any) -> StaticLMForCausalLM:
-    """Save a model with a `static_small` input under `directory` and return it, in evaluation mode."""
+    """Save a model under `directory` and return it, in evaluation mode: a `static_small` input unless `config` names
+    another `input_embedding`."""
     torch.manual_seed(0)
     fields = OUTPUTS[output]
     model_config = StaticLMConfig(
         vocab_size=V,
         embedding_size=D,
-        input_embedding='static_small',
         text_config=BODIES[body],
         **fields,
-        **config,
+        **({'input_embedding': 'static_small'} | config),
     )
     tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in fields else {}
     model = StaticLMForCausalLM(model_config, torch.randn(V, D), **tables).eval()

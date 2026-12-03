@@ -123,6 +123,9 @@ def write_model_card(
     # The name as given: resolving `.` would put the working directory's name, a user name in a home directory,
     # into the card.
     name = Path(directory).name
+    # Imported here: staticlm.backend.onnx imports the model, whose module imports this one.
+    from staticlm.backend.onnx import _refusal
+
     text_config = config.get_text_config()
     table_values = sum(t.numel() for key, t in model.named_buffers() if key.endswith('static_table'))
     card = ModelCard.from_template(
@@ -135,6 +138,7 @@ def write_model_card(
         architecture=type(model).__name__,
         install=INSTALL,
         install_onnx=INSTALL_ONNX,
+        onnx_exports=_refusal(text_config) is None,
         transformer=f'`{text_config.model_type}`, hidden size {text_config.hidden_size}, '
         f'{text_config.num_hidden_layers} layer{"" if text_config.num_hidden_layers == 1 else "s"}',
         config=config,

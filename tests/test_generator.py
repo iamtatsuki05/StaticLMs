@@ -76,7 +76,9 @@ def test_prompt_and_new_tokens_must_fit_the_positions(tmp_path: Path, length: in
     if fits:
         assert generator.generate(ids, max_new_tokens=new).shape == (1, length + new)
     else:
-        with pytest.raises(ValueError, match=f'need {MAX_POSITIONS + 1} positions.*max_position_embeddings=64'):
+        with pytest.raises(
+            ValueError, match=f'need {MAX_POSITIONS + 1} positions.*max_position_embeddings={MAX_POSITIONS}'
+        ):
             generator.generate(ids, max_new_tokens=new)
 
 
