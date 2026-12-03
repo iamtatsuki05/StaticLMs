@@ -80,6 +80,7 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 | The fields of a model config file (`config_name`): `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size`, `output_static_unit`, `text_config` | [`StaticLMConfig`](../api/models.md#staticlmconfig) in the API reference, and [architecture.md](../conceptual/architecture.md#language-model) for what each mode computes |
 | How the text becomes blocks, and where staticlm differs from `run_clm.py` | [training.md](training.md#data) |
 | The datasets cache and nodes without internet access, the static model included | [training.md](training.md#cache-and-offline-nodes) |
+| `train_blocks`, `validation_blocks`, and `staticlm tokenize`, which writes the directories they read | [training.md](training.md#token-block-directories) |
 | `mlm`, `mlm_probability` | [training.md](training.md#masked-language-model) |
 | `packing` and its options | [training.md](training.md#packing) |
 | `logging_nan_inf_filter` | [training.md](training.md#steps-that-wait-for-the-gpu) |
@@ -90,12 +91,13 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 ### Rules that the help does not state
 
-- `dataset_name` or `train_file` is required.
+- `dataset_name`, `train_file` or `train_blocks` is required.
 - `config_overrides` applies its `key=value` pairs to the model config after it is read, also on top of `config_name` (unlike `run_clm.py`). It cannot reach into `text_config`; use `text_config_overrides` with the Transformer's own names (`n_layer=4` for GPT-2). A flag replaces the whole string from the file, so repeat the pairs you want to keep.
 - A model config file with a key its config class lacks, and a value the model rejects (an unknown `input_embedding`, for example), are errors before training starts. A model config that states `output_embedding_size` needs `output_static_model_name_or_path`, and that model's table must have this width.
 - A list argument such as `label_names` takes several values after one flag: `--label_names start_positions end_positions`. `report_to` is the exception: on the command line it takes one integration or `all` (`--report_to wandb tensorboard` is an error, and `--report_to wandb,tensorboard` is read as one name). Give several in the config file as a list, `report_to: [wandb, tensorboard]` (see [tracking.md](tracking.md#turn-it-on)).
 - These combinations are refused while the arguments are read, under `invalid arguments`, with a message that names the arguments:
   - `dataset_name` with `train_file` or `validation_file`
+  - `train_blocks` or `validation_blocks` with an argument that reads or cuts text: `dataset_name`, `dataset_config_name`, `train_file`, `validation_file`, `validation_split_percentage`, `keep_linebreaks`, `streaming`, `preprocessing_num_workers`, `overwrite_cache` or `packing`
   - `mlm_probability` other than 0.15 without `mlm: true`
   - `packing_strategy` other than its default `bfd_split`, or `packing_mask_document_starts: false`, without `packing: true`
   - `packing` with `streaming`
@@ -113,9 +115,9 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 See `examples/config/eval/lm.yaml` for the language models, `examples/config/eval/lm_generation.yaml` for generation quality and `examples/config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
 
-`staticlm eval --help` lists the arguments in two groups: Eval (`model_name_or_path` and `output_file`, which are required, the batch size, the bootstrap, generation, and the backend with its settings) and Data, the data arguments of `staticlm train` without `train_file`, `max_train_samples`, `mlm` and `mlm_probability`. `staticlm schema eval` gives the same as a JSON Schema. What the help does not state:
+`staticlm eval --help` lists the arguments in two groups: Eval (`model_name_or_path` and `output_file`, which are required, the batch size, the bootstrap, generation, and the backend with its settings) and Data, the data arguments of `staticlm train` without `train_file`, `train_blocks`, `max_train_samples`, `mlm` and `mlm_probability`. `staticlm schema eval` gives the same as a JSON Schema. What the help does not state:
 
-- `dataset_name` or `validation_file` is required.
+- `dataset_name`, `validation_file` or `validation_blocks` is required.
 - A language model also generates when `evaluator_name_or_path` names a saved `static_lm` model that scores the continuations (see [training.md](training.md#generation-quality)). `prefix_length`, `max_new_tokens` and `temperatures` without it are an error.
 - With `packing`, `ce` is the mean of the packed rows' means and is not comparable with the `ce` of blocks; `packing` does not combine with `streaming` or generation (see [training.md](training.md#packing)).
 - `temperatures` takes several values after one flag (`--temperatures 1.0 0.7`), and they must be distinct.
@@ -124,9 +126,13 @@ See `examples/config/eval/lm.yaml` for the language models, `examples/config/eva
 
 The research models' arguments and metrics (`noise_ratios`, `greedy`, `flow_steps`) belong to the research entry point; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
 
+## Token blocks (`staticlm tokenize`)
+
+`staticlm tokenize [CONFIG] [--flag value ...]` reads its arguments as `staticlm train` does. `text_file`, `static_model_name_or_path`, `block_size`, `output_dir` and `cache_dir` are required; `add_special_tokens`, `keep_linebreaks` and `preprocessing_num_workers` are those of `staticlm train`, and the run that reads the blocks must use the same `add_special_tokens` and `block_size`. See `examples/config/tokenize/fineweb.yaml`, `staticlm tokenize --help`, and [training.md](training.md#token-block-directories) for what the directory holds and how `train_blocks` and `validation_blocks` read it.
+
 ## Config file schema (`staticlm schema`)
 
-`staticlm schema train`, `staticlm schema eval` and `staticlm schema serve` print the JSON Schema of a config file of that command: every argument with its type, default and description, and no other key. No argument is required in the file, since flags can give the rest. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
+`staticlm schema tokenize`, `staticlm schema train`, `staticlm schema eval` and `staticlm schema serve` print the JSON Schema of a config file of that command: every argument with its type, default and description, and no other key. No argument is required in the file, since flags can give the rest. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
 
 ```bash
 staticlm schema train > train.schema.json

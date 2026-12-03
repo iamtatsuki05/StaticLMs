@@ -24,13 +24,7 @@ from staticlm.cli.arguments import (
 )
 from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
 from staticlm.cli.train import build_collator, build_model, log_output_cost, save_final_model
-from staticlm.data import (
-    TextDataset,
-    first_blocks,
-    load_raw_dataset,
-    resolve_block_size,
-    tokenize_into_blocks,
-)
+from staticlm.data import TextDataset, load_blocks, resolve_block_size
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 from staticlm.training_args import autotp_size, load_deepspeed_config
 from staticlm_research.backbones import Backbone
@@ -130,17 +124,12 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
     if isinstance(model, SpanLM):
         check_whole_spans(data_args.block_size, model.config.span_length)
-    blocks = partial(
-        tokenize_into_blocks,
-        tokenizer=tokenizer,
-        block_size=block_size,
-        args=data_args,
-    )
+    blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
     with args.main_process_first(desc='tokenizing and grouping the texts'):
-        train_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'train')), data_args.max_train_samples)
+        train_dataset = blocks('train', count=data_args.max_train_samples)
         eval_dataset = None
         if args.do_eval:
-            eval_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'validation')), data_args.max_eval_samples)
+            eval_dataset = blocks('validation', count=data_args.max_eval_samples)
     if isinstance(model, SpanLM):
         model.fit_to_data(fit_sample(train_dataset, args.seed))
     if data_args.packing:

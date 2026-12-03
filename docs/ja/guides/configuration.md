@@ -80,6 +80,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 | モデルの設定ファイル(`config_name`)の項目: `input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`、`output_static_unit`、`text_config` | 英語版の API リファレンスの <a href="../../en/api/models.html#staticlmconfig" hreflang="en"><code>StaticLMConfig</code></a>。各方式が何を計算するかは [architecture.md](../conceptual/architecture.md#言語モデル) |
 | テキストからブロックを作る手順と、`run_clm.py` との違い | [training.md](training.md#データ) |
 | `datasets` のキャッシュと、インターネットにつながらないノード(static なモデルを含む) | [training.md](training.md#キャッシュとオフラインのノード) |
+| `train_blocks`、`validation_blocks` と、それらが読むディレクトリを書く `staticlm tokenize` | [training.md](training.md#トークンブロックのディレクトリ) |
 | `mlm`、`mlm_probability` | [training.md](training.md#masked-language-model) |
 | `packing` とその設定 | [training.md](training.md#packing) |
 | `logging_nan_inf_filter` | [training.md](training.md#gpu-を待つ-step) |
@@ -90,12 +91,13 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 ### help に書いていない規則
 
-- `dataset_name` か `train_file` のどちらかが必要です。
+- `dataset_name`、`train_file`、`train_blocks` のどれかが必要です。
 - `config_overrides` の `key=value` の組は、モデルの設定を読んだあとに適用します。`run_clm.py` と違い、`config_name` で読んだ設定にも適用します。`config_overrides` では `text_config` の中の項目を変えられないので、Transformer の項目は `text_config_overrides` に Transformer 自身の名前で書きます(GPT-2 なら `n_layer=4`)。フラグで渡すとファイルの文字列全体を置き換えるので、残したい組も書き直してください。
 - モデルの設定ファイルに設定のクラスにないキーがあるときと、モデルが受け付けない値(知らない `input_embedding` など)があるときは、学習を始める前にエラーになります。`output_embedding_size` を書いた設定には `output_static_model_name_or_path` が必要で、そのモデルの表の幅は `output_embedding_size` と同じでなければなりません。
 - `label_names` のようなリストの引数は、1 つのフラグのあとに値を並べます(`--label_names start_positions end_positions`)。`report_to` だけは例外で、コマンドラインでは integration を 1 つか `all` しか渡せません。`--report_to wandb tensorboard` はエラーになり、`--report_to wandb,tensorboard` は 1 つの名前として読まれます。複数を指定するときは、設定ファイルにリストで `report_to: [wandb, tensorboard]` と書きます([tracking.md](tracking.md#有効にする) を参照)。
 - 次の組み合わせは、引数を読む段階で `invalid arguments` として拒否され、メッセージに引数名が出ます。
   - `dataset_name` と、`train_file` または `validation_file`
+  - `train_blocks` または `validation_blocks` と、テキストを読んだり切ったりする引数(`dataset_name`、`dataset_config_name`、`train_file`、`validation_file`、`validation_split_percentage`、`keep_linebreaks`、`streaming`、`preprocessing_num_workers`、`overwrite_cache`、`packing`)
   - `mlm: true` なしで 0.15 以外の `mlm_probability`
   - `packing: true` なしで、既定の `bfd_split` 以外の `packing_strategy`、または `packing_mask_document_starts: false`
   - `packing` と `streaming`
@@ -113,9 +115,9 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 言語モデルは `examples/config/eval/lm.yaml`、生成の質は `examples/config/eval/lm_generation.yaml`、FineWeb で学習したモデルは `examples/config/eval/lm_fineweb.yaml` を参照してください。モデルの型は保存した `config.json` から読み、トークン化にはその隣に保存した tokenizer を使います。
 
-`staticlm eval --help` は引数を 2 つのグループに分けて一覧にします。Eval(必須の `model_name_or_path` と `output_file`、batch の大きさ、bootstrap、生成、backend とその設定)と、Data(`staticlm train` のデータの引数から `train_file`、`max_train_samples`、`mlm`、`mlm_probability` を除いたもの)です。`staticlm schema eval` は同じものを JSON Schema で出力します。help に書いていないことは次のとおりです。
+`staticlm eval --help` は引数を 2 つのグループに分けて一覧にします。Eval(必須の `model_name_or_path` と `output_file`、batch の大きさ、bootstrap、生成、backend とその設定)と、Data(`staticlm train` のデータの引数から `train_file`、`train_blocks`、`max_train_samples`、`mlm`、`mlm_probability` を除いたもの)です。`staticlm schema eval` は同じものを JSON Schema で出力します。help に書いていないことは次のとおりです。
 
-- `dataset_name` か `validation_file` のどちらかが必要です。
+- `dataset_name`、`validation_file`、`validation_blocks` のどれかが必要です。
 - `evaluator_name_or_path` に、続きを採点する保存した `static_lm` のモデルを指定すると、言語モデルは続きも生成します([training.md](training.md#生成の質) を参照)。これを指定せずに `prefix_length`、`max_new_tokens`、`temperatures` を指定するとエラーです。
 - `packing` では `ce` が詰めた行ごとの平均の平均になり、ブロックの `ce` とは比べられません。`packing` は `streaming` とも生成とも併用できません([training.md](training.md#packing) を参照)。
 - `temperatures` は 1 つのフラグのあとに値を並べ(`--temperatures 1.0 0.7`)、同じ値を 2 回書くことはできません。
@@ -124,9 +126,13 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 研究用のモデルの引数と指標(`noise_ratios`、`greedy`、`flow_steps`)は研究用の入口のものです([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 
+## トークンブロック(`staticlm tokenize`)
+
+`staticlm tokenize [CONFIG] [--flag value ...]` は、`staticlm train` と同じように引数を読みます。`text_file`、`static_model_name_or_path`、`block_size`、`output_dir`、`cache_dir` が必須です。`add_special_tokens`、`keep_linebreaks`、`preprocessing_num_workers` は `staticlm train` のものと同じで、ブロックを読む run は同じ `add_special_tokens` と `block_size` を使う必要があります。`examples/config/tokenize/fineweb.yaml` と `staticlm tokenize --help` を参照してください。ディレクトリの中身と、`train_blocks` と `validation_blocks` による読み方は [training.md](training.md#トークンブロックのディレクトリ) にあります。
+
 ## 設定ファイルの schema(`staticlm schema`)
 
-`staticlm schema train`、`staticlm schema eval`、`staticlm schema serve` は、それぞれのコマンドの設定ファイルの JSON Schema を出力します。すべての引数の型、既定値、説明が入り、ほかのキーは許しません。残りはフラグで渡せるので、ファイルに必須の引数はありません。`staticlm schema result` は、`staticlm eval` が書く JSON の schema を出力します。JSON Schema を読めるエディタは、これで設定ファイルを補完し、検査します。たとえば VS Code の YAML の拡張機能は、ファイルの 1 行目のコメントで schema を指定します。
+`staticlm schema tokenize`、`staticlm schema train`、`staticlm schema eval`、`staticlm schema serve` は、それぞれのコマンドの設定ファイルの JSON Schema を出力します。すべての引数の型、既定値、説明が入り、ほかのキーは許しません。残りはフラグで渡せるので、ファイルに必須の引数はありません。`staticlm schema result` は、`staticlm eval` が書く JSON の schema を出力します。JSON Schema を読めるエディタは、これで設定ファイルを補完し、検査します。たとえば VS Code の YAML の拡張機能は、ファイルの 1 行目のコメントで schema を指定します。
 
 ```bash
 staticlm schema train > train.schema.json

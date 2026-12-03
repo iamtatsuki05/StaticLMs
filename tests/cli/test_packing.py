@@ -164,7 +164,7 @@ def test_packing_refuses_a_transformer_with_local_attention_before_tokenizing(
     path = tmp_path / 'modernbert.json'
     path.write_text(json.dumps({'model_type': 'static_lm', 'input_embedding': 'static', 'text_config': modernbert}))
     del packed_config['model_type'], packed_config['text_config_overrides']
-    monkeypatch.setattr('staticlm.cli.train.load_raw_dataset', lambda *args: pytest.fail('tokenized first'))
+    monkeypatch.setattr('staticlm.data.load_raw_dataset', lambda *args: pytest.fail('tokenized first'))
     with pytest.raises(
         ValueError,
         match="packing needs full attention in every layer, but modernbert has layers of 'sliding_attention'",

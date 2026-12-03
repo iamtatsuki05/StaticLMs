@@ -38,7 +38,7 @@ def test_a_dataset_name_replaces_the_validation_file() -> None:
         'wikitext-103-raw-v1',
         None,
     )
-    with pytest.raises(ArgumentsError, match=r'\(data\): set dataset_name or validation_file'):
+    with pytest.raises(ArgumentsError, match=r'\(data\): set dataset_name, validation_file or validation_blocks'):
         parse_eval_arguments(flags[:2])
 
 
