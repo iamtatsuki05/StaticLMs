@@ -153,6 +153,13 @@ class StaticLMConfig(PreTrainedConfig):
     classifier_dropout: float = 0.0
 
     def __post_init__(self, **kwargs: Any) -> None:
+        # transformers would keep a retired key as an attribute the model never reads, so that an old config would
+        # build a model of default shape (and keep a path of the machine that saved it).
+        if retired := sorted(RETIRED_FIELDS.keys() & kwargs.keys()):
+            raise ValueError(
+                f'{kwargs.get("name_or_path") or "StaticLMConfig"} names retired fields: '
+                + '; '.join(f'{name} is retired: use {RETIRED_FIELDS[name]}' for name in retired)
+            )
         stated = None
         if isinstance(self.text_config, dict):
             if 'model_type' not in self.text_config:
@@ -161,10 +168,6 @@ class StaticLMConfig(PreTrainedConfig):
                 )
             stated = set(self.text_config)
         super().__post_init__(**kwargs)
-        # transformers consumes the keywords it knows (name_or_path, attn_implementation, use_cache, ...) and keeps any
-        # other as an attribute that the model never reads: a retired or misspelled field would keep its default.
-        kept = [name for name in kwargs if name in vars(self)]
-        check_known_keys(StaticLMConfig, kept, kwargs.get('name_or_path') or 'the call')
         if stated is None:
             return
         text_config = self.get_text_config()
@@ -227,14 +230,17 @@ class StaticLMConfig(PreTrainedConfig):
                 raise ValueError(f'output_embedding_size must be positive, got {self.output_embedding_size}')
         elif any(getattr(self, f'output_static_model_{name}') is not None for name in ('id', 'revision', 'sha256')):
             raise ValueError('output_static_model_* record a separate output table, but output_embedding_size is None')
+        # transformers keeps unknown fields as attributes, so these would be ignored without a word.
+        misplaced = [name for name in TEXT_CONFIG_FIELDS if name in self.__dict__]
+        if misplaced:
+            raise ValueError(f'{misplaced} describe the Transformer and belong in text_config')
 
 
 def check_known_keys(config_class: type[PreTrainedConfig], keys: Iterable[str], source: str) -> None:
     """Raise `ValueError` if a key is not a field of `config_class`, naming a close field when there is one.
 
     transformers keeps any key as an attribute, so a misspelled field would silently keep its default. The fields are
-    those `config_class().to_dict()` holds. For `StaticLMConfig`, which checks its own keywords with it, a retired
-    field (`RETIRED_FIELDS`) is answered with what replaced it, and a field of the default Transformer (`n_layer`,
+    those `config_class().to_dict()` holds. For `StaticLMConfig`, a field of the default Transformer (`n_layer`,
     say) is pointed to `text_config`.
 
     Args:
@@ -242,11 +248,8 @@ def check_known_keys(config_class: type[PreTrainedConfig], keys: Iterable[str], 
         keys: The keys given.
         source: What gave the keys, for the message.
     """
-    keys = set(keys)
-    if not keys:
-        return
     known = config_class().to_dict().keys()
-    unknown = sorted(keys - known)
+    unknown = sorted(set(keys) - known)
     if not unknown:
         return
     text_fields: set[str] = set()

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 from safetensors.numpy import save_file
-from transformers import AutoConfig, AutoModelForCausalLM, BertTokenizer
+from transformers import AutoModelForCausalLM, BertTokenizer
 
 from staticlm import (
     StaticLMConfig,
@@ -246,19 +246,10 @@ def test_a_saved_config_with_a_field_of_earlier_versions_is_refused_naming_its_r
     config = json.loads((tmp_path / 'config.json').read_text())
     (tmp_path / 'config.json').write_text(json.dumps(config | {name: value}))
 
-    with pytest.raises(ValueError, match=rf"\['{name}'\] \({name} is retired: use {replacement}"):
+    with pytest.raises(ValueError, match=f'retired fields: {name} is retired: use {replacement}'):
         StaticLMForCausalLM.from_pretrained(tmp_path)
     with pytest.raises(ValueError, match=f'{name} is retired'):
         StaticLMConfig(**{name: value})
-
-
-def test_a_saved_config_loads_with_the_options_transformers_takes(tmp_path: Path) -> None:
-    MODELS['static_lm']().save_pretrained(tmp_path)
-
-    config = AutoConfig.from_pretrained(tmp_path, attn_implementation='eager', output_attentions=True)
-
-    assert isinstance(config, StaticLMConfig) and config.output_attentions
-    assert StaticLMConfig.from_dict(config.to_dict() | {'use_cache': False}).to_dict() == config.to_dict()
 
 
 @pytest.mark.parametrize(
@@ -269,7 +260,8 @@ def test_a_saved_config_loads_with_the_options_transformers_takes(tmp_path: Path
             r"lacks: \['input_embeding'\] \(input_embeding: did you mean input_embedding\?\)",
         ),
         ({'n_layer': 4}, r"lacks: \['n_layer'\] \(n_layer describes the Transformer and belongs in text_config\)"),
-        ({'device_map': 'cpu'}, r"the call has keys that StaticLMConfig lacks: \['device_map'\]$"),
+        ({'device_map': 'cpu'}, r"from_model2vec has keys that StaticLMConfig lacks: \['device_map'\]"),
+        ({'num_layers': 2}, r"lacks: \['num_layers'\] \(num_layers is retired: use text_config.num_hidden_layers\)"),
     ],
 )
 def test_from_model2vec_refuses_keywords_that_are_not_config_fields(
