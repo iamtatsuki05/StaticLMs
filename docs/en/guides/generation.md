@@ -96,7 +96,7 @@ When the file is missing, the backend quantizes the model the same way in a temp
 
 The embedding tables stay float32 in both: in the same measurement, quantizing only the tables left the step as it was (1.70 ms against 1.73 for `learned` on 1 thread). `push_to_hub=True` and `create_pr=True` upload the file as `export_onnx_model` does, with `onnx/model.onnx` and `onnx/export_config.json` when the repository has none.
 
-A quantized model does not give the greedy tokens of PyTorch, even when its loss barely moves. Measured on one x86 CPU (AMD EPYC 7313P, the process pinned to 4 cores, load average 8 to 12), onnxruntime 1.32.0 and the recipe above, with trained weights (one pass over FineWeb; a `static_small` input and 4 GPT-2 layers of width 256). Dev cross-entropy on 100 blocks of 512 tokens (51,100 scored tokens), as the change from the PyTorch forward on the same tokens. Same tokens: how many of 200 prompts (16 tokens, 64 new tokens) gave exactly the greedy tokens of `generate`. Step: the decode step in ms, a prompt of 16 tokens and 256 steps, median of 5 interleaved runs, with `num_threads` set to 1 and to 4 (4 is also the default there: the process could use 4 CPUs).
+A quantized model does not give the greedy tokens of PyTorch, even when its loss barely moves. Measured on one x86 CPU (AMD EPYC 7313P, the process pinned to 4 cores, load average 8 to 12), onnxruntime 1.32.0 and the recipe above, with trained weights (one pass over FineWeb; a `static_small` input and 4 GPT-2 layers of width 256). Dev cross-entropy on 100 blocks of 512 tokens (51,100 scored tokens), scored 20 blocks per batch, as the change from the PyTorch forward on the same tokens. Same tokens: how many of 200 prompts (16 tokens, 64 new tokens) gave exactly the greedy tokens of `generate`. Step: the decode step in ms, a prompt of 16 tokens and 256 steps, median of 5 interleaved runs, with `num_threads` set to 1 and to 4 (4 is also the default there: the process could use 4 CPUs).
 
 | Output layer | File | MB | Dev cross-entropy change | Same tokens of 200 | Step, 1 thread | Step, 4 threads |
 |---|---|---|---|---|---|---|
@@ -120,6 +120,23 @@ In this table, all seed-0 runs, `'output'` raised the loss by 0.0005 to 0.0095 a
 - `'linear'` raised the loss by 0.016 to 0.16 over these models, for a step of 0.40 to 0.85 ms. In the 6-layer model, nearly all of its +0.16 came from two matrices of one attention block: quantizing one matrix at a time (scored on 40 blocks) cost +0.041 and +0.071 for those two and +0.005 or less for every other, and every linear layer but those two cost +0.017. The 4- and 8-layer models had no such matrix.
 
 So measure your own model's loss before you use a quantized file, with the snippet below: always for `'linear'`, whose cost depends on the model, and for `'output'` too, which stays the default but cost +0.045 and +0.058 on two of the models above.
+
+The loss of a quantized graph also depends on how many texts are scored together: ONNX Runtime's dynamic quantization takes one scale for the activations of a whole input, the batch included, so a row's scores depend on the rows beside it. Every loss above was scored 20 blocks per batch. Scored one block at a time, as the generation of one text runs the model, the same ten models gave (`staticlm eval --backend onnx --quantize ... --per_device_eval_batch_size 1` against 20, the same 100 blocks, AMD EPYC 7313P, `num_threads` 4; the float graph scored as PyTorch at both batch sizes):
+
+| Model | `'output'`, batch 1 | `'output'`, batch 20 | `'linear'`, batch 1 | `'linear'`, batch 20 |
+|---|---|---|---|---|
+| `learned`, 4 layers, seed 0 | +0.0028 | +0.0043 | +0.0773 | +0.0238 |
+| `learned`, 4 layers, seed 1 | +0.0050 | +0.0061 | +0.0356 | +0.0391 |
+| `learned`, 4 layers, seed 2 | +0.0042 | +0.0046 | +0.0141 | +0.0164 |
+| `learned`, 6 layers | +0.0029 | +0.0042 | +0.1657 | +0.1607 |
+| `learned`, 8 layers | +0.0051 | +0.0058 | +0.0156 | +0.0179 |
+| `small_only`, 128 learned columns | +0.0084 | +0.0095 | +0.0333 | +0.0361 |
+| `small_only`, 64 learned columns, seed 0 | +0.0052 | +0.0055 | +0.0206 | +0.0261 |
+| `small_only`, 64 learned columns, seed 1 | +0.0548 | +0.0579 | +0.0849 | +0.0929 |
+| `small_only`, 64 learned columns, seed 2 | +0.0436 | +0.0451 | +0.0611 | +0.0633 |
+| `static`, rows of potion-base-2M scaled to length 1 | +0.0006 | +0.0005 | +0.0140 | +0.0156 |
+
+For `'output'` the two batch sizes differ by 0.0031 at most, and the `learned` output loses 0.003 to 0.005 at batch 1. For `'linear'` they differ by 0.008 at most on nine of the models, but on one a block at a time lost three times as much (+0.077 against +0.024), so score it at the batch size you will run. The large losses are the model's and not the batch's: `small_only` with 64 learned columns at seeds 1 and 2 and `'linear'` on the 6-layer model lose as much one block at a time. The snippet below scores one block at a time.
 
 These numbers come from x86 CPUs and one quantization recipe. On an older x86 (Intel Xeon E5-2620 v4, the whole node, the process pinned to 4 cores), the two seed-0 models tried gave the same losses and greedy counts as above, with the step at 1 thread going from 4.40 to 2.07 ms (`learned`) and from 2.08 to 1.43 ms (64 learned columns). On an Apple M1 Max (Arm), with the same trained weights and metric but threads not pinned and other load on the machine (so read the step times as ratios within the run), `'output'` raised the loss by 0.0043 (`learned`) and 0.0055 (`small_only`, 64 learned columns) and took the step at 1 thread from 1.44 to 0.89 ms and from 0.83 to 0.74 ms; `'linear'` raised it by 0.021 and 0.023, for steps of 0.65 and 0.47 ms. Per-channel quantization (one scale per column) raised the loss of one of these models by 0.76, so it is not offered.
 

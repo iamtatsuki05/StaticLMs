@@ -96,7 +96,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 どちらでも埋め込みの表は float32 のままです。下と同じ計測で表だけを量子化しても、step は変わりませんでした(`learned`、1 スレッドで 1.73 ms に対して 1.70 ms)。`push_to_hub=True` と `create_pr=True` は `export_onnx_model` と同じく upload します。リポジトリに `onnx/model.onnx` と `onnx/export_config.json` が無ければ、それらも一緒に upload します。
 
-量子化したモデルは、loss がほとんど変わらなくても、PyTorch と同じ greedy のトークン列を出しません。計測は x86 の CPU 1 台(AMD EPYC 7313P、process を 4 コアに固定、load average 8〜12)、onnxruntime 1.32.0、上の方式で、学習済みの重み(FineWeb を 1 周、入力 `static_small`、幅 256 の GPT-2 の層 4 つ)を使いました。dev の交差エントロピーは 512 トークンの block 100 個(採点したトークン 51,100 個)で測り、同じトークンでの PyTorch の forward からの変化で示します。「同じ列」は、200 個の prompt(16 トークン、新しいトークン 64 個)のうち `generate` の greedy の列とちょうど一致した数です。step は decode 1 step の ms で、prompt 16 トークン、256 step、交互に回した 5 回の中央値です。`num_threads` は 1 と 4 に設定しました(process が使える CPU は 4 つだったので、4 はそこでの既定値でもあります)。
+量子化したモデルは、loss がほとんど変わらなくても、PyTorch と同じ greedy のトークン列を出しません。計測は x86 の CPU 1 台(AMD EPYC 7313P、process を 4 コアに固定、load average 8〜12)、onnxruntime 1.32.0、上の方式で、学習済みの重み(FineWeb を 1 周、入力 `static_small`、幅 256 の GPT-2 の層 4 つ)を使いました。dev の交差エントロピーは 512 トークンの block 100 個(採点したトークン 51,100 個)を 20 block ずつの batch で測り、同じトークンでの PyTorch の forward からの変化で示します。「同じ列」は、200 個の prompt(16 トークン、新しいトークン 64 個)のうち `generate` の greedy の列とちょうど一致した数です。step は decode 1 step の ms で、prompt 16 トークン、256 step、交互に回した 5 回の中央値です。`num_threads` は 1 と 4 に設定しました(process が使える CPU は 4 つだったので、4 はそこでの既定値でもあります)。
 
 | 出力層 | ファイル | MB | dev の交差エントロピーの変化 | 200 個中の同じ列 | step、1 スレッド | step、4 スレッド |
 |---|---|---|---|---|---|---|
@@ -120,6 +120,23 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 - `'linear'` は、これらのモデルで loss を 0.016〜0.16 上げ、step は 0.40〜0.85 ms でした。6 層のモデルでは、+0.16 のほぼすべてが 1 つの attention block の 2 つの行列から来ていました。行列を 1 つずつ量子化すると(40 block で採点)、その 2 つは +0.041 と +0.071、ほかはどれも +0.005 以下で、その 2 つ以外のすべての線形層を量子化すると +0.017 でした。4 層と 8 層のモデルには、そのような行列はありませんでした。
 
 そのため、量子化したファイルを使う前に、下の snippet で自分のモデルの loss を測ってください。`'linear'` はモデルによって損失が大きく変わるので必ず測ります。`'output'` は既定のままですが、上のモデルのうち 2 本では +0.045 と +0.058 だったので、これも測ってください。
+
+量子化した graph の loss は、いくつの text を一緒に採点するかでも変わります。ONNX Runtime の動的量子化は、batch を含む入力全体の活性に 1 つの scale を使うので、ある行のスコアは隣の行に左右されます。上の loss はどれも 20 block ずつの batch で採点した値です。1 つの text の生成と同じく 1 block ずつ採点すると、同じ 10 本のモデルで次のようになりました(`staticlm eval --backend onnx --quantize ... --per_device_eval_batch_size 1` と 20 の比較、同じ 100 block、AMD EPYC 7313P、`num_threads` 4。float の graph はどちらの batch でも PyTorch と同じ値でした)。
+
+| モデル | `'output'`、batch 1 | `'output'`、batch 20 | `'linear'`、batch 1 | `'linear'`、batch 20 |
+|---|---|---|---|---|
+| `learned`、4 層、seed 0 | +0.0028 | +0.0043 | +0.0773 | +0.0238 |
+| `learned`、4 層、seed 1 | +0.0050 | +0.0061 | +0.0356 | +0.0391 |
+| `learned`、4 層、seed 2 | +0.0042 | +0.0046 | +0.0141 | +0.0164 |
+| `learned`、6 層 | +0.0029 | +0.0042 | +0.1657 | +0.1607 |
+| `learned`、8 層 | +0.0051 | +0.0058 | +0.0156 | +0.0179 |
+| `small_only`、学習する列 128 | +0.0084 | +0.0095 | +0.0333 | +0.0361 |
+| `small_only`、学習する列 64、seed 0 | +0.0052 | +0.0055 | +0.0206 | +0.0261 |
+| `small_only`、学習する列 64、seed 1 | +0.0548 | +0.0579 | +0.0849 | +0.0929 |
+| `small_only`、学習する列 64、seed 2 | +0.0436 | +0.0451 | +0.0611 | +0.0633 |
+| `static`、長さ 1 に揃えた potion-base-2M の行 | +0.0006 | +0.0005 | +0.0140 | +0.0156 |
+
+`'output'` は、2 つの batch の差が最大でも 0.0031 で、出力層 `learned` の loss の増加は batch 1 で 0.003〜0.005 でした。`'linear'` は、10 本のうち 9 本では差が 0.008 以内でしたが、1 本では 1 block ずつのほうが 3 倍 loss が上がりました(+0.077 と +0.024)。実際に使う batch の大きさで測ってください。大きな損失は batch ではなくモデルのものです。学習する列が 64 の `small_only` の seed 1 と 2、6 層のモデルの `'linear'` は、1 block ずつでも同じだけ loss が上がりました。下の snippet は 1 block ずつ採点します。
 
 これらは x86 の CPU と 1 つの量子化の方式での値です。古い x86(Intel Xeon E5-2620 v4、node 全体、process を 4 コアに固定)でも、試した seed 0 の 2 本は上と同じ loss と greedy の一致数で、1 スレッドの step は 4.40 → 2.07 ms(`learned`)と 2.08 → 1.43 ms(学習する列 64)でした。Apple M1 Max(Arm)でも、同じ学習済みの重みと指標で測りました。ただしスレッドは固定しておらず、machine にほかの負荷もあったので、step の時間は同じ回の中での比として読んでください。`'output'` は loss を 0.0043(`learned`)と 0.0055(`small_only`、学習する列 64)上げ、1 スレッドの step は 1.44 → 0.89 ms と 0.83 → 0.74 ms でした。`'linear'` は loss を 0.021 と 0.023 上げ、step は 0.65 ms と 0.47 ms でした。per-channel の量子化(列ごとに scale を持つもの)は、これらのモデルの 1 つで loss を 0.76 上げたので、選べるようにしていません。
 
