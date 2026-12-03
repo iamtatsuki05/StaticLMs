@@ -35,7 +35,6 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, P
 
 import staticlm_research  # noqa: F401 (registers the recurrent body)
 from staticlm.backend.onnx import ONNX_OPSET
-from staticlm.data import group_texts
 from staticlm_research.recurrent_body import RecurrentStep
 
 BLOCK = 512
@@ -87,16 +86,16 @@ def quantize_output(float_path: Path, path: Path, vocab_size: int) -> None:
 
 
 def dev_blocks(tokenizer: PreTrainedTokenizerBase, texts: list[str], count: int) -> np.ndarray:
-    # As staticlm eval with add_special_tokens true: the non-empty texts tokenized, then group_texts over batches of
-    # 1,000 tokenized texts, each batch without its last partial block.
-    rows = tokenizer([t for t in texts if t.strip()], add_special_tokens=True, return_attention_mask=False)[
-        'input_ids'
-    ]
-    blocks: list[list[int]] = []
-    for start in range(0, len(rows), 1000):
-        blocks += group_texts({'input_ids': rows[start : start + 1000]}, BLOCK, labels=False)['input_ids']
+    # As staticlm eval with add_special_tokens true: the non-empty texts tokenized; the ids of each batch of 1,000
+    # tokenized texts concatenated and cut into blocks, without the batch's last partial block (group_texts).
+    rows = tokenizer([t for t in texts if t.strip()], add_special_tokens=True, return_attention_mask=False)
+    ids = rows['input_ids']
+    blocks: list[np.ndarray] = []
+    for start in range(0, len(ids), 1000):
+        tokens = np.concatenate([np.asarray(row, dtype=np.int64) for row in ids[start : start + 1000]])
+        blocks += list(tokens[: len(tokens) // BLOCK * BLOCK].reshape(-1, BLOCK))
         if len(blocks) >= count:
-            return np.array(blocks[:count], dtype=np.int64)
+            return np.stack(blocks[:count])
     raise ValueError(f'the data has only {len(blocks)} blocks of {BLOCK}')
 
 
