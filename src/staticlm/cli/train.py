@@ -149,7 +149,9 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
         model.generation_config.eos_token_id = tokenizer.sep_token_id
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
-    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
+    block_size = resolve_block_size(
+        data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
+    )
     blocks = partial(
         tokenize_into_blocks,
         tokenizer=tokenizer,

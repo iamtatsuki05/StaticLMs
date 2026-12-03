@@ -812,15 +812,21 @@ class StaticLMModel(StaticLMPreTrainedModel):
             `BaseModelOutputWithPast`: The output, whose `last_hidden_state` is `(B, T, H)`.
 
         Raises:
-            ValueError: When a token would sit at or past the Transformer's `max_position_embeddings`. Unchecked, a
-                position embedding lookup would fail with an index error, or a device-side assert on CUDA. With
-                `document_ids`, also with a cache, `attention_mask` or `position_ids`, or a Transformer that
-                `check_packing` refuses.
+            ValueError: When a token would sit at or past the Transformer's `max_position_embeddings` (a Transformer
+                without one has no limit). Unchecked, a position embedding lookup would fail with an index error, or a
+                device-side assert on CUDA. With `document_ids`, also with a cache, `attention_mask` or
+                `position_ids`, or a Transformer that `check_packing` refuses. With a cache, also a Transformer that
+                keeps a recurrent state (Mamba, xLSTM).
         """
+        if cache is not None and self.text_model._is_stateful:
+            raise ValueError(
+                f'{type(self.text_model).__name__} keeps a recurrent state, not keys and values, in a cache of its '
+                'own that generate does not build: it cannot generate here, but it can be trained and scored'
+            )
         # The longest sequence of a padded batch has no padding, so its positions run up to this count.
         positions = (cache.get_seq_length() if cache is not None else 0) + input_ids.shape[1]
-        limit = self.config.get_text_config().max_position_embeddings
-        if positions > limit:
+        limit = getattr(self.config.get_text_config(), 'max_position_embeddings', None)
+        if limit is not None and positions > limit:
             raise ValueError(
                 f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
             )
@@ -845,7 +851,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
             # Encoders such as ModernBERT return a `BaseModelOutput`, which has no cache field.
             cache=out.get('cache'),
             hidden_states=out.hidden_states,
-            attentions=out.attentions,
+            attentions=out.get('attentions'),
         )
 
 
@@ -1070,7 +1076,7 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             logits=logits,
             cache=out.cache,
             hidden_states=out.hidden_states,
-            attentions=out.attentions,
+            attentions=out.get('attentions'),
         )
 
 

@@ -83,7 +83,7 @@ class DataArguments:
         Field(
             ge=1,
             description='Tokens per block. Defaults to, and must not exceed, the max_position_embeddings of the '
-            "model's Transformer.",
+            "model's Transformer; a Transformer without one (Bloom, Mamba) has no limit and needs this set.",
         ),
     ] = None
     max_eval_samples: Annotated[
@@ -207,11 +207,14 @@ def load_raw_dataset(args: DataArguments, split: Split) -> TextDataset:
     return load(split=f'train[:{percent}%]' if split == 'validation' else f'train[{percent}%:]')
 
 
-def resolve_block_size(block_size: int | None, max_position_embeddings: int) -> int:
-    """`block_size`, or the model's `max_position_embeddings` when it is not set."""
+def resolve_block_size(block_size: int | None, max_position_embeddings: int | None) -> int:
+    """`block_size`, or the model's `max_position_embeddings` when it is not set. A model without one (`None`, as
+    Bloom and Mamba) has no limit, and `block_size` must be set."""
     if block_size is None:
+        if max_position_embeddings is None:
+            raise ValueError('the model has no max_position_embeddings to take the block size from: set block_size')
         return max_position_embeddings
-    if block_size > max_position_embeddings:
+    if max_position_embeddings is not None and block_size > max_position_embeddings:
         raise ValueError(
             f'block_size {block_size} exceeds the max_position_embeddings of the model ({max_position_embeddings})'
         )
