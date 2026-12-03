@@ -17,6 +17,7 @@ import pytest
 import torch
 from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
 
+import staticlm.backend.onnx as onnx_backend
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
 from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, OnnxBackend
 from staticlm.generator import TorchBackend
@@ -65,6 +66,17 @@ def retrain(directory: Path) -> None:
     model.save_pretrained(directory)
 
 
+def sharpen(directory: Path) -> None:
+    """Scale the matrices of the model in `directory` by 8 and save it again. The small random weights of the test
+    models attend almost evenly, so that a wrong scale of the attention scores barely moves the scores."""
+    model = StaticLMForCausalLM.from_pretrained(directory)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            if parameter.dim() >= 2:
+                parameter.mul_(8.0)
+    model.save_pretrained(directory)
+
+
 def step_logits(backend: Any, tokens: np.ndarray, prefill: int) -> np.ndarray:
     """`(B, T - prefill + 1, V)` scores along `tokens`: the first `prefill` tokens at once, then one at a time."""
     backend.reset()
@@ -91,6 +103,47 @@ def test_onnx_generates_what_torch_generates(tmp_path: Path, body: str, output: 
     prefill = ids.shape[1]
     expected = step_logits(torch_generator.backend, tokens, prefill)
     np.testing.assert_allclose(step_logits(onnx_generator.backend, tokens, prefill), expected, rtol=0, atol=1e-4)
+
+
+BODY_OPTIONS = {
+    'gpt2 scaled by the inverse layer index': ('gpt2', {'scale_attn_by_inverse_layer_idx': True}),
+    'llama with a head size other than width / heads': ('llama', {'head_dim': 8}),
+    'llama with one kv head': ('llama', {'num_key_value_heads': 1}),
+}
+"""Transformer options that the step reads, by test id, as `(body, text_config fields)`."""
+
+
+@pytest.mark.parametrize(('body', 'options'), BODY_OPTIONS.values(), ids=BODY_OPTIONS.keys())
+def test_onnx_scores_as_torch_with_the_options_the_step_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, options: dict[str, Any]
+) -> None:
+    monkeypatch.setitem(BODIES, 'other', BODIES[body] | options)
+    save_model(tmp_path, 'other')
+    sharpen(tmp_path)
+    export_onnx_model(str(tmp_path))
+    ids = prompt().numpy()
+    torch_generator = StaticLMGenerator.from_pretrained(str(tmp_path))
+    onnx_generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+
+    tokens = torch_generator.generate(ids, max_new_tokens=NEW_TOKENS)
+
+    np.testing.assert_array_equal(onnx_generator.generate(ids, max_new_tokens=NEW_TOKENS), tokens)
+    expected = step_logits(torch_generator.backend, tokens, ids.shape[1])
+    np.testing.assert_allclose(step_logits(onnx_generator.backend, tokens, ids.shape[1]), expected, rtol=0, atol=1e-4)
+
+
+def test_an_export_whose_step_scores_otherwise_than_the_model_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_model(tmp_path)
+    sharpen(tmp_path)
+    attend = onnx_backend._attend
+    # A step that scales attention otherwise than the model, as a setting the step does not read would.
+    monkeypatch.setattr(onnx_backend, '_attend', lambda query, *args: attend(2 * query, *args))
+
+    with pytest.raises(ValueError, match='scores differ from the model by up to'):
+        export_onnx_model(str(tmp_path))
+    assert not (tmp_path / 'onnx' / 'model.onnx').exists()
 
 
 @pytest.mark.parametrize('body', sorted(BODIES))
@@ -123,14 +176,29 @@ def test_onnx_generates_what_torch_generates_from_every_input(tmp_path: Path, bo
         (
             {'model_type': 'qwen2', 'hidden_size': 16, 'num_hidden_layers': 1, 'num_attention_heads': 2,
              'num_key_value_heads': 2, 'intermediate_size': 32, 'vocab_size': 1},
-            'exports a GPT-2 or Llama Transformer, not Qwen2Model; run this model with the torch backend',
+            "exports a GPT-2 or Llama Transformer, not 'qwen2'; run this model with the torch backend",
         ),
         (
             BODIES['gpt2'] | {'add_cross_attention': True},
             r'does not export a GPT-2 with cross-attention \(add_cross_attention\)',
         ),
+        (BODIES['gpt2'] | {'is_causal': False}, r'attends in both directions \(is_causal: False\)'),
+        (BODIES['llama'] | {'is_causal': False}, r'attends in both directions \(is_causal: False\)'),
+        (BODIES['gpt2'] | {'sliding_window': 4}, r'attends within a window \(sliding_window: 4\)'),
+        (BODIES['llama'] | {'sliding_window': 4}, r'attends within a window \(sliding_window: 4\)'),
+        (
+            BODIES['llama'] | {'sliding_window': 4, 'layer_types': ['sliding_attention', 'full_attention']},
+            r"attends within a window \(layer_types: \['sliding_attention', 'full_attention'\]\)",
+        ),
+        (
+            BODIES['llama'] | {'rope_parameters': {'rope_type': 'dynamic', 'factor': 2.0, 'rope_theta': 10000.0}},
+            r"rotary embedding of rope_type 'dynamic'",
+        ),
     ],
-    ids=['qwen2', 'gpt2 with cross-attention'],
+    ids=[
+        'qwen2', 'gpt2 with cross-attention', 'gpt2 not causal', 'llama not causal', 'gpt2 sliding window',
+        'llama sliding window', 'llama sliding layer', 'llama dynamic rope',
+    ],
 )  # fmt: skip
 def test_a_transformer_the_step_is_not_written_for_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text_config: dict[str, Any], match: str

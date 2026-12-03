@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import tempfile
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
@@ -14,7 +15,7 @@ import numpy as np
 import torch
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
-from transformers import GPT2Model
+from transformers import DynamicCache, GPT2Model
 from transformers.models.gpt2.modeling_gpt2 import GPT2Block
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
@@ -33,9 +34,15 @@ EXPORT_CONFIG_NAME = 'export_config.json'
 WEIGHTS_NAME = 'model.safetensors'
 QUANTIZED_FROM_KEY = 'quantized_from_weights_sha256'
 """The metadata key of a quantized graph that records the SHA-256 of the weights it was quantized from."""
+QUANTIZED_FORMAT_KEY = 'staticlm_graph_format'
+"""The metadata key of a quantized graph that records the `ONNX_FORMAT` of the graph it was quantized from."""
 QuantizedLayers = Literal['output', 'linear']
 """The matrices `export_dynamic_quantized_onnx_model` makes int8, and the `quantize` of the `onnx` backend."""
 _CACHE_CHUNK = 64
+# The largest difference between the export's scores and the model's that the export accepts, relative to the largest
+# magnitude of a score. Exports that score as the model differed by 2e-6 or less; a setting the step does not read
+# (a window, attention both ways) by 0.06 to 0.9.
+_STEP_TOLERANCE = 1e-3
 _INSTALL = "pip install 'staticlm[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
@@ -113,6 +120,32 @@ def _conv1d(layer: Any, x: torch.Tensor) -> torch.Tensor:
     return x @ layer.weight + layer.bias
 
 
+def _refusal(text_config: Any) -> str | None:
+    """Why `export_onnx_model` does not export a Transformer of `text_config`, or `None` when it does."""
+    if text_config.model_type not in ('gpt2', 'llama'):
+        return f'export_onnx_model exports a GPT-2 or Llama Transformer, not {text_config.model_type!r}'
+    if getattr(text_config, 'add_cross_attention', False):
+        return 'export_onnx_model does not export a GPT-2 with cross-attention (add_cross_attention)'
+    # transformers reads these where it builds the attention mask and the cache, which the step replaces.
+    unsupported = []
+    if getattr(text_config, 'is_causal', True) is False:
+        unsupported.append(f'attends in both directions (is_causal: {text_config.is_causal})')
+    if getattr(text_config, 'sliding_window', None) is not None:
+        unsupported.append(f'attends within a window (sliding_window: {text_config.sliding_window})')
+    layer_types = getattr(text_config, 'layer_types', None)
+    if layer_types is not None and set(layer_types) != {'full_attention'}:
+        unsupported.append(f'attends within a window (layer_types: {layer_types})')
+    if (getattr(text_config, 'rope_parameters', None) or {}).get('rope_type') == 'dynamic':
+        unsupported.append(
+            "uses a rotary embedding of rope_type 'dynamic', whose frequencies change with the input's length"
+        )
+    if unsupported:
+        return (
+            f'export_onnx_model writes a step of full causal attention, but the Transformer {"; ".join(unsupported)}'
+        )
+    return None
+
+
 class _DecodeStep(torch.nn.Module):
     """The model's forward over flat tensors, as an exported graph takes them: the next-token scores of the last
     position and the keys and values of the new positions, attending over cache buffers that the caller fills.
@@ -122,22 +155,15 @@ class _DecodeStep(torch.nn.Module):
     copy of the whole cache at every step.
 
     Raises:
-        ValueError: The Transformer is neither GPT-2 nor Llama, or is a GPT-2 with cross-attention.
+        ValueError: The Transformer is neither GPT-2 nor Llama, is a GPT-2 with cross-attention, attends in both
+            directions or within a window, or uses a rotary embedding of rope_type 'dynamic'.
     """
 
     def __init__(self, model: StaticLMForCausalLM) -> None:
         super().__init__()
-        text = model.model.text_model
-        if text.config.model_type not in ('gpt2', 'llama'):
-            raise ValueError(
-                f'export_onnx_model exports a GPT-2 or Llama Transformer, not {type(text).__name__}; run this model '
-                'with the torch backend'
-            )
-        if getattr(text.config, 'add_cross_attention', False):
-            raise ValueError(
-                'export_onnx_model does not export a GPT-2 with cross-attention (add_cross_attention); run this model '
-                'with the torch backend'
-            )
+        refusal = _refusal(model.config.get_text_config())
+        if refusal is not None:
+            raise ValueError(f'{refusal}; run this model with the torch backend')
         self.model = model
 
     def forward(
@@ -183,6 +209,41 @@ class _DecodeStep(torch.nn.Module):
                 new += [key, value]
             x = text.norm(x[:, -1:])
         return (self.model.lm_head(x, self.model.output_table)[:, -1], *new)
+
+
+def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
+    """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 4 tokens,
+    then 3 tokens one at a time, in a batch of 2.
+
+    The step is written out from the Transformer's modules, so a setting of the Transformer that it does not read
+    would otherwise give a graph that scores otherwise, without an error.
+
+    Raises:
+        ValueError: A score differs by more than `_STEP_TOLERANCE` times the largest magnitude of a score (at least
+            1).
+    """
+    ort = _import_onnxruntime()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    backend = OnnxBackend(ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider']))
+    ids = torch.randint(0, model.config.vocab_size, (2, 7), generator=torch.Generator().manual_seed(0))
+    positions = torch.arange(7).expand(2, -1)
+    cache = DynamicCache(config=model.config)
+    worst, largest = 0.0, 1.0
+    for start, end in ((0, 4), (4, 5), (5, 6), (6, 7)):
+        with torch.no_grad():
+            out = model(ids[:, start:end], position_ids=positions[:, start:end], cache=cache, use_cache=True)
+        expected = out.logits[:, -1].numpy()
+        scores = backend.logits(ids[:, start:end].numpy(), positions[:, start:end].numpy())
+        worst = max(worst, float(np.abs(scores - expected).max()))
+        largest = max(largest, float(np.abs(expected).max()))
+    # Written so that a NaN difference fails too.
+    if not worst <= _STEP_TOLERANCE * largest:
+        raise ValueError(
+            f'the exported step scores differ from the model by up to {worst:.3g} (largest score {largest:.3g}), '
+            'which a setting of the Transformer that the step does not read can cause; run this model with the '
+            'torch backend'
+        )
 
 
 def _quantized_file(layers: QuantizedLayers) -> str:
@@ -247,9 +308,13 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
         )
     assert program is not None
     onnx_dir = directory / ONNX_DIR
-    onnx_dir.mkdir(parents=True, exist_ok=True)
     path = onnx_dir / ONNX_FILE_NAME
-    program.save(str(path))
+    with tempfile.TemporaryDirectory() as scratch:
+        unchecked = Path(scratch) / ONNX_FILE_NAME
+        program.save(str(unchecked))
+        _check_step(model, unchecked)
+        onnx_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(unchecked, path)
     export_config = {
         'format': ONNX_FORMAT,
         'opset': ONNX_OPSET,
@@ -280,7 +345,10 @@ def export_onnx_model(model_name_or_path: str, push_to_hub: bool = False, create
 
     Raises:
         ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set; or
-            the model has no `model.safetensors`, or holds 2 GiB of weights or more.
+            the model has no `model.safetensors`, or holds 2 GiB of weights or more; or its Transformer is not one
+            the export writes a step for: neither GPT-2 nor Llama, a GPT-2 with cross-attention, one that attends in
+            both directions or within a window, or one with a rotary embedding of rope_type 'dynamic'; or the
+            exported step scores otherwise than the model, which a setting the step does not read can cause.
         ImportError: onnx, onnxscript or onnxruntime is not installed.
     """
     if not push_to_hub:
@@ -475,11 +543,12 @@ class OnnxBackend:
             ValueError: `num_threads` is negative; `num_threads` and `session_options` are both given; `quantize` is
                 not `'output'` or `'linear'`, or is given with a `file_name` other than `model.onnx`.
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
-                `export_config.json` is missing or names another opset, it was exported from other weights than the
-                model's `model.safetensors` (checked on a Hub repository only when the Hub can be reached), or its
-                inputs and outputs are not those of an exported graph; or a file written by
-                `export_dynamic_quantized_onnx_model` was quantized from other weights than `export_config.json`
-                records.
+                `export_config.json` is missing or names another graph format (`ONNX_FORMAT`) or opset, it was
+                exported from other weights than the model's `model.safetensors` (checked on a Hub repository only
+                when the Hub can be reached), or its inputs and outputs are not those of an exported graph; or a file
+                written by `export_dynamic_quantized_onnx_model` was quantized from a graph of another format, or
+                from other weights than `export_config.json` records.
+            ValueError: The model is exported here, and `export_onnx_model` refuses it.
             FileNotFoundError: `file_name` is not `model.onnx`, `export` is not set, and the file is not found.
             huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and the ONNX file is not in
                 the cache.
@@ -511,7 +580,17 @@ class OnnxBackend:
             config = _check_export_config(model_name_or_path, onnx_file, revision, token)
             session = open_session(_download(model_name_or_path, onnx_file, revision, token))
             # Exporting model.onnx again rewrites export_config.json but leaves a quantized file as it was.
-            quantized_from = session.get_modelmeta().custom_metadata_map.get(QUANTIZED_FROM_KEY)
+            metadata = session.get_modelmeta().custom_metadata_map
+            quantized_from = metadata.get(QUANTIZED_FROM_KEY)
+            # export_config.json describes the float graph that was exported last; a quantized file left beside it
+            # keeps the format of the graph it was made from.
+            quantized_format = metadata.get(QUANTIZED_FORMAT_KEY, '1')
+            if quantized_from is not None and quantized_format != str(ONNX_FORMAT):
+                raise ValueError(
+                    f'{onnx_file!r} in {model_name_or_path!r} was quantized from a graph of format '
+                    f'{quantized_format}, not {ONNX_FORMAT}; quantize it again with '
+                    'export_dynamic_quantized_onnx_model'
+                )
             if quantized_from is not None and quantized_from != config.get('weights_sha256'):
                 config_file = str(PurePosixPath(onnx_file).parent / EXPORT_CONFIG_NAME)
                 raise ValueError(

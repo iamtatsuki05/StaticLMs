@@ -34,7 +34,7 @@ extractor = pipeline('feature-extraction', model='{{ model_id }}')
 print(extractor('The cat sat on the mat.'))
 {%- endif %}
 ```
-{% if pipeline_tag == 'text-generation' %}
+{% if pipeline_tag == 'text-generation' and onnx_exports %}
 To generate faster on a CPU, run the model in ONNX Runtime with `StaticLMGenerator`, which needs the `onnx` extra (`{{ install_onnx }}`). When the model's files hold no ONNX export, the first load exports it in memory; `staticlm.export_onnx_model(directory)` saves it beside the weights. `staticlm.export_dynamic_quantized_onnx_model(directory)` writes a copy with int8 weights, which generates faster but gives other tokens; check its loss before you use it. See [fast generation on a CPU](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/generation.md).
 
 ```python

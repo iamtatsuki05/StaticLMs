@@ -197,6 +197,21 @@ def test_a_quantized_file_of_other_weights_is_refused(tmp_path: Path) -> None:
     StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs=kwargs)
 
 
+def test_a_quantized_file_of_an_earlier_graph_format_is_refused(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    export_dynamic_quantized_onnx_model(str(tmp_path))
+    path = tmp_path / 'onnx' / 'model_qint8_output.onnx'
+    # As a file quantized before the format was recorded, which a float export afterwards leaves as it was.
+    quantized = onnx.load(path)
+    props = {p.key: p.value for p in quantized.metadata_props if p.key != 'staticlm_graph_format'}
+    del quantized.metadata_props[:]
+    onnx.helper.set_model_props(quantized, props)
+    onnx.save(quantized, path)
+
+    with pytest.raises(ValueError, match='was quantized from a graph of format 1, not 2; quantize it again'):
+        StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs={'quantize': 'output'})
+
+
 def files(directory: Path) -> dict[str, bytes]:
     return {p.relative_to(directory).as_posix(): p.read_bytes() for p in sorted(directory.rglob('*')) if p.is_file()}
 
