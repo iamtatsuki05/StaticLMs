@@ -11,6 +11,10 @@ import torch
 
 from tests.backend.models import save_model
 
+pytest.importorskip('onnx')
+pytest.importorskip('onnxruntime')
+pytest.importorskip('onnxscript')
+
 
 def load_tool() -> ModuleType:
     path = Path(__file__).parents[1] / 'tools' / 'block_call_bench.py'
