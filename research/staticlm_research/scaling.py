@@ -35,10 +35,11 @@ FAMILIES = {'static': 'static_small', 'twin': 'learned'}
 ONE_FILE_BUDGETS = ('0.088', '0.176', '0.353', '0.706')
 """The budgets that fit in the training file of `lm_baseline_fineweb.yaml` (file 000 of sample/10BT; 007 is held out).
 The larger ones read files 000-006 and 008 through a compact block store that is not built yet."""
-MICRO_BATCH = {'S6': 64, 'S7': 64}
-"""Sizes whose 128 x 512 step needs more than a 24 GB GPU holds: half batches, two accumulated, so the step is the
-same. Peak memory in the 300-step pilots on an A6000: at 128, S0 11.6 GiB, S3 14.4, S5 19.8 (S6 and S7
-extrapolate past 24); S7 at 64 x 2, 16.5. So every size fits an A100, A6000 or 3090."""
+MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
+"""Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
+300-step pilots: at 128, S3 runs on a 3090 (14.8 GiB peak) and S4 runs out of memory there (the fp32 loss over the
+logits asks for 7.2 GiB more, job 81863); S7 at 64 x 2 peaks at 16.5 GiB on an A6000. So with these micro-batches
+every size fits an A100, A6000 or 3090."""
 
 
 @dataclass(frozen=True)

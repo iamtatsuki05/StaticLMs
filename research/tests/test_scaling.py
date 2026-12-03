@@ -114,6 +114,6 @@ def test_the_largest_sizes_accumulate_to_the_same_step_and_larger_budgets_wait_f
     s7 = runs['p1lr_d0.353_static_S7_x1_s0'].flags
     assert s7.split('--per_device_train_batch_size ')[-1].split()[0] == '64'
     assert '--gradient_accumulation_steps 2' in s7
-    assert '--gradient_accumulation_steps' not in runs['p1lr_d0.353_static_S5_x1_s0'].flags
+    assert '--gradient_accumulation_steps' not in runs['p1lr_d0.353_static_S3_x1_s0'].flags
     with pytest.raises(NotImplementedError, match='block store'):
         column_grid('1.41', {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')})
