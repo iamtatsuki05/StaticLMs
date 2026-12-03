@@ -17,12 +17,21 @@ from tests.cli.distributed_worker import main
 
 multi_device = Accelerator.multi_device.fget
 assert multi_device is not None
-Accelerator.multi_device = property(  # type: ignore[method-assign]
-    lambda self: multi_device(self) or self.distributed_type == DistributedType.MULTI_CPU
-)
+
+
+def multi_device_or_cpu(self: Accelerator) -> bool:
+    return bool(multi_device(self)) or self.distributed_type == DistributedType.MULTI_CPU
+
+
+Accelerator.multi_device = property(multi_device_or_cpu)  # type: ignore[method-assign]
+
+
+def no_accelerator(check: bool = False) -> torch.device:
+    return torch.device('cpu')
+
 
 if sys.platform == 'darwin':
-    torch._C._get_accelerator = lambda: torch.device('cpu')
+    torch._C._get_accelerator = no_accelerator
 
 if __name__ == '__main__':
     main(sys.argv[1], sys.argv[2], int(sys.argv[3]))
