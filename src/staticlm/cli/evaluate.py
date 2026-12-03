@@ -86,7 +86,8 @@ def evaluate(
     schema.
 
     With `args.backend`, the model is loaded with `StaticLMGenerator.from_pretrained` and the blocks are scored by
-    `_backend_metrics` instead, and `metrics` and `generators` do not apply.
+    `_backend_metrics` instead: `args` get the check of `metrics[StaticLMForCausalLM]`, the class every backend runs,
+    and `generators` do not apply.
 
     Args:
         args: Model and metric settings.
@@ -98,6 +99,8 @@ def evaluate(
         The result that was written to `args.output_file`.
     """
     if args.backend is not None:
+        check_arguments, _ = metrics[StaticLMForCausalLM]
+        check_arguments(args)
         return _evaluate_backend(args.backend, args, data_args)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     # StaticLMForCausalLM.from_pretrained refuses a masked language model's checkpoint by its weights.

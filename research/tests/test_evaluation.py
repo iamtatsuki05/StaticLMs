@@ -147,15 +147,18 @@ def test_flow_generation_needs_a_flow_plan_and_whole_spans(tmp_path: Path, overr
         evaluate(*arguments)
 
 
+@pytest.mark.parametrize('backend', [None, 'torch'])
 @pytest.mark.parametrize('overrides', [{'greedy': True}, {'noise_ratios': [0.2]}])
-def test_decoder_options_are_refused_for_a_language_model(tmp_path: Path, overrides: dict[str, Any]) -> None:
+def test_decoder_options_are_refused_for_a_language_model(
+    tmp_path: Path, overrides: dict[str, Any], backend: str | None
+) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
         StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'model')
     with pytest.raises(ValueError, match='Set noise_ratios: \\[\\] and greedy: false'):
-        evaluate(*_arguments(tmp_path, **overrides))
+        evaluate(*_arguments(tmp_path, backend=backend, **overrides))
 
 
 def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:

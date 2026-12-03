@@ -93,7 +93,7 @@ REQUIRED = ['--model_name_or_path=model', '--validation_file=valid.txt', '--outp
     ('flags', 'problem'),
     [
         (['--num_threads=4'], r"\(eval\): \['num_threads'\] are backend settings, which need backend"),
-        (['--export=false'], r"\(eval\): \['export'\] are backend settings, which need backend"),
+        (['--export'], r"\(eval\): \['export'\] are backend settings, which need backend"),
         (
             ['--backend=torch', '--quantize=output', '--provider=CPUExecutionProvider'],
             r"\(eval\): \['quantize', 'provider'\] are not settings of backend torch, which takes none",
@@ -117,6 +117,8 @@ def test_arguments_that_do_not_apply_to_the_backend_are_errors(flags: list[str],
 def test_the_default_bf16_is_kept_with_a_backend() -> None:
     args, _ = parse_eval_arguments([*REQUIRED, '--backend=onnx', '--quantize=linear'])
     assert (args.backend, args.bf16, args.backend_settings()) == ('onnx', True, {'quantize': 'linear'})
+    args, _ = parse_eval_arguments([*REQUIRED, '--backend=onnx', '--export'])
+    assert args.backend_settings() == {'export': True}
 
 
 @pytest.mark.parametrize(

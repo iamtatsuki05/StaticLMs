@@ -270,12 +270,12 @@ class EvalArguments:
         Field(description='backend onnx: the ONNX Runtime execution provider. Unset, CPUExecutionProvider.'),
     ] = None
     export: Annotated[
-        bool | None,
+        bool,
         Field(
             description='backend onnx: export the model from its PyTorch weights in memory even if the ONNX file '
             'exists, and with quantize, quantize that export.'
         ),
-    ] = None
+    ] = False
 
     def __post_init__(self) -> None:
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
@@ -285,7 +285,7 @@ class EvalArguments:
             raise ValueError('evaluator_name_or_path does not apply with backend, which generates nothing')
         settings = dict.fromkeys(name for names in BACKEND_SETTINGS.values() for name in names)
         taken = BACKEND_SETTINGS[self.backend] if self.backend is not None else ()
-        stray = [name for name in settings if getattr(self, name) is not None and name not in taken]
+        stray = [name for name in settings if self._is_set(name) and name not in taken]
         if stray and self.backend is None:
             raise ValueError(f'{stray} are backend settings, which need backend')
         if stray:
@@ -293,12 +293,13 @@ class EvalArguments:
                 f'{stray} are not settings of backend {self.backend}, which takes {list(taken) or "none"}'
             )
 
+    def _is_set(self, name: str) -> bool:
+        return bool(getattr(self, name) != EvalArguments.__dataclass_fields__[name].default)
+
     def backend_settings(self) -> dict[str, Any]:
         """The settings of `backend` that are set, as keyword arguments of its `from_pretrained`."""
         assert self.backend is not None
-        return {
-            name: getattr(self, name) for name in BACKEND_SETTINGS[self.backend] if getattr(self, name) is not None
-        }
+        return {name: getattr(self, name) for name in BACKEND_SETTINGS[self.backend] if self._is_set(name)}
 
 
 class ParsedArguments(NamedTuple):
