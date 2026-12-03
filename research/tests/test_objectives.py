@@ -6,6 +6,7 @@ import pytest
 import torch
 from datasets import Dataset
 from torch import nn
+from transformers import TrainerCallback
 
 from staticlm.cli.train import save_final_model
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
@@ -161,3 +162,53 @@ def test_the_objective_runs_differ_from_their_control_only_by_the_objective() ->
 
 def test_the_objective_families_stay_out_of_the_ablation_table() -> None:
     assert not set(OBJECTIVE_FAMILIES) & set(ABLATION_FAMILIES)
+
+
+def _head_trainer(static_config: dict[str, Any], parse: Parse, *flags: str) -> ResearchTrainer:
+    trainer = build_trainer(parse(static_config, '--next_chunk_loss_weight', '0.2', '--next_chunk_size', '4', *flags))
+    assert isinstance(trainer, ResearchTrainer) and trainer.next_chunk_head is not None
+    return trainer
+
+
+def test_the_head_starts_every_step_without_a_gradient(static_config: dict[str, Any], parse: Parse) -> None:
+    trainer = _head_trainer(static_config, parse)
+    head = trainer.next_chunk_head
+    assert head is not None
+    weight = head.weight
+    seen: list[float] = []
+
+    class BeforeStep(TrainerCallback):
+        def on_step_begin(self, *args: Any, **kwargs: Any) -> None:
+            seen.append(0.0 if weight.grad is None else weight.grad.abs().sum().item())
+
+    trainer.add_callback(BeforeStep())
+    trainer.train()
+
+    assert len(seen) == 6 and not any(seen)
+
+
+def test_the_next_chunk_loss_reaches_the_body_and_is_clipped_with_it(
+    static_config: dict[str, Any], parse: Parse
+) -> None:
+    trainer = _head_trainer(static_config, parse, '--max_grad_norm', '1e-3')
+    plain = build_trainer(parse(static_config))
+    batch = next(iter(trainer.get_train_dataloader()))
+    gradients = []
+    for each in (trainer, plain):
+        model = each.model
+        assert isinstance(model, StaticLMForCausalLM)
+        model.train()
+        each.compute_loss(model, dict(batch)).backward()
+        gradients.append(
+            torch.cat([p.grad.flatten() for p in model.model.text_model.parameters() if p.grad is not None])
+        )
+    model, head = trainer.model, trainer.next_chunk_head
+    assert model is not None and head is not None
+
+    trainer._clip_grad_norm(model)
+
+    assert not torch.allclose(
+        gradients[0], gradients[1]
+    )  # the same weights and batch: the difference is the next-chunk loss
+    clipped = [p.grad for p in [*model.parameters(), *head.parameters()] if p.grad is not None]
+    assert torch.linalg.vector_norm(torch.stack([g.norm() for g in clipped])) <= 1.01e-3

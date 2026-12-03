@@ -15,11 +15,12 @@ INPUT_PREFIX = 'model.input_embedding.'
 
 
 class ResearchTrainer(StaticLMTrainer):
-    """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters`, `input_lr_multiplier` and the training-only objectives of
-    `staticlm_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
+    """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters`, `input_lr_multiplier` and the
+    training-only objectives of `staticlm_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
 
     The next-chunk head is a module of the trainer, trained in an optimizer group of its own and left out of the saved
-    model and of checkpoints, so a run with it cannot resume. Its mean loss is logged as `next_chunk_loss`.
+    model and of checkpoints, so a run with it cannot resume. Its gradient is clipped with the model's and cleared after
+    every optimizer step, as it would be if it were part of the model. Its mean loss is logged as `next_chunk_loss`.
 
     Raises:
         ValueError: An objective is asked of a model it does not apply to: the next-chunk loss needs a `static_lm`
@@ -61,11 +62,18 @@ class ResearchTrainer(StaticLMTrainer):
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         created = self.optimizer is None
         optimizer = self._create_model_optimizer(model)
-        if created and self.next_chunk_head is not None:
-            optimizer.add_param_group(
-                {'params': list(self.next_chunk_head.parameters()), 'weight_decay': self.args.weight_decay}
-            )
+        head = self.next_chunk_head
+        if created and head is not None:
+            optimizer.add_param_group({'params': list(head.parameters()), 'weight_decay': self.args.weight_decay})
+            # The Trainer clears only the model's gradients after a step; the head's would otherwise add up.
+            optimizer.register_step_post_hook(lambda *_: head.zero_grad())
         return optimizer
+
+    def _clip_grad_norm(self, model: nn.Module) -> torch.Tensor:
+        if self.next_chunk_head is None:
+            return super()._clip_grad_norm(model)
+        parameters = [*model.parameters(), *self.next_chunk_head.parameters()]
+        return self.accelerator.clip_grad_norm_(parameters, self.args.max_grad_norm)
 
     def _create_model_optimizer(self, model: PreTrainedModel | None) -> torch.optim.Optimizer:
         multiplier = self.args.input_lr_multiplier
