@@ -212,7 +212,9 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         )
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
-    block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
+    block_size = resolve_block_size(
+        data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
+    )
     if isinstance(model, SpanLM):
         check_whole_spans(data_args.block_size, model.config.span_length)
     blocks = partial(
