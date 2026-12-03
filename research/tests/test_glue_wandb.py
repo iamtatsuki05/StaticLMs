@@ -154,7 +154,7 @@ def records(path: Path) -> list[Any]:
             partial = b''
     parsed = []
     for piece in pieces:
-        record = wandb_internal_pb2.Record()
+        record = wandb_internal_pb2.Record()  # type: ignore[attr-defined]  # generated; its stubs lack Record
         record.ParseFromString(piece)
         parsed.append(record)
     return parsed
