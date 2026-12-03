@@ -139,10 +139,16 @@ def test_a_budget_reads_the_blocks_staticlm_tokenize_stores(
     stored_order = np.concatenate(stored)
     in_order = _in_order(tokenizer, files)
     np.testing.assert_array_equal(in_order, stored_order)
-    # Every document is [CLS] ... [SEP], as in the stored blocks: each [CLS] but the first follows a [SEP].
-    ids = in_order.ravel()
-    starts = np.flatnonzero(ids == tokenizer.cls_token_id)
-    assert len(starts) > 4000 and (ids[starts[1:] - 1] == tokenizer.sep_token_id).all()
+    # Every document is [CLS] ... [SEP], as in the stored blocks: within a unit, each [CLS] but the first follows
+    # a [SEP] (a unit's tokens after its last full block are dropped).
+    documents = 0
+    for path in files:
+        for unit in range(3):
+            ids = tokenize_rows(path, unit, tokenizer, BLOCK, True, 1000).ravel()
+            starts = np.flatnonzero(ids == tokenizer.cls_token_id)
+            assert starts[0] == 0 and (ids[starts[1:] - 1] == tokenizer.sep_token_id).all()
+            documents += len(starts)
+    assert documents > 4900
     for budget in (1000, len(stored[0]) + 77):
         streamed = _blocks(_stream(tokenizer, [Source('web', tuple(files))], total_blocks=budget))
         assert _multiset(streamed) == _multiset(stored_order[:budget])
