@@ -21,13 +21,16 @@ opened with `OnnxBackend.from_pretrained(..., num_threads=...)`. Per model, int8
   cumulative distribution, per row, in batches of 1, 4 and 16 rows.
 
 In each of `--rounds` rounds every (what, C, L) of a model, int8 setting and thread count is measured once, in a fresh
-random order; a value is the median of `--calls` calls after one call that is not timed. Before timing, the tuned
-call's scores are checked against `OnnxBackend.logits` on the same tokens; the tool exits 1 if they differ.
+random order; a value is the median of `--calls` calls after one call that is not timed (`library` is a mean, as
+above). Before timing, the tuned call's scores at every (C, L) are checked against `OnnxBackend.logits` on the same
+tokens; the tool exits 1 if they differ.
 
 Writes OUT/blockcall.csv (`model,quantize,threads,what,context,positions,round,ms`), OUT/profile.csv (ONNX Runtime's
 profile of `step` at the largest context, `calls` calls per L: kernel ms per call by operator type, and `run` for the
 whole call inside ONNX Runtime) and OUT/run.json (versions, machine type, affinity, load, arguments). The buffers
-of `step` are exactly C + L long and C is the same on every call, so u is a lower bound for a loop whose cache grows.
+of `step` are exactly C + L long and C is the same on every call, so step(1), the unit of P3's design, is a lower
+bound for a loop whose cache grows. With the defaults C + L reaches 640, past the ladder's trained 512 positions: the
+timing does not depend on it, but no real decode of these models runs those cells.
 """
 
 import argparse
@@ -282,11 +285,13 @@ def bench(
             options.add_session_config_entry('session.intra_op.allow_spinning', '0')
             output = ort.InferenceSession(str(output_path), options, providers=['CPUExecutionProvider'])
             states = {c: prefill(backend.session, ids) for c, ids in contexts.items()}
-            first = Step(backend.session, states[args.contexts[0]], args.contexts[0], max(args.positions), vocab)
-            difference = check(backend, contexts[args.contexts[0]], first)
-            if not difference <= TOLERANCE:
-                print(f'FAIL {name} {quantize} {threads}: tuned scores differ by {difference:.3g}', file=sys.stderr)
-                failed += 1
+            for c in args.contexts:
+                for n in args.positions:
+                    difference = check(backend, contexts[c], Step(backend.session, states[c], c, n, vocab))
+                    if not difference <= TOLERANCE:
+                        print(f'FAIL {name} {quantize} {threads} C={c} L={n}: tuned scores differ by '
+                              f'{difference:.3g}', file=sys.stderr)  # fmt: skip
+                        failed += 1
             cells = [('step', c, n) for c in args.contexts for n in args.positions]
             cells += [('output', 0, n) for n in args.positions] + [('library', c, 1) for c in args.contexts]
             rng = random.Random(f'{name}/{quantize}/{threads}')

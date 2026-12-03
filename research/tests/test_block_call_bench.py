@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from staticlm import export_dynamic_quantized_onnx_model, export_onnx_model
 from tests.backend.models import V, save_model
 
 onnx = pytest.importorskip('onnx')
@@ -87,6 +88,28 @@ def test_the_output_layer_scores_every_row_with_int8_weights(tmp_path: Path) -> 
     expected = output.x @ weight.T + bias
     assert output.y.shape == (3, V)
     np.testing.assert_allclose(output.y, expected, atol=0.02 * np.abs(expected).max())
+
+
+def test_the_timed_output_layer_is_the_step_graphs_own_int8_layer(tmp_path: Path) -> None:
+    save_model(tmp_path / 'saved', body='lfm2')
+    export_onnx_model(str(tmp_path / 'saved'))
+    export_dynamic_quantized_onnx_model(str(tmp_path / 'saved'), layers='output')
+    tool.output_layer(tmp_path / 'saved', tmp_path / 'output.onnx')
+
+    def quantized(path: Path) -> tuple[list[np.ndarray], list[str]]:
+        graph = onnx.load(path).graph
+        arrays = {i.name: onnx.numpy_helper.to_array(i) for i in graph.initializer}
+        (weight,) = [name for name in arrays if name.endswith('_quantized')]
+        stem = weight.removesuffix('_quantized')
+        ops = [n.op_type for n in graph.node if 'Quantize' in n.op_type or 'Integer' in n.op_type]
+        return [arrays[stem + suffix] for suffix in ('_quantized', '_scale', '_zero_point')], ops
+
+    library, library_ops = quantized(tmp_path / 'saved' / 'onnx' / 'model_qint8_output.onnx')
+    timed, timed_ops = quantized(tmp_path / 'output.onnx')
+    assert timed_ops == library_ops
+    for a, b in zip(timed, library, strict=True):
+        assert a.dtype == b.dtype
+        np.testing.assert_array_equal(a, b)
 
 
 def test_a_tuned_call_leaves_the_cache_that_reading_its_tokens_leaves(tmp_path: Path) -> None:
