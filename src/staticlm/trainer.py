@@ -18,6 +18,7 @@ from torch import nn
 from transformers import (
     PreTrainedModel,
     PreTrainedTokenizerBase,
+    SchedulerType,
     Trainer,
     TrainerCallback,
     TrainerControl,
@@ -32,7 +33,7 @@ from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
 from staticlm.sources import SourceStream
-from staticlm.training_args import StaticLMTrainingArguments
+from staticlm.training_args import StaticLMTrainingArguments, wsd_kwargs
 
 RESULT_KEYS = ('train_loss', 'eval_loss', 'eval_perplexity', 'num_input_tokens_seen')
 """The logged values a model card lists, each the last one logged."""
@@ -569,6 +570,15 @@ class StaticLMTrainer(Trainer):
     def _read_token_count(self) -> None:
         readers_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
         self.token_counter.read(self.state, self.accelerator, readers_per_batch)
+
+    def create_scheduler(
+        self, num_training_steps: int, optimizer: torch.optim.Optimizer | None = None
+    ) -> torch.optim.lr_scheduler.LRScheduler:
+        if self.lr_scheduler is None and self.args.lr_scheduler_type == SchedulerType.WARMUP_STABLE_DECAY:
+            # Resolved here, where the steps are known; the model card then records the decay in steps.
+            given = self.args.lr_scheduler_kwargs
+            self.args.lr_scheduler_kwargs = wsd_kwargs(given if isinstance(given, dict) else {}, num_training_steps)
+        return super().create_scheduler(num_training_steps, optimizer)
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         if not self.args.use_muon or self.optimizer is not None:

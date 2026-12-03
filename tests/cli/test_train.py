@@ -327,6 +327,28 @@ def test_wsd_schedule_warms_up_holds_then_decays_linearly(train_config: dict[str
     assert f[60:] == pytest.approx([1 - step / 40 for step in range(41)])
 
 
+def test_the_default_schedule_is_wsd_with_a_linear_decay_over_the_last_30_percent(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    f = _lr_factors(train_config, parse, warmup_steps=10)
+    assert f[:11] == pytest.approx([step / 10 for step in range(11)])
+    assert f[10:71] == pytest.approx([1.0] * 61)
+    assert f[70:] == pytest.approx([1 - step / 30 for step in range(31)])
+
+
+def test_wsd_num_decay_steps_below_1_is_a_share_of_the_steps(train_config: dict[str, Any], parse: Parse) -> None:
+    kwargs = {'num_decay_steps': 0.4, 'decay_type': 'linear', 'min_lr_ratio': 0.0}
+    assert _lr_factors(train_config, parse, warmup_steps=0.1, lr_scheduler_kwargs=kwargs) == _wsd_factors(
+        train_config, parse, 'linear'
+    )
+
+
+@pytest.mark.parametrize('decay', [1.5, -1, '0.3', True])
+def test_wsd_num_decay_steps_must_be_steps_or_a_share(train_config: dict[str, Any], parse: Parse, decay: Any) -> None:
+    with pytest.raises(ValueError, match='num_decay_steps of warmup_stable_decay must be'):
+        parse(train_config | {'lr_scheduler_kwargs': {'num_decay_steps': decay}})
+
+
 def test_wsd_schedule_can_still_decay_with_a_cosine(train_config: dict[str, Any], parse: Parse) -> None:
     f = _wsd_factors(train_config, parse, 'cosine')
     assert f[10:61] == pytest.approx([1.0] * 51)

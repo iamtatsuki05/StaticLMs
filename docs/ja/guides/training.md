@@ -198,18 +198,18 @@ embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 
 ## 学習率の scheduler
 
-`lr_scheduler_type` で選びます。同梱の既定は WSD(warmup、stable、decay)です。
+`lr_scheduler_type` で選びます。既定は WSD(warmup、stable、decay)で、Trainer の既定の `linear` とは違います。`lr_scheduler_kwargs` を指定しなければ、`warmup_steps`(既定は 0)の warmup の後、最後の 30% の step で 0 まで線形に下げます。同梱の設定は schedule をすべて書いています。
 
 ```yaml
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03            # 1 未満の値は max_steps に対する比
 lr_scheduler_kwargs:
-  num_decay_steps: 3000       # 10,000 step の 30%。stable は残りの step
+  num_decay_steps: 3000       # 10,000 step の 30%(0.3 と書いても同じ)。stable は残りの step
   decay_type: linear
   min_lr_ratio: 0.0
 ```
 
-decay は線形で、学習率は最大値から最後の step の `min_lr_ratio` × 最大値まで直線で下がります。WSD を使う同梱の設定は、どれも `decay_type: linear` を指定しています。cosine で下げたいときは `decay_type: cosine` にします(コマンドラインなら `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`)。transformers にはもう 1 つ `1-sqrt` もあります。`decay_type` を省略すると、transformers は cosine で下げるので、省略しないでください。
+`num_decay_steps` は step 数か、1 未満の小数なら学習の step 数に対する比です。decay は線形で、学習率は最大値から最後の step の `min_lr_ratio` × 最大値まで直線で下がります。`lr_scheduler_kwargs` に `num_decay_steps` と `decay_type` がなければ、staticlm が `num_decay_steps: 0.3` と `decay_type: linear` を補います(transformers のままだと cosine で下げ、`num_decay_steps` がないと動きません)。cosine で下げたいときは `decay_type: cosine` にします(コマンドラインなら `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`)。transformers にはもう 1 つ `1-sqrt` もあります。
 
 以前の版の同梱設定は cosine で下げていました([changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md) を参照)。その設定で学習したモデルと、[research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md) にある WSD の実測値は、cosine の decay を使っています。
 

@@ -4,7 +4,6 @@ AutoTP tensor parallelism."""
 from dataclasses import dataclass, field
 from typing import Any
 
-from transformers import TrainingArguments
 from transformers.trainer_utils import SchedulerType
 
 from staticlm.training_args import StaticLMTrainingArguments, autotp_size, load_deepspeed_config, world_size
@@ -255,7 +254,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             raise ValueError(
                 f'unknown custom_lr_scheduler {self.custom_lr_scheduler!r}, choose from {sorted(CUSTOM_SCHEDULERS)}'
             )
-        if self.lr_scheduler_type != SchedulerType(TrainingArguments.lr_scheduler_type):
+        if self.lr_scheduler_type != SchedulerType(StaticLMTrainingArguments.lr_scheduler_type):
             raise ValueError(
                 f'custom_lr_scheduler={self.custom_lr_scheduler!r} replaces lr_scheduler_type, '
                 f'but lr_scheduler_type is also set to {SchedulerType(self.lr_scheduler_type).value!r}'

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from accelerate.utils.deepspeed import HfDeepSpeedConfig
-from transformers import TrainingArguments
+from transformers import SchedulerType, TrainingArguments
 from transformers.trainer_pt_utils import AcceleratorConfig
 from transformers.training_args import OptimizerNames
 from transformers.utils import is_accelerate_available, strtobool
@@ -73,6 +73,23 @@ def per_device_batch_size(global_batch_size: int, data_parallel: int, accumulati
     return global_batch_size // windows_per_micro_batch
 
 
+WSD_DEFAULTS: dict[str, Any] = {'num_decay_steps': 0.3, 'decay_type': 'linear'}
+"""What `warmup_stable_decay` uses for the `lr_scheduler_kwargs` that leave these out: a straight-line decay to
+`min_lr_ratio` (transformers' default 0) over the last 30% of the steps. transformers would decay with a cosine and
+needs `num_decay_steps`."""
+
+
+def wsd_kwargs(lr_scheduler_kwargs: dict[str, Any], num_training_steps: int) -> dict[str, Any]:
+    """`lr_scheduler_kwargs` of `warmup_stable_decay` over `num_training_steps` steps, completed with `WSD_DEFAULTS`
+    and with a `num_decay_steps` below 1 read as a share of the steps."""
+    kwargs = lr_scheduler_kwargs | {
+        key: value for key, value in WSD_DEFAULTS.items() if key not in lr_scheduler_kwargs
+    }
+    if isinstance(kwargs['num_decay_steps'], float):
+        kwargs['num_decay_steps'] = round(kwargs['num_decay_steps'] * num_training_steps)
+    return kwargs
+
+
 MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
 """Values of `optim` that `use_muon` can pair with Muon."""
 
@@ -85,6 +102,11 @@ class StaticLMTrainingArguments(TrainingArguments):
     `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
 
     Args:
+        lr_scheduler_type (`str` or `SchedulerType`, *optional*, defaults to `'warmup_stable_decay'`):
+            The Trainer's option, WSD by default in staticlm (`linear` in the Trainer); any transformers schedule
+            (`cosine`, `cosine_with_min_lr`, `linear`, ...) can be chosen. Without them in `lr_scheduler_kwargs`, WSD
+            decays linearly (`decay_type: linear`) over the last 30% of the steps (`num_decay_steps: 0.3`). Its
+            `num_decay_steps` is a number of steps, or, as a float below 1, a share of the training steps.
         logging_nan_inf_filter (`bool`, *optional*, defaults to `False`):
             The Trainer's option, false by default in StaticLM (true in the Trainer). When true, every step checks its
             loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average of the others,
@@ -106,6 +128,16 @@ class StaticLMTrainingArguments(TrainingArguments):
     """
 
     _argument_group_name: ClassVar[str] = 'training'
+
+    lr_scheduler_type: SchedulerType | str = field(
+        default='warmup_stable_decay',
+        metadata={
+            'help': "The Trainer's option, WSD by default in staticlm (linear in the Trainer); any transformers "
+            'schedule (cosine, cosine_with_min_lr, linear, ...) can be chosen. Without them in lr_scheduler_kwargs, '
+            'WSD decays linearly (decay_type: linear) over the last 30%% of the steps (num_decay_steps: 0.3). Its '
+            'num_decay_steps is a number of steps, or, as a float below 1, a share of the training steps.'
+        },
+    )
 
     global_batch_size: int | None = field(
         default=None,
@@ -158,6 +190,14 @@ class StaticLMTrainingArguments(TrainingArguments):
         if self.global_batch_size is not None:
             self._set_per_device_batch_size(self.global_batch_size)
         super().__post_init__()
+        if self.lr_scheduler_type == SchedulerType.WARMUP_STABLE_DECAY and isinstance(self.lr_scheduler_kwargs, dict):
+            decay = self.lr_scheduler_kwargs.get('num_decay_steps', 0)
+            steps = isinstance(decay, int) and not isinstance(decay, bool) and decay >= 0
+            if not (steps or isinstance(decay, float) and 0 < decay < 1):
+                raise ValueError(
+                    f'num_decay_steps of warmup_stable_decay must be a number of steps or a share of the steps below '
+                    f'1, got {decay!r}'
+                )
         assert isinstance(self.accelerator_config, AcceleratorConfig)  # resolved by TrainingArguments.__post_init__
         if self.accelerator_config.split_batches:
             raise ValueError(
