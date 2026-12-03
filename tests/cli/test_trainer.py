@@ -405,13 +405,13 @@ def test_pushes_from_two_threads_leave_the_trainers_hub_api_as_it_was() -> None:
     first_in, first_may_leave, first_left, second_in = (threading.Event() for _ in range(4))
 
     def first() -> None:
-        with _leaving_out_unpushed():
+        with _leaving_out_unpushed(lambda repo_id, token: False):
             first_in.set()
             first_may_leave.wait()
         first_left.set()
 
     def second() -> None:
-        with _leaving_out_unpushed():
+        with _leaving_out_unpushed(lambda repo_id, token: False):
             second_in.set()
             first_left.wait()
 

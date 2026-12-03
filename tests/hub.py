@@ -6,9 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
 from huggingface_hub import CommitOperationAdd, ModelCard, constants
-from huggingface_hub.errors import EntryNotFoundError
+from huggingface_hub.errors import RemoteEntryNotFoundError
 
 
 class FakeHub:
@@ -30,6 +31,7 @@ class FakeHub:
         monkeypatch.setattr('huggingface_hub.HfApi._validate_yaml', lambda api, content, **kwargs: ModelCard(content))
         monkeypatch.setattr('huggingface_hub.HfApi.file_exists', self._file_exists)
         monkeypatch.setattr('huggingface_hub.repocard.hf_hub_download', self._download)
+        monkeypatch.setattr('huggingface_hub.HfApi.hf_hub_download', self._download)
         # Any other call to the Hub raises OfflineModeIsEnabled before it sends a request.
         monkeypatch.setattr(constants, 'HF_HUB_OFFLINE', True)
 
@@ -71,7 +73,9 @@ class FakeHub:
 
     def _download(self, repo_id: str, filename: str, **kwargs: Any) -> str:
         if not self._file_exists(repo_id, filename):
-            raise EntryNotFoundError(f'{filename} is not in {repo_id}')
+            url = f'https://huggingface.co/{repo_id}/resolve/main/{filename}'
+            response = httpx2.Response(404, request=httpx2.Request('GET', url))
+            raise RemoteEntryNotFoundError(f'{filename} is not in {repo_id}', response=response)
         path = self._downloads / repo_id / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.repos[repo_id][filename])

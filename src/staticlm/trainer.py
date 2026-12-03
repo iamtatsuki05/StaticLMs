@@ -1,15 +1,19 @@
 import hashlib
+import logging
 import math
+import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, cast
 
 import torch
 import transformers.trainer
 from accelerate import Accelerator
 from huggingface_hub import CommitInfo, HfApi
+from huggingface_hub.errors import RemoteEntryNotFoundError
 from torch import nn
 from transformers import (
     PreTrainedModel,
@@ -23,7 +27,7 @@ from transformers import (
 from transformers.modelcard import extract_hyperparameters_from_trainer
 from transformers.trainer import TRAINING_ARGS_NAME
 
-from staticlm.model_card import write_model_card
+from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
 from staticlm.training_args import StaticLMTrainingArguments
@@ -31,24 +35,36 @@ from staticlm.training_args import StaticLMTrainingArguments
 RESULT_KEYS = ('train_loss', 'eval_loss', 'eval_perplexity', 'num_input_tokens_seen')
 """The logged values a model card lists, each the last one logged."""
 
-NOT_PUSHED = ('runs/*', TRAINING_ARGS_NAME)
+logger = logging.getLogger(__name__)
+
+NOT_PUSHED = ('runs/*', 'wandb/*', '.wandb/*', TRAINING_ARGS_NAME)
 """What the Trainer's pushes leave out besides transformers' `checkpoint-*` and `_*`, in `output_dir` and in an
-uploaded checkpoint: TensorBoard's default log directory, whose names hold the host name, and the pickled training
-arguments, which hold `output_dir` as given and `hub_token` when it is set. Both stay on disk."""
+uploaded checkpoint: TensorBoard's default log directory, whose names hold the host name; W&B's directory (`.wandb`
+with `WANDB_USE_DOT_WANDB`), there when `WANDB_DIR` or the working directory is `output_dir`, with W&B's logs and run
+files; and the pickled training
+arguments, which hold `output_dir` as given and `hub_token` when it is set. All stay on disk."""
 
 
 class _HubApiWithout:
-    """The Trainer's `HfApi`, whose `upload_folder` also leaves out `NOT_PUSHED`. The other calls go to the `HfApi`
-    itself, whose one upload thread keeps the pushes of a run in order."""
+    """The Trainer's `HfApi`, whose `upload_folder` also leaves out `NOT_PUSHED`, and `README.md` of `output_dir` when
+    `keeps_hub_card` says so. The other calls go to the `HfApi` itself, whose one upload thread keeps the pushes of a
+    run in order."""
 
-    def __init__(self, api: HfApi) -> None:
+    def __init__(self, api: HfApi, keeps_hub_card: Callable[[str, str | None], bool]) -> None:
         self._api = api
+        self._keeps_hub_card = keeps_hub_card
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._api, name)
 
     def upload_folder(self, *, ignore_patterns: list[str] | None = None, **kwargs: Any) -> Any:
-        return self._api.upload_folder(ignore_patterns=[*(ignore_patterns or []), *NOT_PUSHED], **kwargs)
+        ignore = [*(ignore_patterns or []), *NOT_PUSHED]
+        # Only the upload of output_dir (no path_in_repo) can hold the card, and before the end of training
+        # output_dir has none to upload; an uploaded checkpoint has none either.
+        has_card = kwargs.get('path_in_repo') is None and (Path(kwargs['folder_path']) / 'README.md').exists()
+        if has_card and self._keeps_hub_card(kwargs['repo_id'], kwargs.get('token')):
+            ignore.append('README.md')
+        return self._api.upload_folder(ignore_patterns=ignore, **kwargs)
 
 
 _PUSH_LOCK = threading.RLock()
@@ -56,12 +72,12 @@ _PUSH_LOCK = threading.RLock()
 
 
 @contextmanager
-def _leaving_out_unpushed() -> Iterator[None]:
+def _leaving_out_unpushed(keeps_hub_card: Callable[[str, str | None], bool]) -> Iterator[None]:
     # Trainer.push_to_hub and Trainer._push_from_checkpoint fix their ignore patterns and upload through this
     # module-level function; replacing it during the call is the one place that reaches all three uploads.
     with _PUSH_LOCK:
         hf_api = transformers.trainer.hf_api
-        transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api()))
+        transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api(), keeps_hub_card))
         try:
             yield
         finally:
@@ -242,7 +258,8 @@ class StaticLMTrainer(Trainer):
     `num_input_tokens_seen`, counted by `InputTokenCounter` unless `include_num_input_tokens_seen` turns on the
     Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
-    Every push to the Hub, at the end (`push_to_hub`) and during training (`hub_strategy`), leaves out `NOT_PUSHED`.
+    Every push to the Hub, at the end (`push_to_hub`) and during training (`hub_strategy`), leaves out `NOT_PUSHED`,
+    and `README.md` when the repository holds a card staticlm did not write (`keeps_hub_card`).
 
     Args:
         card_datasets (`list[str]`, *optional*):
@@ -278,6 +295,7 @@ class StaticLMTrainer(Trainer):
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
+        self._hub_card_kept_logged = False
 
     def train(self, *args: Any, **kwargs: Any) -> Any:
         """`Trainer.train`, after checking that every process holds the same static tables and recording the
@@ -381,13 +399,55 @@ class StaticLMTrainer(Trainer):
         )
 
     def push_to_hub(self, *args: Any, **kwargs: Any) -> CommitInfo:
-        """`Trainer.push_to_hub`, which leaves `NOT_PUSHED` out of the upload as well."""
-        with _leaving_out_unpushed():
+        """`Trainer.push_to_hub`, which leaves `NOT_PUSHED` out of the upload as well, and `README.md` when the
+        repository holds a card staticlm did not write (`keeps_hub_card`)."""
+        with _leaving_out_unpushed(self.keeps_hub_card):
             return super().push_to_hub(*args, **kwargs)
 
     def _push_from_checkpoint(self, checkpoint_folder: str) -> None:
-        with _leaving_out_unpushed():
+        with _leaving_out_unpushed(self.keeps_hub_card):
             super()._push_from_checkpoint(checkpoint_folder)
+
+    def keeps_hub_card(self, repo_id: str, token: str | None) -> bool:
+        """Whether a push leaves `README.md` of `output_dir` out, so as to keep the card of the Hub repository.
+
+        It does when the repository's card on its default branch was not written by staticlm (it has no `MARKER`),
+        and also when the card cannot be read, as without a network: that push then goes on without the card. A
+        repository without a card, or with a card staticlm wrote, gets the card of this run. Every push that would
+        upload a card reads the card again, so a card written into the repository during training is kept.
+
+        Args:
+            repo_id (`str`):
+                The repository the push uploads to.
+            token (`str`, *optional*):
+                The token of the push.
+
+        Returns:
+            `bool`: `True` to leave `README.md` out of the push.
+        """
+        try:
+            # A cache of its own: hf_hub_download falls back to a cached copy, perhaps an old card, when the Hub
+            # cannot be reached.
+            with tempfile.TemporaryDirectory() as cache:
+                path = HfApi().hf_hub_download(repo_id, 'README.md', cache_dir=cache, token=token)
+                card = Path(path).read_bytes()
+        except RemoteEntryNotFoundError:
+            return False
+        # Any failure, of the Hub, the connection or the download: keeping the card is the safe side, and a check
+        # must not stop training.
+        except Exception as error:  # noqa: BLE001
+            logger.warning(f'left README.md out of this push to {repo_id}: its card could not be read ({error!r})')
+            return True
+        if MARKER.encode() in card:
+            return False
+        if not self._hub_card_kept_logged:
+            self._hub_card_kept_logged = True
+            output_dir = self.args.output_dir
+            logger.warning(
+                f'the card of {repo_id} was not written by staticlm, so the pushes of this run leave README.md out; '
+                f'the card of this run is {output_dir}/README.md'
+            )
+        return True
 
     def _check_static_tables_match(self) -> None:
         # DDP and DeepSpeed broadcast no buffer, the static tables included, so each process trains with the tables

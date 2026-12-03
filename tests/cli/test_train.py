@@ -92,6 +92,13 @@ def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
 
 # TensorBoard's default log directory as the Trainer names it, written by the test so that it needs no tensorboard.
 RUNS = 'runs/Dec01_00-00-00_somehost/events.out.tfevents.0.somehost.0'
+# What W&B writes into WANDB_DIR, here output_dir: a run directory, its link latest-run, and its logs.
+WANDB = (
+    'wandb/offline-run-20261201_000000-abcd1234/run-abcd1234.wandb',
+    'wandb/latest-run/files/output.log',
+    'wandb/debug.log',
+    '.wandb/debug.log',  # the directory's name with WANDB_USE_DOT_WANDB
+)
 
 
 def _files(directory: Path) -> set[str]:
@@ -99,7 +106,7 @@ def _files(directory: Path) -> set[str]:
 
 
 @pytest.mark.parametrize('push', ['staticlm train', 'push_to_hub()', 'every_save', 'checkpoint', 'all_checkpoints'])
-def test_a_push_leaves_out_the_tensorboard_logs_and_the_training_arguments(
+def test_a_push_leaves_out_the_logs_and_the_training_arguments(
     train_config: dict[str, Any], parse: Parse, hub: FakeHub, push: str
 ) -> None:
     # hub_always_push: a push still running would otherwise skip the next one.
@@ -108,8 +115,9 @@ def test_a_push_leaves_out_the_tensorboard_logs_and_the_training_arguments(
         strategy = 'end' if push == 'staticlm train' else push
         train_config.update(push_to_hub=True, hub_model_id='user/tiny', hub_strategy=strategy)
     output_dir = Path(train_config['output_dir'])
-    (output_dir / RUNS).parent.mkdir(parents=True)
-    (output_dir / RUNS).write_bytes(b'events')
+    for log in (RUNS, *WANDB):
+        (output_dir / log).parent.mkdir(parents=True, exist_ok=True)
+        (output_dir / log).write_bytes(b'log')
 
     if push == 'push_to_hub()':
         trainer = build_trainer(parse(train_config))
@@ -119,7 +127,7 @@ def test_a_push_leaves_out_the_tensorboard_logs_and_the_training_arguments(
         train(parse(train_config))
 
     on_disk = _files(output_dir)
-    assert {RUNS, 'training_args.bin', 'checkpoint-4/training_args.bin'} <= on_disk
+    assert {RUNS, *WANDB, 'training_args.bin', 'checkpoint-4/training_args.bin'} <= on_disk
     uploaded = _files(hub.downloads_of('user/out' if push == 'push_to_hub()' else 'user/tiny'))
     assert {f for f in uploaded if '/' not in f} == {f for f in on_disk if '/' not in f} - {'training_args.bin'}
     folders = {'checkpoint': ['last-checkpoint'], 'all_checkpoints': ['checkpoint-2', 'checkpoint-4']}.get(push, [])
