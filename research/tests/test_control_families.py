@@ -86,6 +86,9 @@ FROZEN = {
     'llama': {'model.static_table'},
     'llama-nope': {'model.static_table'},
     'lstm': {'model.static_table'},
+    # A training-only objective leaves StaticLM's model.
+    'nextchunk': {'model.static_table'},
+    'meap': {'model.static_table'},
 }
 """The frozen tables each family holds, from its definition in the review's experiments."""
 TRAINED_INPUT = {
