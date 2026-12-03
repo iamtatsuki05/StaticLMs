@@ -28,7 +28,7 @@ def test_a_block_family_is_p1s_run_with_the_block_flag_and_no_downstream_suite(l
     p1 = run_flags(SIZE['S2'], PRESETS[preset].budget, rate, RECIPE)
 
     # P1's own flags (the base function's default), less the downstream suite, with half the micro-batch.
-    expected = re.sub(r' --downstream_eval_steps \d+', '', p1).replace(
+    expected = re.sub(r' --downstream_eval_first_step \d+', '', p1).replace(
         '--per_device_train_batch_size 128 --gradient_accumulation_steps 1',
         '--per_device_train_batch_size 64 --gradient_accumulation_steps 2',
     )
