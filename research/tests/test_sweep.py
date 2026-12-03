@@ -71,7 +71,7 @@ def root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def start(root: Path, slurm: FakeSlurm, max_jobs: int = 2) -> list[str]:
+def start(root: Path, slurm: FakeSlurm, max_jobs: int = 2, ignore_job: str | None = None) -> list[str]:
     return launch(
         root / 'grid.yaml',
         root,
@@ -79,6 +79,7 @@ def start(root: Path, slurm: FakeSlurm, max_jobs: int = 2) -> list[str]:
         max_jobs,
         'run.sbatch',
         '--partition p --mail-type=END',
+        ignore_job=ignore_job,
         queued=lambda: [*slurm.jobs, 'slm-other-job'],
         submit=slurm.submit,
     )
@@ -122,3 +123,12 @@ def test_a_failed_run_is_retried_until_it_has_failed_max_attempts_times(root: Pa
 def test_run_line_holds_the_runners_fields() -> None:
     run = Run('n', 'g', 'staticlm', '512,1024', 'c.yaml', '--seed 0')
     assert run.line().split('|') == ['n', 'g', 'staticlm', '512,1024', 'c.yaml', '--seed 0']
+
+
+def test_the_job_that_runs_the_launcher_as_it_ends_leaves_its_slot(root: Path) -> None:
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    (root / 'outputs' / 'g_S0_s0').mkdir()
+    (root / 'outputs' / 'g_S0_s0' / 'eval.json').write_text('{}')  # done, its job still in the queue
+    assert start(root, slurm, max_jobs=1) == []
+    assert start(root, slurm, max_jobs=1, ignore_job='slm-x-g_S0_s0') == ['g_S0_s1']

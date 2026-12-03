@@ -183,10 +183,14 @@ def launch(
     done_file: str = 'eval.json',
     max_attempts: int = 2,
     dry_run: bool = False,
+    ignore_job: str | None = None,
     queued: Callable[[], list[str]] = queued_job_names,
     submit: Callable[[list[str]], str] | None = None,
 ) -> list[str]:
-    """Submit what the queue has room for; returns the names of the runs submitted (or that would be)."""
+    """Submit what the queue has room for; returns the names of the runs submitted (or that would be).
+
+    `ignore_job` is a job name not to count as queued: the job that runs the launcher as it ends.
+    """
     name, runs = load_grid(grid_path)
     runs_dir = root / 'runs' / name
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -194,6 +198,8 @@ def launch(
         # Two jobs that end together both run the launcher; one at a time, so that a run is submitted once.
         fcntl.flock(lock, fcntl.LOCK_EX)
         jobs = queued()
+        if ignore_job in jobs:
+            jobs.remove(ignore_job)
         mine = [job for job in jobs if job.startswith(f'{job_prefix}-')]
         states = {
             run.name: run_state(root / 'outputs', run.name, done_file, f'{job_prefix}-{run.name}' in jobs)
@@ -254,6 +260,7 @@ def main(argv: list[str] | None = None) -> None:
     go.add_argument('--done_file', default='eval.json')
     go.add_argument('--max_attempts', type=int, default=2)
     go.add_argument('--dry_run', action='store_true')
+    go.add_argument('--ignore_job', help='A job name not to count as queued (the ending job that runs the launcher).')
     args = parser.parse_args(argv)
     if args.command == 'expand':
         _, runs = load_grid(args.grid)
@@ -269,6 +276,7 @@ def main(argv: list[str] | None = None) -> None:
         args.done_file,
         args.max_attempts,
         args.dry_run,
+        args.ignore_job,
     )
 
 
