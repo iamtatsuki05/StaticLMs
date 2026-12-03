@@ -26,6 +26,7 @@ def make_run(outputs: Path, name: str, tmp_path: Path) -> StaticLMForCausalLM:
     out = outputs / name
     model.save_pretrained(out)
     args = '--learning_rate 3e-3 --per_device_train_batch_size 128 --per_device_train_batch_size 32 --seed 1'
+    args += ' --lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {"num_decay_steps":3230}'
     (out / 'run_record.txt').write_text(
         f'name={name}\ngroup=p1-pilot\nargs={args}\ngpu=NVIDIA A100\ncommit=abc\njob=11\n'
     )
@@ -64,6 +65,10 @@ def test_the_table_has_a_row_per_finished_run_with_its_counts_and_scores(tmp_pat
     assert int(row['params_position']) == 32 * 16
     assert int(row['params_output']) == model.lm_head.weight.numel() + model.lm_head.bias.numel()
     assert row['per_device_train_batch_size'] == '32' and row['seed'] == '1'
+    assert (row['lr_scheduler_type'], row['lr_scheduler_kwargs']) == (
+        'warmup_stable_decay',
+        '{"num_decay_steps":3230}',
+    )
     assert float(row['tokens_per_sec_steady']) == 400.0 and float(row['max_memory_allocated_gib']) == 2.5
     assert (row['dev_ce'], row['dev_tokens'], row['sciq_0shot/acc']) == ('4.2', '5110', '0.3')
     assert row['wandb_run_id'] == 'v10j1' and row['gpu'] == 'NVIDIA A100'

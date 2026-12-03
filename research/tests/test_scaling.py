@@ -166,7 +166,11 @@ def test_the_body_and_the_schedule_are_arguments() -> None:
     decay = round(0.3 * steps('0.353'))
     assert f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{decay},' in run.flags
     default = next(run for run in expand(lr_sweep_grid()) if run.name == 'p1lr_d0.353_static_S2_x1_s0')
-    assert '--lr_scheduler_kwargs {"min_lr_rate":0.1}' in default.flags
+    default_decay = round(0.3 * steps('0.353'))
+    assert (
+        f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{default_decay},'
+        in default.flags
+    )
     assert 'num_key_value_heads=4,intermediate_size=683' in default.flags
     with pytest.raises(ValueError, match='cosine'):
         Recipe(schedule='linear:0').schedule_flags(10)

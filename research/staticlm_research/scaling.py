@@ -4,11 +4,14 @@
     python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json > p1_d0.706.yaml
     python -m staticlm_research.scaling fit TABLE.csv --budget 0.353 > fit.json
 
-The rules come from the P1 design (sections 2.1-2.5): eight Llama bodies (the decision of
-2026-12-03) with head dimension 64 and d_model / n_layer = 64; seven data budgets, 1/8 to 8 FineWeb files, read in file order so that a smaller budget is the
-start of a larger one; batch 128 x 512; cosine to 10% of the peak; warmup min(N_trainable tokens, 20% of the budget)
-with the StaticLM's N_trainable for both families; the learning rate 3e-3 x (N_trainable / 12.85M)^-0.36 as the
-centre of the sweep, then the power law fitted to the sweep's best rates.
+The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
+dimension 64 and d_model / n_layer = 64 (Llama by default, 2026-12-03; another body is an argument); seven data
+budgets, 1/8 to 8 FineWeb files, the first blocks of the token block directories in file order, so that a smaller
+budget is the start of a larger one; batch 128 x 512 (S4-S7 as 64 x 2); the schedule warmup_stable_decay with a
+linear decay to 0 over the last 30% of the run's steps (`wsd:0.3`, 2026-12-03: three cosine runs, to 0 and to 10%,
+were all behind it, and every exploration run used it), the warmup min(N_trainable tokens, 20% of the budget) with
+the StaticLM's N_trainable for both families; the learning rate 3e-3 x (N_trainable / 12.85M)^-0.36 as the centre of
+the sweep, then the power law fitted to the sweep's best rates.
 """
 
 import argparse
@@ -112,7 +115,7 @@ class Recipe:
         'hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads},num_key_value_heads={heads},'
         'intermediate_size={ffn}'
     )
-    schedule: str = 'cosine:0.1'
+    schedule: str = 'wsd:0.3'
 
     def overrides(self, size: Size) -> str:
         return self.size_overrides.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)

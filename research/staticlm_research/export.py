@@ -34,6 +34,7 @@ FLAGS = (
     'gradient_accumulation_steps',
     'warmup_steps',
     'lr_scheduler_type',
+    'lr_scheduler_kwargs',
     'max_train_samples',
     'seed',
 )
