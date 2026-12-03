@@ -110,10 +110,11 @@ class StaticLMConfig(PreTrainedConfig):
         output_static_model_sha256 (`str`, *optional*):
             `static_model_sha256` of the separate output table.
         score_masked_only (`bool`, *optional*, defaults to `False`):
-            `StaticLMForMaskedLM` with `labels` runs its transform and output layer on the masked positions alone (the
-            labels that are not -100) and returns their `(N, V)` logits, in place of `(B, T, V)`. The loss is the same,
-            and a step skips the output layer at the positions the loss ignores (85% of them at
-            `mlm_probability` 0.15). Without `labels`, every position is scored. The other models ignore it.
+            `StaticLMForMaskedLM` in training mode with `labels` runs its transform and output layer on the masked
+            positions alone (the labels that are not -100) and returns their `(N, V)` logits, in place of
+            `(B, T, V)`. The loss is the same, and a training step skips the output layer at the positions the loss
+            ignores (85% of them at `mlm_probability` 0.15). In eval mode, or without `labels`, every position is
+            scored, so evaluation and `Trainer.predict` see the usual `(B, T, V)` logits. The other models ignore it.
         classifier_pooling (`str`, *optional*, defaults to `'mean'`):
             How `StaticLMForSequenceClassification` reads a text from the hidden states: `mean` over the tokens that
             are not padding, or `cls`, the first token's (`[CLS]` in a BERT tokenizer's output).

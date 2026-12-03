@@ -132,9 +132,10 @@ def test_scoring_the_masked_positions_only_keeps_the_loss_and_the_gradients(outp
     for name, p in dense.named_parameters():
         if p.requires_grad:
             torch.testing.assert_close(sparse_grads[name].grad, p.grad)
-    # Without labels every position is scored.
+    # Without labels, and in eval mode, every position is scored.
     with torch.no_grad():
         assert sparse(inputs).logits.shape == (3, T, V)
+        assert sparse.eval()(inputs, labels=labels).logits.shape == (3, T, V)
 
 
 @pytest.mark.parametrize('body', sorted(BODIES))

@@ -1147,12 +1147,12 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
 
         Returns:
             `MaskedLMOutput`: `(B, T, V)` `logits` and, if `labels` is given, the mean cross-entropy `loss` over the
-            positions whose label is not `-100`. With `labels` and `config.score_masked_only`, the `(N, V)` logits of
-            those `N` positions alone, in row-major order.
+            positions whose label is not `-100`. In training mode with `labels` and `config.score_masked_only`, the
+            `(N, V)` logits of those `N` positions alone, in row-major order.
         """
         out = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
         hidden = out.last_hidden_state
-        if labels is not None and self.config.score_masked_only:
+        if labels is not None and self.config.score_masked_only and self.training:
             scored = labels != -100
             hidden, labels = hidden[scored], labels[scored]
         logits = self.lm_head(self.transform(hidden), self.output_table)
@@ -1170,8 +1170,8 @@ class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
     the state of its first token; `config.classifier_dropout` is the dropout before the linear layer. The loss is
     transformers' (`ForSequenceClassificationLoss`): with `config.num_labels` 1 a regression (mean squared error),
     else cross-entropy over the classes, or binary cross-entropy for multi-label float labels, as
-    `config.problem_type` says. `from_pretrained` of a checkpoint of either language model reads its body and starts
-    the classifier at random; transformers reports the language model's head as unexpected weights.
+    `config.problem_type` says. `from_pretrained` of a masked language model's checkpoint (or of the body alone) reads
+    its body and starts the classifier at random; transformers reports the masked head as unexpected weights.
 
     Args:
         config (`StaticLMConfig`):
@@ -1188,8 +1188,7 @@ class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
-        if config.num_labels is None:
-            raise ValueError('StaticLMForSequenceClassification needs config.num_labels (or id2label)')
+        assert config.num_labels is not None  # the config sets 2 labels when it is given none
         self.model = StaticLMModel(config, static_table)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.classifier = nn.Linear(config.get_text_config().hidden_size, config.num_labels)
@@ -1227,8 +1226,9 @@ class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
         else:
             if attention_mask is None:
                 attention_mask = torch.ones_like(input_ids)
-            weights = attention_mask[..., None].to(hidden.dtype)
-            pooled = (hidden * weights).sum(dim=1) / weights.sum(dim=1).clamp(min=1)
+            weights = attention_mask[..., None]
+            # The count in float32: bf16 holds integers exactly only up to 256.
+            pooled = (hidden * weights.to(hidden.dtype)).sum(dim=1) / weights.sum(dim=1).float().clamp(min=1)
         logits = self.classifier(self.dropout(pooled))
         loss = None
         if labels is not None:

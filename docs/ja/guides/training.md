@@ -114,7 +114,7 @@ staticlm train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --tex
 
 `examples/config/train/mlm_static.yaml` は、幅 256 の BERT の層 1 つ(`examples/config/model/mlm_static.json`)を static な入力で学習します。幅、ブロック、トークン数、schedule は `lm_static.yaml` と同じです。BERT の config には、言語モデルと同じく `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 と書き(BERT の既定値は 0.1)、`type_vocab_size: 1` にしています。staticlm は `token_type_ids` を読まないので、BERT はどの位置にも 1 行目の token type を足し、2 行目は学習されないからです。
 
-model の config に `score_masked_only: true`(または `--config_overrides score_masked_only=true`)と書くと、学習の step は transform と出力層を、マスクした位置だけで計算します。loss と勾配は変わりません。小さいモデルの step で最も大きい出力層が、すべての位置ではなく `mlm_probability` の割合の位置だけを計算します。このときモデルは、`labels` を受け取ると、マスクした位置だけの logits を `(B, T, V)` ではなく `(N, V)` で返します。`labels` がなければ、これまでどおりすべての位置を計算します。
+model の config に `score_masked_only: true`(または `--config_overrides score_masked_only=true`)と書くと、学習の step は transform と出力層を、マスクした位置だけで計算します。loss と勾配は変わりません。小さいモデルの step で最も大きい出力層が、すべての位置ではなく `mlm_probability` の割合の位置だけを計算します。このときモデルは、training mode で `labels` を受け取ると、マスクした位置だけの logits を `(B, T, V)` ではなく `(N, V)` で返します。eval mode(評価や `Trainer.predict`)や `labels` がないときは、これまでどおりすべての位置を計算します。
 
 ### 文埋め込みモデルとして使う
 

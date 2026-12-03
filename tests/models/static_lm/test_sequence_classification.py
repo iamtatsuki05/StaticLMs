@@ -42,6 +42,9 @@ def test_mean_pooling_gives_a_text_the_same_logits_alone_and_padded_in_a_batch(b
         other = model(other_padding, attention_mask=mask).logits
 
     torch.testing.assert_close(padded[:1], alone)
+    with torch.no_grad():
+        states = model.model(short).last_hidden_state
+    torch.testing.assert_close(alone, model.classifier(states.mean(dim=1)))
     torch.testing.assert_close(other, padded)
 
 

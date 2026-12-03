@@ -114,7 +114,7 @@ The blocks are the same as for the language model. transformers' `DataCollatorFo
 
 `examples/config/train/mlm_static.yaml` trains one BERT layer of width 256 (`examples/config/model/mlm_static.json`) on the static input, with the width, blocks, token budget and schedule of `lm_static.yaml`. Its BERT config states `hidden_dropout_prob` and `attention_probs_dropout_prob` as 0.0, like the language models (BERT's default is 0.1), and `type_vocab_size: 1`: staticlm does not read `token_type_ids`, so BERT adds its first token-type row at every position and a second row would never be trained.
 
-`score_masked_only: true` in the model config (or `--config_overrides score_masked_only=true`) makes a training step run the transform and the output layer on the masked positions alone: the loss and the gradients are the same, and the output layer, the largest part of a small model's step, works on `mlm_probability` of the positions instead of all of them. The model then returns the logits of the masked positions alone, `(N, V)` in place of `(B, T, V)`, when it gets `labels`; without `labels` it scores every position as before.
+`score_masked_only: true` in the model config (or `--config_overrides score_masked_only=true`) makes a training step run the transform and the output layer on the masked positions alone: the loss and the gradients are the same, and the output layer, the largest part of a small model's step, works on `mlm_probability` of the positions instead of all of them. In training mode with `labels` the model then returns the logits of the masked positions alone, `(N, V)` in place of `(B, T, V)`; in eval mode (evaluation, `Trainer.predict`) or without `labels` it scores every position as before.
 
 ### Use as a sentence encoder
 
