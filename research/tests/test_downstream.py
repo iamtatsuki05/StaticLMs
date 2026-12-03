@@ -166,6 +166,19 @@ def test_doubling_steps_are_evenly_spaced_in_log_steps() -> None:
     assert sorted(downstream.doubling_steps(64, 64)) == [64]
 
 
+@pytest.mark.parametrize(
+    ('steps', 'minutes', 'first', 'points'),
+    [(5383, 5, 4096, 2), (86128, 156, 4096, 10), (689024, 1200, 64, 28), (7629395, 13500, 64, 35)],
+    ids=['S0 0.353B: the floor', 'S3 5.65B', 'S3 45.2B', 'S3 0.5T'],
+)
+def test_the_first_scored_step_keeps_the_scores_within_their_share_of_a_run(
+    steps: int, minutes: float, first: int, points: int
+) -> None:
+    assert downstream.first_step_for(steps, minutes * 60) == first
+    assert len(downstream.doubling_steps(first, steps)) == points
+    assert downstream.doubling_steps(first, steps) <= downstream.doubling_steps(64, steps)  # the same grid
+
+
 def test_a_resumed_run_scores_the_doubling_steps_of_an_unbroken_run_once_each(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
