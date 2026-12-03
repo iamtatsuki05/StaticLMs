@@ -59,9 +59,8 @@ INCOMPLETE = 'incomplete'
 IDENTITY = 'run_identity.json'
 """The file in `output_dir` that records the code commit and the arguments a chunked run started with."""
 
-UNRECORDED = ('logging_dir', 'max_train_hours', 'resume_despite_changes', 'resume_from_checkpoint')
-"""Training arguments a resumed chunk may change: the log directory's default holds the time, the time limit is the
-job's, not the run's."""
+UNRECORDED = ('max_train_hours', 'resume_despite_changes', 'resume_from_checkpoint')
+"""Training arguments a resumed chunk may change: the time limit is the job's, not the run's."""
 
 
 def code_commit() -> str | None:
@@ -214,6 +213,10 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
     with args.main_process_first(desc='tokenizing and grouping the texts'):
         train_dataset = blocks('train', count=data_args.max_train_samples)
+        count = data_args.max_train_samples
+        if count is not None and isinstance(train_dataset, Dataset) and len(train_dataset) < count:
+            # first_blocks takes what there is; a budget must not shrink without a word.
+            raise ValueError(f'max_train_samples is {count} blocks, but the training data hold {len(train_dataset)}')
         eval_dataset = None
         if args.do_eval:
             eval_dataset = blocks('validation', count=data_args.max_eval_samples)
@@ -287,8 +290,9 @@ def train(arguments: ParsedArguments) -> Path:
         (output_dir / INCOMPLETE).write_text(f'{trainer.state.global_step}\n')
         logger.info(f'stopped by max_train_hours at step {trainer.state.global_step} of {trainer.state.max_steps}')
         return output_dir
-    (output_dir / INCOMPLETE).unlink(missing_ok=True)
     saved = save_final_model(trainer)
+    # After the save: a save that fails or is killed leaves the run resumable from its last checkpoint.
+    (output_dir / INCOMPLETE).unlink(missing_ok=True)
     if args.max_train_hours is not None:
         # The checkpoints only served to resume; the finished model is saved at the root.
         for checkpoint in output_dir.glob('checkpoint-*'):

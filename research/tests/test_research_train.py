@@ -348,3 +348,9 @@ def test_a_static_lm_whose_body_has_no_position_limit_trains_with_a_block_size(
     )
     trainer.train()
     assert trainer.state.global_step == 2
+
+
+def test_a_budget_larger_than_the_training_data_is_refused(train_config: dict[str, Any], parse: Parse) -> None:
+    # The training text cuts into 999 blocks of 8.
+    with pytest.raises(ValueError, match='max_train_samples is 5000 blocks, but the training data hold 999'):
+        build_trainer(parse(train_config | {'max_train_samples': 5000}))

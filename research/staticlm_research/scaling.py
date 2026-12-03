@@ -39,7 +39,7 @@ TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008')
 MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
 300-step pilots: at 128, S3 runs on a 3090 (14.8 GiB peak) and S4 runs out of memory there (the fp32 loss over the
-logits asks for 7.2 GiB more, job 81863); S7 at 64 x 2 peaks at 16.5 GiB on an A6000. So with these micro-batches
+logits asks for 7.2 GiB more); S7 at 64 x 2 peaks at 16.5 GiB on an A6000. So with these micro-batches
 every size fits an A100, A6000 or 3090."""
 
 
@@ -238,6 +238,13 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
                 params[size] = int(row['params_trainable'])
         if not points:
             continue
+        # A size whose sweep lacks a rate (a run that failed or never finished) is left out of the fit, by name.
+        missing = sorted(size for size, p in points.items() if len(p) < len(LR_MULTIPLIERS))
+        points = {size: p for size, p in points.items() if size not in missing}
+        if len(points) < 3:
+            raise ValueError(
+                f'{family}: {len(points)} sizes have a complete sweep, the fit needs at least 3; incomplete: {missing}'
+            )
         best = {size: best_lr(sorted(p)) for size, p in points.items()}
         n = [params[size] for size in sorted(best)]
         lr = [best[size][0] for size in sorted(best)]
@@ -245,6 +252,7 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
         result[family] = {
             'slope': float(slope),
             'intercept': float(intercept),
+            'incomplete_sizes': missing,
             'best': {
                 size: {'lr': lr_, 'at_edge': edge, 'params_trainable': params[size]}
                 for size, (lr_, edge) in best.items()

@@ -131,16 +131,46 @@ class RunState:
     done: bool
     queued: bool
     failures: int
+    stalled: bool = False
+
+
+def progress(out: Path) -> str:
+    """What a job of a run can advance: `trained` once the run has its `eval.json`; before that the step in
+    `incomplete` that a stop at the time limit wrote; empty for none (no run yet, or a job that did not stop on its
+    own: `started`)."""
+    if (out / 'eval.json').exists():
+        return 'trained'
+    marker = out / INCOMPLETE
+    text = marker.read_text().strip() if marker.exists() else ''
+    return text if text.isdigit() else ''
+
+
+def advanced(before: str, now: str) -> bool:
+    if now == 'trained':
+        return before != 'trained'
+    return now.isdigit() and (not before.isdigit() or int(now) > int(before))
 
 
 def run_state(outputs: Path, name: str, done_file: str, queued: bool) -> RunState:
-    """`failures` counts the attempts the runner moved aside (`<run>.failed-*`) and an unfinished output directory
-    that no queued job is writing, unless the time limit stopped it (`max_train_hours`), which is no failure: the
-    run resumes from its checkpoint when it is submitted again."""
+    """The state of a run from its files.
+
+    A run the launcher has submitted (`<run>.launches`, one line per submission: the progress then) failed once for
+    every `<run>.stalled-<submission>` mark; it is `stalled`, a failure not yet marked, when no job is queued and its last
+    submission advanced nothing: it neither finished training nor stopped at its time limit at a later step. That
+    covers a crash, a job the scheduler killed and a failed final evaluation alike, so a run is retried at most
+    `max_attempts` times without progress. A run submitted before these records counts the attempts the runner moved
+    aside (`<run>.failed-*`) and an unfinished output directory that does not resume."""
     out = outputs / name
     done = (out / done_file).exists()
+    launches = outputs / f'{name}.launches'
+    if launches.exists():
+        lines = launches.read_text().splitlines()
+        failures = len(list(outputs.glob(f'{name}.stalled-*')))
+        marked = (outputs / f'{name}.stalled-{len(lines)}').exists()  # this submission's failure, already counted
+        stalled = not done and not queued and not marked and not advanced(lines[-1] if lines else '', progress(out))
+        return RunState(done=done, queued=queued, failures=failures, stalled=stalled)
     failures = len(list(outputs.glob(f'{name}.failed-*')))
-    if out.exists() and not done and not queued and not (out / INCOMPLETE).exists():
+    if out.exists() and not done and not queued and not progress(out).isdigit():
         failures += 1
     return RunState(done=done, queued=queued, failures=failures)
 
@@ -205,7 +235,7 @@ def launch(
     name, runs = load_grid(grid_path)
     runs_dir = root / 'runs' / name
     runs_dir.mkdir(parents=True, exist_ok=True)
-    with open(runs_dir / '.launch.lock', 'w') as lock:
+    with open(root / 'runs' / '.launch.lock', 'w') as lock:
         # Two jobs that end together both run the launcher; one at a time, so that a run is submitted once.
         fcntl.flock(lock, fcntl.LOCK_EX)
         jobs = queued()
@@ -216,10 +246,21 @@ def launch(
         if share is not None:
             theirs = sum(job.startswith(others) for job in jobs) if others else 0
             cap = max(min_jobs, min(max_jobs, share - theirs))
-        states = {
-            run.name: run_state(root / 'outputs', run.name, done_file, f'{job_prefix}-{run.name}' in jobs)
-            for run in runs
-        }
+        outputs = root / 'outputs'
+        outputs.mkdir(exist_ok=True)
+
+        def states_now() -> dict[str, RunState]:
+            return {
+                run.name: run_state(outputs, run.name, done_file, f'{job_prefix}-{run.name}' in jobs) for run in runs
+            }
+
+        states = states_now()
+        for run_name, state in states.items():
+            if state.stalled and not dry_run:
+                submissions = len((outputs / f'{run_name}.launches').read_text().splitlines())
+                (outputs / f'{run_name}.stalled-{submissions}').touch()
+                print(f'no progress since its last submission: {run_name} (failure {state.failures + 1})')
+        states = states_now() if any(state.stalled for state in states.values()) and not dry_run else states
         chosen, given_up = to_submit(runs, states, cap - len(mine), max_attempts)
         for run in given_up:
             print(f'given up after {states[run.name].failures} failures: {run.name}')
@@ -227,7 +268,6 @@ def launch(
         print(f'{name}: {len(runs)} runs, {done} done, {len(mine)} of {cap} jobs queued, submitting {len(chosen)}')
         for run in chosen:
             runs_file = runs_dir / f'{run.name}.txt'
-            runs_file.write_text(run.line() + '\n')
             command = [
                 'sbatch',
                 '--parsable',
@@ -240,7 +280,10 @@ def launch(
             if dry_run:
                 print(' '.join(map(shlex.quote, command)))
                 continue
+            runs_file.write_text(run.line() + '\n')
             job_id = (submit or _sbatch)(command)
+            with (outputs / f'{run.name}.launches').open('a') as launches:
+                launches.write(progress(outputs / run.name) + '\n')
             print(f'submitted {run.name}: job {job_id}')
     return [run.name for run in chosen]
 

@@ -139,13 +139,65 @@ def test_a_later_tier_waits_while_a_lower_run_waits_for_a_slot(root: Path) -> No
     assert start(root, slurm, max_jobs=1) == ['g_S0_s1']  # not g_S7_s0
 
 
-def test_a_run_stopped_by_its_time_limit_is_resubmitted_without_counting_a_failure(root: Path) -> None:
+def test_a_run_stopped_by_its_time_limit_is_resubmitted_while_its_step_advances(root: Path) -> None:
     slurm = FakeSlurm()
     start(root, slurm, max_jobs=1)
-    for _ in range(3):  # more chunks than max_attempts
-        finish(root, slurm, 'g_S0_s0', ok=False)
-        (root / 'outputs' / 'g_S0_s0' / 'incomplete').write_text('100\n')
+    for step in (100, 200, 300):  # more chunks than max_attempts, each one further
+        crash(root, slurm, 'g_S0_s0', f'{step}\n')
         assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+
+
+def crash(root: Path, slurm: FakeSlurm, name: str, incomplete: str) -> None:
+    finish(root, slurm, name, ok=False)
+    (root / 'outputs' / name / 'incomplete').write_text(incomplete)
+
+
+def test_a_chunked_run_that_crashes_is_given_up_after_max_attempts(root: Path) -> None:
+    # A crash, a killed job or a refused resume leaves "started": nothing advanced.
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    crash(root, slurm, 'g_S0_s0', 'started\n')
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']  # first failure: retried
+    crash(root, slurm, 'g_S0_s0', 'started\n')
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s1']  # second: given up, the next run takes the slot
+    assert len(list((root / 'outputs').glob('g_S0_s0.stalled-*'))) == 2
+
+
+def test_a_chunk_that_ends_at_the_step_it_started_from_counts_as_a_failure(root: Path) -> None:
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    crash(root, slurm, 'g_S0_s0', '100\n')  # a real stop at 100: progress
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', '100\n')  # no further
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', '100\n')
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s1']
+
+
+def test_a_failed_final_evaluation_counts_once_per_job(root: Path) -> None:
+    # done_file downstream_p1.json: training finished (eval.json), the final evaluation did not.
+    slurm = FakeSlurm()
+
+    def go() -> list[str]:
+        return launch(
+            root / 'grid.yaml',
+            root,
+            'slm-x',
+            1,
+            'run.sbatch',
+            '',
+            done_file='downstream_p1.json',
+            queued=lambda: list(slurm.jobs),
+            submit=slurm.submit,
+        )
+
+    assert go() == ['g_S0_s0']
+    finish(root, slurm, 'g_S0_s0')  # eval.json, no downstream_p1.json: training advanced, no failure
+    assert go() == ['g_S0_s0']
+    slurm.jobs.remove('slm-x-g_S0_s0')  # the evaluation fails again
+    assert go() == ['g_S0_s0']
+    slurm.jobs.remove('slm-x-g_S0_s0')
+    assert go() == ['g_S0_s1']  # two failures without progress: given up
 
 
 def test_with_a_share_the_cap_is_what_the_other_workers_leave(root: Path) -> None:

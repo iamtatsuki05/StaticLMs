@@ -128,3 +128,26 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
     assert blocks('1.41') == ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']
     assert blocks('5.65')[-2:] == ['data/token_blocks/fineweb_006', 'data/token_blocks/fineweb_008']  # not 007
     assert '--validation_blocks data/token_blocks/fineweb_007' in next(iter(expand(column_grid('0.088', fit)))).flags
+
+
+def test_a_size_with_an_incomplete_sweep_is_left_out_of_the_fit_by_name() -> None:
+    rows = []
+    for size in SIZES[:4]:
+        n = size.trainable_static()
+        best = math.exp(-1.0 - 0.4 * math.log(n))
+        multipliers = (0.5, 0.71, 1, 1.41, 2) if size.name != 'S1' else (0.5, 1)  # S1 lost three runs
+        for m in multipliers:
+            lr = best * m * 1.1
+            rows.append(
+                {
+                    'run': f'p1lr_d0.353_static_{size.name}_x{m}_s0',
+                    'learning_rate': str(lr),
+                    'dev_ce': str(4.0 + 0.3 * math.log(lr / best) ** 2),
+                    'params_trainable': str(n),
+                }
+            )
+    fit = fit_lr(rows)['static']
+    assert fit['incomplete_sizes'] == ['S1'] and 'S1' not in fit['best']
+    assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
+    with pytest.raises(ValueError, match='at least 3'):
+        fit_lr([row for row in rows if '_S0_' in row['run'] or '_S1_' in row['run']])
