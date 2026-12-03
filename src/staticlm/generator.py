@@ -313,20 +313,49 @@ def _sample(scores: np.ndarray, temperature: float, top_k: int, top_p: float, rn
     """One token per row of `(B, V)` scores, after the warpers in the order transformers applies them: temperature,
     top-k, top-p."""
     tokens = np.empty(len(scores), dtype=np.int64)
-    for row, logits in enumerate(scores.astype(np.float64) / temperature):
-        candidates = np.arange(len(logits))
-        if 0 < top_k < len(logits):
-            kth = np.partition(logits, -top_k)[-top_k]
-            candidates = np.flatnonzero(logits >= kth)
-        probs = np.exp(logits[candidates] - logits[candidates].max())
-        probs /= probs.sum()
-        if top_p < 1.0:
-            ranked = np.sort(probs)[::-1]
-            # A token stays while the tokens ranked above it sum to less than top_p, so the top token always stays.
-            kept = int(np.searchsorted(np.cumsum(ranked) - ranked, top_p, side='left'))
-            keep = probs >= ranked[kept - 1]
-            candidates, probs = candidates[keep], probs[keep]
+    for row, row_scores in enumerate(scores):
+        candidates, probs = _kept(row_scores, temperature, top_k, top_p)
         cumulative = np.cumsum(probs)
         drawn = np.searchsorted(cumulative, rng.random() * cumulative[-1], side='right')
         tokens[row] = candidates[min(drawn, len(candidates) - 1)]
     return tokens
+
+
+def _kept(scores: np.ndarray, temperature: float, top_k: int, top_p: float) -> tuple[np.ndarray, np.ndarray]:
+    """The tokens of one row of scores that the warpers keep, in increasing order, and their probabilities after
+    temperature and top-k (before top-p; they sum to at most 1)."""
+    candidates = np.arange(len(scores))
+    if 0 < top_k < len(scores):
+        # Dividing by a positive temperature keeps the order, so the scores pick the same top-k.
+        candidates = np.flatnonzero(scores >= np.partition(scores, -top_k)[-top_k])
+        scores = scores[candidates]
+    logits = scores.astype(np.float64) / temperature
+    probs = np.exp(logits - logits.max())
+    probs /= probs.sum()
+    if top_p < 1.0:
+        keep = probs >= _nucleus_floor(probs, top_p)
+        candidates, probs = candidates[keep], probs[keep]
+    return candidates, probs
+
+
+def _nucleus_floor(probs: np.ndarray, top_p: float) -> float:
+    """The probability of the last of the fewest tokens, by decreasing probability, whose probabilities sum to at least
+    `top_p`."""
+    # Sorting the whole vocabulary costs more than the rest of the sampling. Only the tokens down to the power of two
+    # at which the probabilities first sum to top_p can be in the nucleus, so rank those, then the largest
+    # probability below them (0 if none), which settles whether the nucleus ends among them. If rounding leaves them
+    # short of top_p, rank all. bins[b] is the probability in [2**-b, 2**(1 - b)).
+    bins = np.bincount(1 - np.frexp(probs)[1], weights=probs)
+    in_head = probs >= np.ldexp(1.0, -int(np.searchsorted(np.cumsum(bins), top_p, side='left')))
+    ranked = np.append(np.sort(probs[in_head])[::-1], probs.max(initial=0.0, where=~in_head))
+    kept = _nucleus_size(ranked, top_p)
+    if kept == len(ranked):
+        ranked = np.sort(probs)[::-1]
+        kept = _nucleus_size(ranked, top_p)
+    return float(ranked[kept - 1])
+
+
+def _nucleus_size(ranked: np.ndarray, top_p: float) -> int:
+    """How many of the probabilities `ranked`, in decreasing order, top-p keeps before ties."""
+    # A token stays while the tokens ranked above it sum to less than top_p, so the top token always stays.
+    return int(np.searchsorted(np.cumsum(ranked) - ranked, top_p, side='left'))
