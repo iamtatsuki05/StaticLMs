@@ -6,7 +6,8 @@ reads every `RUN_ROOT/outputs/<run>/` that matches `--runs` and has `eval.json` 
 `PAPER_DIR/data/<name>.csv`, one row per run: its family in the grid's run names (`family`, with the family's
 `family_note` of `staticlm_research.scaling.FAMILIES`), the run's flags that set its shape and recipe, its parameters by part
 (read from the saved weights), tokens seen, training time and rate, peak GPU memory, GPU, dev CE, every downstream
-score (`downstream*.json`, columns `<task>_<shots>shot/<metric>`), the W&B run id, and the Slurm jobs and code
+score (`downstream*.json`, columns `<task>_<shots>shot/<metric>`), every analysis run on the saved model
+(`analysis_*.json` of `staticlm_research.analyses`, columns `<analysis>/<metric>`), the W&B run id, and the Slurm jobs and code
 commits of all its jobs. A run split into jobs by `max_train_hours` counts the training time and the rate over all
 of them.
 
@@ -113,6 +114,16 @@ def downstream_scores(out: Path) -> dict[str, float]:
     return scores
 
 
+def analysis_metrics(out: Path) -> dict[str, float]:
+    """The metrics of the analyses run on the saved model (`staticlm_research.analyses`); one that does not apply to
+    the run has none."""
+    metrics: dict[str, float] = {}
+    for path in sorted(out.glob('analysis_*.json')):
+        result = json.loads(path.read_text())
+        metrics |= {f'{result["analysis"]}/{name}': value for name, value in result['metrics'].items()}
+    return metrics
+
+
 JOB_START = re.compile(r'^=== job \S+ start$')
 """The line the run root's runner writes to `train.log` before each job's training."""
 
@@ -207,6 +218,7 @@ def row(out: Path) -> dict[str, Any]:
         'dev_ce_ci_high': dev['metrics']['ce']['ci_high'],
         'dev_tokens': dev['num_blocks'] * (dev['block_size'] - 1),
         **downstream_scores(out),
+        **analysis_metrics(out),
         'wandb_run_id': stats.get('wandb_run_id'),
     }
 

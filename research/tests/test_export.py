@@ -177,3 +177,18 @@ def test_a_rows_flags_tell_the_control_families_apart() -> None:
     assert values['static_model_name_or_path'] == 'data/static_tables/potion-base-8M-normperm20-s0'
     assert values['output_static_model_name_or_path'] == 'minishlab/potion-base-2M'
     assert (values['input_lr_multiplier'], values['data_seed'], values['seed']) == ('4', '1', '0')
+
+
+def test_the_analyses_of_a_run_join_its_row_and_one_that_does_not_apply_adds_nothing(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    make_run(outputs, 'p1_S0', tmp_path)
+    out = outputs / 'p1_S0'
+    tokens = {'analysis': 'tokens', 'applies': True, 'metrics': {'unk_share': 0.01, 'ce_rank1-10': 2.5}}
+    (out / 'analysis_tokens.json').write_text(json.dumps(tokens | {'conditions': {}}))
+    table = {'analysis': 'table', 'applies': False, 'metrics': {}, 'conditions': {}}
+    (out / 'analysis_table.json').write_text(json.dumps(table))
+
+    [row] = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
+
+    assert (row['tokens/unk_share'], row['tokens/ce_rank1-10']) == ('0.01', '2.5')
+    assert not any(column.startswith('table/') for column in row)

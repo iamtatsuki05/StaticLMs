@@ -6,6 +6,7 @@
     python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json --families trained factored \
         --seeds 0 1 2 > p1_controls.yaml                                 # control families (FAMILIES)
     python -m staticlm_research.scaling grid ablation --lr_fit fit.json --seeds 0 1 2 > p1_ablation.yaml
+    python -m staticlm_research.scaling grid objective --seeds 0 1 2 > p1_objectives.yaml   # next-chunk loss, MEAP
     python -m staticlm_research.scaling grid canary --families trained tied > canary.yaml   # 300 steps at S2
 
 The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
@@ -229,14 +230,16 @@ OUTPUTS = {
 class Family:
     """A model family of the grid: its input and output layers, the family whose fitted rate law it reads (its own
     name when it has a sweep of its own), and, for a body other than the recipe's, the body and the model config
-    (relative to the recipe's checkout, `{size}` the size's name). `note` says how the family departs from what its
-    name promises; the export writes it beside each of its runs."""
+    (relative to the recipe's checkout, `{size}` the size's name). `objective` holds the training flags of a
+    training-only objective (`staticlm_research.objectives`), which leaves the saved model the family's plain model.
+    `note` says how the family departs from what its name promises; the export writes it beside each of its runs."""
 
     input: str
     output: str = 'learned'
     law: str = 'static'
     body: str | None = None
     config: str = ''
+    objective: str = ''
     note: str = ''
 
     def trainable(self, size: Size, body: str = 'lfm2') -> int:
@@ -247,6 +250,7 @@ class Family:
     def flags(self) -> str:
         layers = INPUTS[self.input], OUTPUTS[self.output]
         extra = ' '.join(layer.flags for layer in layers if layer.flags)
+        extra = ' '.join(part for part in (extra, self.objective) if part)
         return f'--config_overrides {layers[0].overrides},{layers[1].overrides}' + (f' {extra}' if extra else '')
 
 
@@ -282,11 +286,19 @@ FAMILIES = {
     'llama-nope': Family('static_small', body='llama', config='research/config/model/lm_llama_norope.json'),
     # The recurrent body at the Llama body's count, read at StaticLM's law (its preliminary best rate was 3e-3).
     'lstm': Family('static_small', body='lstm', config='research/config/model/lm_lstm6.json'),
+    # The objective ablations (p1-arch-exploration rows 6 and 7): StaticLM with a training-only objective added.
+    # Chunk 16 and weight 0.2 were chosen without a sweep (the middle of the design's 0.1-0.3, a chunk near the next
+    # words rather than the topic of the document).
+    'nextchunk': Family('static_small', objective='--next_chunk_loss_weight 0.2 --next_chunk_size 16'),
+    'meap': Family('static_small', objective='--input_mask_rate 0.15'),
 }
 """The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
 its law's fitted rate read at its own trained count."""
 GRID_FAMILIES = ('static', 'twin')
-ABLATION_FAMILIES = tuple(name for name in FAMILIES if name not in ('trained', 'tied', 'normperm'))
+OBJECTIVE_FAMILIES = ('nextchunk', 'meap')
+ABLATION_FAMILIES = tuple(
+    name for name in FAMILIES if name not in ('trained', 'tied', 'normperm') and name not in OBJECTIVE_FAMILIES
+)
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
 
@@ -639,6 +651,22 @@ def ablation_grid(
     )
 
 
+def objective_grid(seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()) -> dict[str, Any]:
+    """The objective ablations against their control, read before the grid launches: StaticLM (`static`) and
+    `OBJECTIVE_FAMILIES` at S2, 0.706B, all at the sweep's centre rate, so that the runs differ only by the
+    objective."""
+    return _cell_grid(
+        f'p1obj_d0.706_{recipe.tag}',
+        'p1-objectives',
+        '0.706',
+        ('static', *OBJECTIVE_FAMILIES),
+        [SIZE['S2']],
+        lambda size, family: lr_centre(size, recipe.body),
+        recipe,
+        seeds,
+    )
+
+
 def canary_grid(
     families: Sequence[str],
     max_steps: int = 300,
@@ -776,6 +804,7 @@ KIND_OPTIONS = {
         'data_seeds',
     },
     'ablation': {'lr_fit', 'seeds'},
+    'objective': {'seeds'},
     'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
 }
 """The options of `grid` that each kind takes (the recipe's options apply to every kind)."""
@@ -785,7 +814,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
-    grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary'))
+    grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary', 'objective'))
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
     grid.add_argument('--seeds', type=int, nargs='+', help='Initialisation seeds (default: 0; the ablations 0 1 2).')
@@ -857,6 +886,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.families is None:
             parser.error('a canary needs --families')
         out = canary_grid(families, args.steps, recipe, args.input_lr_multipliers, args.data_seeds)
+    elif args.kind == 'objective':
+        out = objective_grid(tuple(args.seeds or (0, 1, 2)), recipe)
     else:
         if args.lr_fit is None:
             parser.error(f'{args.kind} needs --lr_fit')
@@ -877,7 +908,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.data_seeds,
             )
     # The arguments, not the command line: --lr_fit names a file of the machine.
-    budget = '' if args.kind in ('canary', 'ablation') else f' --budget {args.budget}'
+    budget = '' if args.kind in ('canary', 'ablation', 'objective') else f' --budget {args.budget}'
     print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget} {recipe}')
     print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
