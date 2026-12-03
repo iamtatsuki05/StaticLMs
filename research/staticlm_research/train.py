@@ -189,6 +189,9 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     if data_args.packing:
+        if args.next_chunk_loss_weight is not None:
+            # A packed row holds several documents and padding, which a chunk would read across.
+            raise ValueError('next_chunk_loss_weight reads chunks of whole blocks; set packing: false')
         if not isinstance(model, StaticLMHeadModel):
             raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
         model.model.check_packing()  # before tokenizing, not at the first step
