@@ -6,6 +6,7 @@
 - `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
 - `prelim/`: 予備実験の試作(`sd.py`、`flow.py`)。照合の基準です。
 - `tools/check_prelim_parity.py`: 試作との照合(下の 1 節)。
+- `staticlm_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスクの評価([下流タスクの評価](#下流タスクの評価))。
 - `tests/`: 以上のテスト。
 
 ## 動かし方
@@ -353,6 +354,8 @@ research/staticlm_research/
 |---|---|---|
 | `custom_lr_scheduler` | `null` | transformers にないスケジュール(`prelim_cosine`)。`lr_scheduler_type` の代わりに使う。既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` と併用するとエラー |
 | `decay_all_parameters` | `false` | bias と LayerNorm の重みにも weight decay をかける |
+| `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
+| `downstream_eval_steps` | `null` | step がこの値の倍数になる評価のときだけ suite を採点する。未指定なら毎回の評価で採点する |
 
 `custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` と違い、cosine が warmup の後ではなく step 0 から始まります。`custom_lr_scheduler` は `lr_scheduler_type` の代わりに使うので、`lr_scheduler_type` と `lr_scheduler_kwargs` は指定しないでください。既定以外の `lr_scheduler_type` か、空でない `lr_scheduler_kwargs` を指定するとエラーになります。`prelim_repro.yaml` から transformers の scheduler に戻すときは、`custom_lr_scheduler` の行を消します。flag では `null` に戻せません。`--custom_lr_scheduler None` は文字列 `None` を渡すことになり、エラーになります。
 
@@ -390,6 +393,23 @@ DeepSpeed の設定で `tensor_parallel.autotp_size` を 2 以上にすると Au
 | `flow<N>/recode_cos_c`、`recode_cos_o` | サンプルしたベクトルと、そこから復号した区間のベクトルの cos(内容と順序の部分) |
 
 試作との違いは次のとおりです。試作のラベル `flow` と `flow8` は、ここでは `flow32` と `flow8` です。`cos_to_gold_code` はブロックごとに区間で平均してから bootstrap します(試作は (窓, 区間) の組を resample していました。平均は同じで、区間の幅が変わります)。`target: content` では `recode_cos_o` を出しません(試作は正解の順序ベクトルから計算した値を出していました)。
+
+## 下流タスクの評価
+
+`staticlm_research.downstream` は、因果言語モデルを lm-evaluation-harness(`lm_eval`)の決まったタスクの組(suite)で採点します。先に extra を入れてください(`uv sync --extra downstream`)。
+
+```bash
+PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downstream outputs/<run> \
+  --suite p1 --output_file outputs/<run>/downstream.json
+```
+
+| suite | タスク |
+|---|---|
+| `p1` | LAMBADA-OpenAI(acc、perplexity)、SciQ、ARC-Easy、PIQA、HellaSwag(acc、acc_norm)、BLiMP(acc)、WikiText-2(単語 perplexity、bits per byte)。すべて zero-shot |
+| `p1_fewshot` | LAMBADA-OpenAI、SciQ、ARC-Easy、PIQA の 5-shot |
+| `training` | LAMBADA-OpenAI(500 問)、SciQ と ARC-Easy(各 300 問)の zero-shot。`downstream_eval_suite` 用 |
+
+出力ファイルには、タスクごとの指標、その標準誤差、かかった秒数が入ります。lm_eval の `hf` モデルは、そのままでは StaticLM を正しく採点できません。static モデルの BERT tokenizer には BOS も EOS もないので、harness の既定の符号化は文を `[CLS]` ... `[SEP]` で囲み、文脈と続きを間違った token で切ります。また、文だけを採点するときに前へ置く token もありません。`StaticLMHarnessModel` は特殊 token なしで符号化し、学習文書と同じく、どの文脈も `[CLS]` から始めます。`research/tests/test_downstream.py` は、harness を通した値がモデルの logits から直接計算した値と一致することを確かめます。`tools/check_blimp_by_hand.py MODEL` は、学習済みモデルの BLiMP の 1 paradigm で同じ照合をします。
 
 ## DeepSpeed AutoTP
 

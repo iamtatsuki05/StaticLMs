@@ -98,6 +98,15 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     """
     model_args, data_args, args = arguments
     assert isinstance(args, ResearchTrainingArguments)
+    downstream_specs = None
+    if args.downstream_eval_suite is not None:
+        from staticlm_research.downstream import SUITES  # needs the downstream extra
+
+        if args.downstream_eval_suite not in SUITES:
+            raise ValueError(
+                f'unknown downstream_eval_suite {args.downstream_eval_suite!r}, choose from {sorted(SUITES)}'
+            )
+        downstream_specs = SUITES[args.downstream_eval_suite]
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     if data_args.packing:
@@ -146,6 +155,10 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
         processing_class=tokenizer,
     )
+    if downstream_specs is not None:
+        from staticlm_research.downstream import DownstreamEvalCallback
+
+        trainer.add_callback(DownstreamEvalCallback(trainer, downstream_specs, args.downstream_eval_steps or 1))
     if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
         # nn.DataParallel.
