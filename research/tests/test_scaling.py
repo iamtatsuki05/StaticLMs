@@ -1,4 +1,6 @@
+import json
 import math
+from pathlib import Path
 
 import pytest
 from transformers import LlamaConfig, LlamaModel
@@ -10,6 +12,7 @@ from staticlm_research.scaling import (
     fit_lr,
     lr_centre,
     lr_sweep_grid,
+    main,
     steps,
     warmup_steps,
 )
@@ -92,3 +95,25 @@ def test_each_familys_column_reads_its_law_at_its_own_parameter_count() -> None:
 def test_a_best_rate_at_the_end_of_the_sweep_is_flagged() -> None:
     assert best_lr([(1e-3, 4.5), (2e-3, 4.4), (4e-3, 4.3)])[1]
     assert not best_lr([(1e-3, 4.5), (2e-3, 4.3), (4e-3, 4.4)])[1]
+    # A concave fit with the best point inside the range: no step further out is needed.
+    concave = [(1e-3, 4.33), (1.41e-3, 4.30), (2e-3, 4.36), (2.83e-3, 4.37), (4e-3, 4.32)]
+    assert best_lr(concave) == (pytest.approx(1.41e-3), False)
+
+
+def test_a_written_grid_carries_no_path_of_the_machine(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fit = tmp_path / 'secret_user' / 'fit.json'
+    fit.parent.mkdir()
+    fit.write_text(json.dumps({family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}))
+    main(['grid', 'column', '--budget', '0.706', '--lr_fit', str(fit)])
+    written = capsys.readouterr().out
+    assert str(tmp_path) not in written and 'secret_user' not in written
+
+
+def test_the_largest_sizes_accumulate_to_the_same_step_and_larger_budgets_wait_for_the_block_store() -> None:
+    runs = {run.name: run for run in expand(lr_sweep_grid())}
+    s7 = runs['p1lr_d0.353_static_S7_x1_s0'].flags
+    assert s7.split('--per_device_train_batch_size ')[-1].split()[0] == '64'
+    assert '--gradient_accumulation_steps 2' in s7
+    assert '--gradient_accumulation_steps' not in runs['p1lr_d0.353_static_S5_x1_s0'].flags
+    with pytest.raises(NotImplementedError, match='block store'):
+        column_grid('1.41', {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')})

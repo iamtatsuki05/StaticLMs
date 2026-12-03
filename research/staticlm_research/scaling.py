@@ -32,8 +32,12 @@ BUDGETS = {'0.088': 1 / 8, '0.176': 1 / 4, '0.353': 1 / 2, '0.706': 1, '1.41': 2
 LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
 FAMILIES = {'static': 'static_small', 'twin': 'learned'}
 """Family -> input_embedding: StaticLM and its twin with a learned input table."""
-TRAIN_FILES = 'hf://datasets/HuggingFaceFW/fineweb/sample/10BT/00[0-68]_00000.parquet'
-"""Files 000-006 and 008, in that order; 007 is held out."""
+ONE_FILE_BUDGETS = ('0.088', '0.176', '0.353', '0.706')
+"""The budgets that fit in the training file of `lm_baseline_fineweb.yaml` (file 000 of sample/10BT; 007 is held out).
+The larger ones read files 000-006 and 008 through a compact block store that is not built yet."""
+MICRO_BATCH = {'S6': 64, 'S7': 64}
+"""Sizes whose 128 x 512 step needs more than a 24 GB GPU holds: half batches, two accumulated, so the step is the
+same (peak memory at 128, A6000, 300-step pilots: S0 11.6 GiB, S3 14.4, S5 19.8; S6 and S7 extrapolated past 24)."""
 
 
 @dataclass(frozen=True)
@@ -101,7 +105,7 @@ def warmup_steps(size: Size, budget: str) -> int:
 
 COMMON = (
     '--config_name code/research/config/model/lm_llama.json '
-    f'--train_file {TRAIN_FILES} --preprocessing_num_workers 16 --block_size 512 --num_train_epochs 1 '
+    '--block_size 512 --num_train_epochs 1 '
     f'--per_device_train_batch_size {BATCH} --dataloader_drop_last true '
     '--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1} '
     '--adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 --max_grad_norm 1.0 --bf16 true --torch_compile true '
@@ -111,14 +115,26 @@ COMMON = (
 
 
 def run_flags(size: Size, budget: str, lr: float) -> str:
-    """Flags of one run: body, data budget (the first blocks of the training files, one epoch), warmup, rate, and
-    the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and 100%."""
+    """Flags of one run: body, data budget (the first blocks of the training file, one epoch), warmup, rate, and
+    the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and 100%.
+
+    Raises:
+        NotImplementedError: A budget larger than one file, which needs the compact block store.
+    """
+    if budget not in ONE_FILE_BUDGETS:
+        raise NotImplementedError(f'budget {budget}B reads more than one file, which needs the compact block store')
     total = steps(budget)
     eval_steps = max(1, math.ceil(total / 20))
+    micro = MICRO_BATCH.get(size.name, BATCH)
+    batch = (
+        f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {BATCH // micro}'
+        if micro < BATCH
+        else ''
+    )
     return (
         f'--text_config_overrides {size.text_config_overrides()} '
         f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget)} --learning_rate {lr:.3e} '
-        f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}'
+        f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
     )
 
 
@@ -240,7 +256,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
     grid.add_argument('kind', choices=('lr_sweep', 'column'))
-    grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
+    grid.add_argument('--budget', choices=ONE_FILE_BUDGETS, default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column.')
     grid.add_argument('--seeds', type=int, nargs='+', default=[0])
     commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
