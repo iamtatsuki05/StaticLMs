@@ -221,3 +221,25 @@ def test_with_a_share_the_cap_is_what_the_other_workers_leave(root: Path) -> Non
     assert start_shared(3) == ['g_S0_s0']  # 4 - 3
     assert start_shared(9) == []  # at the floor of 1, which this launcher already holds
     assert start_shared(1) == ['g_S0_s1', 'g_S7_s0']  # 4 - 1 = 3, one already queued
+
+
+def test_progress_resets_the_failure_count_of_a_long_chain(root: Path) -> None:
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    crash(root, slurm, 'g_S0_s0', 'started\n')  # failure 1
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', '100\n')  # progress
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', 'started\n')  # failure 1 again since the progress, not 2
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+
+
+def test_reaching_again_a_step_already_reached_is_no_progress(root: Path) -> None:
+    slurm = FakeSlurm()
+    start(root, slurm, max_jobs=1)
+    crash(root, slurm, 'g_S0_s0', '100\n')  # progress
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', 'started\n')  # failure 1, the checkpoint lost
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s0']
+    crash(root, slurm, 'g_S0_s0', '100\n')  # back at 100: not further than before, failure 2
+    assert start(root, slurm, max_jobs=1) == ['g_S0_s1']

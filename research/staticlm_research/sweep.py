@@ -155,7 +155,8 @@ def run_state(outputs: Path, name: str, done_file: str, queued: bool) -> RunStat
     """The state of a run from its files.
 
     A run the launcher has submitted (`<run>.launches`, one line per submission: the progress then) failed once for
-    every `<run>.stalled-<submission>` mark; it is `stalled`, a failure not yet marked, when no job is queued and its last
+    every `<run>.stalled-<submission>` mark of the submissions since the last one that advanced; it is `stalled`, a
+    failure not yet marked, when no job is queued and its last
     submission advanced nothing: it neither finished training nor stopped at its time limit at a later step. That
     covers a crash, a job the scheduler killed and a failed final evaluation alike, so a run is retried at most
     `max_attempts` times without progress. A run submitted before these records counts the attempts the runner moved
@@ -165,9 +166,16 @@ def run_state(outputs: Path, name: str, done_file: str, queued: bool) -> RunStat
     launches = outputs / f'{name}.launches'
     if launches.exists():
         lines = launches.read_text().splitlines()
-        failures = len(list(outputs.glob(f'{name}.stalled-*')))
+        # Failures since the last submission that advanced: a long chain of chunks does not add up its rare
+        # failures, while a run that stops advancing is given up after max_attempts.
+        failures = 0
+        while (outputs / f'{name}.stalled-{len(lines) - failures}').exists():
+            failures += 1
         marked = (outputs / f'{name}.stalled-{len(lines)}').exists()  # this submission's failure, already counted
-        stalled = not done and not queued and not marked and not advanced(lines[-1] if lines else '', progress(out))
+        # Against the furthest any submission had got: a crash that lost its checkpoint and then reaches a step
+        # already reached once has not advanced the run.
+        furthest = max(lines, key=lambda line: (line == 'trained', int(line) if line.isdigit() else -1), default='')
+        stalled = not done and not queued and not marked and not advanced(furthest, progress(out))
         return RunState(done=done, queued=queued, failures=failures, stalled=stalled)
     failures = len(list(outputs.glob(f'{name}.failed-*')))
     if out.exists() and not done and not queued and not progress(out).isdigit():

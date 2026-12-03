@@ -35,6 +35,10 @@ FLAGS = (
     'warmup_steps',
     'lr_scheduler_type',
     'lr_scheduler_kwargs',
+    'adam_beta1',
+    'adam_beta2',
+    'weight_decay',
+    'max_grad_norm',
     'max_train_samples',
     'seed',
 )
