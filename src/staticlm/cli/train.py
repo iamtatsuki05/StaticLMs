@@ -11,7 +11,6 @@ from transformers import (
     DataCollatorForLanguageModeling,
     PreTrainedModel,
     PreTrainedTokenizerBase,
-    default_data_collator,
     set_seed,
 )
 
@@ -26,7 +25,7 @@ from staticlm.data import (
     resolve_block_size,
     tokenize_into_blocks,
 )
-from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
+from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, causal_lm_collator
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForCausalLM,
@@ -107,7 +106,7 @@ def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
         # tokens through the tokenizer and never masks them. run_mlm.py keeps the tokenizer's special_tokens_mask,
         # which marks only the [CLS] and [SEP] it adds, so [UNK] and a [MASK] written in the text could be masked.
         return DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
-    return default_data_collator
+    return causal_lm_collator
 
 
 def log_output_cost(model: PreTrainedModel) -> None:
@@ -151,13 +150,11 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
     block_size = resolve_block_size(data_args.block_size, model.config.get_text_config().max_position_embeddings)
-    # labels as in run_clm.py; for run_mlm.py's masked language model and for packed rows the collator makes them.
     blocks = partial(
         tokenize_into_blocks,
         tokenizer=tokenizer,
         block_size=block_size,
         args=data_args,
-        labels=not (data_args.mlm or data_args.packing),
     )
     with args.main_process_first(desc='tokenizing and grouping the texts'):
         train_dataset = first_blocks(blocks(load_raw_dataset(data_args, 'train')), data_args.max_train_samples)

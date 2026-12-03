@@ -17,13 +17,13 @@ One optimizer step sees `per_device_train_batch_size x data-parallel processes x
 3. `group_texts` concatenates the tokens of each batch of 1,000 texts and cuts them into blocks of `block_size` tokens (by default, and at most, the `max_position_embeddings` of the model's Transformer). A block can cross the boundary between two texts. The tokens after the last full block of each batch are dropped.
 4. The Trainer reads the blocks in a new random order each epoch (seeded by `seed`). `num_train_epochs` counts epochs; `max_steps`, when set, overrides it, and the Trainer starts a new epoch when it runs out of blocks. `max_train_samples` and `max_eval_samples` keep the first blocks only.
 
-Each block holds `input_ids` and, for a causal language model, `labels`, a copy of `input_ids` (the model shifts them itself). A masked language model's blocks hold `input_ids` only; the collator makes the labels (see [Masked language model](#masked-language-model)).
+Each block holds `input_ids` only. The collator makes the labels: for a causal language model a copy of `input_ids` in each batch (the model shifts them itself), for a masked language model the masked tokens (see [Masked language model](#masked-language-model)).
 
 Where staticlm differs from `run_clm.py` and `run_mlm.py`:
 
 - Empty and blank texts are skipped. `run_clm.py` would tokenize each as `[CLS] [SEP]`; in wikitext-2's validation split, 1,299 of the 3,760 lines are blank.
 - `add_special_tokens: false` keeps the text tokens only. The shipped WikiText-103 configs use it, so that their blocks are the windows the preliminary experiment trained on.
-- The blocks keep `input_ids` (and `labels`) only, without the tokenizer's `attention_mask` and `token_type_ids`: every block is full, so the mask would be all ones, and a GPT-2 Transformer would add a token-type embedding for `token_type_ids`.
+- The blocks keep `input_ids` only, without the tokenizer's `attention_mask` and `token_type_ids`: every block is full, so the mask would be all ones, and a GPT-2 Transformer would add a token-type embedding for `token_type_ids`. `run_clm.py`'s blocks also hold `labels`, a copy of `input_ids`; staticlm's collator makes that copy in each batch, so the cache holds the blocks once.
 - `block_size` defaults to the `max_position_embeddings` of the model's Transformer (512 for the shipped language models) and must not exceed it; `run_clm.py` takes the tokenizer's `model_max_length`, capped at 1,024.
 - Files may be `.parquet` (FineWeb), and `dataset_name` together with a file is an error instead of the file being ignored. `train_file` and `validation_file` are read each on its own, so a run that does not evaluate does not read the validation file.
 - `streaming` needs data with a validation split (a `validation_file`, or a dataset that has one) and is an error otherwise. `run_clm.py` holds out a stream's rows by their index, which every dataloader worker counts from 0 over its own shards, so training and `staticlm eval` would hold out different rows.
@@ -36,7 +36,7 @@ The old `train_windows: random` (windows at uniformly random offsets, drawn with
 
 ### Cache and offline nodes
 
-Both `datasets.map` steps (tokenizing, grouping) write Arrow files to the `datasets` cache, `HF_DATASETS_CACHE` (default `~/.cache/huggingface/datasets`), and the next run with the same text, tokenizer, `add_special_tokens` and `block_size` reads them instead of tokenizing again (the other arguments do not change the cache) (`overwrite_cache: true` tokenizes again). The first run also converts the raw text to Arrow there, and downloads Hub data under it. Measured on 20,000 FineWeb documents: the raw text column takes 4.6 bytes per token, the tokenized texts 4.0 and the blocks 8.0 (input_ids and labels as int32), so FineWeb's file of 706M tokens takes about 12 GB plus the 2.15 GB download. Tokenizing it takes about 5 minutes in one process on an Apple M-series laptop (6 s for the 13.7M tokens of the sample); `preprocessing_num_workers` spreads it over processes. Put the cache on a node-local or scratch disk, not on a shared disk that other jobs fill:
+Both `datasets.map` steps (tokenizing, grouping) write Arrow files to the `datasets` cache, `HF_DATASETS_CACHE` (default `~/.cache/huggingface/datasets`), and the next run with the same text, tokenizer, `add_special_tokens` and `block_size` reads them instead of tokenizing again (the other arguments do not change the cache) (`overwrite_cache: true` tokenizes again). The first run also converts the raw text to Arrow there, and downloads Hub data under it. Measured on 20,000 FineWeb documents: the raw text column takes 4.6 bytes per token, the tokenized texts 4.0 and the blocks 4.0 (input_ids as int32), so FineWeb's file of 706M tokens takes about 9 GB plus the 2.15 GB download. Tokenizing it takes about 5 minutes in one process on an Apple M-series laptop (6 s for the 13.7M tokens of the sample); `preprocessing_num_workers` spreads it over processes. Put the cache on a node-local or scratch disk, not on a shared disk that other jobs fill:
 
 ```bash
 export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
@@ -85,7 +85,7 @@ staticlm train examples/config/train/mlm_static.yaml
 staticlm train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
 ```
 
-The blocks are the same as for the language model, without `labels`. transformers' `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` masks each batch: it chooses `mlm_probability` (default 0.15) of the tokens, replaces 80% of the chosen ones with `[MASK]` and 10% with a random token, leaves 10% as they are, and sets the label of every other position to -100. The blocks carry no `special_tokens_mask`, so the collator asks the tokenizer which ids are special and never chooses `[CLS]`, `[SEP]`, `[PAD]`, `[UNK]` or `[MASK]`. `run_mlm.py` keeps the tokenizer's `special_tokens_mask` instead, which marks only the `[CLS]` and `[SEP]` the tokenizer adds, so it can mask an `[UNK]` (107 of the 243,578 tokens of wikitext-2's validation split) or a `[MASK]` written in the text. The masks are drawn again each time a block is read, evaluation included, so two evaluations of one checkpoint differ slightly. The logged `perplexity` is the exponential of the masked-token loss, not a language model's perplexity, and `staticlm eval`, which scores causal language models, refuses a masked language model checkpoint before computing any metric. A `mlm_probability` other than 0.15 without `mlm: true` is an error.
+The blocks are the same as for the language model. transformers' `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` masks each batch: it chooses `mlm_probability` (default 0.15) of the tokens, replaces 80% of the chosen ones with `[MASK]` and 10% with a random token, leaves 10% as they are, and sets the label of every other position to -100. The blocks carry no `special_tokens_mask`, so the collator asks the tokenizer which ids are special and never chooses `[CLS]`, `[SEP]`, `[PAD]`, `[UNK]` or `[MASK]`. `run_mlm.py` keeps the tokenizer's `special_tokens_mask` instead, which marks only the `[CLS]` and `[SEP]` the tokenizer adds, so it can mask an `[UNK]` (107 of the 243,578 tokens of wikitext-2's validation split) or a `[MASK]` written in the text. The masks are drawn again each time a block is read, evaluation included, so two evaluations of one checkpoint differ slightly. The logged `perplexity` is the exponential of the masked-token loss, not a language model's perplexity, and `staticlm eval`, which scores causal language models, refuses a masked language model checkpoint before computing any metric. A `mlm_probability` other than 0.15 without `mlm: true` is an error.
 
 `examples/config/train/mlm_static.yaml` trains one BERT layer of width 256 (`examples/config/model/mlm_static.json`) on the static input, with the width, blocks, token budget and schedule of `lm_static.yaml`. Its BERT config states `hidden_dropout_prob` and `attention_probs_dropout_prob` as 0.0, like the language models (BERT's default is 0.1), and `type_vocab_size: 1`: staticlm does not read `token_type_ids`, so BERT adds its first token-type row at every position and a second row would never be trained.
 
@@ -334,7 +334,7 @@ data_args = DataArguments(
     dataset_name='Salesforce/wikitext', dataset_config_name='wikitext-103-raw-v1', add_special_tokens=False
 )
 raw = load_raw_dataset(data_args, 'validation')
-blocks = first_blocks(tokenize_into_blocks(raw, tokenizer, 512, data_args, labels=False), 480)
+blocks = first_blocks(tokenize_into_blocks(raw, tokenizer, 512, data_args), 480)
 result = evaluate_language_model(model, blocks)
 print(result.metrics['ce'])  # {'mean': ..., 'ci_low': ..., 'ci_high': ...}
 
@@ -353,7 +353,7 @@ packed_args = DataArguments(
     add_special_tokens=False,
     packing=True,
 )
-rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokenizer, 512, packed_args, labels=False)
+rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokenizer, 512, packed_args)
 result = evaluate_language_model(model, rows, data_collator=PackedCausalLMCollator(tokenizer))
 ```
 

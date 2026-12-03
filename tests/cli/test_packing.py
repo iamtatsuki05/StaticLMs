@@ -136,7 +136,7 @@ def test_the_trainers_non_padding_count_counts_the_tokens_of_the_rows(
 def test_unpacked_blocks_are_unchanged_by_the_packing_arguments(packed_config: dict[str, Any], parse: Parse) -> None:
     trainer = build_trainer(parse(packed_config | {'packing': False}))
     assert isinstance(trainer.train_dataset, Dataset)
-    assert trainer.train_dataset.column_names == ['input_ids', 'labels']
+    assert trainer.train_dataset.column_names == ['input_ids']
     assert trainer.args.remove_unused_columns
     batch = next(iter(trainer.get_train_dataloader()))
     assert set(batch) == {'input_ids', 'labels'}

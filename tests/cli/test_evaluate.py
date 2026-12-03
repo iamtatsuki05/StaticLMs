@@ -271,7 +271,7 @@ def test_packed_rows_are_scored_within_each_text(tmp_path: Path) -> None:
     assert result.packing_strategy == 'bfd_split' and result.packing_mask_document_starts is True
     # Each row's ce is the training loss of that row alone: its texts' tokens but the first, within each text.
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
-    rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
+    rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data)
     model = StaticLMForCausalLM.from_pretrained(tmp_path / 'model')
     collate = PackedCausalLMCollator(tokenizer)
     with torch.no_grad():
@@ -296,7 +296,7 @@ def test_packed_rows_without_a_scored_token_are_left_out(tmp_path: Path) -> None
     result = evaluate(args, data)
 
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
-    rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
+    rows = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data)
     assert sorted(len(row['seq_lengths']) for row in rows) == [12, 14, 16]
     first = next(row for row in rows if len(row['seq_lengths']) == 12)
     with torch.no_grad():
@@ -309,7 +309,7 @@ def test_packed_rows_without_a_scored_token_are_left_out(tmp_path: Path) -> None
 
 def _blocks_as_staticlm_eval_cuts_them(tmp_path: Path, data: DataArguments) -> Any:
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
-    blocks = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data, labels=False)
+    blocks = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data)
     return first_blocks(blocks, data.max_eval_samples)
 
 
