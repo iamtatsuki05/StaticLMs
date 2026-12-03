@@ -97,7 +97,8 @@ def test_a_grid_runs_flags_parse_as_the_runner_passes_them(monkeypatch: pytest.M
     monkeypatch.chdir(ROOT)
     for run in expand(pp2_grid()):
         flags = run.flags.replace('code/', '')
-        argv = [run.train_config.removeprefix('code/'), *flags.split(), '--output_dir', 'unused']
+        # use_cpu: transformers refuses bf16 on a machine without a GPU unless told to run on the CPU.
+        argv = [run.train_config.removeprefix('code/'), *flags.split(), '--output_dir', 'unused', '--use_cpu', 'true']
         model_args, data_args, args = parse_train_arguments(argv)
         assert isinstance(args, ResearchTrainingArguments) and model_args.config_name is not None
         assert data_args.mlm and args.encoder_probe_steps == 1350
