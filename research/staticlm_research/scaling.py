@@ -667,7 +667,7 @@ def objective_grid(seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()
         '0.706',
         ('static', *OBJECTIVE_FAMILIES),
         [SIZE['S2']],
-        lambda size, family: lr_centre(size, recipe.body),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
         recipe,
         seeds,
     )

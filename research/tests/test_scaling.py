@@ -24,6 +24,7 @@ from staticlm_research.scaling import (
     lr_centre,
     lr_sweep_grid,
     main,
+    objective_grid,
     steps,
     warmup_steps,
 )
@@ -395,3 +396,5 @@ def test_the_sweep_centre_is_part_of_the_recipe() -> None:
 
     assert rate(flat, 'S0') == rate(flat, 'S7') == pytest.approx(4e-3)
     assert rate(Recipe(body='llama'), 'S0') > rate(Recipe(body='llama'), 'S7')
+    objective = next(iter(expand(objective_grid(recipe=flat))))
+    assert float(objective.flags.split('--learning_rate ')[1].split()[0]) == pytest.approx(4e-3)
