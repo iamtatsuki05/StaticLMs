@@ -85,12 +85,16 @@ class OutputSpec:
         build (`Callable[[int, int, int, int], nn.Module]`):
             Builds the module from `(vocab_size, embedding_size, hidden_size, small_size)`, where `embedding_size` is
             the width of the output table. Its `forward(hidden, table)` maps `(B, T, H)` hidden states to `(B, T, V)`
-            logits; `table` is the `(V, D)` output table under `TableUse.READ`, else `None`.
+            logits; `table` is the `(V, D)` output table under `TableUse.READ`, the input's `(V, H)` learned table
+            when `tied`, else `None`.
+        tied (`bool`, *optional*, defaults to `False`):
+            The mode scores against the learned table of the `learned` input, the one tensor of both layers.
     """
 
     table: TableUse
     small: bool
     build: Callable[[int, int, int, int], nn.Module]
+    tied: bool = False
 
 
 class LearnedInput(nn.Module):
@@ -198,6 +202,27 @@ class LearnedOutput(nn.Linear):
         return OutputCost(self.weight.numel() + self.out_features, 0, self.weight.numel())
 
 
+class TiedOutput(nn.Module):
+    """The input's learned table as the output matrix, and a learned bias: `logits = W h + b`, where `W` is
+    `model.input_embedding.embedding.weight` (tied weights). The layer holds `b` alone, so the model trains, saves
+    and updates one `V x H` table for both layers."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int, small_size: int = 0) -> None:
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.bias = nn.Parameter(torch.zeros(vocab_size))
+
+    def forward(self, hidden: torch.Tensor, table: torch.Tensor | None) -> torch.Tensor:
+        """`(B, T, V)` logits of the hidden states `(B, T, H)` against `table`, the input's `(V, H)` learned table."""
+        assert table is not None
+        return F.linear(hidden, table, self.bias)
+
+    def cost(self) -> OutputCost:
+        """Parameters and per-token multiply-accumulates; see `OutputCost`. The table is the input's, so only the
+        bias is the output layer's own."""
+        return OutputCost(self.bias.numel(), 0, self.hidden_size * self.bias.numel())
+
+
 class ProjectedOutput(nn.Module):
     """Scores against static rows, a small learned table, or both: `logits = [E | S] P h + b`.
 
@@ -291,9 +316,11 @@ OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
     'static_small': OutputSpec(TableUse.READ, small=True, build=ProjectedOutput),
     'static_init': OutputSpec(TableUse.INIT, small=False, build=partial(ProjectedOutput, trainable_rows=True)),
     'small_only': OutputSpec(TableUse.NONE, small=True, build=partial(ProjectedOutput, rows=False)),
+    'tied': OutputSpec(TableUse.NONE, small=False, build=TiedOutput, tied=True),
 }
 """The output modes, by the name `config.output_embedding` gives. The names mirror the input modes: an output mode
-scores against the rows its input namesake reads. Adding a mode is one entry."""
+scores against the rows its input namesake reads; `tied` scores against the `learned` input's table. Adding a mode is
+one entry."""
 
 
 def _holds_static_table(config: StaticLMConfig) -> bool:
@@ -875,6 +902,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     """The separate output table, `None` unless the output layer reads one."""
     output_unit_table: torch.Tensor
     output_table_use: TableUse
+    output_tied: bool
     # Every rank holds the same frozen tables, so DDP need not broadcast their V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = (
         'model.static_table',
@@ -921,6 +949,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             self.register_load_state_dict_post_hook(_scale_output_rows)
         width = getattr(config, f'{prefix}embedding_size')
         self.output_table_use = spec.table
+        self.output_tied = spec.tied
         self.lm_head = spec.build(config.vocab_size, width, hidden_size, config.output_small_size)
         if spec.table is TableUse.INIT:
             _start_rows(self.lm_head, _checked_static_table(config, table, prefix))
@@ -928,6 +957,8 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     def _init_weights(self, module: nn.Module) -> None:
         super()._init_weights(module)
         # Also runs on the weights a checkpoint lacks, such as an output layer put on a saved body.
+        if isinstance(module, TiedOutput):
+            init.zeros_(module.bias)
         if isinstance(module, ProjectedOutput):
             init.zeros_(module.bias)
             if module.small is not None:
@@ -944,8 +975,10 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     @property
     def output_table(self) -> torch.Tensor | None:
         """The `(V, D)` table the output layer scores against: the separate output table, else the input's table,
-        with its rows scaled to length 1 under `config.output_static_unit`. `None` for a layer that reads no static
-        rows (`TableUse.INIT` or `NONE`)."""
+        with its rows scaled to length 1 under `config.output_static_unit`; for `tied`, the `(V, H)` learned table of
+        the input. `None` for another layer that reads no static rows (`TableUse.INIT` or `NONE`)."""
+        if self.output_tied:
+            return cast(LearnedInput, self.model.input_embedding).embedding.weight
         if self.output_table_use is not TableUse.READ:
             return None
         if self.config.output_static_unit:

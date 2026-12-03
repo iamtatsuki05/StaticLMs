@@ -68,8 +68,11 @@ transformers の因果言語モデルと同じく `logits[:, t]` はトークン
 | `static_small` | `[E / sqrt(2); S] (Q h) + b`。固定した行の横に、幅 `output_small_size` の学習する表 `S` を並べる | `Q`(`H` から `D + s` へ)、`S`、`b` |
 | `static_init` | `E' (Q h) + b`。`E'` はモデルを作るときに `E` から作る写し | `Q`、`E'`、`b` |
 | `small_only` | `S (Q h) + b`。幅 `output_small_size` の学習する表だけ。ランク `r = output_small_size` の学習する出力層 | `Q`(`H` から `r` へ)、`S`、`b` |
+| `tied` | `W h + b`。`W` は入力の `learned` の `V x H` の表。重みを共有し、1 つの表を両方の層で使う | `b`(`W` は入力の分として数える) |
 
 `Q` は `lm_head.proj`、`S` は `lm_head.small`、`E'` は `lm_head.rows_table`、`b` は `lm_head.bias`(トークンごとに 1 つ)です。logits の大きさも `Q` が決めるので、温度のパラメータは別に持ちません。行は保存されているまま、長さもそのまま使います(`output_static_unit` で長さを 1 に揃える場合を除きます。後述)。`static_small` は `Q h` を 2 つに分けて `E (Q_E h) + S (Q_S h)` と計算するので、`V x (D + s)` の表を作りません。`small_only` は入力の `small_only` を出力側に置いたもので、行を固定するかどうかと次元 `r` を切り離して比べられます。`r = D` の `small_only` は `static` と同じ計算量で行を学習し、`static_init` は static な行を初期値にして学習します。`r = H` の `small_only` はもう低ランクではなく、学習する出力層を 2 つの行列の積に分けたものです。
+
+`tied` は `input_embedding: learned` と組み合わせたときだけ使え、ほかの入力では config が例外にします。出力層 `lm_head` が持つのは bias `b` だけです。`output_table` は入力の表 `model.input_embedding.embedding.weight` を返すので、保存する `V x H` の表は 1 つで、optimizer の 1 step で両方の層が同時に動きます。学習するパラメータは `learned` と `learned` の組より `V x H` 個少なくなります。`output_cost()` は `b` を学習するパラメータとして数えます。
 
 `output_small_size` は `static_small` と `small_only` では必須で、ほかの名前では 0 にします。bias `b` と `Q` の bias は、`static` と同じくどの名前でも持ちます。`Q` の bias はトークンごとの定数を足すだけで `b` でも表せますが、`D + s` 個しか増えません。
 
