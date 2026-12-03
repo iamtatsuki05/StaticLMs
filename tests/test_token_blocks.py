@@ -1,5 +1,6 @@
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,15 @@ from staticlm.data import (
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V = 20
+PROCESSES = pytest.param(
+    2,
+    marks=pytest.mark.skipif(
+        sys.version_info >= (3, 15),
+        reason='datasets pickles the map function with dill, which fails on Python 3.15 (code.co_lnotab), so '
+        'preprocessing_num_workers does not run there, with or without token blocks',
+    ),
+)
+"""Two processes for `preprocessing_num_workers`."""
 
 
 @pytest.fixture
@@ -57,7 +67,7 @@ def _text_blocks(text: Path, tokenizer: BertTokenizer, block_size: int = 8, **fi
     return list(tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, block_size, args)['input_ids'])
 
 
-@pytest.mark.parametrize('fields', [{}, {'preprocessing_num_workers': 2}, {'add_special_tokens': False}])
+@pytest.mark.parametrize('fields', [{}, {'add_special_tokens': False}])
 def test_the_blocks_read_back_are_those_the_text_gives(
     tmp_path: Path, tokenizer: BertTokenizer, fields: dict[str, Any]
 ) -> None:
@@ -73,12 +83,23 @@ def test_the_blocks_read_back_are_those_the_text_gives(
     assert load_from_disk(directory).features == {'input_ids': List(Value('uint8'), length=8)}
 
 
+@pytest.mark.parametrize('processes', [PROCESSES])
+def test_blocks_cut_by_several_processes_read_back_as_the_text_gives_them(
+    tmp_path: Path, tokenizer: BertTokenizer, processes: int
+) -> None:
+    text = _write_lines(tmp_path / 'train.txt', 2500, seed=0)
+    directory = _tokenize(tmp_path, text, 'train', preprocessing_num_workers=processes)
+    blocks = read_token_blocks([str(directory)], tokenizer, 8, True, count=None)
+    assert list(blocks['input_ids']) == _text_blocks(text, tokenizer, preprocessing_num_workers=processes)
+
+
+@pytest.mark.parametrize('processes', [None, PROCESSES])
 def test_tokenize_writes_the_result_alone_and_its_intermediates_to_cache_dir(
-    tmp_path: Path, tokenizer: BertTokenizer, datasets_cache: Path
+    tmp_path: Path, tokenizer: BertTokenizer, datasets_cache: Path, processes: int | None
 ) -> None:
     text = _write_lines(tmp_path / 'train.txt', 50, seed=0)
 
-    directory = _tokenize(tmp_path, text, 'train', preprocessing_num_workers=2)
+    directory = _tokenize(tmp_path, text, 'train', preprocessing_num_workers=processes)
 
     assert {path.suffix for path in directory.iterdir()} == {'.arrow', '.json'}
     assert {path.name for path in directory.glob('*.json')} == {TOKEN_BLOCKS_INFO, 'dataset_info.json', 'state.json'}
@@ -91,7 +112,7 @@ def test_tokenize_writes_the_result_alone_and_its_intermediates_to_cache_dir(
         8,
         len(_text_blocks(text, tokenizer)),
     )
-    assert (info['add_special_tokens'], info['preprocessing_num_workers']) == (True, 2)
+    assert (info['add_special_tokens'], info['preprocessing_num_workers']) == (True, processes)
 
 
 def test_an_hf_file_is_downloaded_into_cache_dir_once(
