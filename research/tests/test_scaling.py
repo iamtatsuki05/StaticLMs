@@ -7,6 +7,7 @@ from transformers import LlamaConfig, LlamaModel
 
 from staticlm_research.scaling import (
     SIZES,
+    Recipe,
     best_lr,
     column_grid,
     fit_lr,
@@ -151,3 +152,21 @@ def test_a_size_with_an_incomplete_sweep_is_left_out_of_the_fit_by_name() -> Non
     assert fit['slope'] == pytest.approx(-0.4, abs=1e-6)
     with pytest.raises(ValueError, match='at least 3'):
         fit_lr([row for row in rows if '_S0_' in row['run'] or '_S1_' in row['run']])
+
+
+def test_the_body_and_the_schedule_are_arguments() -> None:
+    recipe = Recipe(
+        model_config='configs/lfm2.json',
+        size_overrides='hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads}',
+        schedule='wsd:0.3',
+    )
+    run = next(run for run in expand(lr_sweep_grid(recipe=recipe)) if run.name == 'p1lr_d0.353_static_S2_x1_s0')
+    assert '--config_name configs/lfm2.json' in run.flags
+    assert '--text_config_overrides hidden_size=256,num_hidden_layers=4,num_attention_heads=4 ' in run.flags
+    decay = round(0.3 * steps('0.353'))
+    assert f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {{"num_decay_steps":{decay},' in run.flags
+    default = next(run for run in expand(lr_sweep_grid()) if run.name == 'p1lr_d0.353_static_S2_x1_s0')
+    assert '--lr_scheduler_kwargs {"min_lr_rate":0.1}' in default.flags
+    assert 'num_key_value_heads=4,intermediate_size=683' in default.flags
+    with pytest.raises(ValueError, match='cosine'):
+        Recipe(schedule='linear:0').schedule_flags(10)

@@ -60,12 +60,6 @@ class Size:
     def intermediate(self) -> int:
         return round(8 * self.d_model / 3)
 
-    def text_config_overrides(self) -> str:
-        return (
-            f'hidden_size={self.d_model},num_hidden_layers={self.n_layer},num_attention_heads={self.heads},'
-            f'num_key_value_heads={self.heads},intermediate_size={self.intermediate}'
-        )
-
     def body(self) -> int:
         """N_body: the blocks (attention, SwiGLU, two RMSNorms each) and the final RMSNorm; RoPE has no weights."""
         d = self.d_model
@@ -106,18 +100,45 @@ def warmup_steps(size: Size, budget: str) -> int:
     return max(1, round(min(size.trainable_static(), 0.2 * steps(budget) * TOKENS_PER_STEP) / TOKENS_PER_STEP))
 
 
+@dataclass(frozen=True)
+class Recipe:
+    """What the decisions still open may change, as arguments: the body (a model config, run-root relative, and the
+    `text_config_overrides` of a size, with `{d}`, `{layers}`, `{heads}` and `{ffn}` = round(8d/3)) and the schedule:
+    `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear decay
+    to 0 over that share of the run's steps."""
+
+    model_config: str = 'code/research/config/model/lm_llama.json'
+    size_overrides: str = (
+        'hidden_size={d},num_hidden_layers={layers},num_attention_heads={heads},num_key_value_heads={heads},'
+        'intermediate_size={ffn}'
+    )
+    schedule: str = 'cosine:0.1'
+
+    def overrides(self, size: Size) -> str:
+        return self.size_overrides.format(d=size.d_model, layers=size.n_layer, heads=size.heads, ffn=size.intermediate)
+
+    def schedule_flags(self, total_steps: int) -> str:
+        kind, _, value = self.schedule.partition(':')
+        share = float(value)
+        if kind == 'cosine':
+            return f'--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {{"min_lr_rate":{share}}}'
+        if kind == 'wsd':
+            decay = round(share * total_steps)
+            kwargs = f'{{"num_decay_steps":{decay},"decay_type":"linear","min_lr_ratio":0.0}}'
+            return f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {kwargs}'
+        raise ValueError(f'schedule {self.schedule!r} is neither cosine:<floor> nor wsd:<share>')
+
+
 COMMON = (
-    '--config_name code/research/config/model/lm_llama.json '
     f'--validation_blocks {BLOCKS.format("007")} --block_size 512 --num_train_epochs 1 '
     f'--per_device_train_batch_size {BATCH} --dataloader_drop_last true '
-    '--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1} '
     '--adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 --max_grad_norm 1.0 --bf16 true --torch_compile true '
     '--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 --downstream_eval_suite training '
     '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
 )
 
 
-def run_flags(size: Size, budget: str, lr: float) -> str:
+def run_flags(size: Size, budget: str, lr: float, recipe: Recipe = Recipe()) -> str:
     """Flags of one run: body, data budget (the first blocks of the training file, one epoch), warmup, rate, and
     the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and 100%.
 
@@ -134,20 +155,22 @@ def run_flags(size: Size, budget: str, lr: float) -> str:
     )
     return (
         f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
-        f'--text_config_overrides {size.text_config_overrides()} '
+        f'--text_config_overrides {recipe.overrides(size)} {recipe.schedule_flags(total)} '
         f'--max_train_samples {total * BATCH} --warmup_steps {warmup_steps(size, budget)} --learning_rate {lr:.3e} '
         f'--eval_steps {eval_steps} --downstream_eval_steps {5 * eval_steps}{batch}'
     )
 
 
-def _grid(name: str, group: str, axes: dict[str, dict[str, str]], rules: list[dict[str, Any]]) -> dict[str, Any]:
+def _grid(
+    name: str, group: str, axes: dict[str, dict[str, str]], rules: list[dict[str, Any]], recipe: Recipe
+) -> dict[str, Any]:
     return {
         'name': name,
         'group': group,
         'entry': 'research',
         'evals': '512',
         'train_config': 'code/examples/config/train/lm_baseline_fineweb_blocks.yaml',
-        'flags': COMMON,
+        'flags': f'--config_name {recipe.model_config} {COMMON}',
         'axes': axes,
         'rules': rules,
     }
@@ -165,7 +188,7 @@ def _seed_rules() -> list[dict[str, Any]]:
     return [{'when': {'size': ['S7']}, 'tier': 1}]
 
 
-def lr_sweep_grid(budget: str = '0.353') -> dict[str, Any]:
+def lr_sweep_grid(budget: str = '0.353', recipe: Recipe = Recipe()) -> dict[str, Any]:
     """Pilot P1: every size, both families, five rates a factor of about sqrt(2) apart around the size's centre."""
     # The rate of a cell depends on its size, so the flags of each (size, rate) pair come from a rule.
     rules: list[dict[str, Any]] = []
@@ -174,7 +197,7 @@ def lr_sweep_grid(budget: str = '0.353') -> dict[str, Any]:
             rules.append(
                 {
                     'when': {'size': [size.name], 'lr': [label]},
-                    'flags': run_flags(size, budget, lr_centre(size) * multiplier),
+                    'flags': run_flags(size, budget, lr_centre(size) * multiplier, recipe),
                 }
             )
     axes = {
@@ -183,10 +206,12 @@ def lr_sweep_grid(budget: str = '0.353') -> dict[str, Any]:
         'lr': dict.fromkeys(LR_MULTIPLIERS, ''),
         'seed': {'s0': '--seed 0'},
     }
-    return _grid(f'p1lr_d{budget}', 'p1-pilot', axes, rules + _seed_rules())
+    return _grid(f'p1lr_d{budget}', 'p1-pilot', axes, rules + _seed_rules(), recipe)
 
 
-def column_grid(budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int, ...] = (0,)) -> dict[str, Any]:
+def column_grid(
+    budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int, ...] = (0,), recipe: Recipe = Recipe()
+) -> dict[str, Any]:
     """One data budget of the grid at every size, both families, with each family's fitted rate."""
     rules: list[dict[str, Any]] = []
     for size in SIZES:
@@ -194,7 +219,8 @@ def column_grid(budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int,
             # Each family's law is fitted on its own runs' trainable parameters, so it is read at its own count.
             trainable = size.trainable_static() if family == 'static' else size.trainable_twin()
             lr = fitted_lr(fit[family], trainable)
-            rules.append({'when': {'size': [size.name], 'family': [family]}, 'flags': run_flags(size, budget, lr)})
+            flags = run_flags(size, budget, lr, recipe)
+            rules.append({'when': {'size': [size.name], 'family': [family]}, 'flags': flags})
     if budget == '5.65':
         rules.append({'when': {'size': ['S7']}, 'skip': True})  # left out of the grid (design 2.3)
     axes = {
@@ -202,7 +228,7 @@ def column_grid(budget: str, fit: dict[str, dict[str, float]], seeds: tuple[int,
         'size': {size.name: '' for size in SIZES},
         'seed': {f's{seed}': f'--seed {seed}' for seed in seeds},
     }
-    return _grid(f'p1_d{budget}', 'p1-grid', axes, rules + _seed_rules())
+    return _grid(f'p1_d{budget}', 'p1-grid', axes, rules + _seed_rules(), recipe)
 
 
 def fitted_lr(fit: dict[str, float], trainable: int) -> float:
@@ -269,6 +295,11 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column.')
     grid.add_argument('--seeds', type=int, nargs='+', default=[0])
+    grid.add_argument(
+        '--model_config', default=Recipe.model_config, help='The body: a model config, run-root relative.'
+    )
+    grid.add_argument('--size_overrides', default=Recipe.size_overrides, help='text_config_overrides of a size.')
+    grid.add_argument('--schedule', default=Recipe.schedule, help='cosine:<floor> or wsd:<decay share>.')
     commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
     fit = commands.add_parser('fit', help='Fit the learning rate to size from an exported table of the LR sweep.')
     fit.add_argument('table', type=Path)
@@ -287,13 +318,15 @@ def main(argv: list[str] | None = None) -> None:
         json.dump(fit_lr(rows, args.budget), sys.stdout, indent=2)
         print()
         return
+    recipe = Recipe(args.model_config, args.size_overrides, args.schedule)
+    recipe.schedule_flags(1)  # fails here on a malformed schedule
     if args.kind == 'lr_sweep':
-        out = lr_sweep_grid(args.budget)
+        out = lr_sweep_grid(args.budget, recipe)
     else:
         if args.lr_fit is None:
             parser.error('a column needs --lr_fit')
-        out = column_grid(args.budget, json.loads(args.lr_fit.read_text()), tuple(args.seeds))
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind} --budget {args.budget}')
+        out = column_grid(args.budget, json.loads(args.lr_fit.read_text()), tuple(args.seeds), recipe)
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind} --budget {args.budget} {recipe}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
 
