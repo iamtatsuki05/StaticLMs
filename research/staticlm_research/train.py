@@ -39,7 +39,7 @@ from staticlm.cli.arguments import (
 from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
 from staticlm.cli.train import build_collator, build_model, log_output_cost, save_final_model
 from staticlm.data import TextDataset, load_blocks, resolve_block_size
-from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForMaskedLM, StaticLMHeadModel
 from staticlm.training_args import autotp_size, load_deepspeed_config
 from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
@@ -237,6 +237,14 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     )
     if args.max_train_hours is not None:
         trainer.add_callback(TimeLimitCallback(args.max_train_hours))
+    if args.encoder_probe_steps is not None:
+        if not isinstance(model, StaticLMForMaskedLM):
+            raise ValueError(
+                f'encoder_probe_steps probes the body of a masked language model, not {type(model).__name__}'
+            )
+        from staticlm_research.probes import EncoderProbeCallback
+
+        trainer.add_callback(EncoderProbeCallback(trainer, args.encoder_probe_steps))
     if downstream_specs is not None:
         from staticlm_research.downstream import DownstreamEvalCallback
 
