@@ -10,7 +10,10 @@ from transformers import LlamaConfig, LlamaModel
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
     ABLATION_FAMILIES,
+    BATCH,
+    COMMON,
     FAMILIES,
+    SIZE,
     SIZES,
     SMALL_DIM,
     STATIC_DIM,
@@ -26,9 +29,11 @@ from staticlm_research.scaling import (
     lr_sweep_grid,
     main,
     objective_grid,
+    run_flags,
     steps,
     warmup_steps,
 )
+from staticlm_research.scored_steps import doubling_steps
 from staticlm_research.sweep import expand
 
 T = Recipe().tag
@@ -419,3 +424,18 @@ def test_the_largest_body_has_every_budget_of_the_ladder() -> None:
     fit = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
     for budget in ('5.65', '45.2'):
         assert any('_S7_' in run.name for run in expand(column_grid(budget, fit)))
+
+
+@pytest.mark.parametrize(('size', 'budget', 'points'), [('S0', '0.353', 2), ('S3', '5.65', 10), ('S3', '45.2', 28)])
+def test_a_cell_scores_downstream_as_often_as_three_percent_of_its_run_allows(
+    size: str, budget: str, points: int
+) -> None:
+    flags = run_flags(SIZE[size], budget, 1e-3, Recipe(body='llama', schedule='cosine:0.1'))
+    first = int(flags.split('--downstream_eval_first_step ')[1].split()[0])
+    total = int(flags.split('--max_train_samples ')[1].split()[0]) // BATCH
+    assert len(doubling_steps(first, total)) == points
+    assert '--downstream_eval_steps' not in flags
+
+
+def test_a_long_cell_checkpoints_every_hour_inside_its_job() -> None:
+    assert '--max_train_hours 3.25 --checkpoint_hours 1' in COMMON

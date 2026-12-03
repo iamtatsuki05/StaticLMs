@@ -138,7 +138,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         default=None,
         metadata={
             'help': 'Score downstream_eval_suite at this step and at each step about 1.41 times the one before '
-            '(staticlm_research.downstream.doubling_steps), evaluating the dev loss there too, and at the last step: '
+            '(staticlm_research.scored_steps.doubling_steps), evaluating the dev loss there too, and at the last step: '
             'points evenly spaced in log tokens, in place of downstream_eval_steps.'
         },
     )

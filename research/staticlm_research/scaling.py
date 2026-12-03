@@ -34,6 +34,8 @@ from typing import Any
 import numpy as np
 import yaml
 
+from staticlm_research.scored_steps import first_step_for
+
 VOCAB, CONTEXT, STATIC_DIM, SMALL_DIM = 29528, 512, 256, 64
 BATCH = 128
 FILE_STEPS = 10766
@@ -531,12 +533,24 @@ class Recipe:
         raise ValueError(f'schedule {self.schedule!r} is neither cosine:<floor> nor wsd:<share>')
 
 
-DOWNSTREAM = '--downstream_eval_suite training'
+DOWNSTREAM = '--downstream_eval_suite training_wide'
+A100_TOKENS_PER_SECOND = {
+    'S0': 1.234e6,
+    'S1': 979e3,
+    'S2': 820e3,
+    'S3': 616e3,
+    'S4': 496e3,
+    'S5': 346e3,
+    'S6': 224e3,
+    'S7': 151e3,
+}
+"""Steady training throughput on an A100 80GB (medians of the scored lfm2 sweep runs; the Llama body measured within
+6%), which sets how many in-training downstream points a run can afford (`first_step_for`)."""
 COMMON = (
     f'--validation_blocks {BLOCKS.format("007")} --block_size 512 --num_train_epochs 1 '
     '--dataloader_drop_last true --bf16 true --torch_compile true '
     f'--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 {DOWNSTREAM} '
-    '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
+    '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 --checkpoint_hours 1'
 )
 
 
@@ -550,8 +564,9 @@ def run_flags(
     downstream: bool = True,
 ) -> str:
     """Flags of one run: the family's layers, body, data budget (the first blocks of the training file, one epoch),
-    warmup, rate, and the evaluations: dev CE 20 times, the `training` downstream suite at about 25%, 50%, 75% and
-    100% (not without `downstream`). `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and
+    warmup, rate, and the evaluations: dev CE 20 times, and the `training_wide` downstream suite at steps evenly
+    spaced in log tokens, as many as cost under 3% of the run on an A100 and at least two (not without
+    `downstream`). `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and
     warmup included (canaries).
 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
@@ -565,6 +580,7 @@ def run_flags(
     micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
     batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
     warmup = warmup_steps(size, samples // BATCH, recipe.body) * BATCH // recipe.batch
+    first = first_step_for(total, samples * CONTEXT / A100_TOKENS_PER_SECOND[size.name])
     return (
         f'{family.flags()} '
         f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
@@ -572,7 +588,7 @@ def run_flags(
         f'--max_train_samples {samples} --warmup_steps {warmup} '
         f'{recipe.optimisation_flags()} '
         f'--learning_rate {lr:.3e} '
-        f'--eval_steps {eval_steps}' + (f' --downstream_eval_steps {5 * eval_steps}' if downstream else '') + batch
+        f'--eval_steps {eval_steps}' + (f' --downstream_eval_first_step {first}' if downstream else '') + batch
     )
 
 
