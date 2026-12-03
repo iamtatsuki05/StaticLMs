@@ -45,7 +45,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
 
     `custom_lr_scheduler` selects a schedule from `staticlm_research.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
-    parameter instead of skipping biases and LayerNorm weights. `downstream_eval_suite` scores a suite of
+    parameter instead of skipping biases and LayerNorm weights. `input_lr_multiplier` scales the rate of the input
+    layer's parameters. `downstream_eval_suite` scores a suite of
     `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set), and
     `encoder_probe_steps` runs the probes of `staticlm_research.probes` on a masked language model.
     `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`). A DeepSpeed config with `tensor_parallel.autotp_size`
@@ -84,6 +85,13 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             'limit. Without a checkpoint in output_dir the run starts from the beginning.'
         },
     )
+    input_lr_multiplier: float | None = field(
+        default=None,
+        metadata={
+            'help': "Train the input layer's parameters (model.model.input_embedding) at learning_rate times this, in "
+            'parameter groups of their own that the schedule scales like the others. Not with use_muon.'
+        },
+    )
     downstream_eval_steps: int | None = field(
         default=None,
         metadata={
@@ -104,6 +112,11 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         super().__post_init__()
         if self.max_train_hours is not None and self.max_train_hours <= 0:
             raise ValueError(f'max_train_hours must be positive, got {self.max_train_hours}')
+        if self.input_lr_multiplier is not None:
+            if self.input_lr_multiplier <= 0:
+                raise ValueError(f'input_lr_multiplier must be positive, got {self.input_lr_multiplier}')
+            if self.use_muon:
+                raise ValueError('input_lr_multiplier applies to the AdamW groups, not with use_muon')
         if self.downstream_eval_steps is not None:
             if self.downstream_eval_suite is None:
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')

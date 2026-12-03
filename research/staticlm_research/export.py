@@ -41,7 +41,13 @@ FLAGS = (
     'max_grad_norm',
     'max_train_samples',
     'seed',
+    'data_seed',
+    'input_lr_multiplier',
+    'static_model_name_or_path',
+    'output_static_model_name_or_path',
 )
+"""The flags a run's row carries: with `config_overrides` and `config_name`, they tell the families of the grid apart
+(a table of its own, a separate output table, a rate of the input layer, a data order)."""
 PARTS = {'input': ('model.input_embedding',), 'position': ('.wpe.',), 'output': ('lm_head',)}
 FROZEN = ('static_table',)
 
