@@ -78,18 +78,18 @@ The `onnx` extra installs onnxruntime, onnx and onnxscript. On 2026-12-02, onnxr
 
 ## Quantize to int8
 
-`export_dynamic_quantized_onnx_model` writes a copy of `onnx/model.onnx` whose matrices hold int8 weights, with ONNX Runtime's dynamic quantization (`onnxruntime.quantization.quantize_dynamic`: signed int8 weights, one scale per matrix, activations quantized at run time). It exports `onnx/model.onnx` first if the directory has none. Load the copy with `file_name`:
+`model_kwargs={'quantize': 'output'}` runs the model with the output layer's weights in int8, and `'linear'` with every linear layer's, using ONNX Runtime's dynamic quantization (`onnxruntime.quantization.quantize_dynamic`: signed int8 weights, one scale per matrix, activations quantized at run time). The backend runs `onnx/model_qint8_<quantize>.onnx`, which `export_dynamic_quantized_onnx_model` writes into the model's directory, exporting `onnx/model.onnx` first if the directory has none:
 
 ```python
 from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model
 
 export_dynamic_quantized_onnx_model('path/to/model')  # writes onnx/model_qint8_output.onnx
-generator = StaticLMGenerator.from_pretrained(
-    'path/to/model', backend='onnx', model_kwargs={'file_name': 'onnx/model_qint8_output.onnx'}
-)
+generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', model_kwargs={'quantize': 'output'})
 ```
 
-`layers` picks the matrices:
+When the file is missing, the backend quantizes the model the same way in a temporary directory, exporting it first if `onnx/model.onnx` is missing too, and logs a warning that gives the `export_dynamic_quantized_onnx_model` call that saves the file. Neither file is written into the model's directory or the Hub cache. With `export=True` it exports and quantizes afresh even when the files exist. `quantize` with a `file_name` other than `model.onnx` raises `ValueError`; use `file_name` alone for an ONNX file of your own, such as one quantized another way.
+
+`layers` of `export_dynamic_quantized_onnx_model`, and `quantize`, pick the matrices:
 
 - `'output'` (the default): only the output layer's matrices, whose products become the scores with no layer after them (one matrix, two for `static_small`). Writes `onnx/model_qint8_output.onnx`.
 - `'linear'`: every linear layer: the input projection, the Transformer's layers and the output layer. Writes `onnx/model_qint8_linear.onnx`.
@@ -131,9 +131,9 @@ import numpy as np
 from staticlm import StaticLMGenerator
 
 
-def cross_entropy(path: str, file_name: str, blocks: list[np.ndarray]) -> float:
+def cross_entropy(path: str, quantize: str | None, blocks: list[np.ndarray]) -> float:
     """Mean next-token cross-entropy over `blocks`, each a (1, T) int64 array of token ids."""
-    backend = StaticLMGenerator.from_pretrained(path, backend='onnx', model_kwargs={'file_name': file_name}).backend
+    backend = StaticLMGenerator.from_pretrained(path, backend='onnx', model_kwargs={'quantize': quantize}).backend
     total, count = 0.0, 0
     for block in blocks:
         backend.reset()
@@ -155,8 +155,8 @@ tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 ids = tokenizer(Path('held_out.txt').read_text(), add_special_tokens=False, return_tensors='np')['input_ids']
 blocks = [ids[:, i : i + 512] for i in range(0, ids.shape[1] - 511, 512)]
 export_dynamic_quantized_onnx_model('path/to/model', layers='linear')
-for file_name in ('onnx/model.onnx', 'onnx/model_qint8_output.onnx', 'onnx/model_qint8_linear.onnx'):
-    print(file_name, cross_entropy('path/to/model', file_name, blocks))
+for quantize in (None, 'output', 'linear'):
+    print(quantize, cross_entropy('path/to/model', quantize, blocks))
 ```
 
 A quantized file is checked like `onnx/model.onnx`: it shares the `export_config.json` beside it, and it also records in its metadata the SHA-256 of the weights it was quantized from. It is refused with `ValueError` when that differs from what `export_config.json` records, as after training on and exporting `onnx/model.onnx` again: quantize again then.
@@ -168,7 +168,10 @@ Pass them as `model_kwargs`, under the names sentence-transformers uses where it
 | Key | Default | Meaning |
 |---|---|---|
 | `file_name` | `model.onnx` | The ONNX file, under the root or `onnx/`; a path such as `onnx/other.onnx` also works. |
+| `quantize` | `None` | `'output'` or `'linear'`: run `onnx/model_qint8_<quantize>.onnx`, quantizing in memory when it is missing. Not with another `file_name`. See [Quantize to int8](#quantize-to-int8). |
 | `provider` | `CPUExecutionProvider` | The ONNX Runtime execution provider. |
+| `provider_options` | `None` | A dict of the options of `provider`, passed to ONNX Runtime with it. |
+| `session_options` | `None` | An `onnxruntime.SessionOptions`, used as given for every ONNX Runtime setting. Not with `num_threads`: the default thread count then does not apply. |
 | `export` | `False` | Export from the PyTorch weights even if the ONNX file exists. |
 | `num_threads` | the smaller of 4 and the CPUs the process may use | ONNX Runtime's `intra_op_num_threads`; `0` takes ONNX Runtime's default. See [Thread count](#thread-count). |
 
@@ -180,7 +183,7 @@ For the `torch` backend, `model_kwargs` are the keyword arguments of `StaticLMFo
 
 ## Thread count
 
-By default the `onnx` backend runs ONNX Runtime on the smaller of 4 and the number of CPUs the process may use: those of its CPU affinity where the platform has one (Linux), else all of the machine's. ONNX Runtime's own default, which `num_threads=0` asks for, starts a thread per physical core of the machine and pins each to a core. When the process may use only some of the CPUs, as in a Slurm job, a container with a CPU set or under `taskset`, that default is slow, and ONNX Runtime prints `pthread_setaffinity_np failed` for each thread it could not pin. A thread count set explicitly pins nothing.
+By default the `onnx` backend runs ONNX Runtime on the smaller of 4 and the number of CPUs the process may use: those of its CPU affinity where the platform has one (Linux), else all of the machine's. ONNX Runtime's own default, which `num_threads=0` asks for, starts a thread per physical core of the machine and pins each to a core. When the process may use only some of the CPUs, as in a Slurm job, a container with a CPU set or under `taskset`, that default is slow, and ONNX Runtime prints `pthread_setaffinity_np failed` for each thread it could not pin. A thread count set explicitly pins nothing. With `session_options`, the backend sets no thread count: set `intra_op_num_threads` on the options, or the session takes ONNX Runtime's own default with the slowdown above.
 
 Decode step in ms with trained weights in float32, batch 1, a prompt of 16 tokens, 256 new tokens, median of 5 runs, onnxruntime 1.32.0, no pinning by the caller. The AMD row gives the range of two runs.
 

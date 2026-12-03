@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import logging
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +17,7 @@ from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quan
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
 from staticlm.backend.quantize import QuantizedLayers
 from tests.backend.models import BODIES, D, H, S, V, prompt, save_model
-from tests.backend.test_onnx import retrain, serve_as_hub, step_logits
+from tests.backend.test_onnx import record_sessions, retrain, serve_as_hub, step_logits
 
 onnx = pytest.importorskip('onnx')
 pytest.importorskip('onnxruntime')
@@ -192,6 +194,107 @@ def test_a_quantized_file_of_other_weights_is_refused(tmp_path: Path) -> None:
         StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs=kwargs)
     export_dynamic_quantized_onnx_model(str(tmp_path))
     StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs=kwargs)
+
+
+def files(directory: Path) -> dict[str, bytes]:
+    return {p.relative_to(directory).as_posix(): p.read_bytes() for p in sorted(directory.rglob('*')) if p.is_file()}
+
+
+@pytest.mark.parametrize('layers', ['output', 'linear'])
+def test_quantize_runs_the_saved_file_that_file_name_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, layers: QuantizedLayers
+) -> None:
+    save_model(tmp_path)
+    export_dynamic_quantized_onnx_model(str(tmp_path), layers=layers)
+    sessions = record_sessions(monkeypatch)
+
+    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+        OnnxBackend.from_pretrained(str(tmp_path), quantize=layers)
+        OnnxBackend.from_pretrained(str(tmp_path), file_name=f'onnx/model_qint8_{layers}.onnx')
+
+    assert [r.message for r in caplog.records if r.name.startswith('staticlm')] == []
+    assert sessions[0]['path'] == sessions[1]['path'] == str(tmp_path / 'onnx' / f'model_qint8_{layers}.onnx')
+
+
+@pytest.mark.parametrize('float_export', ['saved', 'missing'])
+@pytest.mark.parametrize('layers', ['output', 'linear'])
+def test_a_missing_quantized_file_is_made_in_memory_as_the_saved_one_would_be(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, layers: QuantizedLayers, float_export: str
+) -> None:
+    model = tmp_path / 'model'
+    save_model(model)
+    if float_export == 'saved':
+        export_onnx_model(str(model))
+    before = files(model)
+    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+        in_memory = OnnxBackend.from_pretrained(str(model), quantize=layers)
+
+    assert files(model) == before
+    assert f"No 'onnx/model_qint8_{layers}.onnx' found in {str(model)!r}. Quantizing the model to int8." in caplog.text
+    assert f'Do so with `export_dynamic_quantized_onnx_model({str(model)!r}, layers={layers!r})`.' in caplog.text
+    saved = tmp_path / 'saved'
+    shutil.copytree(model, saved)
+    export_dynamic_quantized_onnx_model(str(saved), layers=layers)
+    tokens = prompt(length=12).numpy()
+    expected = step_logits(OnnxBackend.from_pretrained(str(saved), quantize=layers), tokens, prefill=5)
+    np.testing.assert_array_equal(step_logits(in_memory, tokens, prefill=5), expected)
+
+
+def test_a_hub_model_is_quantized_in_memory_without_writing_to_the_served_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    save_model(tmp_path)
+    export_onnx_model(str(tmp_path))
+    serve_as_hub(monkeypatch, tmp_path, hashlib.sha256((tmp_path / 'model.safetensors').read_bytes()).hexdigest())
+    before = files(tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+        OnnxBackend.from_pretrained('user/model', quantize='output')
+
+    assert files(tmp_path) == before
+    call = "export_dynamic_quantized_onnx_model('user/model', layers='output', push_to_hub=True, create_pr=True)"
+    assert f'Do so with `{call}` and merging the pull request.' in caplog.text
+
+
+def test_quantize_with_a_file_name_or_an_unknown_value_is_an_error(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    with pytest.raises(ValueError, match="not both: quantize='output' runs 'onnx/model_qint8_output.onnx'"):
+        OnnxBackend.from_pretrained(str(tmp_path), quantize='output', file_name='onnx/model_qint8_output.onnx')
+    with pytest.raises(ValueError, match=r"quantize must be 'output' or 'linear', not 'tables'"):
+        OnnxBackend.from_pretrained(str(tmp_path), quantize='tables')  # type: ignore[arg-type]
+    assert not (tmp_path / 'onnx').exists()
+
+
+def test_quantize_with_export_ignores_the_saved_files(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    model = tmp_path / 'model'
+    save_model(model)
+    export_dynamic_quantized_onnx_model(str(model))
+    retrain(model)
+    before = files(model)
+
+    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+        in_memory = OnnxBackend.from_pretrained(str(model), quantize='output', export=True)
+
+    assert files(model) == before
+    assert 'Quantizing' not in caplog.text
+    assert 'Saving the quantized ONNX model is heavily recommended' in caplog.text
+    fresh = tmp_path / 'fresh'
+    shutil.copytree(model, fresh)
+    shutil.rmtree(fresh / 'onnx')
+    export_dynamic_quantized_onnx_model(str(fresh))
+    tokens = prompt(length=12).numpy()
+    expected = step_logits(OnnxBackend.from_pretrained(str(fresh), quantize='output'), tokens, prefill=5)
+    np.testing.assert_array_equal(step_logits(in_memory, tokens, prefill=5), expected)
+
+
+def test_quantize_refuses_a_saved_file_of_other_weights(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    export_dynamic_quantized_onnx_model(str(tmp_path))
+    retrain(tmp_path)
+    export_onnx_model(str(tmp_path))
+
+    with pytest.raises(ValueError, match="was quantized from other weights than 'onnx/export_config.json' records"):
+        StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs={'quantize': 'output'})
 
 
 def test_a_stale_float_export_is_not_quantized(tmp_path: Path) -> None:
