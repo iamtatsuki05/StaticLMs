@@ -38,13 +38,26 @@ VOCAB, CONTEXT, STATIC_DIM, SMALL_DIM = 29528, 512, 256, 64
 BATCH = 128
 FILE_STEPS = 10766
 """Steps of batch 128 x 512 in one FineWeb file (705,560,576 tokens), the 0.706B budget."""
-BUDGETS = {'0.088': 1 / 8, '0.176': 1 / 4, '0.353': 1 / 2, '0.706': 1, '1.41': 2, '2.82': 4, '5.65': 8}
-"""Budget label (billions of tokens) -> FineWeb files."""
+BUDGETS = {
+    '0.088': 1 / 8,
+    '0.176': 1 / 4,
+    '0.353': 1 / 2,
+    '0.706': 1,
+    '1.41': 2,
+    '2.82': 4,
+    '5.65': 8,
+    '22.6': 32,
+    '45.2': 64,
+}
+"""Budget label (billions of tokens) -> FineWeb files. A budget names the first ceil(files) of `TRAIN_FILES`, so every
+file it names must hold FILE_STEPS x 128 blocks (1,378,048); the sample/10BT files hold 1,378,143 to 1,381,727, and
+the trainer refuses a budget past the blocks it is given."""
 LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
 BLOCKS = 'data/token_blocks/fineweb_{}'
 """Token block directories (`staticlm tokenize`) of the sample/10BT files, relative to the run root."""
-TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008')
-"""The training files in the order a run reads their blocks; 007 is held out (its first blocks are the dev set)."""
+TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008', *(f'100bt_{i:03d}' for i in range(56)))
+"""The training files in the order a run reads their blocks, so that a larger budget reads a smaller one's data and
+more: sample/10BT's files (007 is held out; its first blocks are the dev set), then sample/100BT's."""
 MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
 300-step pilots of the lfm2 body, StaticLM, on a 3090: S3 at 128 x 1 peaks at 18.4 GiB, S4 at 64 x 2 at 10.3, S7
@@ -522,8 +535,6 @@ def _cell_grid(
     if any(size.name == 'S7' for size in sizes):
         # The largest body is the last tier: launched once everything else is in.
         rules.append({'when': {'size': ['S7']}, 'tier': 1})
-        if budget == '5.65':
-            rules.append({'when': {'size': ['S7']}, 'skip': True})  # left out of the grid (design 2.3)
     return {
         'name': name,
         'group': group,
