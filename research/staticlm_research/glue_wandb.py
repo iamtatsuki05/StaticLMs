@@ -2,10 +2,14 @@
 
     python -m staticlm_research.glue_wandb RESULTS_DIR... --group p2-glue
 
-Each W&B run holds, as summary values, a table `glue/results` with one row per (task, seed) result file (its metrics,
-the pretraining run it fine-tuned, the settings) and the scores (`glue/<task>` the median over seeds in percent,
-`glue/glue8`, `glue/glue_l4`), with the pretraining run, protocol and rate in its config, so that a report can draw
-the GLUE table. The W&B run's id is derived from its key, so logging again, after more seeds or tasks, updates the
+Each W&B run holds, as summary values, the score of every result file (`glue/<task>/s<seed>`, the task's main metric
+in percent, and `glue/mnli_mm/s<seed>`) and the scores over seeds (`glue/<task>` the median in percent, `glue/glue8`,
+`glue/glue_l4`, `glue/seeds_min`), with the pretraining run, protocol, rate and settings in its config, so that a report
+can draw the GLUE table. Scalars only: a W&B table would be uploaded as an artifact whose manifest names a local path.
+
+An upload mirrors exactly the directories it is given: the summary of a W&B run is replaced by the scores of those
+directories, so a rerun given only some of a run's directories removes the other tasks' and seeds' scores from it.
+Give every directory of a pretraining run each time. The W&B run's id is derived from its key, so logging again, after more seeds or tasks, updates the
 same run. W&B's entity and project come from `WANDB_ENTITY` and `WANDB_PROJECT`. Nothing of the machine is uploaded
 (the settings of `log_runs`): no host name, git remote or commit, system statistics, metadata, console or code.
 """
@@ -23,34 +27,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from staticlm_research.glue import glue_averages
-
-COLUMNS = (
-    'task',
-    'seed',
-    'main_metric',
-    'main_score',
-    'metrics',
-    'pretraining_run',
-    'model',
-    'variant',
-    'mode',
-    'learning_rate',
-    'batch_size',
-    'pooling',
-    'holdout',
-    'epochs',
-    'max_train_examples',
-    'train_examples',
-    'steps',
-    'seconds',
-    'device',
-)
-
-
-def row_of(record: dict[str, Any]) -> list[Any]:
-    """A result file's row of `glue/results`; its metrics as JSON, since their names differ by task."""
-    return [json.dumps(record['metrics']) if column == 'metrics' else record.get(column) for column in COLUMNS]
-
 
 HUB_ID = re.compile(r'[A-Za-z0-9][\w.-]*/[\w.-]+')
 """A Hugging Face Hub id, `owner/name`."""
@@ -83,7 +59,6 @@ class GlueRun:
     name: str
     config: dict[str, Any]
     summary: dict[str, float]
-    rows: list[list[Any]]
 
 
 def glue_runs(directories: Sequence[Path]) -> list[GlueRun]:
@@ -111,8 +86,12 @@ def glue_runs(directories: Sequence[Path]) -> list[GlueRun]:
         model, variant, learning_rate = key
         results.sort(key=lambda record: (record['task'], record['seed']))
         by_task: dict[str, list[float]] = defaultdict(list)
+        per_seed = {}
         for record in results:
             by_task[record['task']].append(record['main_score'])
+            per_seed[f'glue/{record["task"]}/s{record["seed"]}'] = 100 * record['main_score']
+            if 'accuracy_mismatched' in record['metrics']:
+                per_seed[f'glue/mnli_mm/s{record["seed"]}'] = 100 * record['metrics']['accuracy_mismatched']
         medians = {task: statistics.median(scores) for task, scores in by_task.items()}
         summary = {f'glue/{task}': 100 * score for task, score in medians.items()}
         # MNLI's mismatched dev set; a held-out split has none.
@@ -125,6 +104,7 @@ def glue_runs(directories: Sequence[Path]) -> list[GlueRun]:
             summary['glue/mnli_mm'] = 100 * statistics.median(mismatched)
         summary |= {f'glue/{name}': value for name, value in glue_averages(medians).items()}
         summary['glue/seeds_min'] = min(len(scores) for scores in by_task.values())
+        summary |= per_seed
         pretrained = pretraining_run(model)
         runs.append(
             GlueRun(
@@ -136,9 +116,12 @@ def glue_runs(directories: Sequence[Path]) -> list[GlueRun]:
                     'variant': variant,
                     'learning_rate': learning_rate,
                     'mode': results[0]['mode'],
+                    **{
+                        name: results[0].get(name)
+                        for name in ('batch_size', 'pooling', 'holdout', 'max_train_examples')
+                    },
                 },
                 summary=summary,
-                rows=[row_of(record | {'pretraining_run': pretrained}) for record in results],
             )
         )
     return runs
@@ -175,13 +158,17 @@ def log_runs(runs: Sequence[GlueRun], group: str, **init: Any) -> None:
             key for key in list(wandb_run.summary.keys()) if key.startswith('glue/') and key not in run.summary
         ]:
             del wandb_run.summary[stale]
-        wandb_run.summary.update(run.summary | {'glue/results': wandb.Table(columns=list(COLUMNS), data=run.rows)})
+        wandb_run.summary.update(run.summary)
         wandb_run.finish()
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('directories', nargs='+', type=Path)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog='An upload mirrors exactly the directories given: a W&B run keeps only the scores found in them, so give '
+        'every result directory of a pretraining run each time.',
+    )
+    parser.add_argument('directories', nargs='+', type=Path, help='Result directories of staticlm_research.glue.')
     parser.add_argument('--group', default='p2-glue', help='The W&B group of the runs.')
     args = parser.parse_args(argv)
     runs = glue_runs(args.directories)

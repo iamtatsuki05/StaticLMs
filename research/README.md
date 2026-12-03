@@ -414,6 +414,16 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 
 The output file holds each task's metrics, their standard errors, the seconds it took and `truncated_share`, the share of contexts the harness cut from the left to the model's 512 positions. lm_eval's `hf` model does not score a StaticLM correctly as it is: the BERT tokenizer of the static models has no BOS or EOS token, so the harness's default encoding wraps text in `[CLS]` ... `[SEP]` and cuts the continuation at the wrong token, and it has no token to put before a sentence scored alone. `StaticLMHarnessModel` encodes without special tokens and opens every context with `[CLS]`, as every training document opens. `research/tests/test_downstream.py` checks scores through the harness against the same scores computed from the model's logits; `tools/check_blimp_by_hand.py MODEL` does the same for one BLiMP paradigm of a trained model.
 
+## GLUE
+
+`python -m staticlm_research.glue finetune|cbow|table` fine-tunes or scores an encoder on GLUE dev and writes one JSON
+per (task, rate, seed); its module docstring gives the protocol. `python -m staticlm_research.glue_wandb DIR...
+--group p2-glue` puts the results of those directories in W&B, one run per (model, protocol, rate), as summary scalars.
+An upload mirrors exactly the directories given: a W&B run keeps only the scores found in them, so a rerun given only
+some of a pretraining run's directories removes the other tasks' and seeds' scores from its summary. Give every result
+directory of a pretraining run each time. The upload sends no host name, git remote or commit, system statistics or
+local path.
+
 ## Sweeps
 
 `staticlm_research.sweep` turns a grid file into runs and submits them to Slurm. A grid file names axes, each a map from a label to the flags it adds; the runs are the product of the axes, named `<name>_<label>_<label>...`, so a run keeps its name when an axis grows. `rules` add `flags` or `sbatch` options to the runs a `when` clause matches, `skip` them, or put them in a later `tier`. The docstring of `sweep.py` shows the format; `config/sweep/p1_p0_throughput.yaml` is an example.
