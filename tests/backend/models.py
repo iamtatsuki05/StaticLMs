@@ -26,6 +26,22 @@ BODIES: dict[str, dict[str, Any]] = {
         'bos_token_id': None,
         'eos_token_id': None,
     },
+    'lfm2': {
+        'model_type': 'lfm2',
+        'hidden_size': H,
+        'num_hidden_layers': 3,
+        'num_attention_heads': 4,
+        'num_key_value_heads': 2,
+        'intermediate_size': 2 * H,
+        'block_auto_adjust_ff_dim': False,
+        # Short convolutions before and after the attention, so that a convolution reads the attention's output.
+        'layer_types': ['conv', 'full_attention', 'conv'],
+        'max_position_embeddings': MAX_POSITIONS,
+        'vocab_size': 1,
+        'pad_token_id': None,
+        'bos_token_id': None,
+        'eos_token_id': None,
+    },
 }
 OUTPUTS: dict[str, dict[str, Any]] = {
     'learned': {'output_embedding': 'learned'},

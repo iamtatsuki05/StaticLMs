@@ -120,10 +120,27 @@ def _conv1d(layer: Any, x: torch.Tensor) -> torch.Tensor:
     return x @ layer.weight + layer.bias
 
 
+def _short_conv(layer: Any, x: torch.Tensor, state: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """An LFM2 short convolution of the new positions `x` `(B, T, H)`, after the `(B, H, kernel - 1)` inputs of the
+    positions before them in `state`; return its output and the inputs it leaves for the next step."""
+    gate, out_gate, inputs = layer.in_proj(x).transpose(-1, -2).chunk(3, dim=-2)
+    window = torch.cat([state, gate * inputs], dim=-1)
+    out = torch.nn.functional.conv1d(window, layer.conv.weight, layer.conv.bias, groups=window.shape[1])
+    return layer.out_proj((out_gate * out).transpose(-1, -2)), window[:, :, window.shape[-1] - state.shape[-1] :]
+
+
+def _layer_states(text_config: Any) -> list[tuple[str, ...]]:
+    """The states each layer of the step takes and returns: the keys and values of an attention layer, the last inputs
+    of an LFM2 short convolution."""
+    if text_config.model_type == 'lfm2':
+        return [('conv',) if kind == 'conv' else ('key', 'value') for kind in text_config.layer_types]
+    return [('key', 'value')] * text_config.num_hidden_layers
+
+
 def _refusal(text_config: Any) -> str | None:
     """Why `export_onnx_model` does not export a Transformer of `text_config`, or `None` when it does."""
-    if text_config.model_type not in ('gpt2', 'llama'):
-        return f'export_onnx_model exports a GPT-2 or Llama Transformer, not {text_config.model_type!r}'
+    if text_config.model_type not in ('gpt2', 'llama', 'lfm2'):
+        return f'export_onnx_model exports a GPT-2, Llama or LFM2 Transformer, not {text_config.model_type!r}'
     if getattr(text_config, 'add_cross_attention', False):
         return 'export_onnx_model does not export a GPT-2 with cross-attention (add_cross_attention)'
     # transformers reads these where it builds the attention mask and the cache, which the step replaces.
@@ -133,7 +150,9 @@ def _refusal(text_config: Any) -> str | None:
     if getattr(text_config, 'sliding_window', None) is not None:
         unsupported.append(f'attends within a window (sliding_window: {text_config.sliding_window})')
     layer_types = getattr(text_config, 'layer_types', None)
-    if layer_types is not None and set(layer_types) != {'full_attention'}:
+    # The layers of an LFM2 are short convolutions or full attention.
+    written = {'full_attention', 'conv'} if text_config.model_type == 'lfm2' else {'full_attention'}
+    if layer_types is not None and not set(layer_types) <= written:
         unsupported.append(f'attends within a window (layer_types: {layer_types})')
     if (getattr(text_config, 'rope_parameters', None) or {}).get('rope_type') == 'dynamic':
         unsupported.append(
@@ -148,14 +167,15 @@ def _refusal(text_config: Any) -> str | None:
 
 class _DecodeStep(torch.nn.Module):
     """The model's forward over flat tensors, as an exported graph takes them: the next-token scores of the last
-    position and the keys and values of the new positions, attending over cache buffers that the caller fills.
+    position and the keys and values of the new positions, attending over cache buffers that the caller fills. An
+    LFM2 short convolution takes the last inputs of the positions before and returns those after the new positions.
 
-    Written out for the GPT-2 and Llama Transformers, from their own modules, so that the graph reads the past keys
-    and values where they lie: the traced transformers forward joins them with the new ones and transposes them, a
-    copy of the whole cache at every step.
+    Written out for the GPT-2, Llama and LFM2 Transformers, from their own modules, so that the graph reads the past
+    keys and values where they lie: the traced transformers forward joins them with the new ones and transposes them,
+    a copy of the whole cache at every step.
 
     Raises:
-        ValueError: The Transformer is neither GPT-2 nor Llama, is a GPT-2 with cross-attention, attends in both
+        ValueError: The Transformer is not GPT-2, Llama or LFM2, is a GPT-2 with cross-attention, attends in both
             directions or within a window, or uses a rotary embedding of rope_type 'dynamic'.
     """
 
@@ -195,6 +215,28 @@ class _DecodeStep(torch.nn.Module):
                 x = x + _conv1d(mlp.c_proj, mlp.act(_conv1d(mlp.c_fc, block.ln_2(x))))
                 new += [key, value]
             x = text.ln_f(x[:, -1:])
+        elif text.config.model_type == 'lfm2':
+            cos, sin = text.rotary_emb(x, position_ids)
+            states = iter(past)
+            for layer in text.layers:
+                h = layer.operator_norm(x)
+                if not layer.is_attention_layer:
+                    out, state = _short_conv(layer.conv, h, next(states))
+                    x = x + out
+                    new.append(state)
+                else:
+                    attn = layer.self_attn
+                    query, key = (
+                        norm(_heads(p(h), attn.head_dim))
+                        for p, norm in ((attn.q_proj, attn.q_layernorm), (attn.k_proj, attn.k_layernorm))
+                    )
+                    value = _heads(attn.v_proj(h), attn.head_dim)
+                    query, key = apply_rotary_pos_emb(query, key, cos, sin)
+                    out = _attend(query * attn.scaling, key, value, next(states), next(states), past_bias, new_bias)
+                    x = x + attn.out_proj(out)
+                    new += [key, value]
+                x = x + layer.feed_forward(layer.ffn_norm(x))
+            x = text.embedding_norm(x[:, -1:])
         else:
             cos, sin = text.rotary_emb(x, position_ids)
             for layer, past_key, past_value in zip(text.layers, past[::2], past[1::2], strict=True):
@@ -250,8 +292,8 @@ def _quantized_file(layers: QuantizedLayers) -> str:
     return f'{ONNX_DIR}/model_qint8_{layers}.onnx'
 
 
-def _cache_names(prefix: str, layers: int) -> list[str]:
-    return [f'{prefix}.{layer}.{kind}' for layer in range(layers) for kind in ('key', 'value')]
+def _cache_names(prefix: str, states: list[tuple[str, ...]]) -> list[str]:
+    return [f'{prefix}.{layer}.{kind}' for layer, kinds in enumerate(states) for kind in kinds]
 
 
 def _sha256(path: Path) -> str:
@@ -276,17 +318,23 @@ def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | N
     if size >= _MAX_ONNX_BYTES:
         raise ValueError(f'the model has {size} bytes of weights, more than an ONNX file holds without external data')
     text_config = model.config.get_text_config()
-    layers = text_config.num_hidden_layers
+    states = _layer_states(text_config)
     kv_heads = getattr(text_config, 'num_key_value_heads', None) or text_config.num_attention_heads
     head_dim = getattr(text_config, 'head_dim', None) or text_config.hidden_size // text_config.num_attention_heads
-    input_names = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *_cache_names('past', layers)]
-    output_names = ['logits', *_cache_names('new', layers)]
+    input_names = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *_cache_names('past', states)]
+    output_names = ['logits', *_cache_names('new', states)]
     batch, sequence, capacity = (torch.export.Dim(name) for name in ('batch', 'sequence', 'capacity'))
     tokens = {0: batch, 1: sequence}
-    caches = tuple({0: batch, 2: capacity} for _ in range(2 * layers))
+    kinds = [kind for layer in states for kind in layer]
+    caches = tuple({0: batch} if kind == 'conv' else {0: batch, 2: capacity} for kind in kinds)
     dynamic_shapes = (tokens, tokens, {0: batch, 1: capacity}, {0: batch, 1: sequence, 2: sequence}, caches)
     # Example shapes of 2, 3 and 4: torch.export fixes a dimension it sees as 0 or 1, or equal to another.
-    past = [torch.zeros(2, kv_heads, 4, head_dim) for _ in range(2 * layers)]
+    past = [
+        torch.zeros(2, text_config.hidden_size, text_config.conv_L_cache - 1)
+        if kind == 'conv'
+        else torch.zeros(2, kv_heads, 4, head_dim)
+        for kind in kinds
+    ]
     example = (
         torch.zeros(2, 3, dtype=torch.long),
         torch.tensor([[2, 3, 4]] * 2),
@@ -464,8 +512,24 @@ def _check_export_config(
     return config
 
 
+def _graph_states(names: list[str]) -> list[tuple[str, ...]] | None:
+    """The states of each layer that the cache inputs `names` of a graph list, as `_layer_states` gives them; `None`
+    when they are not those of a graph that `export_onnx_model` writes."""
+    states: list[tuple[str, ...]] = []
+    for name in names:
+        prefix, _, kind = name.rpartition('.')
+        if prefix == f'past.{len(states) - 1}' and states[-1] == ('key',) and kind == 'value':
+            states[-1] = ('key', 'value')
+        elif prefix == f'past.{len(states)}' and kind in ('key', 'conv'):
+            states.append((kind,))
+        else:
+            return None
+    return states if ('key',) not in states else None
+
+
 class OnnxBackend:
-    """The model exported to ONNX, run in an ONNX Runtime session. It keeps the keys and values as numpy arrays.
+    """The model exported to ONNX, run in an ONNX Runtime session. It keeps the keys and values, and the last inputs
+    of each LFM2 short convolution, as numpy arrays.
 
     Args:
         session: An `onnxruntime.InferenceSession` of a graph written by `export_onnx_model`.
@@ -476,16 +540,23 @@ class OnnxBackend:
         inputs = session.get_inputs()
         names = [i.name for i in inputs]
         outputs = [o.name for o in session.get_outputs()]
-        layers = (len(names) - 4) // 2
-        expected = ['input_ids', 'position_ids', 'past_bias', 'new_bias', *_cache_names('past', layers)]
-        if names != expected or outputs != ['logits', *_cache_names('new', layers)]:
+        states = _graph_states(names[4:])
+        if (
+            states is None
+            or names[:4] != ['input_ids', 'position_ids', 'past_bias', 'new_bias']
+            or outputs != ['logits', *_cache_names('new', states)]
+        ):
             raise ValueError(
                 f'the ONNX graph has the inputs {names} and the outputs {outputs}, not those of a graph that '
                 'export_onnx_model writes'
             )
         self._past_names = names[4:]
-        # (kv heads, head size) of each cache buffer, whose shape is (batch, kv heads, capacity, head size).
-        self._past_shapes = [(i.shape[1], i.shape[3]) for i in inputs[4:]]
+        # The shape of each state after the batch: (kv heads, 0, head size) of an empty cache buffer, whose shape is
+        # (batch, kv heads, capacity, head size); (width, kernel - 1) of the inputs a short convolution keeps.
+        self._past_shapes = [
+            (i.shape[1], i.shape[2]) if i.name.endswith('.conv') else (i.shape[1], 0, i.shape[3]) for i in inputs[4:]
+        ]
+        self._conv = [name.endswith('.conv') for name in self._past_names]
         self._past: list[np.ndarray] | None = None
         # (batch, capacity): 0 where a row attends to a position of the buffers, minus infinity where it does not.
         self._bias = np.zeros((0, 0), dtype=np.float32)
@@ -651,12 +722,21 @@ class OnnxBackend:
 
         Returns:
             `np.ndarray`: `(B, V)` float32 scores.
+
+        Raises:
+            ValueError: `attention_mask` pads a position and the model has short convolutions, which read every
+                position of a row.
         """
         batch, length = input_ids.shape
-        if self._past is None:
-            self._past = [np.zeros((batch, h, 0, d), dtype=np.float32) for h, d in self._past_shapes]
-            self._bias = np.zeros((batch, 0), dtype=np.float32)
         keep = np.ones((batch, length), dtype=bool) if attention_mask is None else np.asarray(attention_mask) == 1
+        if any(self._conv) and not keep.all():
+            raise ValueError(
+                'attention_mask pads a position, but the model has short convolutions, which read every position of '
+                'a row; score rows of different lengths one at a time'
+            )
+        if self._past is None:
+            self._past = [np.zeros((batch, *shape), dtype=np.float32) for shape in self._past_shapes]
+            self._bias = np.zeros((batch, 0), dtype=np.float32)
         # A position also attends to itself, so that a padded one has a score that is not minus infinity: an
         # all-masked row would make the softmax NaN, and NaN keys and values would spoil the cache.
         allowed = keep[:, None, :] & np.tri(length, dtype=bool) | np.eye(length, dtype=bool)
@@ -668,10 +748,16 @@ class OnnxBackend:
         if end > capacity:
             # Grown by whole chunks, so that the buffers are copied once per chunk rather than at every step.
             grow = -(-end // _CACHE_CHUNK) * _CACHE_CHUNK - capacity
-            self._past = [np.pad(p, ((0, 0), (0, 0), (0, grow), (0, 0))) for p in self._past]
+            self._past = [
+                p if conv else np.pad(p, ((0, 0), (0, 0), (0, grow), (0, 0)))
+                for p, conv in zip(self._past, self._conv, strict=True)
+            ]
             self._bias = np.pad(self._bias, ((0, 0), (0, grow)), constant_values=-np.inf)
-        for buffer, rows in zip(self._past, out[1:], strict=True):
-            buffer[:, :, start:end] = rows
+        for i, rows in enumerate(out[1:]):
+            if self._conv[i]:
+                self._past[i] = rows
+            else:
+                self._past[i][:, :, start:end] = rows
         self._bias[:, start:end] = np.where(keep, np.float32(0), np.float32(-np.inf))
         self._length = end
         return out[0]
