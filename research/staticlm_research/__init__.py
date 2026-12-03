@@ -4,6 +4,8 @@ staticlm. Importing this package registers them with the Auto classes; `import s
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, PreTrainedConfig, PreTrainedModel
 
 from staticlm_research.backbones import Backbone
+from staticlm_research.front_conv import LlamaFrontConvConfig, LlamaFrontConvModel
+from staticlm_research.mixer_body import MixerBody, MixerBodyConfig
 from staticlm_research.position_bodies import POSITION_BODIES
 from staticlm_research.recurrent_body import RecurrentBody, RecurrentBodyConfig
 from staticlm_research.rescan import CONDITIONINGS, Conditioning, ReScanConfig, ReScanDecoder, ReScanOutput
@@ -17,6 +19,8 @@ for _config, _model in ((ReScanConfig, ReScanDecoder), (SpanLMConfig, SpanLM)):
 _bodies: list[tuple[type[PreTrainedConfig], type[PreTrainedModel]]] = [
     *POSITION_BODIES,
     (RecurrentBodyConfig, RecurrentBody),
+    (MixerBodyConfig, MixerBody),
+    (LlamaFrontConvConfig, LlamaFrontConvModel),
 ]
 for _body_config, _body in _bodies:
     AutoConfig.register(_body_config.model_type, _body_config)
@@ -26,6 +30,8 @@ __all__ = [
     'CONDITIONINGS',
     'Backbone',
     'Conditioning',
+    'MixerBody',
+    'MixerBodyConfig',
     'PlanSource',
     'PlanTarget',
     'ReScanConfig',

@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 import pytest
+import yaml
 from transformers import LlamaConfig, LlamaModel
 
 from staticlm_research.export import flag_values
@@ -24,6 +25,7 @@ from staticlm_research.scaling import (
     lr_centre,
     lr_sweep_grid,
     main,
+    objective_grid,
     steps,
     warmup_steps,
 )
@@ -122,6 +124,9 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
     assert blocks('0.706') == ['data/token_blocks/fineweb_000']
     assert blocks('1.41') == ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']
     assert blocks('5.65')[-2:] == ['data/token_blocks/fineweb_006', 'data/token_blocks/fineweb_008']  # not 007
+    assert blocks('22.6')[7:9] == ['data/token_blocks/fineweb_008', 'data/token_blocks/fineweb_100bt_000']
+    assert len(blocks('45.2')) == 64
+    assert blocks('45.2')[-1] == 'data/token_blocks/fineweb_100bt_055'
     assert '--validation_blocks data/token_blocks/fineweb_007' in next(iter(expand(column_grid('0.088', fit)))).flags
 
 
@@ -382,3 +387,35 @@ def test_the_lstm_body_is_the_one_nearest_the_llama_bodys_count() -> None:
             assert gap <= abs(other * size._lstm_layer() + 2 * size.d_model - size.body('llama')), size.name
     with pytest.raises(ValueError, match='FLOPs are counted'):
         SIZES[2].flops_per_token('lstm')
+
+
+def test_the_sweep_centre_is_part_of_the_recipe() -> None:
+    flat = Recipe(body='llama', lr_centre=4e-3, lr_exponent=0.0)
+    assert Recipe().tag == 'r78fb0b'  # the first sweep keeps its names
+    assert flat.tag != Recipe(body='llama').tag
+    assert Recipe(lr_exponent=0.0).tag != Recipe().tag != Recipe(lr_centre=4e-3).tag
+    # The cluster's cosine sweep; 0 and -0.0 are the same exponent.
+    assert Recipe(body='llama', schedule='cosine:0.1', lr_centre=4e-3, lr_exponent=0).tag == 'rd13373'
+    assert Recipe(body='llama', schedule='cosine:0.1', lr_centre=4e-3, lr_exponent=-0.0).tag == 'rd13373'
+
+    def rate(recipe: Recipe, size: str) -> float:
+        run = next(r for r in expand(lr_sweep_grid(recipe=recipe)) if r.name.endswith(f'_static_{size}_x1_s0'))
+        return float(run.flags.split('--learning_rate ')[1].split()[0])
+
+    assert rate(flat, 'S0') == rate(flat, 'S7') == pytest.approx(4e-3)
+    assert rate(Recipe(body='llama'), 'S0') > rate(Recipe(body='llama'), 'S7')
+    objective = next(iter(expand(objective_grid(recipe=flat))))
+    assert float(objective.flags.split('--learning_rate ')[1].split()[0]) == pytest.approx(4e-3)
+
+
+def test_the_command_line_centre_reaches_a_canary(capsys: pytest.CaptureFixture[str]) -> None:
+    main(['grid', 'canary', '--families', 'tied', '--lr_centre', '4e-3', '--lr_exponent', '0'])
+    grid = yaml.safe_load(capsys.readouterr().out)
+    run = next(iter(expand(grid)))
+    assert float(run.flags.split('--learning_rate ')[1].split()[0]) == pytest.approx(4e-3)
+
+
+def test_the_largest_body_has_every_budget_of_the_ladder() -> None:
+    fit = {family: {'slope': -0.36, 'intercept': -1.0} for family in ('static', 'twin')}
+    for budget in ('5.65', '45.2'):
+        assert any('_S7_' in run.name for run in expand(column_grid(budget, fit)))
