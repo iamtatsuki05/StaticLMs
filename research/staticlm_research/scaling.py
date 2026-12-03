@@ -37,7 +37,8 @@ ONE_FILE_BUDGETS = ('0.088', '0.176', '0.353', '0.706')
 The larger ones read files 000-006 and 008 through a compact block store that is not built yet."""
 MICRO_BATCH = {'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step needs more than a 24 GB GPU holds: half batches, two accumulated, so the step is the
-same (peak memory at 128, A6000, 300-step pilots: S0 11.6 GiB, S3 14.4, S5 19.8; S6 and S7 extrapolated past 24)."""
+same. Peak memory in the 300-step pilots on an A6000: at 128, S0 11.6 GiB, S3 14.4, S5 19.8 (S6 and S7
+extrapolate past 24); S7 at 64 x 2, 16.5. So every size fits an A100, A6000 or 3090."""
 
 
 @dataclass(frozen=True)
