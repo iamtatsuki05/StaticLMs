@@ -5,7 +5,7 @@ directory, offline, on a tiny local model2vec model in place of the Hub model th
 output of an earlier training run (`outputs/lm_baseline`, ...) hold untrained models of the same kind, written by
 `STAND_INS`; `REWRITES` replaces the downloads of a block with local files. Every `staticlm train` and
 `staticlm eval` line of a shell block goes through the command's own argument parsing, config file included, without
-training; `staticlm schema` lines print their schema. A block or line that cannot run here is listed in `SKIPPED`,
+training, and so does every `staticlm serve` line, without serving; `staticlm schema` lines print their schema. A block or line that cannot run here is listed in `SKIPPED`,
 with the reason, and shows in the report as a skip.
 
 The checks fail closed: a fence whose info string is not in `INFO_STRINGS`, a shell line that names staticlm but is
@@ -29,7 +29,7 @@ import pytest
 from safetensors.numpy import save_file
 
 from staticlm.cli import main
-from staticlm.cli.arguments import parse_arguments, parse_eval_arguments
+from staticlm.cli.arguments import parse_arguments, parse_eval_arguments, parse_serve_arguments
 from tests.text_data import save_tokenizer
 
 DOCS = Path(__file__).resolve().parents[1] / 'docs'
@@ -256,6 +256,8 @@ def test_the_staticlm_command_lines_parse(
         parse_arguments([*args, '--bf16', 'false', '--use_cpu', 'true'])
     elif command == 'eval':
         parse_eval_arguments(args)
+    elif command == 'serve':
+        parse_serve_arguments(args)  # parsed, not started
     else:
         main([command, *args])
         assert json.loads(capsys.readouterr().out)['type'] == 'object'

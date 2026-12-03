@@ -1,5 +1,5 @@
-"""Arguments of `staticlm train` and `staticlm eval`, in the form of transformers' `run_clm.py`: dataclasses read by
-`HfArgumentParser`.
+"""Arguments of `staticlm train`, `staticlm eval` and `staticlm serve`, in the form of transformers' `run_clm.py`:
+dataclasses read by `HfArgumentParser`.
 
 `read_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
 command-line flags, which take precedence. `validate_arguments` builds each dataclass with pydantic, which converts
@@ -191,15 +191,78 @@ BACKEND_SETTINGS: dict[str, tuple[str, ...]] = {
     'torch': (),
     'onnx': ('num_threads', 'quantize', 'file_name', 'provider', 'export'),
 }
-"""Backend name -> the `EvalArguments` fields that `staticlm eval` passes to its `from_pretrained`. A backend not
-listed takes none."""
+"""Backend name -> the `BackendArguments` fields passed to its `from_pretrained`. A backend not listed takes none."""
 
 NOT_FOR_BACKENDS = ('evaluator_name_or_path', 'packing')
 """Arguments of `staticlm eval` that change what is measured and do not apply when `backend` is set."""
 
 
+@dataclass(config=ConfigDict(extra='forbid'), kw_only=True)
+class BackendArguments:
+    """The `StaticLMGenerator` backend that runs the model, and its settings, which `staticlm eval` and
+    `staticlm serve` share. The fields of `BACKEND_SETTINGS[backend]` are passed to the backend's `from_pretrained`;
+    setting another one is an error."""
+
+    backend: Annotated[BackendName | None, Field(description='The StaticLMGenerator backend that runs the model.')] = (
+        None
+    )
+    num_threads: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            description="backend onnx: ONNX Runtime's intra_op_num_threads. Unset, the smaller of 4 and the CPUs this "
+            "process may use; 0, ONNX Runtime's default.",
+        ),
+    ] = None
+    quantize: Annotated[
+        QuantizedLayers | None,
+        Field(
+            description='backend onnx: run the int8 graph onnx/model_qint8_<quantize>.onnx, of the output layer '
+            '(output) or of every linear layer (linear), quantized in memory when the file is missing.'
+        ),
+    ] = None
+    file_name: Annotated[
+        str | None,
+        Field(
+            description='backend onnx: the ONNX file, looked up under the model directory and then under onnx/. '
+            'Unset, onnx/model.onnx, exported in memory when it is missing.'
+        ),
+    ] = None
+    provider: Annotated[
+        str | None,
+        Field(description='backend onnx: the ONNX Runtime execution provider. Unset, CPUExecutionProvider.'),
+    ] = None
+    export: Annotated[
+        bool,
+        Field(
+            description='backend onnx: export the model from its PyTorch weights in memory even if the ONNX file '
+            'exists, and with quantize, quantize that export.'
+        ),
+    ] = False
+
+    def __post_init__(self) -> None:
+        settings = dict.fromkeys(name for names in BACKEND_SETTINGS.values() for name in names)
+        # A backend registered in GENERATION_BACKENDS after staticlm takes no setting from the command line.
+        taken = BACKEND_SETTINGS.get(self.backend, ()) if self.backend is not None else ()
+        stray = [name for name in settings if self._is_set(name) and name not in taken]
+        if stray and self.backend is None:
+            raise ValueError(f'{stray} are backend settings, which need backend')
+        if stray:
+            raise ValueError(
+                f'{stray} are not settings of backend {self.backend}, which takes {list(taken) or "none"}'
+            )
+
+    def _is_set(self, name: str) -> bool:
+        return bool(getattr(self, name) != BackendArguments.__dataclass_fields__[name].default)
+
+    def backend_settings(self) -> dict[str, Any]:
+        """The settings of `backend` that are set, as keyword arguments of its `from_pretrained`."""
+        assert self.backend is not None
+        return {name: getattr(self, name) for name in BACKEND_SETTINGS.get(self.backend, ()) if self._is_set(name)}
+
+
 @dataclass(config=ConfigDict(extra='forbid'))
-class EvalArguments:
+class EvalArguments(BackendArguments):
     """Which model to score, and the generation settings. `DataArguments` say on which blocks.
 
     With `evaluator_name_or_path` set, each block's first `prefix_length` tokens are also a prompt: the model appends
@@ -245,40 +308,7 @@ class EvalArguments:
             'token at a time with its cache, adding decode_step_ms, the time of one decode step of a batch (mean and '
             "interval over the batches), to ce. Unset, ce comes from the model's full forward."
         ),
-    ] = None
-    num_threads: Annotated[
-        int | None,
-        Field(
-            ge=0,
-            description="backend onnx: ONNX Runtime's intra_op_num_threads. Unset, the smaller of 4 and the CPUs this "
-            "process may use; 0, ONNX Runtime's default.",
-        ),
-    ] = None
-    quantize: Annotated[
-        QuantizedLayers | None,
-        Field(
-            description='backend onnx: run the int8 graph onnx/model_qint8_<quantize>.onnx, of the output layer '
-            '(output) or of every linear layer (linear), quantized in memory when the file is missing.'
-        ),
-    ] = None
-    file_name: Annotated[
-        str | None,
-        Field(
-            description='backend onnx: the ONNX file, looked up under the model directory and then under onnx/. '
-            'Unset, onnx/model.onnx, exported in memory when it is missing.'
-        ),
-    ] = None
-    provider: Annotated[
-        str | None,
-        Field(description='backend onnx: the ONNX Runtime execution provider. Unset, CPUExecutionProvider.'),
-    ] = None
-    export: Annotated[
-        bool,
-        Field(
-            description='backend onnx: export the model from its PyTorch weights in memory even if the ONNX file '
-            'exists, and with quantize, quantize that export.'
-        ),
-    ] = False
+    ] = dataclasses.field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
@@ -286,24 +316,62 @@ class EvalArguments:
             raise ValueError(f'temperatures must be distinct, got {self.temperatures}')
         if self.backend is not None and self.evaluator_name_or_path is not None:
             raise ValueError('evaluator_name_or_path does not apply with backend, which generates nothing')
-        settings = dict.fromkeys(name for names in BACKEND_SETTINGS.values() for name in names)
-        # A backend registered in GENERATION_BACKENDS after staticlm takes no setting from the command line.
-        taken = BACKEND_SETTINGS.get(self.backend, ()) if self.backend is not None else ()
-        stray = [name for name in settings if self._is_set(name) and name not in taken]
-        if stray and self.backend is None:
-            raise ValueError(f'{stray} are backend settings, which need backend')
-        if stray:
+        super().__post_init__()
+
+
+@dataclass(config=ConfigDict(extra='forbid'))
+class ServeArguments(BackendArguments):
+    """Which model `staticlm serve` serves, where, and how many requests it runs and holds at once."""
+
+    _argument_group_name: ClassVar[str] = 'serve'
+
+    model_name_or_path: Annotated[
+        str, Field(description='The causal language model: a directory written by save_pretrained, or a Hub id.')
+    ]
+    host: Annotated[
+        str,
+        Field(
+            description='The address to listen on. The server has no authentication: before you listen on any '
+            'other address than 127.0.0.1, put a reverse proxy that authenticates in front of it.'
+        ),
+    ] = '127.0.0.1'
+    port: Annotated[int, Field(ge=0, le=65535, description='The port to listen on.')] = 8000
+    max_running_requests: Annotated[
+        int,
+        Field(
+            ge=1,
+            description='Requests generated at once, each on its own thread with its own cache over the one loaded '
+            'model. More wait in arrival order. With many clients on the onnx backend, set num_threads 1 and this '
+            'to the number of cores.',
+        ),
+    ] = 1
+    max_concurrent_requests: Annotated[
+        int,
+        Field(
+            ge=1,
+            description='Requests the server holds at once, running or waiting; it answers 503 to one more. At least '
+            'max_running_requests.',
+        ),
+    ] = 512
+    max_client_batch_size: Annotated[
+        int,
+        Field(ge=1, description='Completions one request may ask for: its prompts times n. More is answered 400.'),
+    ] = 32
+    backend: Annotated[
+        BackendName,
+        Field(
+            description='The StaticLMGenerator backend that runs the model: torch, or onnx, faster on a CPU '
+            "(pip install 'staticlm[onnx]')."
+        ),
+    ] = dataclasses.field(default='torch', kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent_requests < self.max_running_requests:
             raise ValueError(
-                f'{stray} are not settings of backend {self.backend}, which takes {list(taken) or "none"}'
+                f'max_concurrent_requests ({self.max_concurrent_requests}) must be at least max_running_requests '
+                f'({self.max_running_requests})'
             )
-
-    def _is_set(self, name: str) -> bool:
-        return bool(getattr(self, name) != EvalArguments.__dataclass_fields__[name].default)
-
-    def backend_settings(self) -> dict[str, Any]:
-        """The settings of `backend` that are set, as keyword arguments of its `from_pretrained`."""
-        assert self.backend is not None
-        return {name: getattr(self, name) for name in BACKEND_SETTINGS.get(self.backend, ()) if self._is_set(name)}
+        super().__post_init__()
 
 
 class ParsedArguments(NamedTuple):
@@ -323,6 +391,8 @@ TRAIN_GROUPS: dict[str, type[Any]] = {
 key."""
 EVAL_GROUPS: dict[str, type[Any]] = {'eval': EvalArguments, 'data': DataArguments}
 """The groups of `staticlm eval`."""
+SERVE_GROUPS: dict[str, type[Any]] = {'serve': ServeArguments}
+"""The group of `staticlm serve`."""
 
 
 class ArgumentsError(ValueError):
@@ -334,9 +404,11 @@ class ArgumentsError(ValueError):
         self.problems = problems
 
 
-def argument_parser(dataclass_types: Iterable[type[Any]], prog: str | None = None) -> HfArgumentParser:
+def argument_parser(
+    dataclass_types: Iterable[type[Any]], prog: str | None = None, usage: str = '%(prog)s [CONFIG] [--flag value ...]'
+) -> HfArgumentParser:
     """`HfArgumentParser` over the groups, with the `description` of each pydantic field as its help, the defaults
-    and the usage `prog [CONFIG] [--flag value ...]`, formatted by rich-argparse. A group whose class sets
+    and the usage `usage`, formatted by rich-argparse. A group whose class sets
     `_argument_group_name` gets its own heading.
 
     Build the parser of argument groups with this function. `HfArgumentParser` reads a field's help from
@@ -351,7 +423,7 @@ def argument_parser(dataclass_types: Iterable[type[Any]], prog: str | None = Non
             [DataClassType(cls) for cls in types],
             prog=prog,
             # Unset, argparse lists all the flags of the groups in the usage line.
-            usage='%(prog)s [CONFIG] [--flag value ...]',
+            usage=usage,
             formatter_class=_HelpFormatter,
         )
     finally:
@@ -520,6 +592,18 @@ def parse_eval_arguments(
         raise ArgumentsError(problems)
     args, data_args = validate_arguments(groups, given)
     return args, data_args
+
+
+def parse_serve_arguments(
+    argv: list[str], groups: Mapping[str, type[Any]] = SERVE_GROUPS, prog: str | None = None
+) -> ServeArguments:
+    """Parse `[MODEL | CONFIG] [--flag value ...]` into `ServeArguments`, as `parse_arguments` does for
+    `staticlm train`. A first argument that is neither a flag nor a config file, by its suffix, is the model."""
+    if argv and not argv[0].startswith('-') and Path(argv[0]).suffix not in CONFIG_FILE_LOADERS:
+        argv = ['--model_name_or_path', *argv]
+    parser = argument_parser(groups.values(), prog, usage='%(prog)s [MODEL | CONFIG] [--flag value ...]')
+    (args,) = validate_arguments(groups, read_arguments(parser, argv))
+    return args
 
 
 def eval_log_level(args: EvalArguments) -> int:

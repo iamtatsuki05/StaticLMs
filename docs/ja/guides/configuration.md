@@ -126,7 +126,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは staticlm 
 
 ## 設定ファイルの schema(`staticlm schema`)
 
-`staticlm schema train` と `staticlm schema eval` は、それぞれのコマンドの設定ファイルの JSON Schema を出力します。すべての引数の型、既定値、説明が入り、ほかのキーは許しません。残りはフラグで渡せるので、ファイルに必須の引数はありません。`staticlm schema result` は、`staticlm eval` が書く JSON の schema を出力します。JSON Schema を読めるエディタは、これで設定ファイルを補完し、検査します。たとえば VS Code の YAML の拡張機能は、ファイルの 1 行目のコメントで schema を指定します。
+`staticlm schema train`、`staticlm schema eval`、`staticlm schema serve` は、それぞれのコマンドの設定ファイルの JSON Schema を出力します。すべての引数の型、既定値、説明が入り、ほかのキーは許しません。残りはフラグで渡せるので、ファイルに必須の引数はありません。`staticlm schema result` は、`staticlm eval` が書く JSON の schema を出力します。JSON Schema を読めるエディタは、これで設定ファイルを補完し、検査します。たとえば VS Code の YAML の拡張機能は、ファイルの 1 行目のコメントで schema を指定します。
 
 ```bash
 staticlm schema train > train.schema.json

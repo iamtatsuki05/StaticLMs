@@ -126,7 +126,7 @@ The research models' arguments and metrics (`noise_ratios`, `greedy`, `flow_step
 
 ## Config file schema (`staticlm schema`)
 
-`staticlm schema train` and `staticlm schema eval` print the JSON Schema of a config file of either command: every argument with its type, default and description, and no other key. No argument is required in the file, since flags can give the rest. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
+`staticlm schema train`, `staticlm schema eval` and `staticlm schema serve` print the JSON Schema of a config file of that command: every argument with its type, default and description, and no other key. No argument is required in the file, since flags can give the rest. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
 
 ```bash
 staticlm schema train > train.schema.json

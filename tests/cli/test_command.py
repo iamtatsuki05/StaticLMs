@@ -1,4 +1,4 @@
-"""The `staticlm` command: `staticlm train`, `staticlm eval` and `staticlm schema`."""
+"""The `staticlm` command: `staticlm train`, `staticlm eval`, `staticlm serve` and `staticlm schema`."""
 
 import dataclasses
 import json
@@ -45,10 +45,10 @@ def test_the_help_of_train_and_eval_has_a_short_usage_and_a_heading_per_group(
 
 
 def test_the_help_of_schema_and_of_the_command_name_their_choices(capsys: pytest.CaptureFixture[str]) -> None:
-    assert _run(['schema', '--help'], capsys).startswith('Usage: staticlm schema [-h] {train,eval,result}\n')
+    assert _run(['schema', '--help'], capsys).startswith('Usage: staticlm schema [-h] {train,eval,serve,result}\n')
     out = _run(['--help'], capsys)
     assert out.startswith('Usage: staticlm [-h] COMMAND ...\n')
-    assert re.findall(r'^ {4}(\S+)', out, re.MULTILINE) == ['train', 'eval', 'schema']
+    assert re.findall(r'^ {4}(\S+)', out, re.MULTILINE) == ['train', 'eval', 'serve', 'schema']
 
 
 def _schema(of: str, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
@@ -126,8 +126,11 @@ def test_a_flag_before_the_command_is_an_error_that_says_where_flags_go(
 @pytest.mark.parametrize(
     ('argv', 'expected'),
     [
-        (['schema'], 'staticlm schema: error: the following arguments are required: {train,eval,result}'),
-        (['schema', 'training'], "staticlm schema: error: argument {train,eval,result}: invalid choice: 'training'"),
+        (['schema'], 'staticlm schema: error: the following arguments are required: {train,eval,serve,result}'),
+        (
+            ['schema', 'training'],
+            "staticlm schema: error: argument {train,eval,serve,result}: invalid choice: 'training'",
+        ),
         (['schema', 'train', 'extra'], 'staticlm schema: error: unrecognized arguments: extra'),
     ],
 )
@@ -138,7 +141,7 @@ def test_an_error_of_schema_names_its_choices_and_shows_its_usage(
         main(argv)
     assert exit_info.value.code == 2
     err = capsys.readouterr().err
-    assert err.startswith('Usage: staticlm schema [-h] {train,eval,result}\n')
+    assert err.startswith('Usage: staticlm schema [-h] {train,eval,serve,result}\n')
     assert expected in err
 
 
