@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
-from transformers import GPT2Model, LlamaModel
+from transformers import GPT2Model
 from transformers.models.gpt2.modeling_gpt2 import GPT2Block
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
@@ -128,10 +128,15 @@ class _DecodeStep(torch.nn.Module):
     def __init__(self, model: StaticLMForCausalLM) -> None:
         super().__init__()
         text = model.model.text_model
-        if not isinstance(text, (GPT2Model, LlamaModel)) or getattr(text.config, 'add_cross_attention', False):
+        if text.config.model_type not in ('gpt2', 'llama'):
             raise ValueError(
-                f'export_onnx_model exports a GPT-2 or Llama Transformer without cross-attention, not '
-                f'{type(text).__name__}; run this model with the torch backend'
+                f'export_onnx_model exports a GPT-2 or Llama Transformer, not {type(text).__name__}; run this model '
+                'with the torch backend'
+            )
+        if getattr(text.config, 'add_cross_attention', False):
+            raise ValueError(
+                'export_onnx_model does not export a GPT-2 with cross-attention (add_cross_attention); run this model '
+                'with the torch backend'
             )
         self.model = model
 
@@ -196,8 +201,8 @@ def _sha256(path: Path) -> str:
 def _export(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None) -> Path:
     """Write `onnx/model.onnx` and `onnx/export_config.json` of `model` under `directory`; return the model's path.
 
-    The graph has dynamic batch, input and past lengths, so one graph takes the prompt at once and then one token at
-    a time. It is exported in float32. `weights_sha256` is the SHA-256 of the `model.safetensors` it comes from.
+    The graph has dynamic batch, input and cache buffer lengths, so one graph takes the prompt at once and then one
+    token at a time. It is exported in float32. `weights_sha256` is the SHA-256 of the `model.safetensors` it comes from.
     """
     for module in ('onnx', 'onnxscript', 'onnxruntime'):
         try:
@@ -372,7 +377,7 @@ def _check_export_config(
     if config.get('format') != ONNX_FORMAT:
         raise ValueError(
             f'{onnx_file!r} in {model_name_or_path!r} has the graph format {config.get("format", 1)}, which this '
-            f'staticlm no longer runs (it runs format {ONNX_FORMAT}); {redo}'
+            f'staticlm does not run (it runs format {ONNX_FORMAT}); {redo}'
         )
     if config.get('opset') != ONNX_OPSET:
         raise ValueError(
@@ -553,12 +558,20 @@ class OnnxBackend:
     def logits(
         self, input_ids: np.ndarray, position_ids: np.ndarray, attention_mask: np.ndarray | None = None
     ) -> np.ndarray:
-        """`(B, V)` float32 scores of the token after the last of `input_ids` `(B, T)` int64, at positions
-        `position_ids` `(B, T)` int64, given the tokens seen since the last `reset`.
+        """Score the token after the last of `input_ids`, given the tokens seen since the last `reset`.
 
-        `attention_mask` `(B, T)`, 1 for a token and 0 for padding, lets the rows of a batch hold histories of
-        different lengths: a padded position takes a place in the cache, but no position of its row attends to it,
-        and its scores are meaningless. Without it every position is a token.
+        Args:
+            input_ids (`np.ndarray`):
+                `(B, T)` int64 token ids.
+            position_ids (`np.ndarray`):
+                `(B, T)` int64 positions, per row.
+            attention_mask (`np.ndarray`, *optional*):
+                `(B, T)`, 1 for a token and 0 for padding, so that the rows of a batch may hold histories of
+                different lengths: a padded position takes a place in the cache, but no position of its row attends
+                to it, and its scores are meaningless. `None` makes every position a token.
+
+        Returns:
+            `np.ndarray`: `(B, V)` float32 scores.
         """
         batch, length = input_ids.shape
         if self._past is None:

@@ -20,6 +20,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
 from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, OnnxBackend
 from staticlm.generator import TorchBackend
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.backend.models import BODIES, MAX_POSITIONS, OUTPUTS, prompt, save_model
 
 pytest.importorskip('onnxruntime')
@@ -101,6 +102,45 @@ def test_a_prompt_at_once_scores_as_one_token_at_a_time(tmp_path: Path, body: st
         at_once = step_logits(backend, tokens, prefill=8)
         one_by_one = step_logits(backend, tokens, prefill=1)[:, 7:]
         np.testing.assert_allclose(at_once, one_by_one, rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_onnx_generates_what_torch_generates_from_every_input(tmp_path: Path, body: str, input_embedding: str) -> None:
+    save_model(tmp_path, body, input_embedding=input_embedding)
+    export_onnx_model(str(tmp_path))
+    ids = prompt().numpy()
+
+    tokens = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=NEW_TOKENS)
+
+    onnx_generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
+    np.testing.assert_array_equal(onnx_generator.generate(ids, max_new_tokens=NEW_TOKENS), tokens)
+
+
+@pytest.mark.parametrize(
+    ('text_config', 'match'),
+    [
+        (
+            {'model_type': 'qwen2', 'hidden_size': 16, 'num_hidden_layers': 1, 'num_attention_heads': 2,
+             'num_key_value_heads': 2, 'intermediate_size': 32, 'vocab_size': 1},
+            'exports a GPT-2 or Llama Transformer, not Qwen2Model; run this model with the torch backend',
+        ),
+        (
+            BODIES['gpt2'] | {'add_cross_attention': True},
+            r'does not export a GPT-2 with cross-attention \(add_cross_attention\)',
+        ),
+    ],
+    ids=['qwen2', 'gpt2 with cross-attention'],
+)  # fmt: skip
+def test_a_transformer_the_step_is_not_written_for_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text_config: dict[str, Any], match: str
+) -> None:
+    monkeypatch.setitem(BODIES, 'other', text_config)
+    save_model(tmp_path, 'other')
+
+    with pytest.raises(ValueError, match=match):
+        export_onnx_model(str(tmp_path))
+    assert not (tmp_path / 'onnx').exists()
 
 
 @pytest.mark.parametrize('body', sorted(BODIES))
@@ -325,7 +365,7 @@ def test_an_onnx_file_without_its_export_config_is_refused(tmp_path: Path, chang
         # As staticlm 0.1.0 wrote it, whose graph took and returned the whole cache.
         config = json.loads(config_file.read_text())
         config_file.write_text(json.dumps({k: v for k, v in config.items() if k != 'format'}))
-        match = 'has the graph format 1, which this staticlm no longer runs .*export it again'
+        match = 'has the graph format 1, which this staticlm does not run .*export it again'
     else:
         config_file.write_text(json.dumps(json.loads(config_file.read_text()) | {'opset': 17}))
         match = 'is at opset 17, not 20'
