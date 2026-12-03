@@ -186,7 +186,7 @@ class ResearchTrainer(StaticLMTrainer):
                 (path / COMPLETE).unlink(missing_ok=True)
                 shutil.rmtree(path, ignore_errors=True)
 
-    def _try_to_save(self, save: Callable[[], None]) -> bool:
+    def _try_to_save(self, save: Callable[[], object]) -> bool:
         """Run `save` up to `SAVE_ATTEMPTS` times; a filesystem that fails each time costs this checkpoint, not the run,
         which resumes from its last complete one if it is killed before the next."""
         for attempt in range(1, SAVE_ATTEMPTS + 1):
