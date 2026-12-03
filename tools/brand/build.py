@@ -37,7 +37,7 @@ FONT_SOURCES = {  # both SIL OFL 1.1
         '48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda',
     ),
 }
-WORD = 'staticlm'
+WORD = 'StaticLM'
 TAGLINE = 'Lightweight language models built on static embeddings.'
 
 PALETTE = {
@@ -360,7 +360,7 @@ def social() -> str:
     d = Doc(1280, 640, f'staticlm: {TAGLINE}')
     d.add(rect(0, 0, 1280, 640, 0, lt['surface']))
     grid_motif(d, lt, 812, 150, 44, 12, 6, 6, 3)
-    lockup_parts(d, lt['ink'], lt['accent'], lt['fg'], 118, 214, 132)
+    lockup_parts(d, lt['ink'], lt['accent'], lt['fg'], 118, 219, 122)
     d.text(BODY, 'Lightweight language models', 38, 136, 430, lt['muted'])
     d.text(BODY, 'built on static embeddings.', 38, 136, 480, lt['muted'])
     return d.svg()
@@ -583,8 +583,8 @@ def diagram_ecosystem(theme: str) -> str:
     # staticlm in the middle, with its own mark
     d.add(rect(404, 40, 232, 170, 16, p['page'], f' stroke="{p["accent"]}" stroke-width="2.5"'))
     probe = Doc(0, 0, '')
-    left, right, _ = lockup_parts(probe, '', '', '', 0, 0, 44)
-    lockup_parts(d, p['ink'], p['accent'], p['fg'], 520 - (right - left) / 2 - left, 64, 44)
+    left, right, _ = lockup_parts(probe, '', '', '', 0, 0, 38)
+    lockup_parts(d, p['ink'], p['accent'], p['fg'], 520 - (right - left) / 2 - left, 67, 38)
     d.text(BODY, 'language models on a', 17, 520, 158, p['muted'], 'middle')
     d.text(BODY, 'frozen static table', 17, 520, 182, p['muted'], 'middle')
     arrow(d, 232, 104, 392, 104, p['muted'])
