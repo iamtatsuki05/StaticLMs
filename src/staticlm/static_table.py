@@ -1,5 +1,4 @@
 import hashlib
-import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -47,12 +46,9 @@ def static_model_file(model_name_or_path: str | Path, revision: str | None = Non
         return StaticModelFile(local / 'model.safetensors', None, None)
     model_id = str(model_name_or_path)
     # The download writes refs/<revision> into the cache, which a later offline run resolves the revision with.
-    path = Path(hf_hub_download(model_id, 'model.safetensors', revision=revision))
-    # The cache keeps each file under snapshots/<commit>/, so the path names the commit the revision resolved to.
-    commit = path.parent.name
-    if path.parent.parent.name != 'snapshots' or not re.fullmatch('[0-9a-f]{40}', commit):
-        raise ValueError(f'cannot tell the commit of {model_id} from the cached file {path.name} in {commit!r}')
-    return StaticModelFile(path, model_id, commit)
+    hf_hub_download(model_id, 'model.safetensors', revision=revision)
+    cached = hf_hub_download(model_id, 'model.safetensors', revision=revision, dry_run=True, local_files_only=True)
+    return StaticModelFile(Path(cached.local_path), model_id, cached.commit_hash)
 
 
 def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tensor:
@@ -97,11 +93,11 @@ def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tenso
                 f'weights in {file} must give each of the {len(rows)} tokens a float weight, got {weights.dtype} of '
                 f'shape {weights.shape}'
             )
-        rows = rows * weights.astype(np.float32)[:, None]
+        rows *= weights.astype(np.float32)[:, None]  # rows is a copy: astype and indexing copy
     table = torch.from_numpy(rows)
     if random_seed is not None:
         table = torch.randn(table.shape, generator=torch.Generator().manual_seed(random_seed))
-    return table / table.norm(dim=1).median()
+    return table.div_(table.norm(dim=1).median())
 
 
 def load_static_table(

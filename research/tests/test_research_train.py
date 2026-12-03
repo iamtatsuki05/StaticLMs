@@ -169,7 +169,9 @@ def test_mlm_needs_a_model_with_a_masked_lm(train_config: dict[str, Any], parse:
 
 
 def test_packing_refuses_the_research_models(train_config: dict[str, Any], parse: Parse) -> None:
-    with pytest.raises(ValueError, match="packing supports static_lm models, not model_type='rescan'"):
+    with pytest.raises(
+        ValueError, match=r'packing supports static_lm models \(StaticLMHeadModel\), not ReScanDecoder'
+    ):
         build_trainer(parse(train_config | {'packing': True}))
 
 

@@ -98,7 +98,7 @@ def evaluate_masked_lm(args: ResearchEvalArguments, data_args: DataArguments) ->
     )
 
     def score(dataset: Rows) -> EvaluationResult:
-        with run._autocast(device, args.bf16):
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == 'cuda' and args.bf16):
             return evaluate_language_model(
                 model,
                 dataset,
@@ -123,9 +123,11 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
         check_whole_spans(data_args.block_size, AutoConfig.from_pretrained(args.model_name_or_path).span_length)
 
     metrics: run.Metrics = {
-        ReScanDecoder: (lambda args: None, rescan_metrics),
-        StaticLMForCausalLM: (check_decoder_options, run.METRICS[StaticLMForCausalLM][1]),
-        SpanLM: (check_span_options, span_metrics),
+        ReScanDecoder: run.ModelScoring(rescan_metrics),
+        StaticLMForCausalLM: run.ModelScoring(
+            run.METRICS[StaticLMForCausalLM].per_block_metrics, check_decoder_options
+        ),
+        SpanLM: run.ModelScoring(span_metrics, check_span_options),
     }
     return run.evaluate(args, data_args, metrics, GENERATORS)
 

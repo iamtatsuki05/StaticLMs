@@ -463,10 +463,13 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
     load_tokenizer = AutoTokenizer.from_pretrained
     downloads: list[tuple[str, ...]] = []
 
-    def hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
-        downloads.append((repo_id, filename, str(revision)))
-        # The Hub cache keeps each file under snapshots/<commit>/.
+    def hub_download(
+        repo_id: str, filename: str, revision: str | None = None, dry_run: bool = False, **kw: Any
+    ) -> Any:
         snapshot = tmp_path / 'cache' / 'snapshots' / COMMIT
+        if dry_run:  # what the cache holds after the download
+            return SimpleNamespace(commit_hash=COMMIT, local_path=str(snapshot / filename))
+        downloads.append((repo_id, filename, str(revision)))
         snapshot.mkdir(parents=True, exist_ok=True)
         shutil.copy(Path(local) / filename, snapshot / filename)
         return str(snapshot / filename)
@@ -604,7 +607,7 @@ def test_separate_output_table_must_share_the_vocabulary(
         (
             {'output_embedding': 'static', 'output_embedding_size': 4},
             False,
-            'output_static_model_name_or_path is not set',
+            'a separate output table, but output_model_name_or_path is not given',
         ),
         ({'output_embedding': 'small_only', 'output_small_size': 4}, True, 'reads no static rows'),
         (None, True, "needs a static_lm model, got model_type='gpt2'"),

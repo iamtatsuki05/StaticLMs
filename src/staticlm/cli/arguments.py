@@ -128,6 +128,10 @@ class ModelArguments:
         Field(description='Replace the static table with Gaussian noise from this seed (control condition).'),
     ] = None
 
+    def __post_init__(self) -> None:
+        if self.output_static_model_revision is not None and self.output_static_model_name_or_path is None:
+            raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
+
 
 @dataclass
 class DataTrainingArguments(DataArguments):

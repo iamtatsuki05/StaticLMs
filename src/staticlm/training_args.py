@@ -6,13 +6,13 @@ DeepSpeed ZeRO through `TrainingArguments.deepspeed`. This module only turns a g
 size and rejects DeepSpeed settings that would silently change the run.
 """
 
-import importlib.util
 import os
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from accelerate.utils.deepspeed import HfDeepSpeedConfig
 from transformers import SchedulerType, TrainingArguments
+from transformers.integrations.deepspeed import is_deepspeed_available
 from transformers.trainer_pt_utils import AcceleratorConfig
 from transformers.training_args import OptimizerNames
 from transformers.utils import is_accelerate_available, strtobool
@@ -58,19 +58,19 @@ def check_deepspeed_config(deepspeed_config: dict[str, Any]) -> None:
             f'the DeepSpeed config has {replacing}: DeepSpeed would build its own optimizer or schedule and ignore '
             'optim and lr_scheduler_type; remove the section and set these as training arguments instead'
         )
-    if importlib.util.find_spec('deepspeed') is None:
+    if not is_deepspeed_available():
         raise ImportError(f'deepspeed needs DeepSpeed: {DISTRIBUTED_EXTRA}')
 
 
 def per_device_batch_size(global_batch_size: int, data_parallel: int, accumulation_steps: int) -> int:
     """`global_batch_size / (data_parallel x accumulation_steps)`, which must divide exactly."""
-    windows_per_micro_batch = data_parallel * accumulation_steps
-    if global_batch_size % windows_per_micro_batch:
+    divisor = data_parallel * accumulation_steps
+    if global_batch_size % divisor:
         raise ValueError(
             f'global_batch_size ({global_batch_size}) is not divisible by data-parallel processes ({data_parallel}) '
             f'x gradient_accumulation_steps ({accumulation_steps})'
         )
-    return global_batch_size // windows_per_micro_batch
+    return global_batch_size // divisor
 
 
 WSD_DEFAULTS: dict[str, Any] = {'num_decay_steps': 0.3, 'decay_type': 'linear'}

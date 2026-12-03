@@ -15,6 +15,7 @@ from accelerate import Accelerator
 from huggingface_hub import CommitInfo, HfApi
 from huggingface_hub.errors import RemoteEntryNotFoundError
 from torch import nn
+from torch.nn.utils import get_total_norm
 from transformers import (
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -48,7 +49,7 @@ files; and the pickled training
 arguments, which hold `output_dir` as given and `hub_token` when it is set. All stay on disk."""
 
 
-class _HubApiWithout:
+class _FilteringHfApi:
     """The Trainer's `HfApi`, whose `upload_folder` also leaves out `NOT_PUSHED`, and `README.md` of `output_dir` when
     `keeps_hub_card` says so. The other calls go to the `HfApi` itself, whose one upload thread keeps the pushes of a
     run in order."""
@@ -80,7 +81,7 @@ def _leaving_out_unpushed(keeps_hub_card: Callable[[str, str | None], bool]) -> 
     # module-level function; replacing it during the call is the one place that reaches all three uploads.
     with _PUSH_LOCK:
         hf_api = transformers.trainer.hf_api
-        transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api(), keeps_hub_card))
+        transformers.trainer.hf_api = lambda: cast(HfApi, _FilteringHfApi(hf_api(), keeps_hub_card))
         try:
             yield
         finally:
@@ -217,9 +218,9 @@ def _norms(prefix: str, values: list[torch.Tensor]) -> dict[str, float]:
     if not values:
         return {}
     return {
-        f'{prefix}_l2': torch.stack([v.square().sum() for v in values]).sum().sqrt().item(),
-        f'{prefix}_l1': torch.stack([v.abs().sum() for v in values]).sum().item(),
-        f'{prefix}_abs_max': torch.stack([v.abs().max() for v in values]).max().item(),
+        f'{prefix}_l2': get_total_norm(values, 2).item(),
+        f'{prefix}_l1': get_total_norm(values, 1).item(),
+        f'{prefix}_abs_max': get_total_norm(values, math.inf).item(),
     }
 
 
@@ -568,8 +569,12 @@ class StaticLMTrainer(Trainer):
         return tensor[: state.remainder] if state.end_of_dataloader and state.remainder > 0 else tensor
 
     def _read_token_count(self) -> None:
-        readers_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
-        self.token_counter.read(self.state, self.accelerator, readers_per_batch)
+        self.token_counter.read(self.state, self.accelerator, self._readers_per_batch())
+
+    def _readers_per_batch(self) -> int:
+        """Processes that read one batch together: the tensor-, context- and sequence-parallel ranks of one
+        data-parallel group."""
+        return self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
 
     def create_scheduler(
         self, num_training_steps: int, optimizer: torch.optim.Optimizer | None = None
@@ -644,11 +649,11 @@ class StaticLMTrainer(Trainer):
         """
         assert self.model is not None
         with torch.no_grad():
-            norms = torch.stack([p.detach().float().norm() for p in self.model.parameters() if p.requires_grad])
+            param_norm = get_total_norm([p.detach().float() for p in self.model.parameters() if p.requires_grad])
         batch_size = self.get_total_train_batch_size(self.args)
         metrics = {
             'perplexity': perplexity(loss),
-            'param_norm': torch.linalg.vector_norm(norms).item(),
+            'param_norm': param_norm.item(),
             'batch_size': batch_size,
             'consumed_samples': self.state.global_step * batch_size,
         }
@@ -663,7 +668,7 @@ class StaticLMTrainer(Trainer):
             if self.args.include_num_input_tokens_seen != 'no':
                 # The Trainer's count adds up every process's batch, and the tensor-parallel ranks of one
                 # data-parallel group read the same batch.
-                tokens //= self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
+                tokens //= self._readers_per_batch()
             metrics['tokens_per_second'] = tokens / seconds
         if self.args.device.type == 'cuda':
             metrics['max_memory_allocated_gib'] = torch.cuda.max_memory_allocated(self.args.device) / 2**30

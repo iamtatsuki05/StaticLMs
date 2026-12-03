@@ -31,6 +31,7 @@ from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForMaskedLM,
     StaticLMHeadModel,
     StaticLMPreTrainedModel,
+    require_packing_support,
 )
 from staticlm.sources import SourceStream, build_sources
 from staticlm.static_table import load_static_table
@@ -50,8 +51,6 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
     records where the tables came from. Another model type, such as a research model, gets the table's
     `vocab_size` and `embedding_size` and the table alone.
     """
-    if model_args.output_static_model_revision is not None and model_args.output_static_model_name_or_path is None:
-        raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
     if model_args.config_name is not None:
         config = AutoConfig.from_pretrained(model_args.config_name)
         check_known_keys(type(config), config.to_dict(), model_args.config_name)
@@ -67,11 +66,6 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
             raise ValueError(f'text_config_overrides needs a static_lm model, got model_type={config.model_type!r}')
         config.get_text_config().update_from_string(model_args.text_config_overrides)
     if isinstance(config, StaticLMConfig):
-        if config.output_embedding_size is not None and model_args.output_static_model_name_or_path is None:
-            raise ValueError(
-                f'the model config states output_embedding_size={config.output_embedding_size}, a separate output '
-                'table, but output_static_model_name_or_path is not set'
-            )
         model_class = StaticLMForMaskedLM if mlm else StaticLMForCausalLM
         return model_class.from_model2vec(
             model_args.static_model_name_or_path,
@@ -132,9 +126,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     if data_args.packing:
-        if not isinstance(model, StaticLMHeadModel):
-            raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
-        model.model.check_packing()  # before tokenizing, not at the first step
+        require_packing_support(model)
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
     log_output_cost(model)

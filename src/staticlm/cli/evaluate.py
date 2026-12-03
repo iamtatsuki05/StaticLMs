@@ -1,11 +1,10 @@
-import contextlib
 import json
 import logging
 import time
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -20,23 +19,17 @@ from staticlm.evaluation import (
     NoBlocksError,
     PerBlockMetrics,
     Rows,
-    _score_blocks,
     causal_lm_metrics,
     continuation_metrics,
     evaluate_language_model,
+    score_blocks,
     token_cross_entropy,
 )
 from staticlm.generator import GenerationBackend, StaticLMGenerator, TorchBackend
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
 
 logger = logging.getLogger(__name__)
-
-
-def _autocast(device: torch.device, bf16: bool) -> contextlib.AbstractContextManager[Any]:
-    if device.type == 'cuda' and bf16:
-        return torch.autocast('cuda', dtype=torch.bfloat16)
-    return contextlib.nullcontext()
 
 
 def _causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: EvalArguments) -> PerBlockMetrics:
@@ -65,14 +58,23 @@ def _lm_generation(
         )
 
 
+class ModelScoring(NamedTuple):
+    """How `evaluate` scores a model class."""
+
+    per_block_metrics: Callable[..., PerBlockMetrics]
+    """The metrics of a batch of blocks, `(model, batch, args)`."""
+    check_arguments: Callable[[EvalArguments], None] | None = None
+    """Refuses `args` the class cannot be scored with, before the data is read."""
+
+
 type Generators = Mapping[type[PreTrainedModel], Callable[..., PerBlockMetrics]]
-type Metrics = Mapping[type[PreTrainedModel], tuple[Callable[..., None], Callable[..., PerBlockMetrics]]]
+type Metrics = Mapping[type[PreTrainedModel], ModelScoring]
 
 GENERATORS: Generators = {StaticLMForCausalLM: _lm_generation}
 """Model class -> generation metrics `(model, evaluator, batch, args)`."""
 
-METRICS: Metrics = {StaticLMForCausalLM: (lambda args: None, _causal_lm_metrics)}
-"""Model class -> (check of the arguments, per-block metrics `(model, batch, args)`)."""
+METRICS: Metrics = {StaticLMForCausalLM: ModelScoring(_causal_lm_metrics)}
+"""Model class -> how it is scored."""
 
 
 def evaluate(
@@ -99,7 +101,7 @@ def evaluate(
         The result that was written to `args.output_file`.
     """
     if args.backend is not None:
-        return _evaluate_backend(args.backend, args, data_args, metrics[StaticLMForCausalLM][0])
+        return _evaluate_backend(args.backend, args, data_args, metrics[StaticLMForCausalLM].check_arguments)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     # StaticLMForCausalLM.from_pretrained refuses a masked language model's checkpoint by its weights.
     model = AutoModelForCausalLM.from_pretrained(args.model_name_or_path, device_map=device).eval()
@@ -109,8 +111,9 @@ def evaluate(
             f'{args.model_name_or_path} loads as a {type(model).__name__}, but staticlm eval scores causal language '
             f'models: {scored}'
         )
-    check_arguments, per_block_metrics = metrics[type(model)]
-    check_arguments(args)
+    per_block_metrics, check_arguments = metrics[type(model)]
+    if check_arguments is not None:
+        check_arguments(args)
     block_size = resolve_block_size(
         data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
     )
@@ -133,9 +136,7 @@ def evaluate(
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
     data_collator = None
     if data_args.packing:  # evaluate_language_model checks these too, but only after the data is tokenized
-        if type(model) is not StaticLMForCausalLM:
-            raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
-        model.model.check_packing()
+        require_packing_support(model, StaticLMForCausalLM)
         if generation_metrics is not None:
             raise ValueError('generation continues one text from a block, which a packed row is not; unset packing')
         data_collator = PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
@@ -146,7 +147,7 @@ def evaluate(
             yield from generation_metrics(batch)
 
     def score(dataset: Rows) -> EvaluationResult:
-        with _autocast(device, args.bf16):
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == 'cuda' and args.bf16):
             return evaluate_language_model(
                 model,
                 dataset,
@@ -190,7 +191,10 @@ THREAD_COUNTS: dict[type[GenerationBackend], Callable[[Any], int]] = {
 
 
 def _evaluate_backend(
-    backend: str, args: EvalArguments, data_args: DataArguments, check_arguments: Callable[[EvalArguments], None]
+    backend: str,
+    args: EvalArguments,
+    data_args: DataArguments,
+    check_arguments: Callable[[EvalArguments], None] | None,
 ) -> EvaluationResult:
     if data_args.packing:
         raise ValueError('backend scores blocks, not packed rows; unset packing')
@@ -200,7 +204,8 @@ def _evaluate_backend(
             f'{args.model_name_or_path} holds a {model_type} model, but staticlm eval --backend scores '
             f'{StaticLMConfig.model_type} causal language models (StaticLMForCausalLM)'
         )
-    check_arguments(args)
+    if check_arguments is not None:
+        check_arguments(args)
     settings = args.backend_settings()
     # Refuses a masked language model, and a generation config it does not apply, with its own message.
     generator = StaticLMGenerator.from_pretrained(args.model_name_or_path, backend=backend, model_kwargs=settings)
@@ -224,7 +229,7 @@ def _evaluate_backend(
     threads = THREAD_COUNTS.get(type(generator.backend))
 
     def score(dataset: Rows) -> EvaluationResult:
-        result = _score_blocks(
+        result = score_blocks(
             dataset,
             batch_metrics,
             model_name_or_path=args.model_name_or_path,
