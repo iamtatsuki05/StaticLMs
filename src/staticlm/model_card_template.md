@@ -98,7 +98,7 @@ The saved weights are those of step {{ best_step }}, the best evaluation (`load_
 
 ```bibtex
 @misc{staticlm2026,
-  title  = {staticlm: Decoding a Sentence from the Sum of Its Static Token Embeddings},
+  title  = {staticlm},
   author = {{ '{{' }}The staticlm authors{{ '}}' }},
   year   = {2026},
   note   = {Software. The accompanying paper is not published yet.},

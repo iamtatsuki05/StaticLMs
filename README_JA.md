@@ -228,7 +228,7 @@ staticlm の論文はまだ発表していません。発表までは、下の�
 
 ```bibtex
 @misc{staticlm2026,
-  title  = {staticlm: Decoding a Sentence from the Sum of Its Static Token Embeddings},
+  title  = {staticlm},
   author = {{The staticlm authors}},
   year   = {2026},
   note   = {Software. The accompanying paper is not published yet.},
