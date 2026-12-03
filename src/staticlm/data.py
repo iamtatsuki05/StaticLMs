@@ -355,7 +355,7 @@ def first_blocks(blocks: TextDataset, count: int | None) -> TextDataset:
     """The first `count` blocks (all with `None`), as `max_train_samples` and `max_eval_samples` take them."""
     if count is None:
         return blocks
-    return blocks.take(count)
+    return blocks.take(count if isinstance(blocks, IterableDataset) else min(count, len(blocks)))
 
 
 TOKEN_BLOCKS_INFO = 'token_blocks.json'

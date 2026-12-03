@@ -293,8 +293,11 @@ def _evaluation_state(model: PreTrainedModel, seed: int) -> Iterator[None]:
     the CPU, CUDA and MPS generators."""
     modes = [(module, module.training) for module in model.modules()]
     try:
-        # The CPU generator and those of the current accelerator (CUDA, MPS, ...).
-        with torch.random.fork_rng(devices=range(torch.accelerator.device_count())):
+        # The CPU generator and those of the current accelerator (CUDA, MPS, ...); named, since torch before 2.13
+        # forks CUDA's when no device_type is given.
+        accelerator = torch.accelerator.current_accelerator()
+        device_type = 'cuda' if accelerator is None else accelerator.type
+        with torch.random.fork_rng(devices=range(torch.accelerator.device_count()), device_type=device_type):
             torch.manual_seed(seed)
             model.eval()
             yield
