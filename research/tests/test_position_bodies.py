@@ -70,6 +70,15 @@ def test_the_variant_trains_no_position_parameter(name: str) -> None:
     assert trained == base - {'wpe.weight'}
 
 
+@pytest.mark.parametrize('name', VARIANTS)
+def test_the_variant_starts_from_the_weights_of_its_base_body(name: str) -> None:
+    # Same seed, same draws: GPT-2's scaled c_proj initialization included.
+    base = _model(name.split('_')[0]).model.text_model.state_dict()
+    for key, value in _model(name).model.text_model.state_dict().items():
+        if key in base:
+            torch.testing.assert_close(value, base[key], rtol=0, atol=0, msg=key)
+
+
 @pytest.mark.parametrize(
     ('name', 'positional'),
     [('gpt2', True), ('gpt2_sinusoidal', True), ('llama', True), ('gpt2_nopos', False), ('llama_norope', False)],

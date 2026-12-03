@@ -8,7 +8,7 @@
 1. Exports the step (token ids and states in, next-token scores and states out, the model's own input and output
    layers) to ONNX in float32, to a temporary directory: the model directory is only read.
 2. Checks it: the cross-entropy of the first `--check_blocks` blocks of 512 tokens of the data, cut as `staticlm eval`
-   cuts them (`add_special_tokens`, `group_texts` over batches of 1,000 texts), fed one token at a time through the
+   cuts them with `add_special_tokens: true` (`group_texts` over batches of 1,000 texts), fed one token at a time through the
    graph, against the PyTorch model on the whole blocks in float32. Exits 1 above 1e-4.
 3. Makes the output layer's matrix int8 with ONNX Runtime's `quantize_dynamic` restricted to that one `MatMul` node:
    staticlm's `export_dynamic_quantized_onnx_model` exports its own graph with a key and value cache and does not
@@ -87,11 +87,14 @@ def quantize_output(float_path: Path, path: Path, vocab_size: int) -> None:
 
 
 def dev_blocks(tokenizer: PreTrainedTokenizerBase, texts: list[str], count: int) -> np.ndarray:
+    # As staticlm eval with add_special_tokens true: the non-empty texts tokenized, then group_texts over batches of
+    # 1,000 tokenized texts, each batch without its last partial block.
+    rows = tokenizer([t for t in texts if t.strip()], add_special_tokens=True, return_attention_mask=False)[
+        'input_ids'
+    ]
     blocks: list[list[int]] = []
-    for start in range(0, len(texts), 1000):
-        batch = [t for t in texts[start : start + 1000] if t.strip()]
-        ids = tokenizer(batch, add_special_tokens=True, return_attention_mask=False)['input_ids']
-        blocks += group_texts({'input_ids': ids}, BLOCK, labels=False)['input_ids']
+    for start in range(0, len(rows), 1000):
+        blocks += group_texts({'input_ids': rows[start : start + 1000]}, BLOCK, labels=False)['input_ids']
         if len(blocks) >= count:
             return np.array(blocks[:count], dtype=np.int64)
     raise ValueError(f'the data has only {len(blocks)} blocks of {BLOCK}')

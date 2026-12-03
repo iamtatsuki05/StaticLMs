@@ -38,11 +38,21 @@ class SinusoidalPositions(nn.Module):
         return self.table[position_ids]
 
 
+class _InitializedAsTransformers:
+    """Initialize as the transformers class does. transformers counts a class defined outside `transformers.` as
+    custom code and then skips modules without parameters of their own (GPT2Attention, GPT2MLP), whose `c_proj` GPT-2
+    scales to std 0.02 / sqrt(2 * n_layer); these subclasses would start with std 0.02 there instead."""
+
+    @classmethod
+    def is_custom_code(cls) -> bool:
+        return False
+
+
 class GPT2NoPosConfig(GPT2Config):
     model_type = 'gpt2_nopos'
 
 
-class GPT2NoPosModel(GPT2Model):
+class GPT2NoPosModel(_InitializedAsTransformers, GPT2Model):
     config_class = GPT2NoPosConfig
 
     def __init__(self, config: GPT2Config) -> None:
@@ -54,7 +64,7 @@ class GPT2SinusoidalConfig(GPT2Config):
     model_type = 'gpt2_sinusoidal'
 
 
-class GPT2SinusoidalModel(GPT2Model):
+class GPT2SinusoidalModel(_InitializedAsTransformers, GPT2Model):
     config_class = GPT2SinusoidalConfig
 
     def __init__(self, config: GPT2Config) -> None:
@@ -78,7 +88,7 @@ class LlamaNoRopeConfig(LlamaConfig):
     model_type = 'llama_norope'
 
 
-class LlamaNoRopeModel(LlamaModel):
+class LlamaNoRopeModel(_InitializedAsTransformers, LlamaModel):
     config_class = LlamaNoRopeConfig
 
     def __init__(self, config: LlamaConfig) -> None:
