@@ -557,11 +557,12 @@ def read_joined_token_blocks(
         raise ValueError(f'the token block directories hold blocks of different sizes {sorted(sizes)}; join one size')
     stored = concatenate_datasets(parts)
     blocks = JoinedBlocks(stored, [len(part) for part in parts], block_size // sizes.pop(), count)
-    if len(blocks):
-        last = len(blocks) - 1
-        used = first_blocks(stored, blocks.first_row(last) + blocks.per)
-        assert isinstance(used, Dataset)
-        _check_ids(used, tokenizer)
+    # Only the stored blocks that joined blocks read, directory by directory.
+    for part, joined in zip(parts, np.diff(blocks.ends, prepend=0), strict=True):
+        if joined:
+            used = first_blocks(part, int(joined) * blocks.per)
+            assert isinstance(used, Dataset)
+            _check_ids(used, tokenizer)
     return blocks
 
 

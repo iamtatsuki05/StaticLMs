@@ -392,5 +392,7 @@ def test_an_id_outside_the_vocabulary_is_refused_in_the_joined_blocks_read(
 
     with pytest.raises(ValueError, match=f'the token blocks hold id {V}, outside the vocabulary of {V} tokens'):
         read_joined_token_blocks([str(tmp_path / 'last')], tokenizer, 16, True, None)
-    # The fifth block joins no block of 16, so it is not read.
-    assert len(read_joined_token_blocks([str(tmp_path / 'unread')], tokenizer, 16, True, None)) == 1
+    # The fifth block joins no block of 16, so it is not read, also when another directory follows it.
+    unread = str(tmp_path / 'unread')
+    assert len(read_joined_token_blocks([unread], tokenizer, 16, True, None)) == 1
+    assert len(read_joined_token_blocks([unread, unread], tokenizer, 16, True, None)) == 2
