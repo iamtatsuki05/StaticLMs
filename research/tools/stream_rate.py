@@ -28,8 +28,9 @@ STATIC_REVISION = 'bf8b056651a2c21b8d2565580b8569da283cab23'
 
 
 class Memory(NamedTuple):
-    """Resident memory in bytes: this process, its largest child process (a tokenizing process; the forkserver is
-    small), and the two together with all children."""
+    """Resident memory in bytes, sampled: this process, its largest child process (a tokenizing process; the
+    forkserver is small), and the sum over this process and all children, an upper bound since pages that the
+    forkserver's children share are counted once per process."""
 
     main: int = 0
     child: int = 0

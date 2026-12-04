@@ -323,8 +323,10 @@ def _start_worker(
         tokenizer=tokenizer, block_size=block_size, special=special, units=units, exclude=exclude, directories={}
     )
     # Every process reads every source, and a FineWeb footer takes about 10 MB parsed: keep one per source (the file
-    # it is reading) and one more (the next file of a source that just moved on), so that a footer is read about once
-    # per file and process and memory does not grow as the sources move on to later files.
+    # it is reading) and one more (the next file of a source that just moved on), so that memory does not grow as the
+    # sources move on to later files. A small source's footer can be pushed out while large ones change files, and is
+    # read again: 1.2 to 1.6 reads per file and process in a simulation of 110 weighted sources, a few MB each,
+    # against about 2 GB of row groups per FineWeb file.
     _WORKER['footers'] = functools.lru_cache(maxsize=footers)(_read_footer)
 
 
