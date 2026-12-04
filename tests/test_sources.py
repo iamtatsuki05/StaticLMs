@@ -69,7 +69,7 @@ def _files(tmp_path: Path, count: int, seed: int = 0, low: int = FIRST_WORD_ID, 
 
 
 def _stream(tokenizer: BertTokenizer, source_list: list[Source], **kwargs: Any) -> SourceStream:
-    settings: dict[str, Any] = {'seed': 0, 'workers': 1} | kwargs
+    settings: dict[str, Any] = {'seed': 0, 'workers': 1, 'window_units': sources.WINDOW_UNITS} | kwargs
     return SourceStream(source_list, tokenizer, BLOCK, True, **settings)
 
 
@@ -389,3 +389,69 @@ def test_exclusion_needs_a_string_id_column(tmp_path: Path, tokenizer: BertToken
         stream = _stream(tokenizer, [Source('web', files)], total_blocks=5, exclude_ids=frozenset({'3'}))
         with pytest.raises(ValueError, match='no string column id'):
             _blocks(stream)
+
+
+def test_reading_remote_files_by_row_groups_gives_the_downloaded_blocks(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    local = _files(tmp_path, 3)
+    remote = tuple(f'simplecache::file://{path}' for path in local)  # opened through fsspec in each process
+    expected = _blocks(_stream(tokenizer, [Source('web', tuple(local))], total_blocks=60))
+    streamed = _stream(tokenizer, [Source('web', remote)], total_blocks=60, download=False, cache_dir=tmp_path / 'c')
+    np.testing.assert_array_equal(_blocks(streamed), expected)
+    assert not list((tmp_path / 'c').iterdir())  # nothing downloaded
+
+
+def test_reads_are_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sources.time, 'sleep', lambda seconds: None)
+    failures = iter([ConnectionError('reset'), TimeoutError('slow')])
+
+    def read() -> int:
+        error = next(failures, None)
+        if error is not None:
+            raise error
+        return 7
+
+    assert sources._retried('a unit', read) == 7
+    with pytest.raises(sources.SourceDataError, match='bad data'):  # what the data is: not tried again
+        sources._retried('a unit', lambda: (_ for _ in ()).throw(sources.SourceDataError('bad data')))
+
+
+def test_many_sources_resume_each_at_its_block(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    rng = np.random.default_rng(11)
+    weights = [int(w) for w in rng.integers(1, 9, 12)]
+    source_list = []
+    for n, weight in enumerate(weights):
+        (tmp_path / f's{n}').mkdir()
+        paths = tuple(
+            _parquet(tmp_path / f's{n}' / f'{k}.parquet', _texts(rng, 60, FIRST_WORD_ID, V)) for k in range(2)
+        )
+        source_list.append(Source(f'crawl{n}', paths, weight))
+    total = 40 * sum(weights)
+    stream = _stream(tokenizer, source_list, total_blocks=total, record_dir=tmp_path / 'record', on_exhausted='repeat')
+    full = _blocks(stream)
+    for start in (1, 97, total // 2, total - 3):
+        np.testing.assert_array_equal(_blocks(stream, start), full[start:])
+    assert sum(stream.blocks_by_source(total).values()) == total
+
+
+def test_the_pattern_on_ties() -> None:
+    assert mixture_pattern([2, 2, 1]) == [0, 1, 2, 0, 1]
+    assert mixture_pattern([1, 1, 1]) == [0, 1, 2]
+
+
+def test_a_smaller_window_is_recorded_and_resumes(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    files = tuple(_files(tmp_path, 3))
+    record = tmp_path / 'record'
+    stream = _stream(tokenizer, [Source('web', files)], total_blocks=80, record_dir=record, window_units=1)
+    full = _blocks(stream)
+    assert json.loads((record / RECORD).read_text())['window_units'] == 1
+    np.testing.assert_array_equal(_blocks(stream, 33), full[33:])
+    with pytest.raises(ValueError, match='records other'):
+        _blocks(_stream(tokenizer, [Source('web', files)], total_blocks=80, record_dir=record))
+
+
+def test_exclusion_is_refused_with_token_block_directories(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    directory = _block_dir(tmp_path, FIRST_WORD_ID, V)
+    with pytest.raises(ValueError, match='hold no ids'):
+        _stream(tokenizer, [Source('books', (directory,))], exclude_ids=frozenset({'x'}))
