@@ -28,6 +28,10 @@ from typing import Any
 
 from staticlm_research.glue import glue_averages
 
+ID_PREFIX = 'p2glue2-'
+"""The prefix of a W&B run's id. W&B never reuses the id of a deleted run, and the first runs (`p2glue-`) were deleted
+on 2026-12-04 because a table artifact's manifest held a local path."""
+
 HUB_ID = re.compile(r'[A-Za-z0-9][\w.-]*/[\w.-]+')
 """A Hugging Face Hub id, `owner/name`."""
 
@@ -108,7 +112,7 @@ def glue_runs(directories: Sequence[Path]) -> list[GlueRun]:
         pretrained = pretraining_run(model)
         runs.append(
             GlueRun(
-                id=f'p2glue-{hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]}',
+                id=f'{ID_PREFIX}{hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]}',
                 name=f'glue_{pretrained}_{variant}_lr{learning_rate:g}',
                 config={
                     'pretraining_run': pretrained,
