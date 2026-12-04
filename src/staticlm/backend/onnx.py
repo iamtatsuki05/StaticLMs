@@ -1034,19 +1034,24 @@ class DecodeBatch:
             'past_bias': self._bias,
             'new_bias': np.zeros((len(self), 1, 1), dtype=np.float32),
         }
+        if self.backend.scores_chosen:
+            feed['score_positions'] = np.zeros((len(self), 1), dtype=np.int64)
         out = self.backend.session.run(None, feed | dict(zip(self.backend._past_names, self._past, strict=True)))
         if self.lengths.max() >= self._bias.shape[1]:
             capacity = self._bias.shape[1] + _CACHE_CHUNK
             self._past = [_widened(p, capacity, conv) for p, conv in zip(self._past, self.backend._conv, strict=True)]
             self._bias = _widened(self._bias, capacity)
         for i, new in enumerate(out[1:]):
-            if self.backend._conv[i]:
-                self._past[i] = new
-            else:
+            if not self.backend._conv[i]:
                 self._past[i][rows, :, self.lengths] = new[:, :, 0]
+            elif self.backend.scores_chosen:
+                # The whole window: the state after the new position is the kernel - 1 inputs that end there.
+                self._past[i] = np.ascontiguousarray(new[:, :, 1:])
+            else:
+                self._past[i] = new
         self._bias[rows, self.lengths] = 0
         self.lengths += 1
-        return out[0]
+        return out[0][:, 0] if self.backend.scores_chosen else out[0]
 
 
 def _widened(array: np.ndarray, capacity: int, conv: bool = False) -> np.ndarray:

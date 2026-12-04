@@ -15,6 +15,7 @@ import httpx
 from fastapi.testclient import TestClient
 from transformers import AutoTokenizer
 
+from staticlm import export_onnx_model
 from staticlm.cli import main
 from staticlm.cli.arguments import ServeArguments
 from staticlm.cli.serve import MIN_TEMPERATURE, UNSUPPORTED_FIELDS, build_app
@@ -362,9 +363,14 @@ def test_concurrent_requests_get_the_answers_of_single_ones(model: Path, backend
     assert [response.json()['choices'] for response in responses] == expected
 
 
+@pytest.mark.parametrize('scores', ['last', 'chosen'])
 @pytest.mark.parametrize('max_batch_size', [32, 4], ids=['all fit', 'rows wait'])
-def test_continuous_batching_gives_the_answers_of_single_requests(model: Path, max_batch_size: int) -> None:
+def test_continuous_batching_gives_the_answers_of_single_requests(
+    model: Path, max_batch_size: int, scores: str
+) -> None:
     _needs('onnx')
+    if scores == 'chosen':
+        export_onnx_model(str(model), scores='chosen')
     # Prompts of several lengths in one request, n above 1, sampled and greedy, short and long max_tokens: the
     # requests' rows join and leave the batch at different steps.
     bodies = [
