@@ -806,6 +806,45 @@ def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(
         np.testing.assert_allclose(np.stack(together[row]), np.stack(alone[row]), rtol=1e-5, atol=1e-5)
 
 
+class FeedRecorder:
+    """Stands in for an ONNX Runtime session and records the inputs fed to it that are not C-contiguous, which ONNX
+    Runtime copies before every run."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+        self.strided: list[str] = []
+
+    def run(self, names: Any, feed: dict[str, np.ndarray]) -> Any:
+        self.strided += [name for name, value in feed.items() if not value.flags['C_CONTIGUOUS']]
+        return self.session.run(names, feed)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.session, name)
+
+
+@pytest.mark.parametrize('scores', ['last', 'chosen'])
+@pytest.mark.parametrize('body', list(BODIES))
+def test_a_decode_batch_feeds_contiguous_arrays_after_rows_leave(tmp_path: Path, body: str, scores: str) -> None:
+    loaded = batch_backend(tmp_path, body, scores)
+    recorder = FeedRecorder(loaded.session)
+    loaded.session = recorder
+    batch = DecodeBatch(loaded)
+    # A row past one chunk of 64 positions and two short ones; when the long row leaves, the buffers shrink.
+    for length in (70, 3, 5):
+        backend = copy.copy(loaded)
+        backend.reset()
+        backend.logits(np.arange(length)[None] % 50, np.arange(length)[None])
+        batch.add(backend)
+    batch.step(np.full(3, 7))
+    batch.remove(np.array([0]))
+    recorder.strided.clear()
+
+    for step in range(3):
+        batch.step(np.full(2, 8 + step))
+
+    assert recorder.strided == []
+
+
 def test_export_without_model_safetensors_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match='has no model.safetensors, whose hash the export records'):
         export_onnx_model(str(tmp_path))
