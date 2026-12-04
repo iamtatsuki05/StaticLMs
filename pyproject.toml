@@ -76,6 +76,11 @@ serve = [
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
 ]
+# FlashAttention 2 for attn_implementation='flash_attention_2'. It builds against the installed torch and CUDA
+# (no wheel exists for every pair), so install it with --no-build-isolation; see the training guide.
+flash-attn = [
+    "flash-attn>=2.8.3",
+]
 # lm-evaluation-harness, for staticlm_research.downstream (research/, not the library).
 downstream = [
     "lm-eval>=0.4.13",

@@ -8,6 +8,7 @@ pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.
 pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # trl も入れる(packing 用)
 pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # ONNX Runtime も入れる(StaticLMGenerator の backend='onnx' 用)
 pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'     # FastAPI と Uvicorn も入れる(staticlm serve 用)
+pip install --no-build-isolation 'staticlm[flash-attn] @ git+https://github.com/iamtatsuki05/staticlm.git'   # flash-attn をコンパイルして入れる(attn_implementation='flash_attention_2' 用、nvcc が要る)
 ```
 
 開発する場合:

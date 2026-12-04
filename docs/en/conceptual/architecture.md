@@ -172,7 +172,7 @@ Everything else follows from the declaration. The body holds `static_table` when
   A new `static_init` model that starts from a model2vec model rather than a trained one is `StaticLMForCausalLM.from_model2vec(name, input_embedding='static_init')`.
 - `staticlm train` saves the static model's tokenizer next to the model; when you build a model yourself, save it with `tokenizer.save_pretrained(path)`. `AutoTokenizer.from_pretrained(path)` reads it back with its special-token ids, `[PAD]` 0, `[CLS]` 2, `[SEP]` 3 and `[MASK]` 4 for `minishlab/potion-base-8M`.
 - The language model's Transformer keeps its own initialization (GPT-2: normal(0, 0.02), with the output projections of each layer scaled down by the depth). The layers StaticLM adds get the transformers default: normal(0, 0.02) for matrices and tables, zero biases. The learned table `S` of the `static_small` and `small_only` output layers is the exception, drawn with standard deviation `1 / sqrt(s)` (see [Language model](#language-model)).
-- `attn_implementation` (`sdpa`, the default, or `eager`) reaches the Transformer. Flash and flex attention are refused until they have been checked with a Transformer that supports them. Activation checkpointing is transformers' own.
+- `attn_implementation` (`sdpa`, the default, `eager`, or `flash_attention_2` with the `flash-attn` package) reaches the Transformer; see [Attention kernel](../guides/training.md#attention-kernel). Flex attention and Hub kernels are refused. Activation checkpointing is transformers' own.
 
 ## Package layout
 

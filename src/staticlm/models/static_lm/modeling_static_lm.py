@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Self, cast
 
 import torch
 import torch.nn.functional as F
+import transformers
 from huggingface_hub import HfApi
 from torch import nn
 from transformers import (
@@ -35,6 +36,7 @@ from transformers.modeling_outputs import (
 from transformers.models.auto.auto_factory import _get_model_class
 from transformers.models.auto.modeling_auto import MODEL_MAPPING
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
+from transformers.utils import is_flash_attn_2_available
 
 from staticlm.model_card import write_model_card
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
@@ -517,6 +519,34 @@ and SDPA mask, except that a forward over full blocks passes no mask, so that SD
 kernel. Under `torch.compile`, transformers builds a causal mask even for a batch without padding: it cannot read the
 positions it makes itself to rule out packed sequences. With a mask, SDPA runs its memory-efficient kernel instead."""
 
+FLASH_ATTENTION_2 = 'flash_attention_2'
+ATTENTION_IMPLEMENTATIONS = ('eager', 'sdpa', FLASH_ATTENTION_2)
+"""The `attn_implementation` values StaticLM models take. `sdpa` over a Transformer without windowed attention runs
+as `FULL_BLOCK_SDPA`; `flash_attention_2` needs the `flash-attn` package."""
+FLASH_ATTN_INSTALL = (
+    "pip install 'staticlm[flash-attn]' --no-build-isolation, which compiles flash-attn against the installed torch "
+    'and CUDA (it needs nvcc and can take hours)'
+)
+
+
+def _check_flash_attention_2(config: PreTrainedConfig) -> None:
+    """Refuse `flash_attention_2` for a Transformer whose class does not support it, or without the package."""
+    text_config = config.get_text_config()
+    if text_config is not config:
+        body = _get_model_class(text_config, MODEL_MAPPING)
+        if not getattr(body, '_supports_flash_attn', False):
+            raise ValueError(
+                f"attn_implementation='flash_attention_2' is not supported by the {text_config.model_type} "
+                f'Transformer ({body.__name__}) in transformers {transformers.__version__}; use sdpa'
+            )
+    if not is_flash_attn_2_available():
+        raise ImportError(
+            "attn_implementation='flash_attention_2' needs the flash-attn package (FlashAttention 2) built for this "
+            f'torch and CUDA, and a CUDA GPU: {FLASH_ATTN_INSTALL}. Without it, sdpa runs FlashAttention 2 kernels '
+            "that PyTorch ships (see the training guide's Attention kernel section)"
+        )
+
+
 FULL_BLOCK_LAYER_TYPES = frozenset({'full_attention', 'conv'})
 """Layer types for which a full block needs no mask: full attention, and LFM2's convolutions, which call no attention.
 A Transformer with other `layer_types`, or with a `sliding_window`, keeps the mask."""
@@ -591,15 +621,34 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     base_model_prefix = 'model'
     _input_embed_layer = 'input_embedding'
     supports_gradient_checkpointing = True
-    # Lets `attn_implementation='sdpa'` or `'eager'` reach the Transformer. Flash and flex attention are refused
-    # until they have been checked with a Transformer that supports them.
+    # Lets `attn_implementation` 'eager', 'sdpa' or 'flash_attention_2' reach the Transformer; flex attention and
+    # Hub kernels are refused until they have been checked.
     _supports_sdpa = True
+    _supports_flash_attn = True
     card_pipeline_tag: ClassVar[str]
     """The Hub task of the model, which its card (`staticlm.model_card`) states."""
     components: ClassVar[dict[str, tuple[str, ...]]]
     """The parts of the model a training setting can name (`learning_rate_multipliers`), each the modules that hold
     its parameters. Every trained parameter lies in exactly one; a tied output table lies in `input`, which holds
     it. `component_modules` adds the kinds of blocks inside `body`."""
+
+    def _check_and_adjust_attn_implementation(
+        self, attn_implementation: str | None, is_init_check: bool = False, allow_all_kernels: bool = False
+    ) -> str:
+        """transformers' check of `attn_implementation`, with StaticLM's limits: `eager`, `sdpa` (the default) or
+        `flash_attention_2`, the last only over a Transformer whose transformers class supports it and with the
+        `flash-attn` package installed, never a silent substitute (transformers would take a Hub kernel instead).
+        """
+        # A dict names one per sub-config; transformers hands this method only the parent's value.
+        named = attn_implementation.values() if isinstance(attn_implementation, dict) else [attn_implementation]
+        text = self.config.get_text_config()
+        requested = {*named, text._attn_implementation} if text is not self.config else set(named)
+        for name in requested:
+            if name not in (None, FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
+                raise ValueError(f'attn_implementation must be one of {list(ATTENTION_IMPLEMENTATIONS)}, got {name!r}')
+        if FLASH_ATTENTION_2 in requested:
+            _check_flash_attention_2(self.config)
+        return super()._check_and_adjust_attn_implementation(attn_implementation, is_init_check, allow_all_kernels)
 
     def __init__(self, config: StaticLMConfig, *args: Any, **kwargs: Any) -> None:
         super().__init__(config, *args, **kwargs)
@@ -922,7 +971,15 @@ class StaticLMModel(StaticLMPreTrainedModel):
             else {}
         )
         self.text_model = AutoModel.from_config(text_config, **pooler)
-        if self.text_model.config._attn_implementation == 'sdpa' and _full_blocks_need_no_mask(text_config):
+        resolved = self.text_model.config._attn_implementation
+        # FULL_BLOCK_SDPA: a config this class built a Transformer from before (it shares the text_config).
+        if resolved not in (FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
+            # transformers takes a Hub kernel for flash_attention_2 when flash-attn is missing and `kernels` is not.
+            raise ValueError(
+                f'the Transformer would run attention {resolved!r}; StaticLM takes {list(ATTENTION_IMPLEMENTATIONS)} '
+                f'only (for flash_attention_2: {FLASH_ATTN_INSTALL})'
+            )
+        if resolved == 'sdpa' and _full_blocks_need_no_mask(text_config):
             self.text_model.config._attn_implementation = FULL_BLOCK_SDPA
         # The input embedding replaces the Transformer's token table. Kept, the table would be a trained parameter
         # that never gets a gradient, which DDP rejects.
@@ -958,6 +1015,11 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 'global_attn_every_n_layers: 1 in text_config'
             )
         _ = self.attends_causally  # raises when it cannot tell
+        if self.text_model.config._attn_implementation == FLASH_ATTENTION_2:
+            raise ValueError(
+                "packing needs a 4D attention mask, which attn_implementation='flash_attention_2' does not take; use "
+                'sdpa or eager'
+            )
 
     @cached_property
     def attends_causally(self) -> bool:
@@ -1045,6 +1107,13 @@ class StaticLMModel(StaticLMPreTrainedModel):
                     raise ValueError(f'document_ids make the attention mask and the positions; got {name} too')
             self.check_packing()
             attention_mask, position_ids = _packed_attention(document_ids, self.attends_causally, inputs_embeds.dtype)
+        if self.text_model.config._attn_implementation == FLASH_ATTENTION_2 and (
+            document_ids is not None or (attention_mask is not None and attention_mask.dim() == 4)
+        ):
+            raise ValueError(
+                "attn_implementation='flash_attention_2' takes a 2D padding mask only: packed rows (document_ids) "
+                'and 4D attention masks need sdpa or eager'
+            )
         if self.text_model.config._attn_implementation == FULL_BLOCK_SDPA:
             kwargs['full_block'] = attention_mask is None and position_ids is None and cache is None
         out = self.text_model(

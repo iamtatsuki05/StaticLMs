@@ -174,9 +174,12 @@ def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     if not isinstance(body, StaticLMModel) or not _uses_attention_functions(body.text_model):
         return {'attn_implementation': None, 'full_blocks_without_mask': None}
     implementation = body.text_model.config._attn_implementation
-    fast = implementation == FULL_BLOCK_SDPA
-    # The name a user chooses: StaticLM's full-block SDPA is what `sdpa` selects.
-    return {'attn_implementation': 'sdpa' if fast else implementation, 'full_blocks_without_mask': fast}
+    # The name a user chooses: StaticLM's full-block SDPA is what `sdpa` selects. FlashAttention 2 through the
+    # flash-attn package takes no mask for a batch without padding either.
+    return {
+        'attn_implementation': 'sdpa' if implementation == FULL_BLOCK_SDPA else implementation,
+        'full_blocks_without_mask': implementation in (FULL_BLOCK_SDPA, 'flash_attention_2'),
+    }
 
 
 def _uses_attention_functions(text_model: nn.Module) -> bool:

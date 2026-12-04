@@ -17,6 +17,7 @@ from staticlm_research.block_diffusion import (
     block_attention,
     block_bound,
     block_diffusion_loss,
+    check_body,
     denoiser_hidden,
     weighted_loss,
 )
@@ -346,3 +347,12 @@ def test_a_resumed_run_draws_the_masks_of_an_unsplit_run(
 
     fresh_step0, fresh_step5, resumed_step5 = seen
     assert torch.equal(fresh_step5, resumed_step5) and not torch.equal(fresh_step0, fresh_step5)
+
+
+def test_block_diffusion_refuses_flash_attention_2(tmp_path: Path) -> None:
+    model = tiny(tmp_path, 'llama')
+    # Set after building, as flash-attn is not installed here; the check reads what the Transformer runs.
+    model.model.text_model.config._attn_implementation = 'flash_attention_2'
+
+    with pytest.raises(ValueError, match='attends through a 4D mask'):
+        check_body(model)
