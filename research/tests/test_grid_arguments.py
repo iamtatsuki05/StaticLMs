@@ -156,8 +156,10 @@ def load(text: str) -> dict[str, dict[str, Any]]:
 
 @pytest.fixture
 def on_a_gpu_node(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The runs train on GPUs with bf16, which TrainingArguments refuses on a machine without one."""
+    """Resolve as on the CUDA nodes the runs train on: TrainingArguments refuses bf16 on a machine without a GPU, and
+    on Apple's MPS it sets dataloader_multiprocessing_context to fork."""
     monkeypatch.setattr('transformers.training_args.is_torch_bf16_gpu_available', lambda: True)
+    monkeypatch.setattr('transformers.training_args.is_torch_mps_available', lambda: False)
 
 
 @pytest.mark.usefixtures('on_a_gpu_node')
