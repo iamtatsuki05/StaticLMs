@@ -394,12 +394,13 @@ class EvalArguments(BackendArguments):
 
     model_name_or_path: Annotated[str, Field(description='Directory written by save_pretrained, or a Hub id.')]
     output_file: Annotated[str, Field(description='Where to write the JSON result.')]
-    per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Blocks per forward pass.')] = 256
+    # These three take the defaults of the TrainingArguments fields of the same names.
+    per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Blocks per forward pass.')] = 8
     bf16: Annotated[
         bool, Field(description='Run under bfloat16 autocast on CUDA. Ignored on CPU and with backend.')
-    ] = True
+    ] = False
     bootstrap_samples: Annotated[int, Field(ge=1, description='Resamples for the confidence intervals.')] = 1000
-    seed: Annotated[int, Field(description='Seed for the noise, the sampling and the bootstrap.')] = 0
+    seed: Annotated[int, Field(description='Seed for the noise, the sampling and the bootstrap.')] = 42
     evaluator_name_or_path: Annotated[
         str | None,
         Field(description='A saved static_lm model that scores generated tokens. Unset, nothing is generated.'),

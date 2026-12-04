@@ -109,6 +109,19 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 - `static_model_revision` or `output_static_model_revision` with a local directory passes the argument check. The command stops when it builds the model, with a message that names the directory and not the argument, the same for the input and the output model: `<directory> is a local directory, so revision='main' cannot apply to it`. `output_static_model_revision` without `output_static_model_name_or_path` stops there as well: `output_static_model_revision needs output_static_model_name_or_path`.
 - `streaming` needs data with a validation split and `max_steps`. The validation split is read only when the Trainer evaluates (`eval_strategy`).
 
+## Defaults taken from transformers and torch
+
+An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. Two keep another default on purpose: `lr_scheduler_type` (`warmup_stable_decay`, see [training.md](training.md#learning-rate-schedules)) and `logging_nan_inf_filter` (false, see [training.md](training.md#steps-that-wait-for-the-gpu)); `packing_strategy` defaults to `bfd_split`, where trl's `pack_dataset` takes `bfd`, which cuts long texts off. These four took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
+
+| Argument | Before | Now | Taken from |
+|---|---|---|---|
+| `muon_learning_rate` (`staticlm train`) | 0.02 | 1e-3 | `lr` of `torch.optim.Muon` |
+| `per_device_eval_batch_size` (`staticlm eval`) | 256 | 8 | `TrainingArguments` |
+| `bf16` (`staticlm eval`) | true | false | `TrainingArguments` |
+| `seed` (`staticlm eval`) | 0 | 42 | `TrainingArguments` |
+
+`seed` decides the noise, the sampling and the bootstrap resamples, so the confidence intervals, and with generation (`evaluator_name_or_path`) the sampled scores, of a config that leaves it out change; `bf16` changes `ce` on CUDA. `per_device_eval_batch_size` changes the time of an evaluation, `decode_step_ms` with `backend`, and the `ce` of an int8 graph (`quantize`), which depends on the batch (see [generation.md](generation.md)). The shipped evaluation configs state all three, so their results do not change.
+
 ## Evaluation (`staticlm eval`)
 
 `staticlm eval` takes `[CONFIG] [--flag value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. It logs as `staticlm train` does, at INFO or the level of `--log_level`: StaticLM's messages to standard output, transformers' to standard error.
