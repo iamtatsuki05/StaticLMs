@@ -168,7 +168,7 @@ def test_training_logs_the_suite_beside_the_dev_loss_at_its_steps(
 
     def fake_evaluate(model: Any, tokenizer: Any, specs: tuple[TaskSpec, ...], *args: Any, **kwargs: Any) -> Any:
         scored_at.append([spec.name for spec in specs])
-        return {spec.name: {'acc': 0.25, 'acc_stderr': 0.1, 'seconds': 1.0} for spec in specs}
+        return {spec.name: {'acc': 0.25, 'acc_stderr': 0.1, 'seconds': 1.0, 'truncated_share': 0.02} for spec in specs}
 
     monkeypatch.setattr(downstream, 'evaluate', fake_evaluate)
     config = train_config | {'eval_strategy': 'steps', 'eval_steps': 10, 'downstream_eval_suite': 'training'}
@@ -180,6 +180,7 @@ def test_training_logs_the_suite_beside_the_dev_loss_at_its_steps(
     assert eval_steps == [10, 20, 30, 40, 45]
     assert [entry['step'] for entry in downstream_logs] == [20, 40, 45]  # and the last step
     assert downstream_logs[0]['eval_lambada_openai_0shot/acc'] == 0.25
+    assert downstream_logs[0]['eval_lambada_openai_0shot/truncated_share'] == 0.02
     assert 'eval_downstream_seconds' in downstream_logs[0]
     assert scored_at == [[spec.name for spec in downstream.SUITES['training']]] * 3
     assert trainer.model is not None and trainer.model.training
