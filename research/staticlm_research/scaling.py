@@ -654,8 +654,10 @@ def run_flags(
     overrides = f'--text_config_overrides {text} ' if text else ''
     files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
     eval_steps = max(1, math.ceil(total / 20))
-    split = MICRO_BATCH if recipe.context == CONTEXT else MICRO_BATCH_LONG
-    micro = min(split.get(size.name, recipe.batch), recipe.batch)
+    if recipe.context == CONTEXT:
+        micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+    else:  # at most the 128 sequences measured per pass, whatever the batch
+        micro = min(MICRO_BATCH_LONG.get(size.name, BATCH), recipe.batch)
     if recipe.batch % micro:
         raise ValueError(f'a batch of {recipe.batch} is not a whole number of micro-batches of {micro} at {size.name}')
     batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'

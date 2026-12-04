@@ -474,7 +474,7 @@ def test_a_longer_context_keeps_the_tokens_of_a_budget_and_of_its_warmup() -> No
 def test_a_batch_of_another_size_keeps_the_tokens_of_a_budget() -> None:
     recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048, batch=256)
     flags = run_flags(SIZE['S0'], '1.41', 1e-3, recipe)
-    assert '--per_device_train_batch_size 256 --gradient_accumulation_steps 1' in flags
+    assert '--per_device_train_batch_size 128 --gradient_accumulation_steps 2' in flags  # 128 a pass at most
     assert int(flags.split('--max_train_samples ')[1].split()[0]) * 2048 == steps('1.41') * BATCH * 512
 
 
@@ -538,3 +538,5 @@ def test_at_2048_only_the_largest_size_splits_a_step() -> None:
         flags = run_flags(SIZE[name], '1.41', 1e-3, recipe)
         assert f'--per_device_train_batch_size {micro} --gradient_accumulation_steps {128 // micro}' in flags
     assert '--per_device_train_batch_size 64' in run_flags(SIZE['S4'], '1.41', 1e-3, Recipe())  # 512 as before
+    wide = run_flags(SIZE['S6'], '1.41', 1e-3, replace(recipe, batch=256))  # no pass larger than measured
+    assert '--per_device_train_batch_size 128 --gradient_accumulation_steps 2' in wide
