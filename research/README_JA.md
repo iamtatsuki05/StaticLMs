@@ -4,8 +4,7 @@
 
 - `staticlm_research/`: パッケージ `staticlm_research`。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段の言語モデル(`SpanLM`、`model_type: span_lm`)、その backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用のモデルの指標(`evaluation.py`)、入口の `staticlm_research.train` と `staticlm_research.evaluate` が入っています。`import staticlm_research` で `rescan` と `span_lm` が Auto クラスに登録されます。
 - `config/`: これらのモデルの config の JSON、学習と評価の YAML、AutoTP の DeepSpeed の設定 `train/ds_config/ds_zero0_tp.json`。
-- `prelim/`: 予備実験の試作(`sd.py`、`flow.py`)。照合の基準です。
-- `tools/check_prelim_parity.py`: 試作との照合(下の 1 節)。
+- `tools/check_prelim_parity.py`: 予備実験の試作との照合(下の 1 節)。試作は `main` にはなく、タグ [`archive/prelim-2026-12-04`](https://github.com/iamtatsuki05/staticlm/tree/archive/prelim-2026-12-04/research/prelim) の `research/prelim/` に残してあります。
 - `staticlm_research/sweep.py` と `config/sweep/`: 実験の格子とその launcher([sweep](#sweep))。`staticlm_research/export.py`: 終わった run を論文用の表にまとめる。`staticlm_research/analyses.py`: 学習なしで保存済みの run を調べる分析(CPU の時間、保存する表、token ごとの loss)。`staticlm_research/scaling.py`: scaling の論文の格子と学習率の fit。`staticlm_research/position_bodies.py`、`staticlm_research/recurrent_body.py`、`staticlm_research/stratified_table.py`: その ablation の位置の変種と再帰型の body と、対照の入れ替えた表([sweep](#sweep))。
 - `staticlm_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスクの評価([下流タスクの評価](#下流タスクの評価))。
 - `tests/`: 以上のテスト。
@@ -17,7 +16,6 @@
 ```bash
 PYTHONPATH=research uv run python -m staticlm_research.train research/config/train/default.yaml
 PYTHONPATH=research uv run python -m staticlm_research.evaluate research/config/eval/default.yaml
-PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py
 uv run pytest research/tests
 ```
 
@@ -32,7 +30,7 @@ pytest は `research` を path に入れる(`pyproject.toml` の `pythonpath`)�
 
 ## 予備実験の再現
 
-StaticLM は、1 ファイルの試作コード(`research/prelim/sd.py`。照合の基準としてこのリポジトリに残してある)から切り出したものです。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
+StaticLM は、1 ファイルの試作コード `sd.py` から切り出したものです。試作は `flow.py`、補助のスクリプト、seq2seq の実験 `s2s/` とともに `main` から外し、タグ `archive/prelim-2026-12-04` の `research/prelim/` に残してあります。両者が同じものであることを、3 つの確認で示します。同じ重みなら同じ logits になること、同じコーパスから同じトークンのファイルができること、同じ学習の設定で同じ dev の CE になることです。
 
 ### 1. 同じ重みで同じ logits
 
@@ -41,8 +39,13 @@ StaticLM は、1 ファイルの試作コード(`research/prelim/sd.py`。照合
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
 
+試作はタグからチェックアウトの外のディレクトリに取り出して使います。
+
 ```bash
-PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py \
+mkdir -p /tmp/prelim
+git fetch origin tag archive/prelim-2026-12-04  # only in a clone without tags, such as a shallow one
+git archive archive/prelim-2026-12-04 research/prelim | tar -x -C /tmp/prelim
+PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path /tmp/prelim/research/prelim/sd.py \
     --output research/tests/data/prelim_rescan_parity.npz \
     --span_output research/tests/data/prelim_span_parity.npz
 ```

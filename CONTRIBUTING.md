@@ -20,7 +20,7 @@ sh scripts/build_docs.sh    # docs only, into docs/_build/html
 
 CI runs the same tox environments, one job each: `py` on Python 3.12, 3.13, 3.14 and 3.15, and `lint`, `lint-research` and `docs` on 3.12. `uv run tox -e lint` runs one of them locally. The sdist leaves `research/` out, so check it with `uv run tox -e py,lint,docs`.
 
-The docs build fails on any Sphinx warning. A change to a research model (`research/staticlm_research`) must keep the match with the preliminary prototype within 1e-5 (`research/tests/test_prelim_parity.py`, and `research/tools/check_prelim_parity.py` when the prototype is at hand; see `research/README.md`).
+The docs build fails on any Sphinx warning. A change to a research model (`research/staticlm_research`) must keep the match with the preliminary prototype within 1e-5 (`research/tests/test_prelim_parity.py`, which reads stored references). The prototype is kept at the tag `archive/prelim-2026-12-04`, not on `main`; `research/README.md` gives the command that runs `research/tools/check_prelim_parity.py` against it and regenerates the references.
 
 The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and are skipped elsewhere.
 

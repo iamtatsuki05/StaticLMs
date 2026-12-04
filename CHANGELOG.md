@@ -114,7 +114,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 - Logged at every logging interval: `batch_size`, `consumed_samples` and twelve `optimizer/*` values (L2, L1 and largest absolute entry of Adam's first and second moment estimates and of the weights), the values llm-jp Megatron-LM logs.
 - `static_model_revision` pins the Hub revision of the static table and tokenizer. `staticlm train` saves the static model's tokenizer with the trained model, so `AutoTokenizer.from_pretrained` reads the output directory, and a trained `static_lm` model records `static_model_name_or_path` and `static_model_revision` in its config.
 - `use_muon`: `torch.optim.Muon` for the weight matrices and the Trainer's optimizer for the other parameters, with `muon_learning_rate` and `muon_momentum`. Logs `muon_learning_rate` and `optimizer/muon_*`.
-- `prelim/`: the preliminary prototype (`sd.py`, `flow.py` and its helper scripts), so that `scripts/tools/check_prelim_parity.py` runs from a clone. Before, the prototype was kept outside the repository.
+- `prelim/`: the preliminary prototype (`sd.py`, `flow.py` and its helper scripts), so that `scripts/tools/check_prelim_parity.py` runs from a clone. Before, the prototype was kept outside the repository. Removed from `main` again; it is kept under the tag `archive/prelim-2026-12-04`.
 - `StaticLMForCausalLM` options for reusing the static table: `input_embedding: static_init` trains a copy of the static rows (the same computation as `static` at the first step), and `output_embedding: static` scores against the fixed static rows through a learned map, which leaves 1,082,456 trained values for one layer of width 256. `config/train/lm_static_tied.yaml`.
 
 - Package scaffold: config loading from JSON, YAML or TOML with dotted command-line overrides, and logging that only the command-line entry points configure (#1). Removed once every command read its arguments with `HfArgumentParser`.
@@ -132,6 +132,10 @@ The first version. It is a rewrite of a one-file research prototype as a library
 - `plan: flow` for `SpanLM` (experiment B): the realizer learns from the true span vector while a flow-matching head (`FlowHead`) learns to sample it from the planner's context; `SpanLM.generate` samples and decodes, `SpanLM.decode_spans` decodes given vectors, `flow_unconditional` drops the context. `StaticLMForCausalLM.generate` samples with a temperature. `staticlm eval` scores generated text under a separate language model, `evaluator_name_or_path` (NLL, distinct-token ratio, match with the reference, and for flow the cosines of the sampled vectors). `config/train/lm_flow.yaml`, `config/eval/lm_generation.yaml`, and parity with the prototype's `flow.py` in `check_prelim_parity.py`.
 - Sphinx documentation site with an API reference, GitHub Pages and PyPI Trusted Publishing workflows (not yet switched on), this changelog and `CONTRIBUTING.md`.
 - CI tests Python 3.12 to 3.15 and runs lint and the docs build as separate jobs; the package metadata lists those Python versions. A pull request template.
+
+### Removed
+
+- `research/prelim/`, the preliminary prototype (`sd.py`, `flow.py`, their helper scripts and the seq2seq experiment `s2s/`), is no longer on `main`. It is kept as it was under the tag `archive/prelim-2026-12-04`. Nothing on `main` imports it: `research/tests/test_prelim_parity.py` still holds the research models to the prototype through the stored `.npz` references, and `research/tools/check_prelim_parity.py` regenerates them, identically, from the prototype taken out of the tag (the command is in its docstring and in `research/README.md`).
 
 ### Fixed
 

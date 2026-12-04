@@ -1,6 +1,0 @@
-pilot_para_res4_s2000 --task para --cond res --layers 4 --steps 2000 --eval_every 500
-pilot_para_raw1_s2000 --task para --cond raw --layers 1 --steps 2000 --eval_every 500
-pilot_para_res4_s6000 --task para --cond res --layers 4 --steps 6000 --eval_every 500
-pilot_para_raw1_s6000 --task para --cond raw --layers 1 --steps 6000 --eval_every 500
-pilot_para_res4_s15000 --task para --cond res --layers 4 --steps 15000 --eval_every 500
-pilot_para_raw1_s15000 --task para --cond raw --layers 1 --steps 15000 --eval_every 500
