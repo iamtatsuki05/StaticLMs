@@ -707,10 +707,22 @@ def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
     assert session_threads(generator) == 2
 
 
+def batch_backend(directory: Path, body: str, scores: str) -> OnnxBackend:
+    """The backend of a saved model whose graph scores the last position or chosen ones."""
+    save_model(directory, body)
+    if scores == 'chosen':
+        export_onnx_model(str(directory), scores='chosen')
+    loaded = OnnxBackend.from_pretrained(str(directory))
+    assert loaded.scores_chosen == (scores == 'chosen')
+    return loaded
+
+
+@pytest.mark.parametrize('scores', ['last', 'chosen'])
 @pytest.mark.parametrize('body', list(BODIES))
-def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(tmp_path: Path, body: str) -> None:
-    save_model(tmp_path, body)
-    loaded = OnnxBackend.from_pretrained(str(tmp_path))
+def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(
+    tmp_path: Path, body: str, scores: str
+) -> None:
+    loaded = batch_backend(tmp_path, body, scores)
     rng = np.random.default_rng(0)
     # Prompts of different lengths, so that the rows' histories differ, and a cache past one chunk of 64.
     prompts = [rng.integers(0, 60, (1, length)) for length in (3, 70, 9, 1)]
@@ -761,10 +773,12 @@ def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(t
             np.testing.assert_allclose(got_scores, want, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize('scores', ['last', 'chosen'])
 @pytest.mark.parametrize('body', list(BODIES))
-def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(tmp_path: Path, body: str) -> None:
-    save_model(tmp_path, body)
-    loaded = OnnxBackend.from_pretrained(str(tmp_path))
+def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(
+    tmp_path: Path, body: str, scores: str
+) -> None:
+    loaded = batch_backend(tmp_path, body, scores)
     prompts = [np.arange(60)[None] % 50, np.arange(3)[None], np.arange(5)[None]]
 
     def scored(rows: list[int], steps: int, leave_after: int | None = None) -> dict[int, list[np.ndarray]]:
