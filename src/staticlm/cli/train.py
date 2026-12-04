@@ -262,6 +262,7 @@ def build_train_stream(
         on_exhausted=data_args.source_exhausted,
         exclude_ids=read_exclude_ids(data_args.source_exclude_ids),
         download=data_args.source_download,
+        window_units=data_args.source_window_units,
     )
 
 

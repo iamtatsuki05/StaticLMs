@@ -147,7 +147,8 @@ def test_a_mixture_of_many_sources_killed_without_warning_resumes_to_the_same_lo
         (tmp_path / f'crawl{n}').mkdir()
         texts = [' '.join(f'w{i - FIRST_WORD_ID}' for i in rng.integers(FIRST_WORD_ID, V, 9)) for _ in range(200)]
         pq.write_table(pa.table({'text': texts}), tmp_path / f'crawl{n}' / '0.parquet')
-        specs.append(f'crawl{n}={tmp_path / f"crawl{n}" / "0.parquet"}')
+        # Opened through fsspec, as remote files are with source_download false.
+        specs.append(f'crawl{n}=simplecache::file://{tmp_path / f"crawl{n}" / "0.parquet"}')
         weights.append(int(rng.integers(1, 6)))
     config = source_config | {
         'train_sources': specs,
@@ -157,6 +158,8 @@ def test_a_mixture_of_many_sources_killed_without_warning_resumes_to_the_same_lo
         'logging_steps': 1,
         'save_steps': 5,
         'source_exhausted': 'repeat',
+        'source_download': False,
+        'source_window_units': 1,
     }
     config.pop('output_dir')
     path = write_config(tmp_path / 'train.yaml', config)

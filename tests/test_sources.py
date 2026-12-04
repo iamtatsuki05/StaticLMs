@@ -69,7 +69,7 @@ def _files(tmp_path: Path, count: int, seed: int = 0, low: int = FIRST_WORD_ID, 
 
 
 def _stream(tokenizer: BertTokenizer, source_list: list[Source], **kwargs: Any) -> SourceStream:
-    settings: dict[str, Any] = {'seed': 0, 'workers': 1} | kwargs
+    settings: dict[str, Any] = {'seed': 0, 'workers': 1, 'window_units': sources.WINDOW_UNITS} | kwargs
     return SourceStream(source_list, tokenizer, BLOCK, True, **settings)
 
 
@@ -413,8 +413,8 @@ def test_reads_are_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
         return 7
 
     assert sources._retried('a unit', read) == 7
-    with pytest.raises(ValueError, match='bad data'):
-        sources._retried('a unit', lambda: (_ for _ in ()).throw(ValueError('bad data')))
+    with pytest.raises(sources.SourceDataError, match='bad data'):  # what the data is: not tried again
+        sources._retried('a unit', lambda: (_ for _ in ()).throw(sources.SourceDataError('bad data')))
 
 
 def test_many_sources_resume_each_at_its_block(tmp_path: Path, tokenizer: BertTokenizer) -> None:
@@ -433,3 +433,25 @@ def test_many_sources_resume_each_at_its_block(tmp_path: Path, tokenizer: BertTo
     for start in (1, 97, total // 2, total - 3):
         np.testing.assert_array_equal(_blocks(stream, start), full[start:])
     assert sum(stream.blocks_by_source(total).values()) == total
+
+
+def test_the_pattern_on_ties() -> None:
+    assert mixture_pattern([2, 2, 1]) == [0, 1, 2, 0, 1]
+    assert mixture_pattern([1, 1, 1]) == [0, 1, 2]
+
+
+def test_a_smaller_window_is_recorded_and_resumes(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    files = tuple(_files(tmp_path, 3))
+    record = tmp_path / 'record'
+    stream = _stream(tokenizer, [Source('web', files)], total_blocks=80, record_dir=record, window_units=1)
+    full = _blocks(stream)
+    assert json.loads((record / RECORD).read_text())['window_units'] == 1
+    np.testing.assert_array_equal(_blocks(stream, 33), full[33:])
+    with pytest.raises(ValueError, match='records other'):
+        _blocks(_stream(tokenizer, [Source('web', files)], total_blocks=80, record_dir=record))
+
+
+def test_exclusion_is_refused_with_token_block_directories(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    directory = _block_dir(tmp_path, FIRST_WORD_ID, V)
+    with pytest.raises(ValueError, match='hold no ids'):
+        _stream(tokenizer, [Source('books', (directory,))], exclude_ids=frozenset({'x'}))

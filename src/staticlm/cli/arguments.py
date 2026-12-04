@@ -216,6 +216,15 @@ class DataTrainingArguments(DataArguments):
         ),
     ] = None
 
+    source_window_units: Annotated[
+        int,
+        Field(
+            ge=1,
+            description='Units (1,000 rows, or 1,024 blocks of a directory) of a source whose blocks are shuffled '
+            'together. Each source reads two windows ahead, so a mixture of many sources (which mixes them block by '
+            'block) takes a small one: memory and the time to the first block grow with sources x window.',
+        ),
+    ] = 16
     source_download: Annotated[
         bool,
         Field(
@@ -236,6 +245,7 @@ class DataTrainingArguments(DataArguments):
 
     TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (*DataArguments.TEXT_ARGUMENTS, 'train_file')
     SOURCE_SETTINGS: ClassVar[tuple[str, ...]] = (
+        'source_window_units',
         'source_download',
         'source_exclude_ids',
         'train_source_weights',

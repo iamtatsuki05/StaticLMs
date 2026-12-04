@@ -60,10 +60,9 @@ UNIT_ROWS = 1000
 UNIT_BLOCKS = 1024
 """Blocks of a token block directory per unit."""
 WINDOW_UNITS = 16
-"""Units whose blocks are shuffled together: about 21,000 blocks of 512 for FineWeb, where each row group of about
-1,000 texts holds one crawl, so a window mixes 16 crawls or so."""
-LOOKAHEAD_UNITS = 2 * WINDOW_UNITS
-"""Units tokenized ahead of the one being read."""
+"""The default number of units whose blocks are shuffled together (`window_units`): about 21,000 blocks of 512 for
+FineWeb, where each row group of about 1,000 texts holds one crawl, so a window mixes 16 crawls or so. Each source
+reads two windows ahead, so a mixture of many sources, which mixes crawls block by block anyway, takes a smaller one."""
 PREFETCH_FILES = 2
 """Remote files downloaded ahead of the one being read; the cache holds at most this many plus that one."""
 CHUNK_BLOCKS = 256
@@ -158,7 +157,7 @@ def mixture_pattern(weights: Sequence[int]) -> list[int]:
     return pattern
 
 
-def blocks_by_source(pattern: Sequence[int], sources: int, position: int) -> list[int]:
+def blocks_by_source(pattern: Sequence[int] | np.ndarray, sources: int, position: int) -> list[int]:
     """How many of the first `position` blocks of a mixture with `pattern` each source gave."""
     periods, rest = divmod(position, len(pattern))
     every = np.asarray(pattern)
@@ -220,7 +219,7 @@ def _tokenized_unit(
             and not pa.types.is_large_string(parquet.schema_arrow.field('id').type)
         ):
             # Ids of another type would match none of the list's strings, and leave everything in without a word.
-            raise ValueError(f'{path} has no string column id, so documents cannot be excluded by id')
+            raise SourceDataError(f'{path} has no string column id, so documents cannot be excluded by id')
         columns = [column, 'id'] if exclude else [column]
         table = parquet.read_row_groups(groups, columns=columns).slice(offset, last - first)
     texts = table[column].to_pylist()
@@ -237,6 +236,10 @@ def _tokenized_unit(
     return ids[: len(ids) // block_size * block_size].reshape(-1, block_size), dropped
 
 
+class SourceDataError(ValueError):
+    """A source's data cannot be read as asked (not a failure of the network, so not tried again)."""
+
+
 def _retried[T](what: str, read: Callable[[], T], closed: threading.Event | None = None) -> T:
     """`read()`, tried again after a failure, with the pauses and the limit of `Downloads`; each failure is written to
     standard error (a tokenizing process has no logging of the run's)."""
@@ -245,7 +248,7 @@ def _retried[T](what: str, read: Callable[[], T], closed: threading.Event | None
         attempt += 1
         try:
             return read()
-        except ValueError:
+        except SourceDataError:
             raise  # what the data is, not a failure of the network
         except Exception as error:
             waited = time.monotonic() - start
@@ -275,16 +278,15 @@ def _parquet(path: str) -> Iterator[pq.ParquetFile]:
         with pq.ParquetFile(path) as parquet:
             yield parquet
         return
-    try:
-        yield _remote(path)
-    except Exception:
-        _remote.cache_clear()  # a broken connection is opened again on the retry
-        raise
+    # No read-ahead buffer (fsspec's default keeps megabytes per open file), and the footer read once per process.
+    with fsspec.open(path, 'rb', cache_type='none') as file, pq.ParquetFile(file, metadata=_footer(path)) as parquet:
+        yield parquet
 
 
-@functools.lru_cache(maxsize=256)
-def _remote(path: str) -> pq.ParquetFile:
-    return pq.ParquetFile(fsspec.open(path, 'rb').open())
+@functools.lru_cache(maxsize=512)
+def _footer(path: str) -> pq.FileMetaData:
+    with fsspec.open(path, 'rb') as file:
+        return pq.read_metadata(file)
 
 
 def _num_rows(path: str) -> int:
@@ -536,6 +538,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         on_exhausted: OnExhausted = 'error',
         exclude_ids: frozenset[str] = frozenset(),
         download: bool = True,
+        window_units: int = WINDOW_UNITS,
     ) -> None:
         super().__init__()
         if not sources:
@@ -550,7 +553,10 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         self.exclude_ids = frozenset(exclude_ids)
         self.download = download
         self._counts: dict[str, UnitCounts] = {}
-        self.pattern = mixture_pattern([source.weight for source in self.sources])
+        self.pattern = np.asarray(mixture_pattern([source.weight for source in self.sources]))
+        if window_units < 1:
+            raise ValueError(f'window_units must be at least 1, got {window_units}')
+        self.window_units = window_units
         self.start_block = 0
         self.directories: dict[str, int] = {}
         for source in self.sources:
@@ -559,6 +565,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                     self.directories[path] = check_block_directory(path, tokenizer, block_size, add_special_tokens)
                 elif not path.endswith('.parquet'):
                     raise ValueError(f'source {source.name}: {path} is neither a .parquet file nor a token block dir')
+        if self.exclude_ids and self.directories:
+            raise ValueError('exclude_ids leaves out Parquet rows by id, but token block directories hold no ids')
         self.status = 'starting'
         self._downloads: Downloads | None = None
 
@@ -574,7 +582,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             'on_exhausted': self.on_exhausted,
             'unit_rows': UNIT_ROWS,
             'unit_blocks': UNIT_BLOCKS,
-            'window_units': WINDOW_UNITS,
+            'window_units': self.window_units,
             'numpy': np.__version__,
         } | (
             # Only when given, so that the records of runs without one stay valid.
@@ -689,7 +697,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             offsets = [0] * len(readers)
             position, chunk, filled = self.start_block, [], 0
             while self.total_blocks is None or position < self.total_blocks:
-                index = self.pattern[position % len(self.pattern)]
+                index = int(self.pattern[position % len(self.pattern)])
                 while offsets[index] == len(buffers[index]):
                     if stop.is_set():
                         return
@@ -716,6 +724,10 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             put(error)
         finally:
             if pool is not None:
+                if stop.is_set():
+                    # A process may be retrying a read for up to an hour; the stream's caller does not wait for it.
+                    for process in list(getattr(pool, '_processes', {}).values()):
+                        process.terminate()
                 pool.shutdown(wait=True, cancel_futures=True)
             if downloads is not None:
                 downloads.close()
@@ -760,7 +772,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         progress = _Progress(skip=start, read=0)
         epoch = 0
         while not stop.is_set():
-            windows = _windows_of(self._units(index, counts, downloads))
+            windows = _windows_of(self._units(index, counts, downloads), self.window_units)
             before = progress.read
             # Windows whose blocks the counts know are passed over without tokenizing them.
             first = None
@@ -833,7 +845,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
 
         def ahead() -> None:
             # Past the budget's last window nothing more is read.
-            while len(futures) < LOOKAHEAD_UNITS and (limit is None or progress.read < limit) and submit():
+            while len(futures) < 2 * self.window_units and (limit is None or progress.read < limit) and submit():
                 pass
 
         while not stop.is_set():
@@ -844,7 +856,14 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             while True:
                 unit, future = futures.popleft()
                 self.status = f'tokenizing unit {unit.index} of {source.files[unit.file]} (source {source.name})'
-                blocks, excluded = future.result()
+                while True:  # in steps, so that a stop does not wait for a read the network holds up
+                    if stop.is_set():
+                        return
+                    try:
+                        blocks, excluded = future.result(timeout=1)
+                        break
+                    except TimeoutError:
+                        continue
                 counts.add_unit(epoch, unit.number, len(blocks), excluded)
                 parts.append(blocks)
                 while released < unit.file:  # the files before this unit's are read to the end
@@ -875,11 +894,11 @@ class _Progress:
     read: int
 
 
-def _windows_of(units: Iterator[_Unit]) -> Iterator[list[_Unit]]:
+def _windows_of(units: Iterator[_Unit], size: int) -> Iterator[list[_Unit]]:
     window: list[_Unit] = []
     for unit in units:
         window.append(unit)
-        if len(window) == WINDOW_UNITS:
+        if len(window) == size:
             yield window
             window = []
     if window:

@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--seconds', type=float, default=300.0)
     parser.add_argument('--warmup', type=float, default=120.0)
     parser.add_argument('--exclude_ids')
+    parser.add_argument('--window_units', type=int, default=1)
     args = parser.parse_args(argv)
     config = yaml.safe_load(args.sources.read_text())
     started = time.monotonic()
@@ -49,20 +50,23 @@ def main(argv: list[str] | None = None) -> None:
             workers=args.workers,
             download=False,
             exclude_ids=read_exclude_ids(args.exclude_ids),
+            window_units=args.window_units,
         )
         blocks = 0
         iterator = iter(stream)
         start = time.monotonic()
         counting_from = None
+        first_block = None
         for _ in iterator:
             now = time.monotonic()
+            if first_block is None:
+                first_block = now - start
             if counting_from is None and now - start >= args.warmup:
                 counting_from, blocks = now, 0
             blocks += 1
             if counting_from is not None and now - counting_from >= args.seconds:
                 break
         seconds = time.monotonic() - (counting_from or start)
-        first_block = None if counting_from is None else counting_from - start
         result = {
             'sources': len(built),
             'files': sum(len(source.files) for source in built),
@@ -72,7 +76,7 @@ def main(argv: list[str] | None = None) -> None:
             'seconds': seconds,
             'blocks': blocks,
             'tokens_per_second': blocks * 512 / seconds,
-            'first_counted_block_after_seconds': first_block,
+            'first_block_seconds': first_block,
             'excluded_found': stream.excluded_documents(),
         }
     args.out.write_text(json.dumps(result, indent=1) + '\n')
