@@ -82,7 +82,13 @@ def harness_class() -> type:
                 context, continuation = self._encode_pair(*request.args)
                 # Room for the mask tokens that pad the last block: no more positions than training saw.
                 keep = self.max_length - len(continuation) - (recorded(self._model)[0] - 1)
-                nll = continuation_nll(self._model, context[-keep:], continuation, self.draws, self.generator)
+                if keep < 0:
+                    raise ValueError(
+                        f'a continuation of {len(continuation)} tokens and its block padding is longer than the '
+                        f'{self.max_length} positions the model was trained on'
+                    )
+                context = context[max(len(context) - keep, 0) :]
+                nll = continuation_nll(self._model, context, continuation, self.draws, self.generator)
                 out.append((-nll, False))
             return out
 

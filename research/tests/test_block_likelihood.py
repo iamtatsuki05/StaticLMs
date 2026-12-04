@@ -89,3 +89,23 @@ def test_the_harness_returns_minus_the_continuation_bound(tmp_path: Path) -> Non
     # [CLS] opens the context; words w2... are ids 7...
     expected = sum(next_token_nll(model, [2, 7, 8, 9, 10])[3:])
     assert loglikelihood == pytest.approx(-expected, abs=1e-4) and greedy is False
+
+
+def test_the_harness_keeps_no_context_when_the_continuation_fills_the_trained_length(tmp_path: Path) -> None:
+    pytest.importorskip('lm_eval')
+    model = block_model(tmp_path, 1)
+    harness = harness_class()(model, save_tokenizer(tmp_path, 60), draws=2)
+    harness._max_length = 2
+
+    ((loglikelihood, _),) = harness.loglikelihood([SimpleNamespace(args=('w2 w3', ' w4 w5'))])
+
+    assert loglikelihood == pytest.approx(-sum(next_token_nll(model, [9, 10])), abs=1e-4)
+
+
+def test_the_harness_refuses_a_continuation_longer_than_the_trained_length(tmp_path: Path) -> None:
+    pytest.importorskip('lm_eval')
+    harness = harness_class()(block_model(tmp_path, 1), save_tokenizer(tmp_path, 60), draws=2)
+    harness._max_length = 1
+
+    with pytest.raises(ValueError, match='longer than the 1 positions'):
+        harness.loglikelihood([SimpleNamespace(args=('w2 w3', ' w4 w5'))])
