@@ -487,3 +487,18 @@ def test_a_training_step_returns_no_logits_while_evaluation_keeps_them(
     batch = trainer._prepare_inputs(next(iter(trainer.get_train_dataloader())))
     loss, logits, _ = trainer.prediction_step(model.eval(), batch, prediction_loss_only=False)
     assert loss is not None and logits is not None
+
+
+def test_label_smoothing_keeps_the_logits_it_reads(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(max_steps=1, label_smoothing_factor=0.1)
+    trainer = build_trainer(parse(train_config))
+    model = trainer.model
+    assert model is not None
+    asked: list[bool] = []
+    model.register_forward_pre_hook(
+        lambda module, args, kwargs: asked.append(kwargs.get('return_logits', True)), with_kwargs=True
+    )
+    trainer.train()
+
+    assert asked == [True]
+    assert math.isfinite(trainer.state.log_history[-1]['train_loss'])
