@@ -1,5 +1,6 @@
 """Text generation with a selectable inference backend: `StaticLMGenerator` and the `GENERATION_BACKENDS` registry."""
 
+import itertools
 from typing import Any, Protocol, Self
 
 import numpy as np
@@ -272,6 +273,51 @@ class StaticLMGenerator:
             raise ValueError(
                 'padded batches are not supported: the rows of input_ids must have the same length, without padding'
             )
+        decoding = self.decoding(
+            len(ids),
+            max_new_tokens=max_new_tokens,
+            do_sample=do_sample,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            eos_token_id=eos_token_id,
+            seed=seed,
+        )
+        length = ids.shape[1]
+        # The last new token is returned, not fed back, so it takes no position.
+        if self.max_positions is not None and length + max_new_tokens - 1 > self.max_positions:
+            raise ValueError(
+                f'{length} prompt tokens and {max_new_tokens} new tokens need {length + max_new_tokens - 1} '
+                f'positions, but the Transformer has max_position_embeddings={self.max_positions}'
+            )
+        self.backend.reset()
+        scores = self.backend.logits(ids, np.broadcast_to(np.arange(length, dtype=np.int64), ids.shape).copy())
+        for step in itertools.count():
+            tokens = decoding.pick(scores)
+            if decoding.finished:
+                break
+            scores = self.backend.logits(tokens[:, None], np.full((len(ids), 1), length + step, dtype=np.int64))
+        return np.concatenate([ids, decoding.tokens()], axis=1)
+
+    def decoding(
+        self,
+        rows: int,
+        *,
+        max_new_tokens: int,
+        do_sample: bool | None = None,
+        temperature: float | None = None,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        eos_token_id: int | list[int] | None = None,
+        seed: int | None = None,
+    ) -> 'Decoding':
+        """The token picking of `generate` for a batch of `rows` rows, apart from the backend that scores them, so
+        that a caller that scores the rows otherwise (`staticlm serve` with continuous batching) picks the same
+        tokens. The arguments are those of `generate`.
+
+        Raises:
+            ValueError: `max_new_tokens` is below 1, or a sampling setting is out of range.
+        """
         if max_new_tokens < 1:
             raise ValueError(f'max_new_tokens must be at least 1, got {max_new_tokens}')
         sample: bool = self._setting('do_sample', do_sample)
@@ -283,36 +329,56 @@ class StaticLMGenerator:
                 f'sampling needs temperature > 0, top_k >= 0 and 0 < top_p <= 1, got {temperature}, '
                 f'{top_k} and {top_p}'
             )
-        batch, length = ids.shape
-        # The last new token is returned, not fed back, so it takes no position.
-        if self.max_positions is not None and length + max_new_tokens - 1 > self.max_positions:
-            raise ValueError(
-                f'{length} prompt tokens and {max_new_tokens} new tokens need {length + max_new_tokens - 1} '
-                f'positions, but the Transformer has max_position_embeddings={self.max_positions}'
-            )
         eos = self.generation_config.eos_token_id if eos_token_id is None else eos_token_id
         eos_ids = np.array([] if eos is None else np.atleast_1d(eos), dtype=np.int64)
         pad = self.generation_config.pad_token_id
         pad = int(eos_ids[0]) if pad is None and eos_ids.size else pad
-        rng = np.random.default_rng(seed)
+        warpers = (temperature, top_k, top_p) if sample else None
+        return Decoding(rows, max_new_tokens, warpers, eos_ids, pad, np.random.default_rng(seed))
 
-        self.backend.reset()
-        scores = self.backend.logits(ids, np.broadcast_to(np.arange(length, dtype=np.int64), ids.shape).copy())
-        ended = np.zeros(batch, dtype=bool)
-        new: list[np.ndarray] = []
-        for step in range(max_new_tokens):
-            if sample:
-                tokens = _sample(scores, temperature, top_k, top_p, rng)
-            else:
-                tokens = scores.argmax(axis=-1)
-            if eos_ids.size:
-                tokens = np.where(ended, pad, tokens)
-                ended |= np.isin(tokens, eos_ids)
-            new.append(tokens)
-            if ended.all() or step == max_new_tokens - 1:
-                break
-            scores = self.backend.logits(tokens[:, None], np.full((batch, 1), length + step, dtype=np.int64))
-        return np.concatenate([ids, np.stack(new, axis=1)], axis=1)
+
+class Decoding:
+    """The tokens picked so far for a batch of rows, and how the next ones are picked: greedy or sampled with one
+    seeded generator, an ended row filled with the pad token, until every row has ended or `max_new_tokens` are
+    picked. Build it with `StaticLMGenerator.decoding`."""
+
+    def __init__(
+        self,
+        rows: int,
+        max_new_tokens: int,
+        warpers: tuple[float, int, float] | None,
+        eos_ids: np.ndarray,
+        pad: int | None,
+        rng: np.random.Generator,
+    ) -> None:
+        self.max_new_tokens, self.warpers, self.eos_ids, self.pad, self.rng = (
+            max_new_tokens,
+            warpers,
+            eos_ids,
+            pad,
+            rng,
+        )
+        self.ended = np.zeros(rows, dtype=bool)
+        self.new: list[np.ndarray] = []
+
+    def pick(self, scores: np.ndarray) -> np.ndarray:
+        """Pick the next token of every row from its `(rows, V)` scores, and return them."""
+        tokens = scores.argmax(axis=-1) if self.warpers is None else _sample(scores, *self.warpers, self.rng)
+        if self.eos_ids.size:
+            assert self.pad is not None  # the first end token when the config has no pad token
+            tokens = np.where(self.ended, self.pad, tokens)
+            self.ended |= np.isin(tokens, self.eos_ids)
+        self.new.append(tokens)
+        return tokens
+
+    @property
+    def finished(self) -> bool:
+        """Whether every row has ended or `max_new_tokens` are picked."""
+        return bool(self.ended.all()) or len(self.new) == self.max_new_tokens
+
+    def tokens(self) -> np.ndarray:
+        """`(rows, n)` int64: the tokens picked so far."""
+        return np.stack(self.new, axis=1)
 
 
 def _sample(scores: np.ndarray, temperature: float, top_k: int, top_p: float, rng: np.random.Generator) -> np.ndarray:

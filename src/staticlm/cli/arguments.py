@@ -361,9 +361,35 @@ class ServeArguments(BackendArguments):
             ge=1,
             description='Requests generated at once, each on its own thread with its own cache over the one loaded '
             'model. More wait in arrival order. With many clients on the onnx backend, set num_threads 1 and this '
-            'to the number of cores.',
+            'to the number of cores. Not with continuous_batching, which decodes on one thread.',
         ),
     ] = 1
+    continuous_batching: Annotated[
+        bool,
+        Field(
+            description='backend onnx: decode the rows of all running requests as one batch, one token per step; a '
+            'request that arrives joins the batch at the next step and leaves it when it ends. Without it, each '
+            "request runs alone on its own thread (max_running_requests). With quantize, a row's scores also depend "
+            'on the other rows of the step, since ONNX Runtime scales the activations of the whole batch.'
+        ),
+    ] = False
+    max_batch_size: Annotated[
+        int,
+        Field(
+            ge=1,
+            description='continuous_batching: rows decoded at once over all requests (prompts times n); a request '
+            'whose rows do not fit waits in arrival order. At least max_client_batch_size.',
+        ),
+    ] = 32
+    max_batch_wait_ms: Annotated[
+        float,
+        Field(
+            ge=0,
+            description='continuous_batching: when nothing is running, how long the first request to arrive waits '
+            'for others to start with it, in milliseconds. A request that arrives while others run joins them at the '
+            'next step without waiting.',
+        ),
+    ] = 0.0
     max_concurrent_requests: Annotated[
         int,
         Field(
@@ -393,6 +419,26 @@ class ServeArguments(BackendArguments):
     ] = dataclasses.field(default='torch', kw_only=True)
 
     def __post_init__(self) -> None:
+        batching_only = [
+            name
+            for name in ('max_batch_size', 'max_batch_wait_ms')
+            if getattr(self, name) != ServeArguments.__dataclass_fields__[name].default
+        ]
+        if batching_only and not self.continuous_batching:
+            raise ValueError(f'continuous_batching is off, and {batching_only} apply only with it')
+        if self.continuous_batching:
+            problems = []
+            if self.backend != 'onnx':
+                problems.append(f'needs backend onnx, got {self.backend}')
+            if self.max_running_requests != 1:
+                problems.append('max_running_requests is for the engine without it; leave it at 1')
+            if self.max_batch_size < self.max_client_batch_size:
+                problems.append(
+                    f'max_batch_size ({self.max_batch_size}) must be at least max_client_batch_size '
+                    f'({self.max_client_batch_size}), or a large request would never fit'
+                )
+            if problems:
+                raise ValueError('continuous_batching: ' + '; '.join(problems))
         if self.max_concurrent_requests < self.max_running_requests:
             raise ValueError(
                 f'max_concurrent_requests ({self.max_concurrent_requests}) must be at least max_running_requests '

@@ -5,15 +5,17 @@
 """
 
 import asyncio
+import collections
 import copy
 import ipaddress
+import queue
 import socket
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import uvicorn
@@ -25,8 +27,9 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
+from staticlm.backend.onnx import DecodeBatch, OnnxBackend
 from staticlm.cli.arguments import ServeArguments
-from staticlm.generator import StaticLMGenerator
+from staticlm.generator import Decoding, StaticLMGenerator
 
 UNSUPPORTED_FIELDS: dict[str, Any] = {
     'best_of': 1,
@@ -220,13 +223,185 @@ class Engine:
                 seed=generation.seed,
             )
             for index, tokens in zip(indices, out[:, length:]):
-                ends = np.flatnonzero(np.isin(tokens, self._eos_ids))
-                new[index] = tokens[: ends[0] + 1] if ends.size else tokens
+                new[index] = self._until_end(tokens)
         return new
+
+    def _until_end(self, tokens: np.ndarray) -> np.ndarray:
+        """`tokens` up to and including the first end token, if any."""
+        ends = np.flatnonzero(np.isin(tokens, self._eos_ids))
+        return tokens[: ends[0] + 1] if ends.size else tokens
 
     def ends(self, tokens: np.ndarray) -> bool:
         """Whether `tokens`, as `submit` returns them, end with an end token."""
         return bool(tokens.size and np.isin(tokens[-1], self._eos_ids))
+
+
+@dataclass(eq=False)  # a job is itself, whatever its arrays hold
+class _Job:
+    """The rows of one prompt length of a request: what one `generate` call decodes alone. Its rows step together
+    and leave the batch together, so that its picks, and its seed's draws, are those of that call."""
+
+    ids: np.ndarray
+    decoding: Decoding
+    done: asyncio.Future[np.ndarray]
+    loop: asyncio.AbstractEventLoop
+    last: np.ndarray | None = None
+
+    def settle(self, result: np.ndarray | BaseException) -> None:
+        """Hand the new tokens, or the error, to the waiting request, unless it went away."""
+
+        def set_once() -> None:
+            if self.done.done():
+                return
+            if isinstance(result, BaseException):
+                self.done.set_exception(result)
+            else:
+                self.done.set_result(result)
+
+        self.loop.call_soon_threadsafe(set_once)
+
+
+class BatchingEngine(Engine):
+    """Schedules the generations with continuous batching on the onnx backend: one thread decodes the rows of every
+    running request as one batch (`DecodeBatch`), one token per step. A request's prompts are scored on their own
+    as they arrive, then its rows join the batch at the next step and leave it when they end. At most
+    `max_batch_size` rows run at once; a request whose rows do not fit waits in arrival order. When nothing runs, the
+    first request to arrive waits up to `max_batch_wait` seconds for others to start with it.
+
+    Each prompt length of a request is decoded as `StaticLMGenerator.generate` decodes it alone, with the same
+    picking (`StaticLMGenerator.decoding`), so the tokens equal those of the engine without batching wherever the
+    scores do: up to rounding in a float graph.
+
+    Args:
+        generator (`StaticLMGenerator`):
+            The loaded model on the onnx backend.
+        max_batch_size (`int`):
+            Rows decoded at once.
+        max_batch_wait (`float`):
+            Seconds the first request waits for others when nothing runs.
+        max_concurrent_requests (`int`):
+            Requests held at once, running or waiting.
+
+    Raises:
+        TypeError: The backend is not `OnnxBackend`.
+    """
+
+    def __init__(
+        self,
+        generator: StaticLMGenerator,
+        max_batch_size: int,
+        max_batch_wait: float,
+        max_concurrent_requests: int,
+    ) -> None:
+        if not isinstance(generator.backend, OnnxBackend):
+            raise TypeError(f'continuous batching needs the onnx backend, not {type(generator.backend).__name__}')
+        super().__init__(generator, 1, max_concurrent_requests)
+        self.max_batch_size, self.max_batch_wait = max_batch_size, max_batch_wait
+        self._arrivals: queue.SimpleQueue[_Job] = queue.SimpleQueue()
+        threading.Thread(target=self._decode, name='staticlm-batch', daemon=True).start()
+
+    async def submit(self, generation: Generation) -> list[np.ndarray]:
+        if self._held >= self.max_concurrent_requests:
+            raise Overloaded(f'the server holds {self._held} requests, its max_concurrent_requests')
+        self._held += 1
+        try:
+            loop = asyncio.get_running_loop()
+            by_length: dict[int, list[int]] = {}
+            for index, row in enumerate(generation.rows):
+                by_length.setdefault(len(row), []).append(index)
+            jobs = []
+            for indices in by_length.values():
+                decoding = self.generator.decoding(
+                    len(indices),
+                    max_new_tokens=generation.max_new_tokens,
+                    do_sample=generation.do_sample,
+                    temperature=generation.temperature,
+                    top_k=generation.top_k,
+                    top_p=generation.top_p,
+                    seed=generation.seed,
+                )
+                ids = np.array([generation.rows[i] for i in indices], dtype=np.int64)
+                jobs.append((indices, _Job(ids, decoding, loop.create_future(), loop)))
+            for _, job in jobs:
+                self._arrivals.put(job)
+            # Every job is awaited, so that an error of one leaves no other unretrieved.
+            outcomes = await asyncio.gather(*(job.done for _, job in jobs), return_exceptions=True)
+            new: list[np.ndarray] = [np.empty(0, dtype=np.int64)] * len(generation.rows)
+            for (indices, _), outcome in zip(jobs, outcomes):
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                for index, tokens in zip(indices, outcome):
+                    new[index] = self._until_end(tokens)
+            return new
+        finally:
+            self._held -= 1
+
+    def _decode(self) -> None:
+        batch = DecodeBatch(cast(OnnxBackend, self.generator.backend))
+        running: list[_Job] = []
+        waiting: collections.deque[_Job] = collections.deque()
+        while True:
+            if not running and not waiting:
+                waiting.append(self._arrivals.get())
+                deadline = time.monotonic() + self.max_batch_wait
+                while (left := deadline - time.monotonic()) > 0:
+                    try:
+                        waiting.append(self._arrivals.get(timeout=left))
+                    except queue.Empty:
+                        break
+            while True:
+                try:
+                    waiting.append(self._arrivals.get_nowait())
+                except queue.Empty:
+                    break
+            try:
+                while waiting and len(batch) + len(waiting[0].ids) <= self.max_batch_size:
+                    job = waiting.popleft()
+                    # A request whose client went away is not started.
+                    if not job.done.cancelled() and self._start(job, batch):
+                        running.append(job)
+                if running:
+                    self._step(batch, running)
+            # The thread serves every later request: an error goes to the requests of the batch, which starts over.
+            except Exception as error:  # noqa: BLE001
+                for job in running:
+                    job.settle(error)
+                running.clear()
+                batch = DecodeBatch(cast(OnnxBackend, self.generator.backend))
+
+    def _start(self, job: _Job, batch: DecodeBatch) -> bool:
+        """Score the prompts of `job` on a copy of the backend and pick its first tokens; add its rows to `batch`
+        unless that already finished it. Returns whether it runs."""
+        # Any error here is this request's alone: it gets the error, and the batch and the thread go on.
+        try:
+            backend = copy.copy(cast(OnnxBackend, self.generator.backend))
+            backend.reset()
+            length = job.ids.shape[1]
+            scores = backend.logits(job.ids, np.broadcast_to(np.arange(length, dtype=np.int64), job.ids.shape).copy())
+            job.last = job.decoding.pick(scores)
+            if job.decoding.finished:
+                job.settle(job.decoding.tokens())
+                return False
+            batch.add(backend)
+        except Exception as error:  # noqa: BLE001
+            job.settle(error)
+            return False
+        return True
+
+    def _step(self, batch: DecodeBatch, running: list[_Job]) -> None:
+        """Decode one token for every row of the batch, and take the finished jobs' rows out of it."""
+        scores = batch.step(np.concatenate([job.last for job in running if job.last is not None]))
+        start, leaving = 0, []
+        for job in list(running):
+            rows = np.arange(start, start + len(job.ids))
+            start += len(job.ids)
+            job.last = job.decoding.pick(scores[rows])
+            if job.decoding.finished:
+                job.settle(job.decoding.tokens())
+                running.remove(job)
+                leaving.append(rows)
+        if leaving:
+            batch.remove(np.concatenate(leaving))
 
 
 class _RequestError(HTTPException):
@@ -332,7 +507,11 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
     """
     model_id = args.model_name_or_path
     max_client_batch_size = args.max_client_batch_size
-    engine = Engine(generator, args.max_running_requests, args.max_concurrent_requests)
+    engine = (
+        BatchingEngine(generator, args.max_batch_size, args.max_batch_wait_ms / 1000, args.max_concurrent_requests)
+        if args.continuous_batching
+        else Engine(generator, args.max_running_requests, args.max_concurrent_requests)
+    )
     created = int(time.time())
     app = FastAPI(
         title='staticlm serve',

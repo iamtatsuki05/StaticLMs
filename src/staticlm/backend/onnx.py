@@ -946,3 +946,87 @@ class OnnxBackend:
     def reset(self) -> None:
         self._past = None
         self._length = 0
+
+
+class DecodeBatch:
+    """Rows of several generations decoded one token at a time in one ONNX Runtime call, each row over its own
+    history: rows join with the cache of their prompt (`add`) and leave (`remove`) between steps.
+
+    Each row keeps its history in the first `lengths[row]` positions of the cache buffers and writes the next token's
+    keys and values at its own length; `past_bias` hides the positions past it. A row so sees the positions it would
+    see alone, and its scores differ from those of the row decoded alone only by rounding. With a quantized graph
+    they may differ more: ONNX Runtime's dynamic quantization scales the activations of the whole batch.
+
+    Args:
+        backend: The loaded backend, whose session runs the steps. Never run itself.
+    """
+
+    def __init__(self, backend: OnnxBackend) -> None:
+        self.backend = backend
+        self._past: list[np.ndarray] = [np.zeros((0, *shape), dtype=np.float32) for shape in backend._past_shapes]
+        self._bias = np.zeros((0, 0), dtype=np.float32)
+        self.lengths = np.zeros(0, dtype=np.int64)
+
+    def __len__(self) -> int:
+        return len(self.lengths)
+
+    def add(self, prefilled: OnnxBackend) -> None:
+        """Append the rows of `prefilled`, a copy of the backend that has scored their prompts and nothing else (its
+        rows all hold `prefilled._length` positions, none padded)."""
+        assert prefilled._past is not None, 'score the prompts on the copy first'
+        capacity = max(self._bias.shape[1], prefilled._bias.shape[1])
+        # Built whole before any is assigned, so that an error (out of memory) leaves the batch as it was.
+        past = [
+            np.concatenate([_widened(mine, capacity, conv), _widened(theirs, capacity, conv)])
+            for mine, theirs, conv in zip(self._past, prefilled._past, self.backend._conv, strict=True)
+        ]
+        bias = np.concatenate([_widened(self._bias, capacity), _widened(prefilled._bias, capacity)])
+        lengths = np.concatenate([self.lengths, np.full(len(prefilled._bias), prefilled._length)])
+        self._past, self._bias, self.lengths = past, bias, lengths
+
+    def remove(self, rows: np.ndarray) -> None:
+        """Drop the rows at the indices `rows`; the others keep their order. The buffers shrink to the whole chunks
+        the longest remaining row needs, so that one long request does not widen every later step."""
+        keep = np.setdiff1d(np.arange(len(self)), rows)
+        lengths = self.lengths[keep]
+        capacity = -(-int(lengths.max(initial=0)) // _CACHE_CHUNK) * _CACHE_CHUNK
+        self._past = [p[keep] if conv else p[keep][:, :, :capacity] for p, conv in zip(self._past, self.backend._conv)]
+        self._bias, self.lengths = self._bias[keep, :capacity], lengths
+
+    def step(self, tokens: np.ndarray) -> np.ndarray:
+        """Feed one token per row, at the position after its history, and return the `(rows, V)` float32 scores of
+        the token after it."""
+        rows = np.arange(len(self))
+        feed = {
+            'input_ids': tokens[:, None].astype(np.int64),
+            'position_ids': self.lengths[:, None],
+            'past_bias': self._bias,
+            'new_bias': np.zeros((len(self), 1, 1), dtype=np.float32),
+        }
+        out = self.backend.session.run(None, feed | dict(zip(self.backend._past_names, self._past, strict=True)))
+        if self.lengths.max() >= self._bias.shape[1]:
+            capacity = self._bias.shape[1] + _CACHE_CHUNK
+            self._past = [_widened(p, capacity, conv) for p, conv in zip(self._past, self.backend._conv, strict=True)]
+            self._bias = _widened(self._bias, capacity)
+        for i, new in enumerate(out[1:]):
+            if self.backend._conv[i]:
+                self._past[i] = new
+            else:
+                self._past[i][rows, :, self.lengths] = new[:, :, 0]
+        self._bias[rows, self.lengths] = 0
+        self.lengths += 1
+        return out[0]
+
+
+def _widened(array: np.ndarray, capacity: int, conv: bool = False) -> np.ndarray:
+    """`array`, a cache buffer `(B, heads, C, head size)` or a bias `(B, C)`, padded to `capacity` positions: zeros in
+    a buffer, minus infinity in a bias. A short convolution's state has no positions and is returned as it is."""
+    if conv:
+        return array
+    axis = 1 if array.ndim == 2 else 2
+    grow = capacity - array.shape[axis]
+    if grow == 0:
+        return array
+    width = [(0, 0)] * array.ndim
+    width[axis] = (0, grow)
+    return np.pad(array, width, constant_values=-np.inf if array.ndim == 2 else 0)
