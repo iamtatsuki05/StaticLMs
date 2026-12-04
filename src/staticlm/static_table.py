@@ -1,11 +1,16 @@
 import hashlib
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
 from huggingface_hub import hf_hub_download
 from safetensors.numpy import load_file
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedConfig
+
+    from staticlm.models.static_lm.modeling_static_lm import TableSlot
 
 
 def file_sha256(path: Path) -> str:
@@ -26,6 +31,12 @@ class StaticModelFile(NamedTuple):
     def sha256(self) -> str:
         """SHA-256 of the file, the digest the Hub shows for it."""
         return file_sha256(self.path)
+
+    def record(self, config: 'PreTrainedConfig', slot: 'TableSlot') -> None:
+        """Write where the file came from into the fields of `config` that record the table of `slot`."""
+        setattr(config, slot.field('id'), self.model_id)
+        setattr(config, slot.field('revision'), self.revision)
+        setattr(config, slot.field('sha256'), self.sha256())
 
 
 def static_model_file(model_name_or_path: str | Path, revision: str | None = None) -> StaticModelFile:

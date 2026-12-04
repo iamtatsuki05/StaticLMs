@@ -77,9 +77,13 @@ class TableSlot(Enum):
         """The width of the table, `embedding_size` or `output_embedding_size`."""
         return cast(int, getattr(config, f'{self.value}embedding_size'))
 
-    def recorded(self, config: PreTrainedConfig, field: Literal['id', 'revision', 'sha256']) -> str | None:
-        """The `static_model_<field>` the config records for the table."""
-        return cast(str | None, getattr(config, f'{self.value}static_model_{field}'))
+    def field(self, name: Literal['id', 'revision', 'sha256']) -> str:
+        """Name of the config field that records where the table came from."""
+        return f'{self.value}static_model_{name}'
+
+    def recorded(self, config: PreTrainedConfig, name: Literal['id', 'revision', 'sha256']) -> str | None:
+        """What the config records for the table under `static_model_<name>`."""
+        return cast(str | None, getattr(config, self.field(name)))
 
 
 @dataclass(frozen=True)
@@ -494,9 +498,7 @@ def _read_output_table(
             f'output_embedding_size={config.output_embedding_size}'
         )
     config.output_embedding_size = width
-    config.output_static_model_id = output_source.model_id
-    config.output_static_model_revision = output_source.revision
-    config.output_static_model_sha256 = output_source.sha256()
+    output_source.record(config, TableSlot.OUTPUT)
     return output_table
 
 
@@ -708,8 +710,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         source = static_model_file(model_name_or_path, revision)
         table = read_static_table(source.path, random_seed)
         config.vocab_size, config.embedding_size = table.shape
-        config.static_model_id, config.static_model_revision = source.model_id, source.revision
-        config.static_model_sha256, config.static_table_random_seed = source.sha256(), random_seed
+        source.record(config, TableSlot.INPUT)
+        config.static_table_random_seed = random_seed
         tables = {'static_table': table}
         if output_model_name_or_path is not None:
             tables['output_static_table'] = _read_output_table(
