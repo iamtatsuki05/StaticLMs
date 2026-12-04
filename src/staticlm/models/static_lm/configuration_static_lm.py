@@ -185,7 +185,12 @@ class StaticLMConfig(PreTrainedConfig):
     def validate_staticlm(self) -> None:
         """Reject values the model cannot be built from."""
         # The registries hold the modules of modeling_static_lm, which imports this module.
-        from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, OUTPUT_EMBEDDINGS, TableUse
+        from staticlm.models.static_lm.modeling_static_lm import (
+            INPUT_EMBEDDINGS,
+            OUTPUT_EMBEDDINGS,
+            TableSlot,
+            TableUse,
+        )
 
         for name, registry in (('input_embedding', INPUT_EMBEDDINGS), ('output_embedding', OUTPUT_EMBEDDINGS)):
             if getattr(self, name) not in registry:
@@ -228,7 +233,7 @@ class StaticLMConfig(PreTrainedConfig):
                 )
             if self.output_embedding_size < 1:
                 raise ValueError(f'output_embedding_size must be positive, got {self.output_embedding_size}')
-        elif any(getattr(self, f'output_static_model_{name}') is not None for name in ('id', 'revision', 'sha256')):
+        elif any(TableSlot.OUTPUT.recorded(self, name) is not None for name in ('id', 'revision', 'sha256')):
             raise ValueError('output_static_model_* record a separate output table, but output_embedding_size is None')
         # transformers keeps unknown fields as attributes, so these would be ignored without a word.
         misplaced = [name for name in TEXT_CONFIG_FIELDS if name in self.__dict__]

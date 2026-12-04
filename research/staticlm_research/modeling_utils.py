@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from transformers import PreTrainedConfig, PreTrainedModel
 
+from staticlm.models.static_lm.modeling_static_lm import TableSlot, check_table_shape, missing_table_error
+
 
 class StaticTablePreTrainedModel(PreTrainedModel):
     """A `PreTrainedModel` that keeps a static table as a frozen parameter, saved with the weights.
@@ -15,28 +17,19 @@ class StaticTablePreTrainedModel(PreTrainedModel):
     parameter whose name ends in `static_table` is such a table, and stays frozen through `from_pretrained`.
     """
 
-    def _register_static_table(
-        self, config: PreTrainedConfig, static_table: torch.Tensor | None, prefix: str = ''
-    ) -> None:
-        """Store `static_table` as the frozen parameter `<prefix>static_table`.
+    def _register_static_table(self, config: PreTrainedConfig, static_table: torch.Tensor | None) -> None:
+        """Store `static_table` as the frozen parameter `static_table`.
 
         Args:
-            config: A config with `vocab_size` and `<prefix>embedding_size`.
-            static_table: `(vocab_size, <prefix>embedding_size)` preprocessed table. `None` gives an all-zero table,
-                for a model whose weights are loaded afterwards.
-            prefix: `output_` for the separate output table of a language model head.
+            config: A config with `vocab_size` and `embedding_size`.
+            static_table: `(vocab_size, embedding_size)` preprocessed table. `None` gives an all-zero table, for a
+                model whose weights are loaded afterwards.
         """
-        expected = (config.vocab_size, getattr(config, f'{prefix}embedding_size'))
-        if static_table is None:
-            static_table = torch.zeros(expected)
-        elif tuple(static_table.shape) != expected:
-            raise ValueError(f'{prefix}static_table has shape {tuple(static_table.shape)}, config expects {expected}')
+        table = check_table_shape(config, static_table, TableSlot.INPUT)
         # A frozen parameter rather than a buffer: DeepSpeed AutoTP's save (`_replace_module_consolidated_state_dict`,
         # 0.20.x) gathers parameters only and would drop a buffer. The state dict key is the same either way.
-        # In the default dtype like every other parameter: from_pretrained builds the model with its `dtype` as the
-        # default and keeps a parameter built in another dtype as it was built.
-        table = static_table.to(torch.get_default_dtype())
-        self.register_parameter(f'{prefix}static_table', nn.Parameter(table, requires_grad=False))
+        # A parameter built in another dtype than the default is kept as built by from_pretrained.
+        self.register_parameter(TableSlot.INPUT.buffer_name, nn.Parameter(table, requires_grad=False))
 
     @classmethod
     def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
@@ -55,27 +48,8 @@ class StaticTablePreTrainedModel(PreTrainedModel):
             tuple[PreTrainedModel, dict[str, Any]],
             super().from_pretrained(*args, output_loading_info=True, **kwargs),
         )
-        missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
-        # With ignore_mismatched_sizes, a table of another shape is left out like a missing one.
-        mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
-        if missing or mismatched:
-            lacking = []
-            if missing:
-                lacking.append(f'{missing}')
-            if mismatched:
-                lacking.append(f'{mismatched} of the shape the config states')
-            message = (
-                f'the checkpoint has no {" and no ".join(lacking)}: these frozen static tables of {cls.__name__} '
-                'would stay all zero.'
-            )
-            if 'output_static_table' in missing:
-                message += (
-                    ' A checkpoint saved from the body alone (`model.model.save_pretrained`) has no separate output '
-                    'table: load one saved with save_pretrained of the whole model, or build the model with its '
-                    f'tables ({cls.__name__}(config, static_table, output_static_table=...)) and load the body weights '
-                    'into `model.model`.'
-                )
-            raise ValueError(message)
+        if error := missing_table_error(cls, loading_info):
+            raise error
         for name, parameter in model.named_parameters():
             if name.endswith('static_table'):
                 parameter.requires_grad_(False)
