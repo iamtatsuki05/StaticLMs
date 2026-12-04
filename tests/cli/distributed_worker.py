@@ -16,11 +16,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import torch
 from transformers import Trainer
 
 from staticlm.cli.arguments import ParsedArguments, parse_arguments
-from staticlm.cli.train import build_trainer
+from staticlm.cli.train import build_trainer, end_distributed
 
 
 def main(
@@ -46,8 +45,7 @@ def main(
         'log_history': trainer.state.log_history,
     }
     (Path(out_dir) / f'rank{rank}.json').write_text(json.dumps(result))
-    if torch.distributed.is_initialized():
-        torch.distributed.destroy_process_group()
+    end_distributed()  # as staticlm train does
 
 
 def run_workers(

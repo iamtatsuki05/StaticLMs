@@ -289,19 +289,27 @@ def test_a_ddp_run_saves_every_checkpoint_hours_as_one_process_does(
 def test_main_waits_for_every_process_and_ends_the_process_group(
     config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A process that left with its group still open aborted while exiting in about 1 of 20 two-process runs, which
-    # the DDP tests above (whose worker ends as main does) showed as a failure after the work was done.
+    # A process that left with its group open aborted while exiting in some two-process runs (see end_distributed),
+    # which the DDP tests above, whose worker ends as main does, showed as a failure after the work was done.
     calls: list[str] = []
+    destroy = torch.distributed.destroy_process_group
     monkeypatch.setattr(module, 'train', lambda arguments: calls.append('train'))
     monkeypatch.setattr(torch.distributed, 'barrier', lambda: calls.append('barrier'))
+
+    def destroying() -> None:
+        calls.append('destroy')
+        destroy()
+
+    monkeypatch.setattr(torch.distributed, 'destroy_process_group', destroying)
     torch.distributed.init_process_group('gloo', init_method=f'file://{tmp_path / "group"}', rank=0, world_size=1)
     try:
         module.main([str(write_config(tmp_path / 'train.yaml', config | {'output_dir': str(tmp_path / 'run')}))])
     finally:
-        if torch.distributed.is_initialized():
-            torch.distributed.destroy_process_group()
-            pytest.fail('main left the process group open')
-    assert calls == ['train', 'barrier']
+        left_open = torch.distributed.is_initialized()
+        if left_open:
+            destroy()
+    assert not left_open
+    assert calls == ['train', 'barrier', 'destroy']
 
 
 def test_checkpoint_hours_needs_max_train_hours(config: dict[str, Any], parse: Parse) -> None:
