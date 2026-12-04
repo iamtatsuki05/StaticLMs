@@ -37,6 +37,23 @@ def causal_lm_collator(features: list[Any]) -> dict[str, Any]:
     return batch
 
 
+class BlockMaskedLMCollator(DataCollatorForLanguageModeling):
+    """`DataCollatorForLanguageModeling` for the blocks of `staticlm.data.tokenize_into_blocks`, without the attention
+    mask its padding adds when every row is as long as the longest: all ones, it changes no score.
+
+    Under `torch.compile`, transformers cannot read a mask's values, so an all-ones mask becomes an attention mask in
+    the graph, and SDPA then runs its memory-efficient kernel instead of its flash kernel. A batch with padding keeps
+    its mask.
+    """
+
+    def __call__(self, features: list[Any], return_tensors: str | None = None) -> dict[str, Any]:
+        batch: dict[str, Any] = super().__call__(features, return_tensors)
+        mask = batch.get('attention_mask')
+        if isinstance(mask, torch.Tensor) and bool(mask.all()):
+            del batch['attention_mask']
+        return batch
+
+
 def _segment_lengths(example: Mapping[str, Any]) -> list[int]:
     lengths, total = list(example[SEQ_LENGTHS]), len(example['input_ids'])
     if sum(lengths) != total:
