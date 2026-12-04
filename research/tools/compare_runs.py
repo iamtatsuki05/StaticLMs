@@ -6,7 +6,7 @@ again) counts once, with its last value: the value of the run's surviving histor
 that happened to.
 
 Usage:
-    python research/tools/compare_runs.py RUN_ID_A RUN_ID_B [--project naist-nlp/staticlm]
+    python research/tools/compare_runs.py RUN_ID_A RUN_ID_B --project ENTITY/PROJECT
 """
 
 import argparse
@@ -73,7 +73,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('run_a')
     parser.add_argument('run_b')
-    parser.add_argument('--project', default='naist-nlp/staticlm')
+    parser.add_argument('--project', required=True, help='the W&B project of both runs, as ENTITY/PROJECT')
     args = parser.parse_args()
     import wandb  # the wandb extra
 
