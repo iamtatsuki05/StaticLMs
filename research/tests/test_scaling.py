@@ -316,7 +316,9 @@ def test_a_control_family_reads_the_law_it_borrows_at_its_own_count() -> None:
     s2 = SIZES[2]
     for family in ('trained', 'factored', 'tied'):
         expected = math.exp(-1.0 - 0.36 * math.log(FAMILIES[family].trainable(s2)))
-        assert _rate(runs[f'p1_d0.706_{T}_{fit_tag(FIT)}_{family}_S2_s0'].flags) == pytest.approx(expected, rel=1e-3)
+        assert _rate(
+            runs[f'p1_d0.706_{T}_{fit_tag(FIT, ["trained", "factored", "tied"])}_{family}_S2_s0'].flags
+        ) == pytest.approx(expected, rel=1e-3)
     with pytest.raises(ValueError, match='sweep tied first'):
         column_grid('0.706', {'static': FIT['static'], 'twin': FIT['twin']}, families=['tied'])
     with pytest.raises(ValueError, match='unknown families'):
@@ -342,7 +344,7 @@ def test_the_optional_axes_add_the_rate_and_seed_checks_to_named_cells() -> None
     )
     runs = {run.name: run.flags for run in expand(grid)}
     assert len(runs) == 2 * 2 * 2
-    flags = runs[f'p1_d0.353_{T}_{fit_tag(FIT)}_twin_S5_x1.41_in16_d1_s0']
+    flags = runs[f'p1_d0.353_{T}_{fit_tag(FIT, ["twin"])}_twin_S5_x1.41_in16_d1_s0']
     centre = math.exp(-1.0 - 0.36 * math.log(FAMILIES['twin'].trainable(SIZES[5])))
     assert _rate(flags) == pytest.approx(1.41 * centre, rel=1e-3)
     assert {'--input_lr_multiplier 16', '--data_seed 1', '--seed 0'} <= set(flag_pairs(flags))
@@ -510,6 +512,13 @@ def test_a_refit_renames_the_grid_and_a_seed_states_its_data_order() -> None:
     names = {run.name for run in expand(column_grid('0.706', FIT))}
     assert names.isdisjoint(run.name for run in expand(column_grid('0.706', other)))
     assert fit_tag(FIT) == fit_tag(dict(reversed(FIT.items())) | {'recipe_tag': T})  # the laws alone
+    assert fit_tag(FIT) == fit_tag({law: FIT[law] for law in ('static', 'twin')})  # tied is not read
+    assert fit_tag(FIT, ['static', 'tied']) != fit_tag(
+        {law: FIT[law] for law in ('static', 'twin')}, ['static', 'tied']
+    )
+    assert fit_tag({'static': {'slope': -1, 'intercept': 0}}, ['static']) == fit_tag(
+        {'static': {'slope': -1.0, 'intercept': 0.0}}, ['static']
+    )
     flags = {run.name: run.flags for run in expand(column_grid('0.706', FIT, seeds=(0, 2)))}
     assert all(f' --seed {n[-1]} --data_seed {n[-1]} ' in f' {f} ' for n, f in flags.items())
     with_data = expand(column_grid('0.706', FIT, seeds=(2,), data_seeds=[5]))

@@ -420,3 +420,12 @@ def test_the_export_names_a_runs_family_and_its_note() -> None:
     assert '0.51% at S2' in FAMILIES['factored'].note
     s2 = SIZE['S2']
     assert FAMILIES['static'].trainable(s2) - FAMILIES['factored'].trainable(s2) == 254 * 256
+
+
+def test_a_data_seed_equal_to_the_seed_keeps_the_order_the_seed_gave(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    for seed in (0, 1):
+        stated, _ = _first_batch_and_weights(train_config, parse, seed=seed, data_seed=seed)
+        trainer = build_trainer(parse(_static_lm_run(dict(train_config), seed=seed)))
+        assert torch.equal(next(iter(trainer.get_train_dataloader()))['input_ids'], stated)

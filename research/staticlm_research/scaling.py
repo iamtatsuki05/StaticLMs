@@ -812,13 +812,15 @@ def _fitted_rate(
     return rate
 
 
-def fit_tag(fit: dict[str, Any]) -> str:
-    """Six hex digits of the rate laws a grid reads (each law's slope and intercept), in the name of every run of a
-    grid at fitted rates: a refit gives other names, so runs at the old rates are never taken as runs of the new."""
+def fit_tag(fit: dict[str, Any], families: Sequence[str] = GRID_FAMILIES) -> str:
+    """Six hex digits of the rate laws that `families` read (each law's slope and intercept), in the name of every run
+    of a grid at fitted rates: a refit of those laws gives other names, so runs at the old rates are never taken as runs
+    of the new; a law the grid does not read (one swept later for another family) leaves the names as they were."""
+    read = {FAMILIES[name].law for name in families if name in FAMILIES}  # an unknown name: _cell_grid refuses it
     laws = {
         law: {key: float(value[key]) for key in ('slope', 'intercept')}
         for law, value in sorted(fit.items())
-        if isinstance(value, dict) and 'slope' in value
+        if law in read and isinstance(value, dict) and 'slope' in value
     }
     return 'f' + hashlib.sha256(json.dumps(laws, sort_keys=True).encode()).hexdigest()[:6]
 
@@ -841,7 +843,7 @@ def column_grid(
         ValueError: `fit` was fitted on a sweep of another recipe, or lacks the law a family reads.
     """
     return _cell_grid(
-        f'p1_d{budget}_{recipe.tag}_{fit_tag(fit)}',
+        f'p1_d{budget}_{recipe.tag}_{fit_tag(fit, families)}',
         'p1-grid',
         budget,
         families,
@@ -860,7 +862,7 @@ def ablation_grid(
 ) -> dict[str, Any]:
     """The ablation table (E7) under the grid's protocol: `ABLATION_FAMILIES` at S2, 0.706B, at fitted rates."""
     return _cell_grid(
-        f'p1abl_d0.706_{recipe.tag}_{fit_tag(fit)}',
+        f'p1abl_d0.706_{recipe.tag}_{fit_tag(fit, ABLATION_FAMILIES)}',
         'p1-ablation',
         '0.706',
         ABLATION_FAMILIES,
