@@ -274,18 +274,18 @@ def _ids_sha256(ids: frozenset[str]) -> str:
 @contextlib.contextmanager
 def _parquet(path: str) -> Iterator[pq.ParquetFile]:
     """A local file opened for this read; a remote one (read with download false) through fsspec, which reads only
-    the row groups asked for, kept open with its footer (`_remote`) for the next units of the file."""
+    the row groups asked for, with its footer from the tokenizing process's cache (`_start_worker`)."""
     if not _is_remote(path):
         with pq.ParquetFile(path) as parquet:
             yield parquet
         return
-    # No read-ahead buffer (fsspec's default keeps megabytes per open file), and the footer read once per process.
-    with fsspec.open(path, 'rb', cache_type='none') as file, pq.ParquetFile(file, metadata=_footer(path)) as parquet:
+    footer = _WORKER['footers'](path) if 'footers' in _WORKER else _read_footer(path)
+    # No read-ahead buffer: fsspec's default keeps megabytes per open file.
+    with fsspec.open(path, 'rb', cache_type='none') as file, pq.ParquetFile(file, metadata=footer) as parquet:
         yield parquet
 
 
-@functools.lru_cache(maxsize=512)
-def _footer(path: str) -> pq.FileMetaData:
+def _read_footer(path: str) -> pq.FileMetaData:
     with fsspec.open(path, 'rb') as file:
         return pq.read_metadata(file)
 
@@ -315,12 +315,19 @@ def _start_worker(
     special: bool,
     units: tuple[int, int],
     exclude: frozenset[str],
+    footers: int,
 ) -> None:
     # One thread a process: the processes are the parallelism.
     os.environ['TOKENIZERS_PARALLELISM'] = 'false'
     _WORKER.update(
         tokenizer=tokenizer, block_size=block_size, special=special, units=units, exclude=exclude, directories={}
     )
+    # Every process reads every source, and a FineWeb footer takes about 10 MB parsed: keep one per source (the file
+    # it is reading) and one more (the next file of a source that just moved on), so that memory does not grow as the
+    # sources move on to later files. A small source's footer can be pushed out while large ones change files, and is
+    # read again: 1.2 to 1.6 reads per file and process in a simulation of 110 weighted sources, a few MB each,
+    # against about 2 GB of row groups per FineWeb file.
+    _WORKER['footers'] = functools.lru_cache(maxsize=footers)(_read_footer)
 
 
 def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, tuple[str, ...]]:
@@ -681,6 +688,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                     self.add_special_tokens,
                     (UNIT_ROWS, UNIT_BLOCKS),
                     self.exclude_ids,
+                    len(self.sources) + 1,
                 ),
             )
             self.write_record()
