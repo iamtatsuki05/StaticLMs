@@ -252,6 +252,35 @@ def test_the_loop_decodes_one_token_at_a_time_as_the_whole_sequence() -> None:
     torch.testing.assert_close(torch.cat(steps, dim=1), whole, rtol=0, atol=1e-5)
 
 
+@pytest.mark.parametrize('compiled', [False, True], ids=['eager', 'compiled'])
+@pytest.mark.parametrize('body', ['llama_loop', 'ngram'])
+def test_a_full_block_reaches_sdpa_without_a_mask(
+    body: str, compiled: bool, registered: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[torch.Tensor | None, bool]] = []
+    sdpa = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, attn_mask: Any = None, is_causal: bool = False,
+            **kwargs: Any) -> torch.Tensor:  # fmt: skip
+        calls.append((attn_mask, is_causal))
+        return sdpa(query, key, value, attn_mask=attn_mask, is_causal=is_causal, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, 'scaled_dot_product_attention', spy)
+    torch._dynamo.reset()
+    if body == 'llama_loop':
+        model = _model(model_type='llama_loop', num_loops=2)
+    else:
+        model = _model('static_small_ngram_frozen')
+    model.train()
+    run = torch.compile(model, backend='aot_eager') if compiled else model
+    ids = torch.randint(0, V, (3, 12), generator=torch.Generator().manual_seed(5))
+    run(input_ids=ids, labels=ids).loss.backward()
+    torch._dynamo.reset()
+    assert all(mask is None and is_causal for mask, is_causal in calls)
+    # Two layers, run twice by the loop; under compile the backward replays no SDPA call of its own.
+    assert len(calls) == (4 if body == 'llama_loop' else 2)
+
+
 # The decode steps exported to ONNX (research/tools/arch3_step_onnx.py).
 
 
