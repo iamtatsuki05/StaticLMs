@@ -2,6 +2,7 @@ import logging
 import os
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from datasets import Dataset, IterableDataset
 from transformers import (
@@ -116,22 +117,30 @@ def log_output_cost(model: PreTrainedModel) -> None:
         logger.info(f'output layer: {type(model.lm_head).__name__} has no cost()')
 
 
-def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
-    """Build the model, datasets and trainer described by `arguments`.
+class TrainingInputs(NamedTuple):
+    """What `build_training_inputs` gives the trainer besides the model and its arguments."""
 
-    Returns:
-        A trainer ready for `train()`.
-    """
-    model_args, data_args, args = arguments
-    set_seed(args.seed)
-    model = build_model(model_args, data_args.mlm)
-    if data_args.packing:
-        require_packing_support(model, StaticLMHeadModel)
+    tokenizer: PreTrainedTokenizerBase
+    data_collator: DataCollator
+    train_dataset: Dataset | IterableDataset | SourceStream
+    eval_dataset: Dataset | IterableDataset | None
+
+
+def log_model(model: PreTrainedModel, log: logging.Logger = logger) -> None:
+    """Log the model's trainable parameters and its output layer's cost with `log`."""
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
+    log.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
     log_output_cost(model)
-    if args.tensor_parallel_size() > 1:
-        model = shard_model(model, args.tensor_parallel_size(), args.device)
+
+
+def build_training_inputs(
+    model: PreTrainedModel, model_args: ModelArguments, data_args: DataTrainingArguments, args: TrainingArguments
+) -> TrainingInputs:
+    """The tokenizer, collator and datasets that train `model`, which `build_model` built: the tokenizer of the
+    static table at the commit the table was read at, which must hold one token per row, and the blocks of
+    `block_size` (unset: the Transformer's `max_position_embeddings`), cut on the main process first, or the stream
+    of `train_sources`. With `packing`, it also sets `args.remove_unused_columns` false, so that the collator gets
+    `seq_lengths`."""
     # A static_lm model records the commit its table was read at; its tokenizer is read there too.
     revision = getattr(model.config, 'static_model_revision', model_args.static_model_revision)
     tokenizer = AutoTokenizer.from_pretrained(model_args.static_model_name_or_path, revision=revision)
@@ -140,9 +149,6 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
             f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
         )
-    if data_args.add_special_tokens and model.can_generate():
-        # Every text of the training data ends in [SEP], so generate stops where the model writes one.
-        model.generation_config.eos_token_id = tokenizer.sep_token_id
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
     block_size = resolve_block_size(
@@ -162,16 +168,12 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     if data_args.packing:
         # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
         args.remove_unused_columns = False
-    trainer = StaticLMTrainer(
-        model=model,
-        args=args,
-        train_dataset=train_dataset,
-        eval_dataset=eval_dataset,
-        data_collator=data_collator,
-        # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
-        processing_class=tokenizer,
-        card_datasets=card_datasets(data_args),
-    )
+    return TrainingInputs(tokenizer, data_collator, train_dataset, eval_dataset)
+
+
+def check_global_batch_size(trainer: StaticLMTrainer) -> None:
+    """Raise if the trainer runs another number of blocks per step than `global_batch_size` asks for."""
+    args = trainer.args
     if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
         # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
         # nn.DataParallel.
@@ -181,6 +183,37 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             f'blocks per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
             'accelerate launch'
         )
+
+
+def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
+    """Build the model, datasets and trainer described by `arguments`.
+
+    Returns:
+        A trainer ready for `train()`.
+    """
+    model_args, data_args, args = arguments
+    set_seed(args.seed)
+    model = build_model(model_args, data_args.mlm)
+    if data_args.packing:
+        require_packing_support(model, StaticLMHeadModel)
+    log_model(model)
+    if args.tensor_parallel_size() > 1:
+        model = shard_model(model, args.tensor_parallel_size(), args.device)
+    inputs = build_training_inputs(model, model_args, data_args, args)
+    if data_args.add_special_tokens and model.can_generate():
+        # Every text of the training data ends in [SEP], so generate stops where the model writes one.
+        model.generation_config.eos_token_id = inputs.tokenizer.sep_token_id
+    trainer = StaticLMTrainer(
+        model=model,
+        args=args,
+        train_dataset=inputs.train_dataset,
+        eval_dataset=inputs.eval_dataset,
+        data_collator=inputs.data_collator,
+        # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
+        processing_class=inputs.tokenizer,
+        card_datasets=card_datasets(data_args),
+    )
+    check_global_batch_size(trainer)
     return trainer
 
 
