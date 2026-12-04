@@ -383,31 +383,49 @@ class Decoding:
 
 def _sample(scores: np.ndarray, temperature: float, top_k: int, top_p: float, rng: np.random.Generator) -> np.ndarray:
     """One token per row of `(B, V)` scores, after the warpers in the order transformers applies them: temperature,
-    top-k, top-p."""
+    top-k, top-p; row `i` draws with the `i`-th number of `rng.random(B)`.
+
+    A row that top-k cuts to `top_k` tokens is computed over those tokens in float64. A row that keeps the whole
+    vocabulary (`top_k` 0 or at least `V`), or more than `top_k` tokens because of a tie at the cut, is computed in
+    float32 over the whole vocabulary, the precision transformers' warpers sample in: float64 there costs as much as
+    the step that scored the row.
+    """
+    draws = rng.random(len(scores))
     tokens = np.empty(len(scores), dtype=np.int64)
-    for row, row_scores in enumerate(scores):
-        candidates, probs = _kept(row_scores, temperature, top_k, top_p)
-        cumulative = np.cumsum(probs)
-        drawn = np.searchsorted(cumulative, rng.random() * cumulative[-1], side='right')
-        tokens[row] = candidates[min(drawn, len(candidates) - 1)]
+    whole, rest = np.ones(len(scores), dtype=bool), scores
+    if 0 < top_k < scores.shape[1]:
+        # Dividing by a positive temperature keeps the order, so the scores pick the same top-k.
+        top = torch.topk(torch.from_numpy(scores), top_k + 1)
+        values, indices = top.values.numpy(), top.indices.numpy()
+        whole = values[:, top_k] == values[:, top_k - 1]
+        candidates = np.sort(indices[~whole, :top_k], axis=1)
+        logits = np.take_along_axis(scores[~whole], candidates, axis=1).astype(np.float64) / temperature
+        probs = np.exp(logits - logits.max(axis=1, keepdims=True))
+        probs /= probs.sum(axis=1, keepdims=True)
+        tokens[~whole] = np.take_along_axis(candidates, _drawn(probs, top_p, draws[~whole])[:, None], axis=1)[:, 0]
+        rest = np.where(scores[whole] >= values[whole, top_k - 1 : top_k], scores[whole], -np.inf)
+    if len(rest):
+        tokens[whole] = _drawn(_float32_probabilities(rest, temperature), top_p, draws[whole])
     return tokens
 
 
-def _kept(scores: np.ndarray, temperature: float, top_k: int, top_p: float) -> tuple[np.ndarray, np.ndarray]:
-    """The tokens of one row of scores that the warpers keep, in increasing order, and their probabilities after
-    temperature and top-k (before top-p; they sum to at most 1)."""
-    candidates = np.arange(len(scores))
-    if 0 < top_k < len(scores):
-        # Dividing by a positive temperature keeps the order, so the scores pick the same top-k.
-        candidates = np.flatnonzero(scores >= np.partition(scores, -top_k)[-top_k])
-        scores = scores[candidates]
-    logits = scores.astype(np.float64) / temperature
-    probs = np.exp(logits - logits.max())
-    probs /= probs.sum()
+def _float32_probabilities(scores: np.ndarray, temperature: float) -> np.ndarray:
+    """`(B, V)` float64 softmax of `scores / temperature`, computed in float32."""
+    return torch.softmax(torch.from_numpy(scores).float() / temperature, dim=-1).double().numpy()
+
+
+def _drawn(probs: np.ndarray, top_p: float, draws: np.ndarray) -> np.ndarray:
+    """The column each row of `(B, W)` float64 probabilities draws, after top-p, with its number of `draws` in
+    `[0, 1)`: the first column kept whose cumulative probability exceeds the draw times the kept total."""
+    last = np.full(len(probs), probs.shape[1] - 1)
     if top_p < 1.0:
-        keep = probs >= _nucleus_floor(probs, top_p)
-        candidates, probs = candidates[keep], probs[keep]
-    return candidates, probs
+        keep = probs >= np.array([_nucleus_floor(row, top_p) for row in probs])[:, None]
+        # Zeros add exactly, so the cumulative sums at the kept columns are those of the kept columns alone.
+        probs = np.where(keep, probs, 0.0)
+        last -= np.argmax(keep[:, ::-1], axis=1)
+    # torch adds in the order numpy does, in a third of the time.
+    cumulative = torch.cumsum(torch.from_numpy(probs), dim=1).numpy()
+    return np.minimum((cumulative <= (draws * cumulative[:, -1])[:, None]).sum(axis=1), last)
 
 
 def _nucleus_floor(probs: np.ndarray, top_p: float) -> float:

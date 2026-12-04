@@ -1,11 +1,12 @@
 """`StaticLMGenerator` on the `torch` backend and on a registered one, and what it needs without the onnx extra."""
 
+import itertools
 import json
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Self, cast
 
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ from transformers import GenerationConfig
 from transformers.generation.logits_process import TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper
 
 from staticlm import GENERATION_BACKENDS, StaticLMGenerator
-from staticlm.generator import UNSUPPORTED_GENERATION_SETTINGS, _kept, _sample
+from staticlm.generator import UNSUPPORTED_GENERATION_SETTINGS, _drawn, _float32_probabilities, _sample
 from tests.backend.models import BODIES, MAX_POSITIONS, V, prompt, save_model
 
 
@@ -293,46 +294,73 @@ def test_sampling_draws_from_the_distribution_of_transformers_warpers(
     assert 0.5 * np.abs(observed - expected).sum() < 0.01
 
 
-def kept_before(scores: np.ndarray, temperature: float, top_k: int, top_p: float) -> tuple[np.ndarray, np.ndarray]:
-    """The tokens and probabilities that `_sample` drew from before it sorted only the head of the distribution."""
+def probabilities_before(scores: np.ndarray, temperature: float, top_k: int) -> tuple[np.ndarray, np.ndarray]:
+    """The tokens that top-k kept and their probabilities, as `_sample` computed them one row at a time, in
+    float64."""
     logits = scores.astype(np.float64) / temperature
     candidates = np.arange(len(logits))
     if 0 < top_k < len(logits):
         kth = np.partition(logits, -top_k)[-top_k]
         candidates = np.flatnonzero(logits >= kth)
     probs = np.exp(logits[candidates] - logits[candidates].max())
-    probs /= probs.sum()
+    return candidates, probs / probs.sum()
+
+
+def drawn_by_the_rule(probs: np.ndarray, top_p: float, draws: np.ndarray) -> np.ndarray:
+    """The columns that one row of probabilities drew with each of `draws` under the rule of before: top-p over a
+    full sort, then the first kept column whose cumulative probability exceeds the draw times the kept total."""
+    columns = np.arange(len(probs))
     if top_p < 1.0:
         ranked = np.sort(probs)[::-1]
         kept = int(np.searchsorted(np.cumsum(ranked) - ranked, top_p, side='left'))
         keep = probs >= ranked[kept - 1]
-        candidates, probs = candidates[keep], probs[keep]
-    return candidates, probs
-
-
-def draw_before(scores: np.ndarray, temperature: float, top_k: int, top_p: float, rng: np.random.Generator) -> int:
-    candidates, probs = kept_before(scores, temperature, top_k, top_p)
+        columns, probs = columns[keep], probs[keep]
     cumulative = np.cumsum(probs)
-    drawn = np.searchsorted(cumulative, rng.random() * cumulative[-1], side='right')
-    return int(candidates[min(drawn, len(candidates) - 1)])
+    drawn = np.searchsorted(cumulative, draws * cumulative[-1], side='right')
+    return columns[np.minimum(drawn, len(columns) - 1)]
 
 
-def sampling_settings(vocabulary: int) -> list[tuple[float, int, float]]:
-    # 1 - 2**-53 is short enough of 1 that rounding can leave the head of the distribution short of it.
-    return [
-        (temperature, top_k, top_p)
-        for temperature in (0.7, 1.3)
-        for top_k in (0, 2, vocabulary, vocabulary + 1)
-        for top_p in (0.5, 0.95, 1 - 2**-53, 1.0)
-    ]
+def drawn_before(scores: np.ndarray, temperature: float, top_k: int, top_p: float, draws: np.ndarray) -> np.ndarray:
+    """The tokens that one row of scores drew before with each of `draws`."""
+    candidates, probs = probabilities_before(scores, temperature, top_k)
+    return candidates[drawn_by_the_rule(probs, top_p, draws)]
 
 
-def assert_keeps_as_before(scores: np.ndarray) -> None:
-    for setting in sampling_settings(len(scores)):
-        candidates, probs = _kept(scores, *setting)
-        expected_candidates, expected_probs = kept_before(scores, *setting)
-        np.testing.assert_array_equal(candidates, expected_candidates, err_msg=str(setting))
-        np.testing.assert_array_equal(probs, expected_probs, err_msg=str(setting))
+class Draws:
+    """Stands in for numpy's generator in `_sample`: `random(n)` returns the given numbers."""
+
+    def __init__(self, draws: np.ndarray) -> None:
+        self.draws = draws
+
+    def random(self, size: int) -> np.ndarray:
+        assert size == len(self.draws)
+        return self.draws
+
+
+def draws_across(probs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Numbers to draw with that land in the middle of the share of up to 400 of `probs` (the most likely and an
+    even spread of the rest) in their cumulative distribution, then at both ends; and those shares (0 at the ends)."""
+    chosen = np.unique(np.r_[np.argsort(probs)[-200:], np.linspace(0, len(probs) - 1, 200).astype(int)])
+    shares = probs[chosen] / probs.sum()
+    cumulative = np.cumsum(probs)[chosen] / probs.sum()
+    return np.r_[cumulative - shares / 2, 0.0, np.nextafter(1.0, 0.0)], np.r_[shares, 0.0, 0.0]
+
+
+def cut_to_top_k(scores: np.ndarray, top_k: int) -> bool:
+    """Whether top-k keeps exactly `top_k` tokens of the row, which `_sample` computes in float64 as before."""
+    ranked = np.sort(scores)
+    return 0 < top_k < len(scores) and ranked[-top_k - 1] < ranked[-top_k]
+
+
+TOP_P = (0.5, 0.95, 1 - 2**-53, 1.0)
+"""1 - 2**-53 is short enough of 1 that rounding can leave the probabilities short of it."""
+
+
+def large_vocabulary_rows() -> list[np.ndarray]:
+    # Normal scores over 29,528 tokens; the scales take the nucleus at top_p=0.95 from most of the vocabulary to a
+    # few tokens.
+    rng = np.random.default_rng(0)
+    return [(rng.standard_normal(29_528) * scale).astype(np.float32) for scale in (0.5, 2.0, 4.0, 8.0)]
 
 
 EDGE_ROWS = {
@@ -346,36 +374,68 @@ EDGE_ROWS = {
 """Rows where a cut falls among equal scores, or where the head of the distribution is all or none of it."""
 
 
-@pytest.mark.parametrize('name', sorted(EDGE_ROWS))
-def test_sampling_keeps_the_tokens_and_probabilities_it_kept_before_on_edge_rows(name: str) -> None:
-    assert_keeps_as_before(EDGE_ROWS[name])
+def test_rows_cut_to_top_k_draw_the_tokens_they_drew_before() -> None:
+    rows = [*large_vocabulary_rows(), *EDGE_ROWS.values()]
+    for scores in rows:
+        for setting in itertools.product((0.7, 1.3), (1, 2, 50), TOP_P):
+            if not cut_to_top_k(scores, setting[1]):
+                continue
+            draws = draws_across(probabilities_before(scores, *setting[:2])[1])[0]
+            got = _sample(np.tile(scores, (len(draws), 1)), *setting, cast(np.random.Generator, Draws(draws)))
+            np.testing.assert_array_equal(got, drawn_before(scores, *setting, draws), err_msg=str(setting))
 
 
-@pytest.mark.parametrize('scale', [0.5, 2.0, 4.0, 8.0])
-def test_sampling_keeps_the_tokens_and_probabilities_it_kept_before_on_a_large_vocabulary(scale: float) -> None:
-    # Normal scores over 29,528 tokens; the scales take the nucleus at top_p=0.95 from most of the vocabulary to a
-    # few tokens.
-    rng = np.random.default_rng(0)
-    assert_keeps_as_before((rng.standard_normal(29_528) * scale).astype(np.float32))
-
-
-def test_sampling_keeps_the_tokens_and_probabilities_it_kept_before_on_a_test_models_scores(tmp_path: Path) -> None:
-    model = save_model(tmp_path)
-    with torch.inference_mode():
-        rows = model(prompt()).logits.reshape(-1, V).numpy()
-    for row in rows:
-        assert_keeps_as_before(row)
-
-
-def test_sampling_a_batch_draws_the_tokens_it_drew_before() -> None:
+def test_a_seed_draws_the_tokens_it_drew_before_when_top_k_cuts_the_rows() -> None:
     rng = np.random.default_rng(0)
     scores = (rng.standard_normal((6, 29_528)) * 3).astype(np.float32)
-    for setting in sampling_settings(scores.shape[1]):
+    for setting in itertools.product((0.7, 1.3), (2, 50), TOP_P):
         expected_rng = np.random.default_rng(1)
-        expected = [draw_before(row, *setting, expected_rng) for _ in range(3) for row in scores]
+        expected = [
+            drawn_before(row, *setting, np.array([expected_rng.random()]))[0] for _ in range(3) for row in scores
+        ]
         sample_rng = np.random.default_rng(1)
         tokens = np.concatenate([_sample(scores, *setting, sample_rng) for _ in range(3)])
         np.testing.assert_array_equal(tokens, expected, err_msg=str(setting))
+
+
+def test_rows_tied_at_the_top_k_cut_draw_what_they_drew_before_to_float32_rounding() -> None:
+    rng = np.random.default_rng(0)
+    large = (rng.standard_normal(29_528) * 3).astype(np.float32)
+    large[np.argsort(large)[-3]] = np.sort(large)[-2]  # the second and third highest tied
+    rows = [(EDGE_ROWS['ties at the top-k cut'], 2), (EDGE_ROWS['ties at the top-k cut'], 3), (large, 2)]
+    for scores, top_k in rows:
+        assert not cut_to_top_k(scores, top_k)
+        for temperature in (0.7, 1.3):
+            # Top-p 1, so that rounding cannot move a top-p cut.
+            setting = (temperature, top_k, 1.0)
+            draws, shares = draws_across(probabilities_before(scores, temperature, top_k)[1])
+            got = _sample(np.tile(scores, (len(draws), 1)), *setting, cast(np.random.Generator, Draws(draws)))
+            # Rounding moves the bounds of a share by about 1e-7.
+            wide = shares > 1e-5
+            np.testing.assert_array_equal(got[wide], drawn_before(scores, *setting, draws)[wide], err_msg=str(setting))
+
+
+def test_the_whole_vocabulary_has_the_probabilities_of_before_to_float32_rounding(tmp_path: Path) -> None:
+    model = save_model(tmp_path)
+    with torch.inference_mode():
+        model_rows = list(model(prompt()).logits.reshape(-1, V).numpy())
+    for scores in [*large_vocabulary_rows(), *EDGE_ROWS.values(), *model_rows]:
+        for temperature in (0.7, 1.3):
+            expected = probabilities_before(scores, temperature, 0)[1]
+            got = _float32_probabilities(scores[None], temperature)[0]
+            np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-12)
+
+
+def test_top_p_and_the_draw_follow_the_rule_of_before_on_the_same_probabilities() -> None:
+    for scores in [*large_vocabulary_rows(), *EDGE_ROWS.values()]:
+        probs = probabilities_before(scores, 1.0, 0)[1]
+        draws = draws_across(probs)[0]
+        for top_p in TOP_P:
+            np.testing.assert_array_equal(
+                _drawn(np.tile(probs, (len(draws), 1)), top_p, draws),
+                drawn_by_the_rule(probs, top_p, draws),
+                err_msg=str(top_p),
+            )
 
 
 def test_sampling_a_batch_with_top_k_takes_less_than_half_the_time_of_selecting_its_rows_one_by_one() -> None:
@@ -393,6 +453,21 @@ def test_sampling_a_batch_with_top_k_takes_less_than_half_the_time_of_selecting_
         sampling.append(time.perf_counter() - start)
 
     assert min(sampling) < min(row_by_row) / 2
+
+
+def test_rows_of_a_batch_draw_what_each_draws_alone() -> None:
+    # Rows cut to top_k and rows that keep more (a tie at the cut), in one batch.
+    rng = np.random.default_rng(0)
+    scores = (rng.standard_normal((6, 1000)) * 3).astype(np.float32)
+    scores[[1, 4], :3] = scores[[1, 4]].max(axis=1, keepdims=True) + 1.0
+    draws = rng.random(6)
+    for setting in itertools.product((0.7, 1.3), (0, 2, 3, 50, 1000), TOP_P):
+        alone = [
+            _sample(row[None], *setting, cast(np.random.Generator, Draws(draws[i : i + 1])))[0]
+            for i, row in enumerate(scores)
+        ]
+        batch = _sample(scores, *setting, cast(np.random.Generator, Draws(draws)))
+        np.testing.assert_array_equal(batch, alone, err_msg=str(setting))
 
 
 def test_a_generator_without_a_position_limit_checks_no_length() -> None:
