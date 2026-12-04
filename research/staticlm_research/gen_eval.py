@@ -124,7 +124,12 @@ def summary(scores: dict[str, np.ndarray]) -> dict[str, Any]:
 def sample(args: argparse.Namespace) -> None:
     data = np.load(args.prompts)
     prompts, prompt = data['prompts'], int(data['prompt'])
-    new = args.new_tokens or int(data['new'])
+    new = int(data['new'])
+    if args.new_tokens is not None and args.new_tokens != new:
+        raise SystemExit(
+            f'--new_tokens {args.new_tokens}, but the references of {args.prompts.name} continue for {new} tokens: '
+            'the scores compare continuations of one length; cut prompts of that length with `prompts --new`'
+        )
     model = StaticLMForCausalLM.from_pretrained(args.model).eval().to(args.device)
     rng = np.random.default_rng(args.seed)
     block = getattr(model.config, 'block_diffusion_size', None)
@@ -158,6 +163,7 @@ def sample(args: argparse.Namespace) -> None:
         'temperature': args.temperature,
         'top_p': args.top_p,
         'seed': args.seed,
+        'batch': args.batch,
         # The calls each sample needed, as it would decode alone, per generated token.
         'calls_per_token': float(np.concatenate(calls).mean() / new),
     }
@@ -230,7 +236,7 @@ def main(argv: list[str] | None = None) -> None:
     draw.add_argument('model')
     draw.add_argument('--prompts', type=Path, required=True)
     draw.add_argument('--out', type=Path, required=True)
-    draw.add_argument('--new_tokens', type=int)
+    draw.add_argument('--new_tokens', type=int, help="The prompt file's continuation length; refused if another.")
     draw.add_argument('--tau', type=float, default=0.9)
     draw.add_argument('--calls', type=int, help='Calls per block in place of tau.')
     draw.add_argument(

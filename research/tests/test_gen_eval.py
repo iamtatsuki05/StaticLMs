@@ -103,7 +103,30 @@ def test_sampling_and_scoring_end_to_end(
     samples = np.load(tmp_path / 's.npz')['tokens']
     assert samples.shape == (6, 16) and (samples[:, :8] == references[:, :8]).all()
     assert out['setting']['block_diffusion_size'] == block
+    # The rows of a batch draw from one stream in turn, so the draws of a row depend on the batch.
+    assert out['setting']['batch'] == 4
     # Per sample: one call per token next-token; 2 blocks x 2 calls for 8 tokens with block diffusion.
     assert out['setting']['calls_per_token'] == (0.5 if block else 1.0)
     assert out['reference']['entropy']['mean'] == pytest.approx(unigram_entropy(references[:, 8:]).mean())
     assert len(out['sample']['family_nll']['values']) == 6
+
+
+def test_sampling_refuses_a_length_other_than_the_references(tmp_path: Path) -> None:
+    save_model(tmp_path / 'model', 'lfm2')
+    references = np.random.default_rng(0).integers(5, 60, (2, 16))
+    np.savez(tmp_path / 'prompts.npz', prompts=references[:, :8], references=references, prompt=8, new=8)
+
+    with pytest.raises(SystemExit, match='--new_tokens 4, but the references of prompts.npz continue for 8'):
+        main(
+            [
+                'sample',
+                str(tmp_path / 'model'),
+                '--prompts',
+                str(tmp_path / 'prompts.npz'),
+                '--out',
+                str(tmp_path / 's.npz'),
+                '--new_tokens',
+                '4',
+            ]
+        )
+    assert not (tmp_path / 's.npz').exists()
