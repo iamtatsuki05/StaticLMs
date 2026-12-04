@@ -111,7 +111,7 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 ## Defaults taken from transformers and torch
 
-An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. Two keep another default on purpose: `lr_scheduler_type` (`warmup_stable_decay`, see [training.md](training.md)) and `logging_nan_inf_filter` (false, see [training.md](training.md#steps-that-wait-for-the-gpu)); `packing_strategy` defaults to `bfd_split`, where trl's `pack_dataset` takes `bfd`, which cuts long texts off. These four took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
+An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. Two keep another default on purpose: `lr_scheduler_type` (`warmup_stable_decay`, see [training.md](training.md#learning-rate-schedules)) and `logging_nan_inf_filter` (false, see [training.md](training.md#steps-that-wait-for-the-gpu)); `packing_strategy` defaults to `bfd_split`, where trl's `pack_dataset` takes `bfd`, which cuts long texts off. These four took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
 
 | Argument | Before | Now | Taken from |
 |---|---|---|---|

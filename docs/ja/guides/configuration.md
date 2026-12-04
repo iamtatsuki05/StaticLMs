@@ -111,7 +111,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは StaticLM 
 
 ## transformers と torch から受け継ぐ既定値
 
-transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。ただし 2 つは、意図して別の既定値にしています。`lr_scheduler_type`(`warmup_stable_decay`、[training.md](training.md) を参照)と `logging_nan_inf_filter`(false、[training.md](training.md) を参照)です。`packing_strategy` の既定は `bfd_split` です。trl の `pack_dataset` の既定 `bfd` は、長い text を切り捨てます。次の 4 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
+transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。ただし 2 つは、意図して別の既定値にしています。`lr_scheduler_type`(`warmup_stable_decay`、[training.md](training.md#学習率の-scheduler) を参照)と `logging_nan_inf_filter`(false、[training.md](training.md#gpu-を待つ-step) を参照)です。`packing_strategy` の既定は `bfd_split` です。trl の `pack_dataset` の既定 `bfd` は、長い text を切り捨てます。次の 4 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
 
 | 引数 | 以前 | 現在 | 元の引数 |
 |---|---|---|---|

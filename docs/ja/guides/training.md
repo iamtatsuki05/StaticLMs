@@ -438,4 +438,4 @@ rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokeniz
 result = evaluate_language_model(model, rows, data_collator=PackedCausalLMCollator(tokenizer))
 ```
 
-ブロックはすべて同じ長さにします。packing した行には `data_collator=PackedCausalLMCollator(tokenizer)` が要り、無いと拒否されます。同じモデルとブロックで同じデバイスなら、`staticlm eval` が書く値と一致します。CUDA で `bf16: true` の `staticlm eval` は `torch.autocast(dtype=torch.bfloat16)` の中で評価するので、合わせるには呼び出しをその中に入れます。packing した行では、`block_size` は評価した行のうち最長のものの長さです。`staticlm eval` は設定した `block_size` を書きます。
+ブロックはすべて同じ長さにします。packing した行には `data_collator=PackedCausalLMCollator(tokenizer)` が要り、無いと拒否されます。同じモデルとブロックで同じデバイスなら、`staticlm eval` と同じ `seed` を渡せば、`staticlm eval` が書く値と一致します。設定に `seed` がなければ 42 を渡します(この関数の既定は 0 です)。CUDA で `bf16: true` の `staticlm eval` は `torch.autocast(dtype=torch.bfloat16)` の中で評価するので、合わせるには呼び出しをその中に入れます。packing した行では、`block_size` は評価した行のうち最長のものの長さです。`staticlm eval` は設定した `block_size` を書きます。
