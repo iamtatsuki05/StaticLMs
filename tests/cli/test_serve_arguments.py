@@ -65,8 +65,8 @@ def test_a_wrong_argument_is_an_error_that_names_it(argv: list[str], problem: st
         (
             'tests.text_processors_broken:f',
             (
-                'preprocess: importing tests.text_processors_broken failed: ModuleNotFoundError("No module named '
-                "'a_package_that_is_not_installed'\")"
+                'preprocess: importing tests.text_processors_broken failed: ModuleNotFoundError: No module named '
+                "'a_package_that_is_not_installed'"
             ),
         ),
     ],

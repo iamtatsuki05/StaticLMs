@@ -462,9 +462,9 @@ def import_function(reference: str, name: str) -> Callable[..., Any]:
             raise ValueError(
                 f'{name}: no module named {error.name!r}; put the directory that holds it on PYTHONPATH'
             ) from error
-        raise ValueError(f'{name}: importing {module_name} failed: {error!r}') from error
+        raise ValueError(f'{name}: importing {module_name} failed: {type(error).__name__}: {error}') from error
     except Exception as error:  # the user's module may raise anything while it is imported
-        raise ValueError(f'{name}: importing {module_name} failed: {error!r}') from error
+        raise ValueError(f'{name}: importing {module_name} failed: {type(error).__name__}: {error}') from error
     missing = object()
     function = getattr(module, attribute, missing)
     if callable(function):
