@@ -156,8 +156,8 @@ def generations(
 
                 def bd(size: int = size, commit: Commit = commit) -> object:
                     denoiser = OnnxDenoiser(backend, size)
-                    streams = RowStreams(len(prompt))
-                    return block_generate(denoiser, prompt, args.new, size, mask, commit, streams)  # type: ignore[arg-type]
+                    streams: Any = RowStreams(len(prompt))  # a Generator to block_generate
+                    return block_generate(denoiser, prompt, args.new, size, mask, commit, streams)
 
                 out[what, size, per_block] = bd
     return out
@@ -227,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--work', type=Path)
     parser.add_argument('--batch', nargs='+', type=int, help='Sequences decoded at once; writes p3batch.csv.')
     args = parser.parse_args(argv)
+    if args.batch and (min(args.batch) < 1 or len(set(args.batch)) != len(args.batch)):
+        parser.error(f'--batch takes distinct positive numbers, not {args.batch}')
     sources = {size: size for size in args.sizes} | dict(item.split('=', 1) for item in args.model)
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as scratch:

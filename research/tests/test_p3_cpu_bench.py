@@ -79,6 +79,28 @@ def test_a_batched_run_times_each_number_of_sequences(tmp_path: Path) -> None:
     assert json.loads((tmp_path / 'out' / 'run.json').read_text())['arguments']['batch'] == [1, 3]
 
 
+def test_a_generations_ms_is_per_token_of_one_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    save_model(tmp_path / 'saved', 'llama')
+    monkeypatch.setattr(tool, 'median_ms', lambda fn, repeats: 80.0)  # every timed value takes 80 ms
+    argv = [str(tmp_path / 'out'), '--sizes', '--model', f'tiny={tmp_path / "saved"}', '--context', '6']
+    argv += ['--blocks', '2', '--calls_per_block', '1', '--prompt', '4', '--new', '8', '--rounds', '1']
+    argv += ['--work', str(tmp_path / 'work'), '--batch', '1', '4']
+
+    assert tool.main(argv) == 0
+
+    with (tmp_path / 'out' / 'p3batch.csv').open() as f:
+        gens = [r for r in csv.DictReader(f) if r['what'].startswith('gen_')]
+    assert {r['batch'] for r in gens} == {'1', '4'}
+    for r in gens:  # 8 tokens of each of B sequences in 80 ms
+        assert float(r['ms']) == 10.0 and float(r['tokens_per_s']) == pytest.approx(int(r['batch']) * 100)
+
+
+@pytest.mark.parametrize('batches', [['0'], ['2', '2']])
+def test_a_batch_is_distinct_positive_numbers(tmp_path: Path, batches: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        tool.main([str(tmp_path / 'out'), '--batch', *batches])
+
+
 @pytest.fixture
 def float_backend(tmp_path: Path) -> OnnxBackend:
     """A tiny Llama model's float32 graph that scores chosen positions."""
