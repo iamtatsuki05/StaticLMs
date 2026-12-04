@@ -119,8 +119,7 @@ def test_one_sequence_draws_as_before(float_backend: OnnxBackend) -> None:
     float_backend.reset()
     before = ar_generate(float_backend.logits, prompt, ARGS.new, np.random.default_rng(0))
     np.testing.assert_array_equal(gens['gen_ar', 1, 1](), before)
-    for what, by in (('gen_bd', 'sample'), ('gen_bdmax', 'max')):
-        commit = Commit(calls=1, by=by)
+    for what, commit in (('gen_bd', Commit(calls=1, by='sample')), ('gen_bdmax', Commit(calls=1, by='max'))):
         denoiser = OnnxDenoiser(float_backend, 2)
         before = block_generate(denoiser, prompt, ARGS.new, 2, MASK, commit, np.random.default_rng(0))[0]
         np.testing.assert_array_equal(gens[what, 2, 1]()[0], before)
