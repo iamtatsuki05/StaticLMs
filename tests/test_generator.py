@@ -15,7 +15,13 @@ from transformers import GenerationConfig
 from transformers.generation.logits_process import TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper
 
 from staticlm import GENERATION_BACKENDS, StaticLMGenerator
-from staticlm.generator import UNSUPPORTED_GENERATION_SETTINGS, _drawn, _float32_probabilities, _sample
+from staticlm.generator import (
+    UNSUPPORTED_GENERATION_SETTINGS,
+    TorchBackend,
+    _drawn,
+    _float32_probabilities,
+    _sample,
+)
 from tests.backend.models import BODIES, MAX_POSITIONS, V, prompt, save_model
 
 
@@ -29,6 +35,20 @@ def test_torch_backend_returns_what_generate_returns(tmp_path: Path, body: str) 
 
     assert out.dtype == np.int64
     np.testing.assert_array_equal(out, expected.numpy())
+
+
+def test_the_torch_backend_scores_the_last_position_of_a_prompt_alone(tmp_path: Path) -> None:
+    model = save_model(tmp_path)
+    scored: list[int] = []
+    model.lm_head.register_forward_hook(lambda module, args, out: scored.append(args[0].shape[1]))
+    ids = prompt(length=9).numpy()
+
+    scores = TorchBackend(model).logits(ids, np.broadcast_to(np.arange(9), ids.shape).copy())
+
+    assert scored == [1]
+    with torch.inference_mode():
+        expected = model(torch.from_numpy(ids)).logits[:, -1].numpy()
+    np.testing.assert_allclose(scores, expected, rtol=1e-5, atol=1e-6)
 
 
 def test_a_row_that_ends_is_padded_as_generate_pads_it(tmp_path: Path) -> None:
