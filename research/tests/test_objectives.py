@@ -155,7 +155,7 @@ def test_the_objective_runs_differ_from_their_control_only_by_the_objective() ->
 
     flags = {rule['when']['family'][0]: rule['flags'] for rule in grid['rules']}
     assert grid['axes']['family'].keys() == {'static', 'nextchunk', 'meap'}
-    assert grid['axes']['seed'] == {'s0': '--seed 0', 's1': '--seed 1', 's2': '--seed 2'}
+    assert grid['axes']['seed'] == {f's{n}': f'--seed {n} --data_seed {n}' for n in (0, 1, 2)}
     for family, objective in (('nextchunk', FAMILIES['nextchunk'].objective), ('meap', '--input_mask_rate 0.15')):
         assert objective and flags[family].replace(f' {objective}', '') == flags['static']
 
