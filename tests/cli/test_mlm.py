@@ -17,6 +17,7 @@ from staticlm import StaticLMForMaskedLM
 from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_trainer, train
 from staticlm.model_card import PLACEHOLDER
+from staticlm.trainer import MASKS_BY_STEP
 from tests.cli.conftest import Parse, run_card_usage
 
 SPECIAL_IDS = torch.tensor([0, 1, 2, 3, 4])  # [PAD], [UNK], [CLS], [SEP], [MASK] in the fixture's vocabulary
@@ -134,3 +135,47 @@ def test_the_cards_sentence_encoder_takes_a_text_longer_than_the_model(
     code = example.replace(PLACEHOLDER, str(output_dir)).replace("'The cat sat on the mat.'", "' '.join(['w1'] * 40)")
 
     subprocess.run([sys.executable, '-c', code], check=True, env=os.environ | {'HF_HUB_OFFLINE': '1'})
+
+
+def test_the_trainer_masks_the_training_batches(mlm_config: dict[str, Any], parse: Parse) -> None:
+    # Each block of 8 is one line, [CLS] w0 w1 [UNK] w2 [MASK] w3 [SEP]: at probability 1 its four words are chosen.
+    Path(mlm_config['train_file']).write_text('w0 w1 unknown w2 [MASK] w3\n' * 50)
+    trainer = build_trainer(parse(mlm_config | {'mlm_probability': 1.0}))
+
+    [batch], _ = trainer.get_batch_samples(iter(trainer.get_train_dataloader()), 1, trainer.args.device)
+
+    words = [5, 6, 7, 8]  # w0 w1 w2 w3
+    assert batch['labels'].tolist() == [[-100, words[0], words[1], -100, words[2], -100, words[3], -100]] * 16
+    assert batch['input_ids'][:, [0, 3, 5, 7]].tolist() == [[2, 1, 4, 3]] * 16
+    assert (batch['input_ids'][:, [1, 2, 4, 6]] == 4).float().mean() > 0.6  # 80% become [MASK]
+    # Evaluation keeps the collator, which masks.
+    assert isinstance(trainer.train_dataset, Dataset)
+    assert trainer.data_collator([trainer.train_dataset[0]])['labels'].tolist() == [batch['labels'][0].tolist()]
+
+
+def _drop_the_mark_of_masks_by_step(checkpoint: Path) -> None:
+    """Make `checkpoint` look written by staticlm before the trainer drew the masks from a generator seeded by the
+    step: it lacks the mark."""
+    (checkpoint / MASKS_BY_STEP).unlink()
+
+
+def test_a_masked_lm_checkpoint_of_older_code_is_not_resumed(mlm_config: dict[str, Any], parse: Parse) -> None:
+    config = mlm_config | {'max_steps': 4, 'save_strategy': 'steps', 'save_steps': 2}
+    build_trainer(parse(config)).train()
+    checkpoint = Path(config['output_dir']) / 'checkpoint-2'
+    _drop_the_mark_of_masks_by_step(checkpoint)
+
+    with pytest.raises(ValueError, match='written by an older staticlm, which drew the masks of training from'):
+        build_trainer(parse(config)).train(resume_from_checkpoint=str(checkpoint))
+
+
+def test_a_causal_checkpoint_of_older_code_resumes(train_config: dict[str, Any], parse: Parse) -> None:
+    # Causal training draws no masks: its checkpoints of older code hold all it draws.
+    config = train_config | {'max_steps': 4, 'save_strategy': 'steps', 'save_steps': 2}
+    build_trainer(parse(config)).train()
+    checkpoint = Path(config['output_dir']) / 'checkpoint-2'
+    _drop_the_mark_of_masks_by_step(checkpoint)
+
+    resumed = build_trainer(parse(config))
+    resumed.train(resume_from_checkpoint=str(checkpoint))
+    assert resumed.state.global_step == 4

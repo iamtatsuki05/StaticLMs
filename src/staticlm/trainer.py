@@ -1,4 +1,6 @@
 import hashlib
+import itertools
+import json
 import logging
 import math
 import sys
@@ -10,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import torch
 import transformers.trainer
 from accelerate import Accelerator
@@ -30,6 +33,7 @@ from transformers.modelcard import extract_hyperparameters_from_trainer
 from transformers.trainer import TRAINER_STATE_NAME, TRAINING_ARGS_NAME
 from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
+from staticlm.data_collator import mask_tokens, unmasked_collator
 from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.modeling_static_lm import (
     FULL_BLOCK_SDPA,
@@ -159,6 +163,17 @@ class InputTokenCounter(TrainerCallback):
             return
         state.num_input_tokens_seen += accelerator.reduce(self._done, reduction='sum').item() // readers_per_batch
         self._done.zero_()
+
+
+MASKS_BY_STEP = 'masks_by_step'
+"""The file in each checkpoint that marks it as written by a trainer that draws the masks of training from
+`StaticLMTrainer.mask_generator`, seeded by the step: a resume tells by it a checkpoint of older code, whose run drew
+them from generators the checkpoint does not hold."""
+
+
+def reseed(generator: torch.Generator, *key: int) -> torch.Generator:
+    """Seed `generator` from the integers of `key`, mixed so that nearby keys give unrelated sequences."""
+    return generator.manual_seed(int(np.random.SeedSequence(key).generate_state(1, np.uint64)[0]))
 
 
 def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
@@ -344,6 +359,13 @@ class StaticLMTrainer(Trainer):
     Every push to the Hub, at the end (`push_to_hub`) and during training (`hub_strategy`), leaves out `NOT_PUSHED`,
     and `README.md` when the repository holds a card StaticLM did not write (`keeps_hub_card`).
 
+    A run resumed from a checkpoint trains as the unbroken run does, also where training draws random numbers. The
+    global generators come back from the checkpoint, on `train_sources` too. The masks of a masked language model are
+    drawn here and not by its collator (`unmasked_collator`, `mask_tokens`), from `mask_generator`, which is seeded
+    anew for every micro-batch from the seed, the step, the micro-batch and the data-parallel rank, so that it holds
+    no state a checkpoint would have to keep. A subclass that draws other masks in training takes them from
+    `mask_generator` too, seeded anew in `training_step`, and says so in `masks_by_step`.
+
     Args:
         card_datasets (`list[str]`, *optional*):
             Hub ids of the training datasets, which the model card (`create_model_card`) lists.
@@ -379,6 +401,10 @@ class StaticLMTrainer(Trainer):
             self._fit_steps_to_stream(stream, args)
         super().__init__(model, args, *rest, **kwargs)
         self.card_datasets = card_datasets
+        self._unmasked = unmasked_collator(self.data_collator)
+        self.mask_generator = torch.Generator(device=self.args.device)
+        self._micro_batch_step, self._micro_batch = -1, 0
+        self._rng_state_after_first_batches: str | None = None
         self.token_counter = InputTokenCounter()
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
@@ -410,9 +436,30 @@ class StaticLMTrainer(Trainer):
         """
         self._check_static_tables_match()
         self._record_pad_token()
+        resume = kwargs.get('resume_from_checkpoint', args[0] if args else None)
+        if resume is True:
+            assert self.args.output_dir is not None
+            resume = get_last_checkpoint(self.args.output_dir)
+        state = None
+        if isinstance(resume, str) and (Path(resume) / TRAINER_STATE_NAME).is_file():
+            state = json.loads((Path(resume) / TRAINER_STATE_NAME).read_text())
+            if self.masks_by_step() and not (Path(resume) / MASKS_BY_STEP).exists():
+                raise ValueError(
+                    f'{resume} was written by an older staticlm, which drew the masks of training from generators '
+                    'that its checkpoints do not hold: resumed, this run would draw other masks than it would have '
+                    'drawn unbroken. Finish it with the code it started with, or train it again from the start'
+                )
         if isinstance(self.train_dataset, SourceStream):
-            self._place_stream(self.train_dataset, kwargs.get('resume_from_checkpoint', args[0] if args else None))
+            self._place_stream(self.train_dataset, 0 if state is None else state['global_step'])
+            # The Trainer restores the global generators only where it skips the data read before the checkpoint,
+            # after the first batches are read, which draws from them; the stream skips nothing.
+            self._rng_state_after_first_batches = None if state is None else str(resume)
         return super().train(*args, **kwargs)
+
+    def masks_by_step(self) -> bool:
+        """Whether training draws masks from `mask_generator`: those of a masked language model's collator, or a
+        subclass's."""
+        return self._unmasked is not None
 
     @staticmethod
     def _fit_steps_to_stream(stream: SourceStream, args: TrainingArguments) -> None:
@@ -429,15 +476,10 @@ class StaticLMTrainer(Trainer):
                 f'but max_train_samples gives {stream.total_blocks}'
             )
 
-    def _place_stream(self, stream: SourceStream, resume: str | bool | None) -> None:
-        """Start `stream` at the first block after the checkpoint a resume loads, and keep the Trainer from reading
-        the blocks before it again (`ignore_data_skip`), which for a stream would tokenize them all."""
-        if resume is True:
-            assert self.args.output_dir is not None
-            resume = get_last_checkpoint(self.args.output_dir)
-        step = 0
-        if isinstance(resume, str) and (Path(resume) / TRAINER_STATE_NAME).is_file():
-            step = TrainerState.load_from_json(str(Path(resume) / TRAINER_STATE_NAME)).global_step
+    def _place_stream(self, stream: SourceStream, step: int) -> None:
+        """Start `stream` at the first block after `step`, the step of the checkpoint a resume loads, and keep the
+        Trainer from reading the blocks before it again (`ignore_data_skip`), which for a stream would tokenize them
+        all."""
         stream.start_block = step * blocks_per_step(self.args)
         self.args.ignore_data_skip = True
         logger.info(f'the sources start at block {stream.start_block} (step {step})')
@@ -608,7 +650,7 @@ class StaticLMTrainer(Trainer):
     ) -> tuple[list[Any], torch.Tensor | int | None]:
         # Only the waits for the iterator count: the count of items that follows queues work on the device.
         def timed() -> Iterator[Any]:
-            while True:
+            for micro in itertools.count():
                 start = time.perf_counter()
                 try:
                     batch = next(epoch_iterator)
@@ -616,9 +658,33 @@ class StaticLMTrainer(Trainer):
                     return
                 finally:
                     self.step_timer.add_data_wait(time.perf_counter() - start)
+                if self._unmasked is not None:
+                    # Before the count of the labels that the Trainer takes next.
+                    batch = mask_tokens(batch, self._unmasked[1], self._reseed_masks(micro, 0))
                 yield batch
 
-        return super().get_batch_samples(timed(), num_batches, device)
+        batches = super().get_batch_samples(timed(), num_batches, device)
+        if self._rng_state_after_first_batches is not None:
+            self._load_rng_state(self._rng_state_after_first_batches)
+            self._rng_state_after_first_batches = None
+        return batches
+
+    def _reseed_masks(self, micro: int, use: int) -> torch.Generator:
+        # The data-parallel rank, not the process: the processes of a tensor- or context-parallel group read one
+        # batch and must draw alike, and their ranks are the innermost of the mesh. `use` keeps the collator's masks
+        # (0) apart from a subclass's (1), drawn from the same micro-batch.
+        rank = self.args.process_index // self._readers_per_batch()
+        return reseed(self.mask_generator, self.args.seed, self.state.global_step, micro, rank, use)
+
+    def get_train_dataloader(self) -> Any:
+        if self._unmasked is None:
+            return super().get_train_dataloader()
+        # The Trainer builds the loader from self.data_collator; evaluation keeps the masking collator.
+        collator, self.data_collator = self.data_collator, self._unmasked[0]
+        try:
+            return super().get_train_dataloader()
+        finally:
+            self.data_collator = collator
 
     def compute_loss(
         self,
@@ -643,12 +709,19 @@ class StaticLMTrainer(Trainer):
     ) -> torch.Tensor:
         if self.args.include_num_input_tokens_seen == 'no':
             self.token_counter.add(inputs)
+        step = self.state.global_step
+        self._micro_batch = self._micro_batch + 1 if step == self._micro_batch_step else 0
+        self._micro_batch_step = step
+        self._reseed_masks(self._micro_batch, 1)
         return super().training_step(model, inputs, num_items_in_batch)
 
     def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
         # trainer_state.json, saved with the checkpoint, holds the count a resume continues from.
         self._read_token_count()
         super()._save_checkpoint(model, trial)
+        if self.args.should_save:
+            checkpoint = Path(self._get_output_dir(trial)) / f'checkpoint-{self.state.global_step}'
+            (checkpoint / MASKS_BY_STEP).write_text('')
 
     def evaluation_loop(self, *args: Any, **kwargs: Any) -> EvalLoopOutput:
         if self.get_tp_size() > 1:
