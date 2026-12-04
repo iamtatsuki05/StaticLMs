@@ -80,6 +80,16 @@ MODES: dict[str, Callable[[Path, dict[str, Any]], dict[str, Any]]] = {
     'masked LM': lambda tmp, c: _encoder(tmp, _random_lines(tmp, c)),
     'masked LM, 2 workers': lambda tmp, c: _encoder(tmp, _random_lines(tmp, c)) | {'dataloader_num_workers': 2},
     'masked LM, streamed': lambda tmp, c: _encoder(tmp, _sources(tmp, c)),
+    # Two micro-batches a step, each with masks of its own, and evaluations between the steps.
+    'masked LM, accumulation': lambda tmp, c: (
+        _encoder(tmp, _random_lines(tmp, c))
+        | {
+            'gradient_accumulation_steps': 2,
+            'per_device_train_batch_size': 8,
+            'eval_strategy': 'steps',
+            'eval_steps': 4,
+        }
+    ),
     # Paper 1's objective ablation: the trainer masks the inputs (MEAP).
     'input masking': lambda tmp, c: _random_lines(tmp, c) | {'input_mask_rate': 0.5},
     # Paper 3: the trainer draws block-diffusion masks.

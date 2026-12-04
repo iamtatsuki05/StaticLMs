@@ -132,6 +132,9 @@ class PackedMaskedLMCollator:
             The tokenizer the rows were made with, for its pad token and its special tokens.
         mlm_probability (`float`, *optional*, defaults to `0.15`):
             The share of tokens to mask, passed to `DataCollatorForLanguageModeling`.
+        mlm (`bool`, *optional*, defaults to `True`):
+            Mask the rows; without it, the rows unmasked and without labels, which `StaticLMTrainer` masks in
+            training (`unmasked_collator`, `mask_tokens`).
 
     Raises:
         ValueError: The tokenizer has no pad token.
@@ -140,7 +143,6 @@ class PackedMaskedLMCollator:
     tokenizer: PreTrainedTokenizerBase
     mlm_probability: float = 0.15
     mlm: bool = True
-    """False: the rows unmasked and without labels, which `StaticLMTrainer` masks in training (`mask_tokens`)."""
     masker: DataCollatorForLanguageModeling = field(init=False)
 
     def __post_init__(self) -> None:
@@ -157,18 +159,19 @@ class PackedMaskedLMCollator:
 def unmasked_collator(
     collator: Callable[..., Any],
 ) -> tuple[Callable[..., Any], DataCollatorForLanguageModeling] | None:
-    """For a collator that masks tokens for a masked language model, the same collator without masking and the
-    `DataCollatorForLanguageModeling` whose rates `mask_tokens` draws with; None for any other collator.
+    """For StaticLM's collators of a masked language model (`BlockMaskedLMCollator`, `PackedMaskedLMCollator`), the
+    same collator without masking and the `DataCollatorForLanguageModeling` whose rates `mask_tokens` draws with; None
+    for any other collator, which keeps masking as it does.
 
     `StaticLMTrainer` masks training batches itself, from a generator seeded by the step, so that a resumed run draws
     the masks of an unbroken one: a collator draws them ahead of the step, from generators that a checkpoint does
     not hold (the global ones, or those of data-loader workers).
     """
-    if isinstance(collator, PackedMaskedLMCollator) and collator.mlm:
+    if type(collator) is PackedMaskedLMCollator and collator.mlm:
         return dataclasses.replace(collator, mlm=False), collator.masker
-    if isinstance(collator, DataCollatorForLanguageModeling) and collator.mlm:
-        if collator.whole_word_mask:
-            raise ValueError('StaticLMTrainer masks tokens one by one; whole_word_mask is not supported')
+    if type(collator) is BlockMaskedLMCollator and collator.mlm:
+        if collator.whole_word_mask or collator.return_tensors != 'pt':
+            raise ValueError("StaticLMTrainer masks token by token in torch: no whole_word_mask, return_tensors 'pt'")
         return dataclasses.replace(collator, mlm=False), collator
     return None
 

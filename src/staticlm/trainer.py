@@ -20,6 +20,7 @@ from huggingface_hub import CommitInfo, HfApi
 from huggingface_hub.errors import RemoteEntryNotFoundError
 from torch import nn
 from transformers import (
+    DataCollatorForLanguageModeling,
     PreTrainedModel,
     PreTrainedTokenizerBase,
     SchedulerType,
@@ -401,7 +402,7 @@ class StaticLMTrainer(Trainer):
             self._fit_steps_to_stream(stream, args)
         super().__init__(model, args, *rest, **kwargs)
         self.card_datasets = card_datasets
-        self._unmasked = unmasked_collator(self.data_collator)
+        self._unmasked: tuple[Callable[..., Any], DataCollatorForLanguageModeling] | None = None
         self.mask_generator = torch.Generator(device=self.args.device)
         self._micro_batch_step, self._micro_batch = -1, 0
         self._rng_state_after_first_batches: str | None = None
@@ -436,6 +437,8 @@ class StaticLMTrainer(Trainer):
         """
         self._check_static_tables_match()
         self._record_pad_token()
+        # Here, not in __init__: the collator may have been replaced since.
+        self._unmasked = unmasked_collator(self.data_collator)
         resume = kwargs.get('resume_from_checkpoint', args[0] if args else None)
         if resume is True:
             assert self.args.output_dir is not None
@@ -451,8 +454,8 @@ class StaticLMTrainer(Trainer):
                 )
         if isinstance(self.train_dataset, SourceStream):
             self._place_stream(self.train_dataset, 0 if state is None else state['global_step'])
-            # The Trainer restores the global generators only where it skips the data read before the checkpoint,
-            # after the first batches are read, which draws from them; the stream skips nothing.
+            # Where nothing is skipped, the Trainer restores the global generators before the loader's iterator
+            # draws its seed from them; where it skips data, after the first batches, which is where they must be.
             self._rng_state_after_first_batches = None if state is None else str(resume)
         return super().train(*args, **kwargs)
 
@@ -718,10 +721,13 @@ class StaticLMTrainer(Trainer):
     def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
         # trainer_state.json, saved with the checkpoint, holds the count a resume continues from.
         self._read_token_count()
-        super()._save_checkpoint(model, trial)
         if self.args.should_save:
+            # Before the save, which pushes the checkpoint to the Hub and rotates older ones: a checkpoint is never
+            # without the mark, even one cut off by a kill or uploaded in the background.
             checkpoint = Path(self._get_output_dir(trial)) / f'checkpoint-{self.state.global_step}'
+            checkpoint.mkdir(parents=True, exist_ok=True)
             (checkpoint / MASKS_BY_STEP).write_text('')
+        super()._save_checkpoint(model, trial)
 
     def evaluation_loop(self, *args: Any, **kwargs: Any) -> EvalLoopOutput:
         if self.get_tp_size() > 1:
