@@ -228,8 +228,8 @@ src/staticlm/
                      evaluate() (staticlm eval), the completions server (staticlm serve)
 tests/     mirrors src/staticlm/; the tests of training runs share the fixtures of tests/cli/
 docs/      documentation: docs/en/ English, docs/ja/ Japanese
-research/  not part of the package: the research models (staticlm_research/), their configs and tests, the preliminary
-           prototype (prelim/) and the parity check (tools/)
+research/  not part of the package: the research models (staticlm_research/), their configs and tests, and the parity
+           check (tools/) against the preliminary prototype, which is kept at the tag archive/prelim-2026-12-04
 ```
 
 ## Citation

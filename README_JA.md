@@ -227,8 +227,8 @@ src/staticlm/
                      evaluate()(staticlm eval)、completions のサーバ(staticlm serve)
 tests/     src/staticlm/ と同じ木構造。学習の run のテストは tests/cli/ の fixture を共有する
 docs/      文書。docs/en/ に英語版、docs/ja/ に日本語版
-research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コード
-           (prelim/)、一致の確認(tools/)
+research/  パッケージに含めないもの: 研究用のモデル(staticlm_research/)、その設定とテスト、予備実験の試作コードとの
+           一致の確認(tools/)。試作コードはタグ archive/prelim-2026-12-04 に残してある
 ```
 
 ## 引用

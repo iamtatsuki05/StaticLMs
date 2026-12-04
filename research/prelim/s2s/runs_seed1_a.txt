@@ -1,9 +1,0 @@
-para_raw1_s4000_seed1 --task para --cond raw --layers 1 --steps 4000 --eval_every 500 --seed 1
-para_res1_s6000_seed1 --task para --cond res --layers 1 --steps 6000 --eval_every 500 --seed 1
-para_raw4_s4000_seed1 --task para --cond raw --layers 4 --steps 4000 --eval_every 500 --seed 1
-para_res4_s4000_seed1 --task para --cond res --layers 4 --steps 4000 --eval_every 500 --seed 1
-ende_raw4_s4000_seed1 --task ende --cond raw --layers 4 --steps 4000 --eval_every 500 --seed 1
-ende_res4_s4000_seed1 --task ende --cond res --layers 4 --steps 4000 --eval_every 500 --seed 1
-ende_resmap4_s4000_seed1 --task ende --cond res --layers 4 --steps 4000 --eval_every 500 --map --seed 1
-para_oraw1_s10000 --task para --cond raw --layers 1 --steps 10000 --eval_every 500 --vec oracle
-para_ores1_s10000 --task para --cond res --layers 1 --steps 10000 --eval_every 500 --vec oracle

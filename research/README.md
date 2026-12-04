@@ -4,8 +4,7 @@ This directory holds the research models and tools that StaticLM was built with.
 
 - `staticlm_research/`: the package `staticlm_research`. The ReScan decoder (`ReScanDecoder`, `model_type: rescan`) and the two-stage language model (`SpanLM`, `model_type: span_lm`) with their backbones and conditioning modes; the `prelim_cosine` schedule (`schedulers.py`); `ResearchTrainingArguments` (`custom_lr_scheduler`, `decay_all_parameters`, DeepSpeed AutoTP) and `ResearchTrainer`; `ResearchEvalArguments` (`noise_ratios`, `greedy`, `flow_steps`) and the metrics of the research models (`evaluation.py`); the entry points `staticlm_research.train` and `staticlm_research.evaluate`. `import staticlm_research` registers `rescan` and `span_lm` with the Auto classes.
 - `config/`: the model JSON files, training and evaluation YAML files of these models, and the AutoTP DeepSpeed config `train/ds_config/ds_zero0_tp.json`.
-- `prelim/`: the preliminary prototype (`sd.py`, `flow.py`), the reference of the parity check.
-- `tools/check_prelim_parity.py`: the parity check against the prototype (section 1 below).
+- `tools/check_prelim_parity.py`: the parity check against the preliminary prototype (section 1 below). The prototype is not on `main`: it is kept under `research/prelim/` at the tag [`archive/prelim-2026-12-04`](https://github.com/iamtatsuki05/staticlm/tree/archive/prelim-2026-12-04/research/prelim).
 - `staticlm_research/sweep.py` and `config/sweep/`: grids of runs and their launcher ([Sweeps](#sweeps)); `staticlm_research/export.py`: the table of finished runs for a paper; `staticlm_research/analyses.py`: the analyses of a saved run that need no training (CPU time, the stored table, loss by token); `staticlm_research/scaling.py`: the grids of the scaling paper and its learning-rate fit. `staticlm_research/position_bodies.py`, `staticlm_research/recurrent_body.py` and `staticlm_research/stratified_table.py`: the position variants and the recurrent body of its ablations and the permuted table of its controls ([Sweeps](#sweeps)).
 - `staticlm_research/downstream.py` and `tools/check_blimp_by_hand.py`: downstream evaluation through lm-evaluation-harness ([Downstream evaluation](#downstream-evaluation)).
 - `tests/`: the tests of all of the above.
@@ -17,7 +16,6 @@ This directory holds the research models and tools that StaticLM was built with.
 ```bash
 PYTHONPATH=research uv run python -m staticlm_research.train research/config/train/default.yaml
 PYTHONPATH=research uv run python -m staticlm_research.evaluate research/config/eval/default.yaml
-PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py
 uv run pytest research/tests
 ```
 
@@ -32,7 +30,7 @@ pytest puts `research` on its path (`pythonpath` in `pyproject.toml`), so `uv ru
 
 ## Reproducing the preliminary experiment
 
-StaticLM was extracted from a one-file prototype (`research/prelim/sd.py`, kept in this repository as the reference). Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
+StaticLM was extracted from a one-file prototype, `sd.py`. The prototype, with `flow.py`, its helper scripts and the seq2seq experiment `s2s/`, is no longer on `main`; it is kept under `research/prelim/` at the tag `archive/prelim-2026-12-04`. Three checks tie the two together: the same weights give the same logits, the same corpus gives the same token files, and the same training settings give the same dev cross-entropy.
 
 ### 1. Same weights, same logits
 
@@ -41,13 +39,17 @@ StaticLM was extracted from a one-file prototype (`research/prelim/sd.py`, kept 
 - the decoder: `Span` (`--mode span --plan true --target c`) against `ReScanDecoder`, for five backbones (Transformer with 0, 1 and 4 layers, GRU 1, LSTM 1) and the three conditionings;
 - the two-stage language model: `Span` (`--mode span` and `--mode planner`) against `SpanLM`, and `flow.py` against `SpanLM` with `plan: flow` (see below).
 
+The prototype is taken from the tag into a directory outside the checkout:
+
 ```bash
-PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py \
+mkdir -p /tmp/prelim
+git archive archive/prelim-2026-12-04 research/prelim | tar -x -C /tmp/prelim
+PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path /tmp/prelim/research/prelim/sd.py \
     --output research/tests/data/prelim_rescan_parity.npz \
     --span_output research/tests/data/prelim_span_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `research/tests/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
+All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `research/tests/test_prelim_parity.py` repeats the comparison in CI without `sd.py`. The flow cases are not stored (the flow head would add about 30 MB per case), so only this command checks them.
 
 The language model (`StaticLMForCausalLM`) is no longer checked against `Direct`. Its Transformer is now a transformers model (GPT-2 by default), and it follows transformers in its initialization, in how the labels are shifted and in having no BOS position, so the same weights no longer give `Direct`'s logits. Its numbers are to be measured again (section 3).
 

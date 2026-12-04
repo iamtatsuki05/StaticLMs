@@ -133,6 +133,10 @@ The first version. It is a rewrite of a one-file research prototype as a library
 - Sphinx documentation site with an API reference, GitHub Pages and PyPI Trusted Publishing workflows (not yet switched on), this changelog and `CONTRIBUTING.md`.
 - CI tests Python 3.12 to 3.15 and runs lint and the docs build as separate jobs; the package metadata lists those Python versions. A pull request template.
 
+### Removed
+
+- `research/prelim/`, the preliminary prototype (`sd.py`, `flow.py`, their helper scripts and the seq2seq experiment `s2s/`), is no longer on `main`. It is kept as it was under the tag `archive/prelim-2026-12-04`. Nothing on `main` imports it: `research/tests/test_prelim_parity.py` still holds the research models to the prototype through the stored `.npz` references, and `research/tools/check_prelim_parity.py` regenerates them, identically, from the prototype taken out of the tag (the command is in its docstring and in `research/README.md`).
+
 ### Fixed
 
 - `load_static_table`, `from_model2vec` and so `staticlm train` read a model2vec model's per-token `weights` and its vocabulary-quantization `mapping` (model2vec writes both into `model.safetensors`): row `t` of the static table is `embeddings[mapping[t]] * weights[t]`, the vector model2vec 0.11 gives token `t` alone, before StaticLM scales the table to a median row norm of 1. Before, StaticLM read `embeddings` alone: with `weights` the rows had other relative scales than model2vec's, silently; with `mapping` the table had one row per cluster, so `vocab_size` was the number of clusters, a token read the row of another, and token ids past it were out of range. A mapped model's table now has one row per token id, `(tokens, D)`, as do its `vocab_size`, the random-table control of `random_seed` and the `static_table` buffer a checkpoint saves; `static_model_sha256` is still the digest of the file. A file with another tensor, or a `mapping` or `weights` that does not give each token one row and one float weight, is refused with a `ValueError` that names it. A file with `embeddings` alone reads bit-identically, and a checkpoint keeps the table it was saved with.

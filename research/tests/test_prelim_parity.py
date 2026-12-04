@@ -1,4 +1,8 @@
-"""The research models must match the preliminary `sd.py` references stored by `research/tools/check_prelim_parity.py`."""
+"""The research models must match the preliminary `sd.py` references stored by `research/tools/check_prelim_parity.py`.
+
+The test reads only the stored `.npz` files. `sd.py` is kept at the tag `archive/prelim-2026-12-04`, not on `main`;
+the docstring of `research/tools/check_prelim_parity.py` gives the command that regenerates the files from it.
+"""
 
 import json
 from pathlib import Path

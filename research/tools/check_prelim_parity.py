@@ -16,8 +16,14 @@ Every prelim weight is randomized first, then copied into the StaticLM model. Wi
 inputs, weights and reference outputs are written to `.npz` files so that
 `research/tests/test_prelim_parity.py` can repeat the comparison without `sd.py`.
 
-Usage:
-    PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path research/prelim/sd.py \
+The prototype is not on `main`: it is kept under `research/prelim/` at the tag `archive/prelim-2026-12-04`, from
+which the stored references were generated. Take it out of the tag into a directory outside the checkout, then run
+this tool from the repository root (regenerating from the tag gives the stored arrays exactly):
+
+    mkdir -p /tmp/prelim
+    git archive archive/prelim-2026-12-04 research/prelim | tar -x -C /tmp/prelim
+    PYTHONPATH=research uv run python research/tools/check_prelim_parity.py \
+        --sd_path /tmp/prelim/research/prelim/sd.py \
         --output research/tests/data/prelim_rescan_parity.npz \
         --span_output research/tests/data/prelim_span_parity.npz
 """
