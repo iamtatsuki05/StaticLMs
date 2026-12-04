@@ -49,7 +49,7 @@ def test_every_family_trains_p1s_count() -> None:
 @pytest.mark.parametrize('label', sorted(PRESETS))
 def test_every_preset_expands(label: str) -> None:
     preset = PRESETS[label]
-    out = grid(label, FIT, RECIPE, 'outputs/p1_{size}' if preset.init else None)
+    out = grid(label, FIT, RECIPE, 'outputs/p1_{size}' if preset.init_budget else None)
     runs = expand(out)
 
     cells = len(preset.families) * len(preset.sizes) * len(preset.seeds) * max(1, len(preset.lr_multipliers))
@@ -92,6 +92,24 @@ def test_each_size_of_an_initialised_ladder_starts_from_its_own_model() -> None:
         assert run.flags.endswith(f' --init_from outputs/p1_d1.41_{size}')
     with pytest.raises(ValueError, match='by {size}'):
         grid('g1init', FIT, RECIPE, 'outputs/p1run')
+
+
+@pytest.mark.parametrize(
+    ('preset', 'start', 'start_budget', 'reads'),
+    [('q1init', 'outputs/p1run', '0.353', ['fineweb_001']), ('g1init', 'outputs/p1_{size}', '1.41', ['fineweb_002'])],
+)
+def test_an_initialised_run_reads_data_its_start_did_not(
+    preset: str, start: str, start_budget: str, reads: list[str]
+) -> None:
+    started = run_flags(SIZE['S2'], start_budget, 1e-3, RECIPE).split('--train_blocks ')[1].split(' --')[0].split()
+    control = run_flags(SIZE['S2'], PRESETS[preset].budget, 1e-3, RECIPE)
+
+    for run in expand(grid(preset, FIT, RECIPE, start)):
+        blocks = run.flags.split('--train_blocks ')[1].split(' --')[0].split()
+        assert [b.rsplit('/', 1)[1] for b in blocks] == reads
+        assert not set(blocks) & set(started)
+        # As many blocks as the budget's run from scratch reads, from the next file.
+        assert '--max_train_samples ' + control.split('--max_train_samples ')[1].split()[0] in run.flags
 
 
 def test_the_next_token_controls_keep_p1s_micro_batch() -> None:

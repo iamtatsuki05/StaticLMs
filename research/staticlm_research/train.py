@@ -96,6 +96,34 @@ def run_identity(arguments: ParsedArguments) -> dict[str, Any]:
     return json.loads(json.dumps(identity, default=str))
 
 
+def training_data(data: dict[str, Any]) -> set[str]:
+    """The names of the training data that the data arguments `data` read: block directories, the text file, the
+    sources' files and the dataset, each by its last path part, so that one data set has one name in any run root."""
+    names = {Path(directory).name for directory in data.get('train_blocks') or []}
+    if data.get('train_file'):
+        names.add(Path(data['train_file']).name)
+    for source in data.get('train_sources') or []:
+        names |= {Path(path).name for path in source.split('=', 1)[-1].split(',')}
+    if data.get('dataset_name'):
+        names.add(f'{data["dataset_name"]}:{data.get("dataset_config_name")}')
+    return names
+
+
+def check_unseen_data(init_from: str, data: dict[str, Any]) -> None:
+    """Raise unless the run that saved `init_from` recorded what it trained on (its `run_identity.json`) and the data
+    arguments `data` of this run read none of it: a run that starts from a model continues on data the model has
+    not seen, or its comparison with a run from scratch mixes the start with a second pass over the same data."""
+    record = Path(init_from) / IDENTITY
+    if not record.is_file():
+        raise ValueError(
+            f'{init_from} holds no {IDENTITY}, so this run cannot tell which data its start was trained on'
+        )
+    seen = training_data(json.loads(record.read_text())['data'])
+    shared = sorted(seen & training_data(data))
+    if not seen or shared:
+        raise ValueError(f'this run would read again the training data of its start ({init_from}): {shared or seen}')
+
+
 def check_same_run(recorded: dict[str, Any], current: dict[str, Any]) -> None:
     """Raise unless a resumed chunk runs the code and arguments its run started with."""
     changed = [
@@ -287,6 +315,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     set_seed(args.seed)
     model = build_model(model_args, data_args.mlm)
     if args.init_from is not None:
+        check_unseen_data(args.init_from, asdict(data_args))
         start = type(model).from_pretrained(args.init_from)
         # Strict: a missing, unexpected or reshaped tensor is an error.
         model.load_state_dict(start.state_dict())

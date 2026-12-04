@@ -11,10 +11,16 @@ RECIPE is the recipe of the P1 sweep the fit comes from (`--body llama --schedul
 --lr_exponent ...`); the fit's recipe tag must match it. The model is P1's model of the size and family (its model
 config and trained count); block diffusion is the training flag `--block_diffusion_size` and the dev loss becomes the
 bound (`staticlm_research.block_diffusion`), so the grids score no downstream suite.
+
+A preset that starts from P1's model (`q1init`, `g1init`) reads the training files after those its model read, so that
+it continues on data that model has not seen: `q1init` the first 0.353B of file 001 after the model of 0.353B (half of
+file 000), `g1init` file 002 after the models of 1.41B (files 000-001). The training refuses a start whose model's
+`run_identity.json` names a block directory the run reads (`staticlm_research.train`).
 """
 
 import argparse
 import json
+import math
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -23,10 +29,13 @@ from typing import Any
 import yaml
 
 from staticlm_research.scaling import (
+    BLOCKS,
+    BUDGETS,
     FAMILIES,
     LR_MULTIPLIERS,
     SIZE,
     SIZES,
+    TRAIN_FILES,
     Family,
     Recipe,
     _cell_grid,
@@ -63,7 +72,8 @@ class Preset:
     seeds: tuple[int, ...] = (0,)
     lr_multipliers: tuple[str, ...] = ()
     group: str = 'p3-pilot'
-    init: bool = False
+    init_budget: str | None = None
+    """The budget of P1's model a preset starts from; None for a preset that starts from scratch."""
 
 
 PRESETS = {
@@ -75,7 +85,11 @@ PRESETS = {
     ),
     'q1scratch': Preset('Q1: BD L4 at S2 from scratch at 0.706B, the control of q1init', '0.706', ('bd4',), ('S2',)),
     'q1init': Preset(
-        "Q1: BD L4 at S2 for 0.353B from P1's S2 0.353B model (0.706B in all)", '0.353', ('bd4',), ('S2',), init=True
+        "Q1: BD L4 at S2 for 0.353B from P1's S2 0.353B model (0.706B in all)",
+        '0.353',
+        ('bd4',),
+        ('S2',),
+        init_budget='0.353',
     ),
     'g1init': Preset(
         "X7: the BD L4 ladder from P1's next-token model of each size at 1.41B, 0.353B more",
@@ -83,7 +97,7 @@ PRESETS = {
         ('bd4',),
         tuple(s.name for s in SIZES),
         group='p3-ladder',
-        init=True,
+        init_budget='1.41',
     ),
     'q2': Preset(
         "Q2: BD L4 at S2 and S5, x0.5-x2 of P1's rate, 0.353B",
@@ -137,6 +151,16 @@ def halve_micro_batch(flags: str) -> str:
     )
 
 
+def unseen_blocks(flags: str, init_budget: str) -> str:
+    """`flags` reading the training files that follow those of `init_budget` (a budget reads the first ceil(files) of
+    `TRAIN_FILES`), as many as they named before."""
+    match = re.search(r'--train_blocks (\S+(?: [^-\s]\S*)*)', flags)
+    assert match is not None
+    first = math.ceil(BUDGETS[init_budget])
+    files = TRAIN_FILES[first : first + len(match[1].split())]
+    return flags.replace(match[0], f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)}')
+
+
 def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None = None) -> dict[str, Any]:
     """The grid file of preset `name`.
 
@@ -145,8 +169,8 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
             fit is of another recipe.
     """
     preset = PRESETS[name]
-    if preset.init != (init_from is not None):
-        raise ValueError(f'{name} {"needs" if preset.init else "does not take"} init_from')
+    if (preset.init_budget is not None) != (init_from is not None):
+        raise ValueError(f'{name} {"needs" if preset.init_budget else "does not take"} init_from')
     registry = P3_FAMILIES
     if init_from is not None:
         path = Path(init_from)
@@ -173,6 +197,8 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
         if '--block_diffusion_size' in registry[rule['when']['family'][0]].objective:
             rule['flags'] = halve_micro_batch(rule['flags'])
         if init_from is not None:
+            assert preset.init_budget is not None
+            rule['flags'] = unseen_blocks(rule['flags'], preset.init_budget)
             rule['flags'] += f' --init_from {init_from.format(size=rule["when"]["size"][0])}'
     out['rules'] += [{'when': when, 'skip': True} for when in SKIPPED.get(name, [])]
     return out

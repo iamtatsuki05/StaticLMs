@@ -75,7 +75,7 @@ def _grid_commands(fit: str) -> dict[str, tuple[Callable[[list[str]], None], lis
     ):
         commands[f'encoder_grid {kind}'] = (encoder_grid.main, ['grid', kind, *options])
     for preset, spec in block_grid.PRESETS.items():
-        init = ['--init_from', 'outputs/p1_{size}'] if spec.init else []
+        init = ['--init_from', 'outputs/p1_{size}'] if spec.init_budget else []
         commands[f'block_grid {preset}'] = (block_grid.main, ['grid', preset, '--lr_fit', fit, *init])
     return commands
 

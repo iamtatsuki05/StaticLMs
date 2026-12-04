@@ -21,7 +21,7 @@ from staticlm_research.block_diffusion import (
     denoiser_hidden,
     weighted_loss,
 )
-from staticlm_research.train import build_trainer
+from staticlm_research.train import IDENTITY, build_trainer, run_identity, training_data
 from tests.backend.models import BODIES, save_model
 from tests.cli.conftest import Parse
 
@@ -289,10 +289,20 @@ def test_block_diffusion_refuses_what_it_does_not_run_with(
         parse(lfm2_config, *flags)
 
 
-def test_a_run_starts_from_the_weights_of_init_from(lfm2_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
-    start = build_trainer(parse(lfm2_config)).model
+def save_start(config: dict[str, Any], parse: Parse, directory: Path, *flags: str) -> StaticLMForCausalLM:
+    """A model built by a run of `config` and `flags`, saved in `directory` with that run's record."""
+    arguments = parse(config, *flags)
+    start = build_trainer(arguments).model
     assert isinstance(start, StaticLMForCausalLM)
-    start.save_pretrained(tmp_path / 'start')
+    start.save_pretrained(directory)
+    (directory / IDENTITY).write_text(json.dumps(run_identity(arguments)))
+    return start
+
+
+def test_a_run_starts_from_the_weights_of_init_from(lfm2_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    text = tmp_path / 'other.txt'
+    text.write_text(Path(lfm2_config['train_file']).read_text())
+    start = save_start(lfm2_config, parse, tmp_path / 'start', '--train_file', str(text))
 
     model = build_trainer(parse(lfm2_config, '--seed', '1', '--init_from', str(tmp_path / 'start'))).model
 
@@ -302,6 +312,28 @@ def test_a_run_starts_from_the_weights_of_init_from(lfm2_config: dict[str, Any],
     for (name, p), q, r in zip(model.state_dict().items(), start.state_dict().values(), other.state_dict().values()):
         assert torch.equal(p, q), name
     assert any(not torch.equal(q, r) for q, r in zip(start.state_dict().values(), other.state_dict().values()))
+
+
+def test_a_run_refuses_to_read_again_the_data_of_its_start(
+    lfm2_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    save_start(lfm2_config, parse, tmp_path / 'start')
+    (tmp_path / 'unrecorded').mkdir()
+
+    with pytest.raises(ValueError, match=r"read again the training data of its start .*\['train.txt'\]"):
+        build_trainer(parse(lfm2_config, '--init_from', str(tmp_path / 'start')))
+    with pytest.raises(ValueError, match='holds no run_identity.json'):
+        build_trainer(parse(lfm2_config, '--init_from', str(tmp_path / 'unrecorded')))
+
+
+def test_the_data_a_run_read_is_named_alike_in_any_run_root() -> None:
+    blocks = {'train_blocks': ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']}
+
+    assert training_data(blocks) == {'fineweb_000', 'fineweb_001'}
+    assert training_data({'train_sources': ['web=a/x.parquet,b/y.parquet']}) == {'x.parquet', 'y.parquet'}
+    assert training_data({'dataset_name': 'HuggingFaceFW/fineweb', 'dataset_config_name': 'sample-10BT'}) == {
+        'HuggingFaceFW/fineweb:sample-10BT'
+    }
 
 
 def test_the_training_masks_follow_block_diffusion_rates(
