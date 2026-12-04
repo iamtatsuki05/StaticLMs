@@ -32,11 +32,16 @@ CLASSIFIER_POOLING = ('mean', 'cls')
 
 TEXT_CONFIG_FIELDS = ('hidden_size', 'num_hidden_layers', 'num_attention_heads', 'max_position_embeddings')
 
-REMOVED_FIELDS = {
-    'static_model_name_or_path': 'static_model_id',
-    'output_static_model_name_or_path': 'output_static_model_id',
+_RECORDED = 'records the Hub repository of the table (null for a local directory, whose path is not recorded)'
+RETIRED_FIELDS = {
+    'num_layers': 'text_config.num_hidden_layers',
+    'num_heads': 'text_config.num_attention_heads',
+    'max_positions': 'text_config.max_position_embeddings',
+    'static_dim': 'embedding_size',
+    'static_model_name_or_path': f'static_model_id, which {_RECORDED}',
+    'output_static_model_name_or_path': f'output_static_model_id, which {_RECORDED}',
 }
-"""Fields of earlier configs that stored the path given to `from_model2vec` as is, and the fields that replace them."""
+"""Fields of earlier configs, each with what replaced it: no alias is kept, so a config that names one is refused."""
 
 
 def _is_dropout_field(name: str) -> bool:
@@ -148,14 +153,12 @@ class StaticLMConfig(PreTrainedConfig):
     classifier_dropout: float = 0.0
 
     def __post_init__(self, **kwargs: Any) -> None:
-        # transformers would keep the removed keys as attributes, and with them a path of the machine that saved
-        # the config.
-        if removed := sorted(REMOVED_FIELDS.keys() & kwargs.keys()):
-            name = removed[0]
+        # transformers would keep a retired key as an attribute the model never reads, so that an old config would
+        # build a model of default shape (and keep a path of the machine that saved it).
+        if retired := sorted(RETIRED_FIELDS.keys() & kwargs.keys()):
             raise ValueError(
-                f'{name} is no longer a StaticLMConfig field: the config records the Hub repository of the table as '
-                f'{REMOVED_FIELDS[name]} (null for a local directory, whose path is not recorded), with its commit '
-                'and SHA-256. Remove the key from the config, or build the model again with from_model2vec'
+                f'{kwargs.get("name_or_path") or "StaticLMConfig"} names retired fields: '
+                + '; '.join(f'{name} is retired: use {RETIRED_FIELDS[name]}' for name in retired)
             )
         stated = None
         if isinstance(self.text_config, dict):
@@ -255,7 +258,9 @@ def check_known_keys(config_class: type[PreTrainedConfig], keys: Iterable[str], 
         text_fields = set(type(text_config)().to_dict()) | set(TEXT_CONFIG_FIELDS)
     hints = []
     for name in unknown:
-        if name in text_fields:
+        if issubclass(config_class, StaticLMConfig) and name in RETIRED_FIELDS:
+            hints.append(f'{name} is retired: use {RETIRED_FIELDS[name]}')
+        elif name in text_fields:
             hints.append(f'{name} describes the Transformer and belongs in text_config')
         elif close := difflib.get_close_matches(name, known, n=1):
             hints.append(f'{name}: did you mean {close[0]}?')

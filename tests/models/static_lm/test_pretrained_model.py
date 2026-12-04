@@ -227,15 +227,29 @@ def test_a_saved_model_keeps_no_path_of_a_local_table(tmp_path: Path) -> None:
     assert 'config.json' in saved and all(str(tmp_path).encode() not in content for content in saved.values())
 
 
-@pytest.mark.parametrize('name', ['static_model_name_or_path', 'output_static_model_name_or_path'])
-def test_a_config_with_the_path_fields_of_earlier_versions_is_refused(tmp_path: Path, name: str) -> None:
+@pytest.mark.parametrize(
+    ('name', 'value', 'replacement'),
+    [
+        ('num_layers', 4, 'text_config.num_hidden_layers'),
+        ('num_heads', 8, 'text_config.num_attention_heads'),
+        ('max_positions', 128, 'text_config.max_position_embeddings'),
+        ('static_dim', 64, 'embedding_size'),
+        ('static_model_name_or_path', '/data/potion-base-8M', 'static_model_id'),
+        ('output_static_model_name_or_path', '/data/potion-base-8M', 'output_static_model_id'),
+    ],
+)
+def test_a_saved_config_with_a_field_of_earlier_versions_is_refused_naming_its_replacement(
+    tmp_path: Path, name: str, value: Any, replacement: str
+) -> None:
     model = MODELS['static_lm']()
     model.save_pretrained(tmp_path)
     config = json.loads((tmp_path / 'config.json').read_text())
-    (tmp_path / 'config.json').write_text(json.dumps(config | {name: '/data/potion-base-8M'}))
+    (tmp_path / 'config.json').write_text(json.dumps(config | {name: value}))
 
-    with pytest.raises(ValueError, match=f'{name} is no longer a StaticLMConfig field'):
+    with pytest.raises(ValueError, match=f'retired fields: {name} is retired: use {replacement}'):
         StaticLMForCausalLM.from_pretrained(tmp_path)
+    with pytest.raises(ValueError, match=f'{name} is retired'):
+        StaticLMConfig(**{name: value})
 
 
 @pytest.mark.parametrize(
@@ -247,6 +261,7 @@ def test_a_config_with_the_path_fields_of_earlier_versions_is_refused(tmp_path: 
         ),
         ({'n_layer': 4}, r"lacks: \['n_layer'\] \(n_layer describes the Transformer and belongs in text_config\)"),
         ({'device_map': 'cpu'}, r"from_model2vec has keys that StaticLMConfig lacks: \['device_map'\]"),
+        ({'num_layers': 2}, r"lacks: \['num_layers'\] \(num_layers is retired: use text_config.num_hidden_layers\)"),
     ],
 )
 def test_from_model2vec_refuses_keywords_that_are_not_config_fields(
