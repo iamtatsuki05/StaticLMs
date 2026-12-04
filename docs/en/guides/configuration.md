@@ -119,8 +119,8 @@ An argument named after one of transformers or torch takes that one's default, s
 | WSD `decay_type` | `linear` | `cosine` (`get_wsd_schedule`) | The author's choice |
 | WSD `num_decay_steps` | 0.3 of the training steps | none, it must be given (`get_wsd_schedule`) | Chosen with the default schedule |
 | Attention | full blocks without a mask run SDPA's flash path (`staticlm_sdpa`) | `sdpa` | Faster training, the same results |
-| `num_threads` (ONNX) | the smaller of 4 and the CPUs the process may use | 0: ONNX Runtime decides (one thread per physical core, each pinned) | Under a restricted CPU set, ONNX Runtime's default took 1.6 to 9.7 times as long to decode |
-| `packing_strategy` | `bfd_split` | `bfd` (trl's `pack_dataset`) | `bfd` drops 48% of the tokens of FineWeb at a block of 512 |
+| `num_threads` (ONNX) | the smaller of 4 and the CPUs the process may use | 0: ONNX Runtime decides (one thread per physical core, each pinned) | Under a restricted CPU set, ONNX Runtime's default took 1.6 to 9.7 times as long to decode as the fastest thread count |
+| `packing_strategy` | `bfd_split` | `bfd` (trl's `pack_dataset`) | `bfd` drops 48% of the tokens of the first 20,000 FineWeb documents at a block of 512 |
 | `block_size` left unset | the model's `max_position_embeddings` | capped at 1024 (`run_clm.py`) | A model of 2,048 positions would train at 1,024 without a word |
 | `model_type` | `static_lm` | none (`run_clm.py`) | The library trains `static_lm` models |
 | `max_new_tokens` (`staticlm eval`) | 64 | `generate`'s `max_length`, 20 | A prompt of 256 tokens would leave nothing to generate |

@@ -119,8 +119,8 @@ transformers や torch の引数と同じ名前の引数は、その既定値を
 | WSD の `decay_type` | `linear` | `cosine`(`get_wsd_schedule`) | 作者が選んだ |
 | WSD の `num_decay_steps` | 学習 step の 0.3 | なし。必ず指定する(`get_wsd_schedule`) | 既定の schedule に合わせて決めた |
 | attention | mask のない full block では SDPA の flash の経路(`staticlm_sdpa`) | `sdpa` | 結果は同じで、学習が速い |
-| `num_threads`(ONNX) | 4 と、プロセスが使える CPU 数の小さいほう | 0。ONNX Runtime が決める(物理コアごとに 1 スレッドを固定) | CPU を制限した環境では、ONNX Runtime の既定だと decode に 1.6〜9.7 倍の時間がかかった |
-| `packing_strategy` | `bfd_split` | `bfd`(trl の `pack_dataset`) | `bfd` では、block 512 で FineWeb のトークンの 48% が捨てられる |
+| `num_threads`(ONNX) | 4 と、プロセスが使える CPU 数の小さいほう | 0。ONNX Runtime が決める(物理コアごとに 1 スレッドを固定) | CPU を制限した環境では、ONNX Runtime の既定だと、最も速いスレッド数の 1.6〜9.7 倍の時間が decode にかかった |
+| `packing_strategy` | `bfd_split` | `bfd`(trl の `pack_dataset`) | `bfd` では、FineWeb の先頭 2 万文書を block 512 で詰めると、トークンの 48% が捨てられる |
 | `block_size` を指定しないとき | モデルの `max_position_embeddings` | 1024 が上限(`run_clm.py`) | 2,048 位置のモデルが、知らないうちに 1,024 で学習されてしまう |
 | `model_type` | `static_lm` | なし(`run_clm.py`) | このライブラリが学習するのは `static_lm` のモデル |
 | `max_new_tokens`(`staticlm eval`) | 64 | `generate` の `max_length` の 20 | 256 トークンの prompt では、生成する分が残らない |

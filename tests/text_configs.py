@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from staticlm import StaticLMConfig
+
 SMALL_GPT2: dict[str, Any] = {
     'model_type': 'gpt2',
     'n_embd': 256,
@@ -23,7 +25,9 @@ positions; tests change its width, depth and positions."""
 
 def small_gpt2_overrides(**fields: Any) -> str:
     """`SMALL_GPT2 | fields` as `text_config_overrides` of `staticlm train`, on top of the default GPT-2."""
-    # A string override cannot set None; the default text_config already has no BOS or EOS id.
+    # A string override cannot set None, so the BOS and EOS ids are left to the default, which must have none.
+    default = StaticLMConfig().get_text_config()
+    assert default.bos_token_id is None and default.eos_token_id is None
     stated = {name: value for name, value in (SMALL_GPT2 | fields).items() if value is not None}
     del stated['model_type']
     return ','.join(f'{name}={value}' for name, value in stated.items())
