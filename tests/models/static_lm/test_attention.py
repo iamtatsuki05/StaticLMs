@@ -145,3 +145,53 @@ def test_the_text_model_uses_the_full_block_attention_unless_another_is_asked_fo
     config = StaticLMConfig(vocab_size=V, embedding_size=D, text_config=LLAMA)
     config._attn_implementation = 'eager'
     assert StaticLMForCausalLM(config, torch.randn(V, D)).model.text_model.config._attn_implementation == 'eager'
+
+
+def _plain_sdpa(model: PreTrainedModel) -> PreTrainedModel:
+    """The same weights on transformers' own SDPA attention, the path before `staticlm_sdpa`."""
+    model.model.text_model.config._attn_implementation = 'sdpa'
+    return model
+
+
+@pytest.mark.parametrize('compiled', [False, True], ids=['eager', 'compiled'])
+@pytest.mark.parametrize('body', sorted(BODIES))
+def test_a_padded_evaluation_batch_scores_as_on_the_plain_sdpa_path(body: str, compiled: bool) -> None:
+    ids = _block()
+    mask = torch.ones_like(ids)
+    mask[0, 7:] = 0  # rows of unequal length, right-padded, as an evaluation batch of texts
+    mask[1, 9:] = 0
+    labels = ids.masked_fill(mask == 0, -100)
+    outputs = []
+    for model in (_model(body).eval(), _plain_sdpa(_model(body).eval())):
+        torch._dynamo.reset()
+        run = torch.compile(model, backend='aot_eager') if compiled else model
+        with torch.no_grad():
+            outputs.append(run(input_ids=ids, attention_mask=mask, labels=labels))
+
+    torch.testing.assert_close(outputs[0].logits, outputs[1].logits, rtol=0, atol=0)
+    torch.testing.assert_close(outputs[0].loss, outputs[1].loss, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('body', ['gpt2', 'llama', 'lfm2'])
+def test_generation_from_left_padded_prompts_is_that_of_the_plain_sdpa_path(body: str) -> None:
+    ids = _block()[:, :6]
+    mask = torch.ones_like(ids)
+    mask[0, :3] = 0
+    tokens = [
+        model.generate(ids, attention_mask=mask, max_new_tokens=4, do_sample=False)
+        for model in (_model(body).eval(), _plain_sdpa(_model(body).eval()))
+    ]
+
+    assert torch.equal(tokens[0], tokens[1])
+
+
+def test_an_explicit_4d_mask_reaches_sdpa(sdpa_calls: list[tuple[torch.Tensor | None, bool]]) -> None:
+    # The block model's mask (staticlm_research.block_diffusion): attention within blocks, given as a 4D mask.
+    model = _model('llama')
+    ids = _block()
+    allowed = torch.ones(T, T, dtype=torch.bool).tril() | torch.block_diag(*[torch.ones(4, 4, dtype=torch.bool)] * 3)
+    mask = torch.zeros(T, T).masked_fill(~allowed, torch.finfo(torch.float32).min)[None, None].expand(3, 1, T, T)
+    _step(model, True, input_ids=ids, attention_mask=mask, labels=ids)
+
+    assert sdpa_calls
+    assert all(given is not None and torch.equal(given, mask) for given, _ in sdpa_calls)
