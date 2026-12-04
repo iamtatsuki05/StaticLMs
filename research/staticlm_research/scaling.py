@@ -63,7 +63,9 @@ more: sample/10BT's files (007 is held out; its first blocks are the dev set), t
 MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
 300-step pilots of the lfm2 body, StaticLM, on a 3090: S3 at 128 x 1 peaks at 18.4 GiB, S4 at 64 x 2 at 10.3, S7
-at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every size fits an A100, A6000 or 3090."""
+at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every size fits an A100, A6000 or 3090.
+At a context of 2,048 the same split fits a GPU of 80 GB or more, the only types a run at 2,048 asks for: S0 and S3
+take 128 whole (45.7 and 56.5 GiB on an RTX PRO 6000 Blackwell), S7 64 (60.1 GiB; 64.8 the learned-input model)."""
 
 
 LFM2_TYPES = ('lfm2', 'lfm2_norope', 'lfm2_sinusoidal')
@@ -471,6 +473,7 @@ OPTIMISATION_DEFAULTS = {
     'max_grad_norm': 1.0,
     'lr_centre': 3e-3,
     'lr_exponent': -0.36,
+    'context': CONTEXT,
 }
 """The optimisation settings of the first tagged sweep (p1lr_d0.353_r78fb0b, lfm2, wsd:0.3), the sweep's centre
 included: a run named x1 is that centre, so another centre is another recipe."""
@@ -494,6 +497,7 @@ class Recipe:
     max_grad_norm: float = 1.0
     lr_centre: float = 3e-3
     lr_exponent: float = -0.36
+    context: int = CONTEXT
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
@@ -552,7 +556,7 @@ class Recipe:
             ffn=size.intermediate,
             lstm_layers=size.lstm_layers(),
             deep_layers=ARCH3_LOOPS * size.n_layer,
-        )
+        ) + (f',max_position_embeddings={self.context}' if self.context != CONTEXT else '')
 
     def schedule_flags(self, total_steps: int) -> str:
         kind, _, value = self.schedule.partition(':')
@@ -579,12 +583,25 @@ A100_TOKENS_PER_SECOND = {
 }
 """Steady training throughput on an A100 80GB (medians of the scored lfm2 sweep runs; the Llama body measured within
 6%), which sets how many in-training downstream points a run can afford (`first_step_for`)."""
-COMMON = (
-    f'--validation_blocks {BLOCKS.format("007")} --block_size 512 --num_train_epochs 1 '
-    '--dataloader_drop_last true --bf16 true --torch_compile true '
-    f'--eval_strategy steps --max_eval_samples 4033 --per_device_eval_batch_size 64 {DOWNSTREAM} '
-    '--logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 --checkpoint_hours 1'
-)
+DEV_BLOCKS = 4033
+"""The dev set: the first 4,033 blocks of 512 of the held-out file; at a longer context, as many of its joined blocks
+as these hold whole (1,008 of 2,048, the first 4,032 stored blocks), so that every context scores the same tokens."""
+
+
+def common_flags(context: int = CONTEXT) -> str:
+    """The flags every run of a context shares; above 512 the stored blocks are read joined (`join_token_blocks`)."""
+    if context % CONTEXT:
+        raise ValueError(f'context {context} is not a multiple of the stored blocks of {CONTEXT}')
+    joined = ' --join_token_blocks true' if context != CONTEXT else ''
+    return (
+        f'--validation_blocks {BLOCKS.format("007")} --block_size {context}{joined} --num_train_epochs 1 '
+        '--dataloader_drop_last true --bf16 true --torch_compile true '
+        f'--eval_strategy steps --max_eval_samples {DEV_BLOCKS * CONTEXT // context} --per_device_eval_batch_size 64 '
+        f'{DOWNSTREAM} --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 --checkpoint_hours 1'
+    )
+
+
+COMMON = common_flags()
 
 
 def run_flags(
@@ -604,7 +621,8 @@ def run_flags(
 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
-    samples = (steps(budget) if max_steps is None else max_steps) * BATCH  # the budget's blocks, whatever the batch
+    stored = (steps(budget) if max_steps is None else max_steps) * BATCH  # the budget's blocks of 512
+    samples = stored * CONTEXT // recipe.context  # the budget's sequences of the recipe's context, whatever the batch
     total = samples // recipe.batch
     text = recipe.overrides(size, family)
     overrides = f'--text_config_overrides {text} ' if text else ''
@@ -612,8 +630,11 @@ def run_flags(
     eval_steps = max(1, math.ceil(total / 20))
     micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
     batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
-    warmup = warmup_steps(size, samples // BATCH, recipe.body) * BATCH // recipe.batch
-    first = first_step_for(total, samples * CONTEXT / A100_TOKENS_PER_SECOND[size.name])
+    # The warmup is a number of tokens, the same at every batch and context.
+    warmup = max(
+        1, warmup_steps(size, stored // BATCH, recipe.body) * TOKENS_PER_STEP // (recipe.batch * recipe.context)
+    )
+    first = first_step_for(total, samples * recipe.context / A100_TOKENS_PER_SECOND[size.name])
     return (
         f'{family.flags()} '
         f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
@@ -674,9 +695,11 @@ def _cell_grid(
         'name': name,
         'group': group,
         'entry': 'research',
-        'evals': '512',
+        'evals': str(recipe.context),
         'train_config': f'{recipe.checkout}/examples/config/train/lm_baseline_fineweb_blocks.yaml',
-        'flags': COMMON if downstream else COMMON.replace(f' {DOWNSTREAM}', ''),
+        'flags': common_flags(recipe.context)
+        if downstream
+        else common_flags(recipe.context).replace(f' {DOWNSTREAM}', ''),
         'axes': axes,
         'rules': rules,
     }
@@ -1099,6 +1122,10 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--lr_centre', type=float, default=Recipe.lr_centre, help="The sweep's centre at 12.85M.")
     grid.add_argument('--lr_exponent', type=float, default=Recipe.lr_exponent, help='The centre scales as N^this.')
     grid.add_argument(
+        '--context', type=int, default=Recipe.context, help='Tokens per sequence (stored blocks joined).'
+    )
+    grid.add_argument('--batch', type=int, default=Recipe.batch, help='Sequences per optimizer step.')
+    grid.add_argument(
         '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
     )
     table = commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
@@ -1152,6 +1179,8 @@ def main(argv: list[str] | None = None) -> None:
             args.schedule,
             lr_centre=args.lr_centre,
             lr_exponent=args.lr_exponent,
+            context=args.context,
+            batch=args.batch,
         )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
     except ValueError as error:
