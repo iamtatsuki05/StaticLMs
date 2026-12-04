@@ -16,11 +16,12 @@ tokenizer) mean NLL per token, the unigram entropy in nats, seq-rep-4 (1 - disti
 al., 2020) and distinct-1/2/3; MAUVE against the references when the `mauve` package is installed. The references
 are scored the same way. Means with 95% bootstrap intervals over prompts, and the per-sample values, as JSON.
 
-`score --postprocess module:function` names a function `f(prompt, continuation) -> str`, imported as `staticlm serve
---postprocess` imports it. The judge then reads `f('', prompt)` followed by `f(prompt, continuation)`, and MAUVE the
-processed continuations, of samples and references alike; the scores on tokens do not change. The JSON records the
-function and what the judge read under `postprocess`; without the option it has no such key. Scores with a function
-are not comparable with scores without one, nor with another function's.
+`score --postprocess module:function` names a function `f(prompt, continuation) -> str`, of your own or
+`staticlm.truecasing:restore_case`, imported as `staticlm serve --postprocess` imports it. The judge then reads
+`f('', prompt)` followed by `f(prompt, continuation)`, and MAUVE the processed continuations, of samples and references
+alike; the scores on tokens do not change. The JSON records the function and what the judge read under `postprocess`;
+without the option it has no such key. Scores with a function are not comparable with scores without one, nor with
+another function's.
 """
 
 import argparse
@@ -288,10 +289,10 @@ def main(argv: list[str] | None = None) -> None:
     judge.add_argument(
         '--postprocess',
         metavar='MODULE:FUNCTION',
-        help='A function of your own, function(prompt, continuation) -> str, applied to the continuation text of '
-        "every sample and reference, and as function('', prompt) to the judge's prompts, before the judge and MAUVE "
-        'read them; imported as staticlm serve imports it. The '
-        'scores on tokens do not change. Scores with a function are not comparable with scores without one.',
+        help='function(prompt, continuation) -> str, of your own or staticlm.truecasing:restore_case, imported as '
+        'staticlm serve imports it, applied to the continuation of every sample and reference, and as '
+        "function('', prompt) to the judge's prompts, before the judge and MAUVE read them. The scores on tokens do "
+        'not change. Scores with a function are not comparable with scores without one.',
     )
     args = parser.parse_args(argv)
     {'prompts': prompts, 'sample': sample, 'score': score}[args.command](args)
