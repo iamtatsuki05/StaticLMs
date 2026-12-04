@@ -3,8 +3,11 @@ dependencies."""
 
 import ast
 import importlib
+import re
 import subprocess
 import sys
+import tomllib
+from importlib.metadata import packages_distributions
 from pathlib import Path
 
 import staticlm
@@ -77,3 +80,41 @@ def test_lazy_names_are_public_and_typed() -> None:
 
 def test_dir_lists_the_lazy_names() -> None:
     assert set(staticlm.__all__) <= set(dir(staticlm))
+
+
+def _distribution(name: str) -> str:
+    """A requirement's or a distribution's name in its normalised form (PEP 503)."""
+    return re.sub(r'[-_.]+', '-', re.split(r'[^A-Za-z0-9._-]', name, maxsplit=1)[0]).lower()
+
+
+def test_every_distribution_the_package_imports_is_declared() -> None:
+    # One that comes only with a dependency can leave with it: httpx2 comes with huggingface-hub 2.
+    with (Path(__file__).resolve().parents[1] / 'pyproject.toml').open('rb') as f:
+        project = tomllib.load(f)['project']
+    extras = [requirement for extra in project['optional-dependencies'].values() for requirement in extra]
+    declared = {_distribution(requirement) for requirement in project['dependencies'] + extras}
+    imported = (
+        {
+            name.split('.')[0]
+            for path in Path(staticlm.__file__).parent.rglob('*.py')
+            for node in ast.parse(path.read_text()).body
+            for name in (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module]
+                if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
+                else []
+            )
+        }
+        - set(sys.stdlib_module_names)
+        - {'staticlm'}
+    )
+    # A module whose distribution is not installed (an extra) is named as its distribution.
+    owners = packages_distributions()
+    undeclared = {
+        module: owners.get(module, [module])
+        for module in imported
+        if not {_distribution(owner) for owner in owners.get(module, [module])} & declared
+    }
+
+    assert undeclared == {}
