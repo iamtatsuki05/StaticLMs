@@ -54,7 +54,8 @@ print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 
 - tokenizer 自身の処理。モデルはこれで学習しているので、normalizer と decoder はそのまま使います。`preprocess` で大文字にした文字列も、tokenizer が小文字にします。
 - 停止文字列。`postprocess` で文字列を切っても生成は止まらず、切った部分のトークンも生成されます。
-- モデルと一緒に保存されるもの。読み込むたびに渡してください。`staticlm eval` は受け取らないので、評価の結果がこの関数に左右されることはありません。
+- モデルと一緒に保存されるもの。読み込むたびに渡してください。
+- `staticlm eval` で使うもの。`staticlm eval` は token id のまま採点し、生成した token を文に戻さないので、文を受け取る関数には働く場所がありません(文に戻して関数をかけ、もう一度 tokenize すると、また小文字になり、採点する token の数も変わります)。評価で `postprocess` を使うのは、外部のモデルが生成文を読む研究用の生成評価だけです。`python -m staticlm_research.gen_eval score ... --postprocess module:function` で指定します(`research/README_JA.md` を参照)。関数ありで計算した値は、関数なしの値と比べられません。
 
 ### 大文字を戻す
 

@@ -2,12 +2,15 @@
 
 import json
 import math
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from transformers import GPT2Config, GPT2LMHeadModel
+from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
 from staticlm_research.gen_eval import (
     distinct_n,
@@ -20,6 +23,7 @@ from staticlm_research.gen_eval import (
 )
 from tests.backend.models import save_model
 from tests.text_data import save_tokenizer
+from tests.text_processors import tag
 
 CLS, SEP, MASK = 2, 3, 4
 
@@ -68,6 +72,17 @@ def test_the_continuation_text_is_what_the_row_adds_after_its_prompt(tmp_path: P
     tokenizer = save_tokenizer(tmp_path, 40)
     prompts, continuations = texts(tokenizer, np.array([[CLS, 6, 7, 8, 9]]), 3)
     assert prompts == ['w1 w2'] and continuations == [' w3 w4']
+
+
+def test_a_postprocess_gives_the_judge_the_prompt_processed_alone_and_the_continuation_after_it(
+    tmp_path: Path,
+) -> None:
+    tokenizer = save_tokenizer(tmp_path, 40)
+
+    prompts, continuations = texts(tokenizer, np.array([[CLS, 6, 7, 8, 9]]), 3, tag)
+
+    # tag(prompt, completion) = f'[{prompt}]' + completion.upper(): the prompt as decoded goes with the continuation.
+    assert prompts == ['[]W1 W2'] and continuations == ['[w1 w2] W3 W4']
 
 
 @pytest.mark.parametrize('block', [None, 4])
@@ -130,3 +145,97 @@ def test_sampling_refuses_a_length_other_than_the_references(tmp_path: Path) -> 
             ]
         )
     assert not (tmp_path / 's.npz').exists()
+
+
+@pytest.fixture
+def scored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Any:
+    """`score` on six samples and their references with a saved GPT-2 as the judge and a `mauve` that records the
+    texts it is given; returns a function of the extra flags giving the JSON and those texts."""
+    save_model(tmp_path / 'model', 'lfm2')
+    save_tokenizer(tmp_path / 'model', 60)
+    torch.manual_seed(0)
+    GPT2LMHeadModel(GPT2Config(vocab_size=60, n_embd=16, n_layer=1, n_head=2)).save_pretrained(tmp_path / 'judge')
+    save_tokenizer(tmp_path / 'judge', 60)
+    references = np.random.default_rng(0).integers(5, 60, (6, 16))
+    references[:, 0] = CLS
+    np.savez(tmp_path / 'prompts.npz', prompts=references[:, :8], references=references, prompt=8, new=8)
+    main(
+        [
+            'sample',
+            str(tmp_path / 'model'),
+            '--prompts',
+            str(tmp_path / 'prompts.npz'),
+            '--out',
+            str(tmp_path / 's.npz'),
+        ]
+    )
+    read: dict[str, list[str]] = {}
+
+    def compute_mauve(p_text: list[str], q_text: list[str], **kwargs: Any) -> SimpleNamespace:
+        read.update(p_text=p_text, q_text=q_text)
+        return SimpleNamespace(mauve=0.5)
+
+    monkeypatch.setitem(sys.modules, 'mauve', SimpleNamespace(compute_mauve=compute_mauve))
+
+    def run(*flags: str) -> tuple[dict[str, Any], dict[str, list[str]]]:
+        capsys.readouterr()
+        model = str(tmp_path / 'model')
+        main(
+            [
+                'score',
+                str(tmp_path / 's.npz'),
+                model,
+                '--judge',
+                str(tmp_path / 'judge'),
+                '--family_judge',
+                model,
+                *flags,
+            ]
+        )
+        return json.loads(capsys.readouterr().out), dict(read)
+
+    return run
+
+
+TOKEN_SCORES = ('entropy', 'seq_rep_4', 'distinct_1', 'distinct_2', 'distinct_3', 'family_nll')
+
+
+def test_a_postprocess_changes_the_text_the_judge_and_mauve_read_and_no_score_on_tokens(scored: Any) -> None:
+    plain, plain_read = scored()
+    tagged, tagged_read = scored('--postprocess', 'tests.text_processors:tag')
+
+    assert 'postprocess' not in plain
+    assert tagged['postprocess'] == {
+        'function': 'tests.text_processors:tag',
+        'judge_prompt': "postprocess('', prompt)",
+    }
+    for system in ('sample', 'reference'):
+        for name in TOKEN_SCORES:
+            assert tagged[system][name] == plain[system][name], (system, name)
+        assert tagged[system]['judge_nll']['values'] != plain[system]['judge_nll']['values']
+    # MAUVE reads the processed continuations of samples and references alike: tag(prompt, c) = f'[{prompt}]' + C.
+    for side in ('p_text', 'q_text'):
+        for before, after in zip(plain_read[side], tagged_read[side], strict=True):
+            assert after.endswith(']' + before.upper()) and after.startswith('[')
+
+
+def test_without_postprocess_the_output_is_that_of_before(scored: Any, tmp_path: Path) -> None:
+    plain, read = scored()
+
+    assert list(plain) == ['setting', 'samples', 'sample', 'reference', 'mauve']
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
+    judge_tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'judge')
+    judge = GPT2LMHeadModel.from_pretrained(tmp_path / 'judge').eval()
+    samples = np.load(tmp_path / 's.npz')['tokens']
+    expected = judge_nll(judge, judge_tokenizer, *texts(tokenizer, samples, 8))
+    assert plain['sample']['judge_nll']['values'] == expected.tolist()
+    assert read['p_text'] == texts(tokenizer, samples, 8)[1]
+
+
+def test_a_postprocess_that_does_not_import_or_returns_no_text_is_an_error(scored: Any) -> None:
+    with pytest.raises(SystemExit, match='--postprocess must be module:function'):
+        scored('--postprocess', 'tag')
+    with pytest.raises(SystemExit, match="--postprocess: no module named 'no_such_module'; put the directory"):
+        scored('--postprocess', 'no_such_module:tag')
+    with pytest.raises(TypeError, match='postprocess a_length returned int; it must return the text as a str'):
+        scored('--postprocess', 'tests.text_processors:a_length')

@@ -15,6 +15,12 @@ lower-cased text our tokenizer gives, references included), the in-family judge'
 tokenizer) mean NLL per token, the unigram entropy in nats, seq-rep-4 (1 - distinct 4-grams / 4-grams, Welleck et
 al., 2020) and distinct-1/2/3; MAUVE against the references when the `mauve` package is installed. The references
 are scored the same way. Means with 95% bootstrap intervals over prompts, and the per-sample values, as JSON.
+
+`score --postprocess module:function` names a function `f(prompt, continuation) -> str`, imported as `staticlm serve
+--postprocess` imports it. The judge then reads `f('', prompt)` followed by `f(prompt, continuation)`, and MAUVE the
+processed continuations, of samples and references alike; the scores on tokens do not change. The JSON records the
+function and what the judge read under `postprocess`; without the option it has no such key. Scores with a function
+are not comparable with scores without one, nor with another function's.
 """
 
 import argparse
@@ -28,8 +34,9 @@ import torch
 from datasets import load_from_disk
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
+from staticlm.cli.arguments import import_function
 from staticlm.evaluation import bootstrap_interval
-from staticlm.generator import TorchBackend
+from staticlm.generator import Postprocess, TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.block_sampler import Commit, TorchDenoiser, ar_generate, block_generate
 
@@ -98,8 +105,13 @@ def family_nll(model: StaticLMForCausalLM, tokens: np.ndarray, prompt: int, batc
     return np.concatenate(out)
 
 
-def texts(tokenizer: PreTrainedTokenizerBase, tokens: np.ndarray, prompt: int) -> tuple[list[str], list[str]]:
-    """The detokenized prompts, and the continuations as the text the whole row adds after its prompt."""
+def texts(
+    tokenizer: PreTrainedTokenizerBase, tokens: np.ndarray, prompt: int, postprocess: Postprocess | None = None
+) -> tuple[list[str], list[str]]:
+    """The detokenized prompts, and the continuations as the text the whole row adds after its prompt. With
+    `postprocess`, each continuation becomes `postprocess(prompt, continuation)` and each prompt `postprocess('',
+    prompt)`, so that the judge reads one text processed throughout rather than processed text after a lower-cased
+    prompt."""
     prompts, continuations = [], []
     for row in tokens:
         head = str(tokenizer.decode(row[:prompt].tolist(), skip_special_tokens=True))
@@ -107,7 +119,18 @@ def texts(tokenizer: PreTrainedTokenizerBase, tokens: np.ndarray, prompt: int) -
         prompts.append(head)
         tail = str(tokenizer.decode(row[prompt:].tolist(), skip_special_tokens=True))
         continuations.append(whole[len(head) :] if whole.startswith(head) else ' ' + tail)
+    if postprocess is not None:
+        continuations = [processed(postprocess, *pair) for pair in zip(prompts, continuations, strict=True)]
+        prompts = [processed(postprocess, '', head) for head in prompts]
     return prompts, continuations
+
+
+def processed(postprocess: Postprocess, prompt: str, continuation: str) -> str:
+    text = postprocess(prompt, continuation)
+    if not isinstance(text, str):
+        name = getattr(postprocess, '__qualname__', repr(postprocess))
+        raise TypeError(f'postprocess {name} returned {type(text).__name__}; it must return the text as a str')
+    return text
 
 
 def text_scores(tokens: np.ndarray, prompt: int) -> dict[str, np.ndarray]:
@@ -178,17 +201,26 @@ def sample(args: argparse.Namespace) -> None:
 
 
 def score(args: argparse.Namespace) -> None:
+    postprocess = None
+    if args.postprocess is not None:
+        try:
+            postprocess = import_function(args.postprocess, '--postprocess')
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     data = np.load(args.samples)
     tokens, references, prompt = data['tokens'], data['references'], int(data['prompt'])
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
     out: dict[str, Any] = {'setting': json.loads(str(data['setting'])), 'samples': len(tokens)}
+    if args.postprocess is not None:
+        # Unset, the key is left out, so that the output is byte for byte that of a run before the option existed.
+        out['postprocess'] = {'function': args.postprocess, 'judge_prompt': "postprocess('', prompt)"}
     systems = {'sample': tokens, 'reference': references}
     scores = {name: text_scores(rows, prompt) for name, rows in systems.items()}
     if args.judge:
         judge_tokenizer = AutoTokenizer.from_pretrained(args.judge)
         judge = AutoModelForCausalLM.from_pretrained(args.judge).eval().to(args.device)
         for name, rows in systems.items():
-            scores[name]['judge_nll'] = judge_nll(judge, judge_tokenizer, *texts(tokenizer, rows, prompt))
+            scores[name]['judge_nll'] = judge_nll(judge, judge_tokenizer, *texts(tokenizer, rows, prompt, postprocess))
     if args.family_judge:
         family = StaticLMForCausalLM.from_pretrained(args.family_judge).eval().to(args.device)
         for name, rows in systems.items():
@@ -199,7 +231,7 @@ def score(args: argparse.Namespace) -> None:
     except ImportError:
         out['mauve'] = None
     else:
-        sample_texts, reference_texts = (texts(tokenizer, rows, prompt)[1] for rows in systems.values())
+        sample_texts, reference_texts = (texts(tokenizer, rows, prompt, postprocess)[1] for rows in systems.values())
         device = 0 if args.device.startswith('cuda') else -1
         result = mauve.compute_mauve(
             p_text=sample_texts, q_text=reference_texts, featurize_model_name=args.judge, device_id=device
@@ -253,6 +285,13 @@ def main(argv: list[str] | None = None) -> None:
     judge.add_argument('--judge', help='A Hugging Face causal LM, such as gpt2-large.')
     judge.add_argument('--family_judge', help='A causal StaticLM of the same tokenizer.')
     judge.add_argument('--device', default='cpu')
+    judge.add_argument(
+        '--postprocess',
+        metavar='MODULE:FUNCTION',
+        help='A function of your own, function(prompt, continuation) -> str, applied to the continuation text of '
+        'every sample and reference before the judge and MAUVE read it; imported as staticlm serve imports it. The '
+        'scores on tokens do not change. Scores with a function are not comparable with scores without one.',
+    )
     args = parser.parse_args(argv)
     {'prompts': prompts, 'sample': sample, 'score': score}[args.command](args)
 
