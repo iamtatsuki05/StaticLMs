@@ -14,6 +14,7 @@ import pytest
 from datasets import Dataset, List, Value, load_from_disk
 from transformers import BertTokenizer
 
+import staticlm.data
 from staticlm.cli.arguments import DataTrainingArguments, TokenizeArguments
 from staticlm.cli.tokenize import tokenize
 from staticlm.data import (
@@ -480,19 +481,40 @@ def test_token_blocks_are_written_in_large_record_batches(tmp_path: Path, tokeni
     assert _batch_rows(directory) == [[len(_text_blocks(text, tokenizer, block_size=4))]]  # 1,000 rows each before
 
 
-def test_compacting_a_directory_keeps_its_rows_and_its_record(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+def _write_in_batches(directory: Path, rows: int) -> None:
+    """Write the data files of `directory` again in batches of `rows` rows, as an earlier version wrote them."""
+    for entry in json.loads((directory / 'state.json').read_text())['_data_files']:
+        path = directory / entry['filename']
+        table = pa.ipc.open_stream(pa.memory_map(str(path))).read_all().combine_chunks()
+        other = path.with_name('rewrite.arrow')
+        with pa.OSFile(str(other), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            for batch in table.to_batches(max_chunksize=rows):
+                writer.write_batch(batch)
+        other.replace(path)
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_compacting_a_directory_keeps_its_rows_and_its_record(
+    tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch, verified: bool
+) -> None:
+    monkeypatch.setattr(staticlm.data, 'BATCH_ROWS', 1000)
     rows = np.random.default_rng(0).integers(2, V, (2500, 4)).tolist()
     directory = tmp_path / 'old'
-    save_token_blocks(Dataset.from_dict({'input_ids': rows}), _info(tokenizer, 2500), directory)
-    for name in json.loads((directory / 'state.json').read_text())['_data_files']:  # as an earlier version wrote it
-        path = directory / name['filename']
-        table = pa.ipc.open_stream(pa.memory_map(str(path))).read_all()
-        with pa.OSFile(str(path), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
-            for batch in table.combine_chunks().to_batches(max_chunksize=1000):
-                writer.write_batch(batch)
-    assert _batch_rows(directory) == [[1000, 1000, 500]]
+    Dataset.from_dict({'input_ids': rows}).save_to_disk(directory, num_shards=2)
+    (directory / TOKEN_BLOCKS_INFO).write_text(_info(tokenizer, 2500).model_dump_json())
+    _write_in_batches(directory, 100)
+    if verified:
+        verify_token_blocks(str(directory))
+    assert _batch_rows(directory) == [[100] * 12 + [50], [100] * 12 + [50]]
 
-    compact_token_blocks(str(directory))
-    assert _batch_rows(directory) == [[2500]]
+    kept = compact_token_blocks(str(directory))
+    assert _batch_rows(directory) == [[1000, 250], [1000, 250]]
     assert read_token_blocks([str(directory)], tokenizer, 4, True, None)['input_ids'] == rows
     assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == max(map(max, rows))
+    # The old files stay beside the new ones, for a run that still reads them, until they are deleted.
+    assert sorted(Path(path).name for path in kept) == [
+        'data-00000-of-00002.arrow.uncompacted',
+        'data-00001-of-00002.arrow.uncompacted',
+    ]
+    assert all(Path(path).stat().st_size > 0 for path in kept)
+    assert compact_token_blocks(str(directory)) == []  # nothing left to do

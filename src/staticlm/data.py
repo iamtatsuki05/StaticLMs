@@ -15,6 +15,7 @@ holds the vocabulary, and `read_token_blocks` reads one or several of them, memo
 import hashlib
 import json
 import logging
+import os
 import shlex
 from collections.abc import Iterator, Sequence
 from functools import partial
@@ -421,7 +422,8 @@ def save_token_blocks(blocks: Dataset, info: TokenBlocksInfo, output_dir: Path) 
     """
     features = Features({'input_ids': List(Value(token_id_type(info.vocab_size)), length=info.block_size)})
     blocks.cast(features).save_to_disk(output_dir)
-    _rewrite_in_large_batches(output_dir)
+    for name in _data_file_names(output_dir):
+        _rewrite_in_large_batches(output_dir / name, keep_old=False)
     incomplete = output_dir / f'{TOKEN_BLOCKS_INFO}.incomplete'
     incomplete.write_text(info.model_dump_json(indent=2) + '\n')
     incomplete.rename(output_dir / TOKEN_BLOCKS_INFO)
@@ -429,43 +431,59 @@ def save_token_blocks(blocks: Dataset, info: TokenBlocksInfo, output_dir: Path) 
 
 BATCH_ROWS = 100_000
 """Rows per record batch of a token block directory's Arrow files. `save_to_disk` writes batches of 1,000 rows, and
-opening a directory reads every batch's header: on a network volume with nothing cached, 2.55 s for 1,392 batches
-(1.39M blocks of 512) and 0.05 s for 15."""
+opening a directory reads every batch's header: on a network volume with nothing cached, 2.55 s for a directory of
+1,392 batches (1.39M blocks of 512 in three files) and 0.05 s for 15."""
 
 
 def _data_file_names(directory: Path) -> list[str]:
     return [entry['filename'] for entry in json.loads((directory / 'state.json').read_text())['_data_files']]
 
 
-def _rewrite_in_large_batches(directory: Path) -> bool:
-    """Write each data file of `directory` again in record batches of `BATCH_ROWS` rows, under another name and
-    renamed into place (a process that has the old file mapped keeps reading it). The rows do not change.
+def _rewrite_in_large_batches(path: Path, keep_old: bool) -> bool:
+    """Write the Arrow data file `path` again in record batches of `BATCH_ROWS` rows, under another name and renamed
+    into place; the rows do not change. With `keep_old`, the old file stays as `<name>.uncompacted`, a hard link made
+    before the rename: a run on another node that has it mapped keeps reading it (over NFS, a file renamed over is
+    gone for every client).
 
     Returns:
-        Whether a file was written again.
+        Whether the file was written again (not when its batches are already as large as they can be).
     """
-    rewritten = False
-    for name in _data_file_names(directory):
-        path = directory / name
-        with pa.memory_map(str(path)) as source:
-            table = pa.ipc.open_stream(source).read_all()
-        if table.num_rows and max(batch.num_rows for batch in table.to_batches()) >= min(BATCH_ROWS, table.num_rows):
-            continue
-        partial = path.with_name(f'{name}.partial')
-        with pa.OSFile(str(partial), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
-            for batch in table.combine_chunks().to_batches(max_chunksize=BATCH_ROWS):
-                writer.write_batch(batch)
-        partial.replace(path)
-        rewritten = True
-    return rewritten
+    with pa.memory_map(str(path)) as source:
+        table = pa.ipc.open_stream(source).read_all()
+    if len(table.to_batches()) <= max(1, -(-table.num_rows // BATCH_ROWS)):
+        return False
+    partial = path.with_name(f'{path.name}.{os.getpid()}.partial')
+    with pa.OSFile(str(partial), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+        for start in range(0, table.num_rows, BATCH_ROWS):
+            # One batch in memory at a time, not a copy of the whole file.
+            writer.write_table(table.slice(start, BATCH_ROWS).combine_chunks())
+    if keep_old:
+        os.link(path, path.with_name(f'{path.name}.uncompacted'))
+    partial.replace(path)
+    return True
 
 
-def compact_token_blocks(directory: str) -> None:
+def compact_token_blocks(directory: str) -> list[str]:
     """Write the Arrow files of a token block directory of an earlier version again in record batches of
-    `BATCH_ROWS` rows, so that it opens fast, and record its largest id again (`verify_token_blocks`). The rows do not
-    change; a run that has the old files open keeps reading them."""
-    _rewrite_in_large_batches(Path(directory))
-    verify_token_blocks(directory)
+    `BATCH_ROWS` rows, so that it opens fast; the rows do not change. A valid `TOKEN_BLOCKS_VERIFIED` is written again
+    after each file with the new file's size and time (a run starting meanwhile is not stopped); without one, the
+    directory is verified at the end (`verify_token_blocks`).
+
+    Returns:
+        The old files kept beside the new ones (`<name>.uncompacted`), to delete once no run reads them.
+    """
+    root = Path(directory)
+    record = _valid_record(directory)
+    kept = []
+    for name in _data_file_names(root):
+        if _rewrite_in_large_batches(root / name, keep_old=True):
+            kept.append(str(root / f'{name}.uncompacted'))
+            if record is not None:
+                record = VerifiedTokenBlocks(largest_id=record.largest_id, files=_arrow_files(directory))
+                _write_record(directory, record)
+    if record is None:
+        verify_token_blocks(directory)
+    return kept
 
 
 def _token_block_parts(
@@ -534,7 +552,7 @@ def _arrow_files(directory: str) -> dict[str, tuple[int, int]]:
 
 
 def _verify_again(directory: str) -> str:
-    code = f'from staticlm.data import verify_token_blocks; verify_token_blocks({directory!r})'
+    code = f'from staticlm.data import verify_token_blocks; verify_token_blocks({json.dumps(directory)})'
     return f'read all its blocks again with python -c {shlex.quote(code)}, or write the directory again'
 
 
@@ -553,10 +571,26 @@ def verify_token_blocks(directory: str) -> VerifiedTokenBlocks:
     record = VerifiedTokenBlocks(largest_id=_largest_id(load_from_disk(directory)), files=files)
     if _arrow_files(directory) != files:
         raise RuntimeError(f'the files of {directory} changed while they were read')
-    partial = Path(directory) / f'{TOKEN_BLOCKS_VERIFIED}.partial'
+    _write_record(directory, record)
+    return record
+
+
+def _write_record(directory: str, record: VerifiedTokenBlocks) -> None:
+    partial = Path(directory) / f'{TOKEN_BLOCKS_VERIFIED}.{os.getpid()}.partial'
     partial.write_text(record.model_dump_json(indent=2) + '\n')
     partial.replace(Path(directory) / TOKEN_BLOCKS_VERIFIED)
-    return record
+
+
+def _valid_record(directory: str) -> VerifiedTokenBlocks | None:
+    """The directory's `TOKEN_BLOCKS_VERIFIED` if it has one that matches its files, else None."""
+    record_file = Path(directory) / TOKEN_BLOCKS_VERIFIED
+    if not record_file.is_file():
+        return None
+    try:
+        record = VerifiedTokenBlocks.model_validate_json(record_file.read_text())
+    except ValidationError:
+        return None
+    return record if record.files == _arrow_files(directory) else None
 
 
 def _check_ids(
