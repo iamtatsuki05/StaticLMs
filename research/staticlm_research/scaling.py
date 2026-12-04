@@ -705,7 +705,7 @@ def _cell_grid(
         'group': group,
         'entry': 'research',
         'evals': str(recipe.context),
-        'train_config': f'{recipe.checkout}/examples/config/train/lm_baseline_fineweb_blocks.yaml',
+        'train_config': f'{recipe.checkout}/research/config/grid/base.yaml',
         'flags': common_flags(recipe.context)
         if downstream
         else common_flags(recipe.context).replace(f' {DOWNSTREAM}', ''),

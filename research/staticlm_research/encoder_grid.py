@@ -109,7 +109,7 @@ COMMON = (
     '--max_grad_norm 1.0 --bf16 true --torch_compile true --eval_strategy steps --max_eval_samples 4033 '
     '--per_device_eval_batch_size 64 --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
 )
-TRAIN_CONFIG = 'code/examples/config/train/lm_baseline_fineweb_blocks.yaml'
+TRAIN_CONFIG = 'code/research/config/grid/base.yaml'
 
 
 def head(d: int) -> int:

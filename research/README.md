@@ -352,6 +352,8 @@ The entry points take every argument of `staticlm train` and `staticlm eval` (se
 
 The shipped training configs are in `research/config/train/`: `default.yaml` and `prelim_repro.yaml` for the decoder, `lm_span.yaml` and `lm_flow.yaml` for the two-stage language model, and `distributed.yaml` (the default recipe with `global_batch_size: 1024`) for multi-GPU runs. The evaluation configs are `research/config/eval/default.yaml` for the decoder and `research/config/eval/lm_generation.yaml` for generation from `lm_flow.yaml`.
 
+Every run that the grid generators write (`staticlm_research.scaling`, `.encoder_grid`, `.block_grid`) starts from `research/config/grid/base.yaml`, which states what those runs would otherwise take from a library example or a default: the static table's revision, `optim`, `adam_epsilon`, `logging_nan_inf_filter` and the rest. `research/tests/test_grid_arguments.py` holds the arguments every such run resolves to, so a changed default or example fails it; after a change meant to move them, write the reference again with `WRITE_GRID_ARGUMENTS=1 pytest research/tests/test_grid_arguments.py`.
+
 ### Training arguments (`ResearchTrainingArguments`)
 
 | Argument | Default | Meaning |
