@@ -120,6 +120,13 @@ def test_logging_replaces_the_scores_and_removes_those_no_longer_computed(
 
     (init,) = started
     assert init['group'] == 'p2-glue' and init['resume'] == 'allow' and init['id'].startswith('p2glue-')
+    # The record test cannot see statistics a short run never sampled, so the settings themselves are checked.
+    assert {key: init['settings'][key] for key in ('x_disable_stats', 'x_disable_machine_info', 'x_disable_meta')} == {
+        'x_disable_stats': True,
+        'x_disable_machine_info': True,
+        'x_disable_meta': True,
+    }
+    assert init['settings']['disable_git'] is True and init['settings']['host'] == 'p2-glue'
     assert set(summary) == {
         '_runtime',
         'glue/rte',
