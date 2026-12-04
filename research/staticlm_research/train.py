@@ -7,6 +7,7 @@ whole spans for a span_lm model, and the flow standardization fitted on training
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,7 @@ from staticlm.cli.train import (
     build_model,
     build_training_inputs,
     check_global_batch_size,
+    end_distributed,
     log_model,
     save_final_model,
 )
@@ -460,7 +462,13 @@ def train(arguments: ParsedArguments) -> Path:
                 check_same_run(recorded, identity)
         elif args.should_save:  # the main process writes the run's files, under DDP too
             output_dir.mkdir(parents=True, exist_ok=True)
-            (output_dir / IDENTITY).write_text(json.dumps(identity, indent=2) + '\n')
+            # Renamed into place: another process of a DDP run that finds the file reads all of it, not an empty one.
+            partial = output_dir / f'{IDENTITY}.partial'
+            with partial.open('w') as file:
+                file.write(json.dumps(identity, indent=2) + '\n')
+                file.flush()
+                os.fsync(file.fileno())
+            partial.replace(output_dir / IDENTITY)
         # Written before training, so that a job killed before it stops on its own still leaves a resumable run; a
         # later chunk keeps the step of the last complete checkpoint there.
         if args.should_save and not (output_dir / INCOMPLETE).exists():
@@ -495,6 +503,7 @@ def main(argv: list[str] | None = None) -> None:
         transformers.utils.logging.set_verbosity_info()
     set_up_logging(training_args.get_process_log_level(), ('staticlm', 'staticlm_research'))
     train(arguments)
+    end_distributed()
 
 
 if __name__ == '__main__':

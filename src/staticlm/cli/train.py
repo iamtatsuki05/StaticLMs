@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
+import torch
 from datasets import Dataset, IterableDataset
 from transformers import (
     AutoConfig,
@@ -307,6 +308,20 @@ def save_final_model(trainer: StaticLMTrainer) -> Path:
     assert output_dir is not None  # TrainingArguments fills in a default
     logger.info(f'Saved model to {output_dir}')
     return Path(output_dir)
+
+
+def end_distributed() -> None:
+    """Wait for every process of a distributed run, then end its process group; nothing in a single process.
+
+    Repeated two-process gloo runs of the DDP tests of research/tests/test_time_limit.py on Linux aborted while
+    exiting (SIGABRT, "terminate called without an active exception", no Python frame), after their work was done, in
+    3 of 60 that left without ending the group and 6 of 240 that ended it without the wait; with the wait, 0 of 220.
+    Which native thread aborts was not found, and NCCL was not measured. The other processes wait here while the main
+    process saves the final model and removes the checkpoints, up to the process group's timeout.
+    """
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        torch.distributed.barrier()
+        torch.distributed.destroy_process_group()
 
 
 def train(arguments: ParsedArguments) -> Path:

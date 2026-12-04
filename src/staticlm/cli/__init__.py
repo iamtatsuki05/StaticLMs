@@ -52,7 +52,7 @@ def _tokenize(argv: list[str]) -> None:
 
 def _train(argv: list[str]) -> None:
     from staticlm.cli.arguments import ArgumentsError, parse_arguments
-    from staticlm.cli.train import train
+    from staticlm.cli.train import end_distributed, train
 
     try:
         arguments = parse_arguments(argv, prog='staticlm train')
@@ -64,6 +64,7 @@ def _train(argv: list[str]) -> None:
         transformers.utils.logging.set_verbosity_info()
     set_up_logging(training_args.get_process_log_level())
     train(arguments)
+    end_distributed()
 
 
 def _evaluate(argv: list[str]) -> None:
