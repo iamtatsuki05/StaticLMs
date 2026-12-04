@@ -7,7 +7,8 @@
 Each model is a size of the lfm2 ladder (`scaling.SIZE[...].lfm2_config()`) with random weights (seed 0), or a saved
 `StaticLMForCausalLM` given as `--model NAME=DIR` (only read). It is exported under `--work` (a temporary directory by
 default) with `export_onnx_model` and `export_dynamic_quantized_onnx_model(layers=...)` for each `--quantize`, and
-opened with `OnnxBackend.from_pretrained(..., num_threads=...)`. Per model, int8 setting and thread count:
+opened with `OnnxBackend.from_pretrained` on `step_time.session_options` of each thread count, as every session here.
+Per model, int8 setting and thread count:
 
 - `step`: one call of the graph with L new positions after a cache of C, as a tuned decoder runs it: every input and
   output bound once with IOBinding to preallocated arrays, the cache buffers holding the C positions and room for
@@ -59,6 +60,7 @@ from onnxruntime.quantization import QuantType, quantize_dynamic
 from staticlm import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
 from staticlm.backend.onnx import OnnxBackend
 from staticlm_research.scaling import SIZE
+from staticlm_research.step_time import CONDITIONS, session_options
 
 FIELDS = ['model', 'quantize', 'threads', 'what', 'context', 'positions', 'round', 'ms']
 SAMPLE_ROWS = (1, 4, 16)
@@ -277,13 +279,13 @@ def bench(
     for quantize in args.quantize:
         export_dynamic_quantized_onnx_model(str(model_dir), layers=quantize)
         for threads in args.threads:
-            backend = OnnxBackend.from_pretrained(str(model_dir), quantize=quantize, num_threads=threads)
-            options = ort.SessionOptions()
-            options.intra_op_num_threads = threads
-            # Its idle threads would otherwise spin on the cores the step's own pool runs on (round times of one
-            # step value fell into two clusters 2x apart at 4 threads).
-            options.add_session_config_entry('session.intra_op.allow_spinning', '0')
-            output = ort.InferenceSession(str(output_path), options, providers=['CPUExecutionProvider'])
+            backend = OnnxBackend.from_pretrained(
+                str(model_dir), quantize=quantize, session_options=session_options(threads)
+            )
+            # The options of the step's own session: their times are added and subtracted.
+            output = ort.InferenceSession(
+                str(output_path), session_options(threads), providers=['CPUExecutionProvider']
+            )
             states = {c: prefill(backend.session, ids) for c, ids in contexts.items()}
             for c in args.contexts:
                 for n in args.positions:
@@ -374,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         # Names only: a directory would put a user name into the record.
         'arguments': {k: v for k, v in vars(args).items() if k not in ('out', 'work', 'model', 'models')},
         'models': [name if name == source else f'{name} (saved model)' for name, source in args.models],
+        'spinning': CONDITIONS['spinning'],
     }
     rows = sample_rows(args.rounds, args.calls, args.vocab)
     profiles: list[dict[str, Any]] = []

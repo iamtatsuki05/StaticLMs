@@ -11,7 +11,9 @@ The model's weights, config and tokenizer are copied to a temporary directory an
    tokens must be identical.
 2. Cross-entropy of the first `--blocks` blocks of 512 tokens, cut as `staticlm eval` cuts them with
    `add_special_tokens: true` (`group_texts` over batches of 1,000 texts): the PyTorch model on whole blocks in
-   float32, and each graph fed one token at a time from an empty cache. The float graph must be within 1e-4.
+   float32, and each graph fed one token at a time from an empty cache, the int8 graph one block at a time as a
+   single request decodes (dynamic quantization scales a layer's input over the whole batch). The float graph must be
+   within 1e-4.
 
 Exits 1 when a check fails.
 """
@@ -100,7 +102,11 @@ def main() -> None:
         graphs: tuple[tuple[str, QuantizedLayers | None], ...] = (('float', None), ('int8-output', 'output'))
         for name, quantize in graphs:
             backend = OnnxBackend.from_pretrained(directory, quantize=quantize)
-            ce = onnx_ce(backend, blocks)
+            ce = (
+                onnx_ce(backend, blocks)
+                if quantize is None
+                else float(np.mean([onnx_ce(backend, b[None]) for b in blocks]))
+            )
             line = (
                 f'{name}\tdev ce of {len(blocks)} blocks {ce:.6f}\tpytorch {reference:.6f}\tdiff {ce - reference:+.2e}'
             )

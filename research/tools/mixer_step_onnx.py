@@ -12,12 +12,15 @@ For each model, into a temporary directory (the run directories are only read):
    for a mixer body, as `recurrent_step_onnx.py` does; `export_dynamic_quantized_onnx_model(layers='output')` for a
    staticlm export, which also checks its graph against the model).
 2. Mixer bodies: checks the float graph, fed one token at a time over the first `--check_blocks` dev blocks of 512
-   (cut as `staticlm eval` cuts them), against the PyTorch model on whole blocks; exits 1 above 1e-4 in CE.
+   (cut as `staticlm eval` cuts them), against the PyTorch model on whole blocks; exits 1 above 1e-4 in CE. The int8
+   graph's CE is printed beside it, each block scored alone as a single request decodes (dynamic quantization scales
+   a layer's input over the whole batch).
 3. Times one 512-token text (the first of the data with 512 tokens, no special tokens) one token at a time from the
-   initial state, each step's `session.run` timed (`TimedSession`; the runners' Python bookkeeping, which differs
-   between staticlm's backend and `MixerRunner`, is left out). The
-   models are interleaved: every round runs one pass of every model, graph and thread count, so that a change of the
-   node's load reaches all of them alike; the first round warms up. Reported per model, graph and thread count: the
+   initial state, a step as `staticlm_research.step_time` defines it: one call of the runner (`MixerRunner.logits` or
+   staticlm's `OnnxBackend.logits`), its cache bookkeeping included. The models are interleaved: every round runs one
+   pass of every model, graph and thread count, in an order reversed every round, so that a change of the node's load
+   reaches all of them alike; the first round warms up. Reported per model, graph and thread count, with the
+   definition and the protocol (`step_time.CONDITIONS`, `reps`): the
    median over rounds of the mean step time over positions 1-64, 65-272, 448-510 and 1-510 (the step at index t reads
    t earlier tokens), and the graph's node count. `--length L` (above 512) decodes L random token ids instead, for
    random-weight models whose configs accept L positions, and reports positions 1-64, the last 64 and all.
@@ -25,10 +28,8 @@ For each model, into a temporary directory (the run directories are only read):
 
 import argparse
 import json
-import statistics
 import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ from staticlm import StaticLMForCausalLM
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
 from staticlm_research.analyses import export_graphs, graph_file
 from staticlm_research.mixer_body import MixerBody, MixerStep
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
 
 BLOCK = 512
 RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511), 'ctx1-510': (1, 511)}
@@ -100,32 +102,11 @@ def export_step(step: MixerStep, path: Path) -> None:
     program.save(str(path))
 
 
-class TimedSession:
-    """An ONNX Runtime session that records how long each `run` takes, so that every graph is timed on the same
-    span whatever Python bookkeeping its runner does around it (staticlm's `OnnxBackend` builds masks each step)."""
-
-    def __init__(self, inner: ort.InferenceSession) -> None:
-        self.inner = inner
-        self.times: list[float] = []
-
-    def get_inputs(self) -> Any:
-        return self.inner.get_inputs()
-
-    def get_outputs(self) -> Any:
-        return self.inner.get_outputs()
-
-    def run(self, output_names: Any, feed: dict[str, np.ndarray]) -> Any:
-        start = time.perf_counter()
-        out = self.inner.run(output_names, feed)
-        self.times.append(time.perf_counter() - start)
-        return out
-
-
 class MixerRunner:
     """Runs an exported `MixerStep` one token at a time, keeping its states as numpy arrays and growing its cache
     buffers by `CACHE_CHUNK` positions."""
 
-    def __init__(self, session: TimedSession, step: MixerStep, batch_size: int) -> None:
+    def __init__(self, session: ort.InferenceSession, step: MixerStep, batch_size: int) -> None:
         self.session, self.step, self.batch_size = session, step, batch_size
         self.reset()
 
@@ -157,25 +138,29 @@ class MixerRunner:
         return out[0]
 
 
-def session(path: Path, threads: int) -> TimedSession:
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = threads
-    return TimedSession(ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider']))
+def session(path: Path, threads: int) -> ort.InferenceSession:
+    return ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
 
 
 def node_count(path: Path) -> int:
     return len(onnx.load(str(path)).graph.node)
 
 
-def check(model: StaticLMForCausalLM, step: MixerStep, path: Path, blocks: np.ndarray) -> tuple[float, float]:
-    """Dev CE of the graph fed one token at a time, and of the PyTorch model on whole blocks."""
+def check(
+    model: StaticLMForCausalLM, step: MixerStep, path: Path, blocks: np.ndarray, alone: bool = False
+) -> tuple[float, float]:
+    """Dev CE of the graph fed one token at a time, the blocks together or, with `alone`, each in a call of its own;
+    and of the PyTorch model on whole blocks."""
     with torch.no_grad():
         reference = sum(model(torch.from_numpy(b[None]), labels=torch.from_numpy(b[None])).loss.item() for b in blocks)
-    runner = MixerRunner(session(path, 4), step, len(blocks))
+    sess = session(path, 4)
     total = 0.0
-    for t in range(BLOCK - 1):
-        scores = torch.from_numpy(runner.logits(blocks[:, t : t + 1])).double()
-        total += torch.nn.functional.cross_entropy(scores, torch.from_numpy(blocks[:, t + 1]), reduction='sum').item()
+    for rows in [b[None] for b in blocks] if alone else [blocks]:
+        runner = MixerRunner(sess, step, len(rows))
+        for t in range(BLOCK - 1):
+            scores = torch.from_numpy(runner.logits(rows[:, t : t + 1])).double()
+            target = torch.from_numpy(rows[:, t + 1])
+            total += torch.nn.functional.cross_entropy(scores, target, reduction='sum').item()
     return total / (len(blocks) * (BLOCK - 1)), reference / len(blocks)
 
 
@@ -192,17 +177,10 @@ def timing_ids(tokenizer: PreTrainedTokenizerBase, texts: list[str], length: int
 
 
 def one_pass(runner: Any, ids: np.ndarray, staticlm_backend: bool) -> list[float]:
-    """The time of each step's `session.run` over `ids`, decoded from the initial state."""
-    runner.reset()
-    runner.session.times.clear()
-    for t in range(ids.shape[1] - 1):
-        if staticlm_backend:
-            scores = runner.logits(ids[:, t : t + 1], np.full((1, 1), t, dtype=np.int64))
-        else:
-            scores = runner.logits(ids[:, t : t + 1])
-    if not np.isfinite(scores).all():
-        raise ValueError('the graph gave a score that is not finite')
-    return list(runner.session.times)
+    """The time of each step over `ids`, decoded from the initial state (`step_time.decode_pass`)."""
+    if staticlm_backend:
+        return decode_pass(runner.reset, runner.logits, ids)
+    return decode_pass(runner.reset, lambda tokens, _: runner.logits(tokens), ids)
 
 
 def main() -> None:
@@ -237,7 +215,7 @@ def main() -> None:
                 if args.check_blocks:
                     blocks = dev_blocks(tokenizer, texts, args.check_blocks)
                     for graph, path in graphs.items():
-                        onnx_ce, torch_ce = check(model, step, path, blocks)
+                        onnx_ce, torch_ce = check(model, step, path, blocks, alone=graph != 'float')
                         failed = graph == 'float' and not abs(onnx_ce - torch_ce) <= TOLERANCE
                         status |= failed
                         print(f'{name}\t{graph}\tdev ce of {len(blocks)} blocks {onnx_ce:.6f}\tpytorch {torch_ce:.6f}'
@@ -255,18 +233,13 @@ def main() -> None:
                         runners.append((name, label, threads, OnnxBackend(session(path, threads)), True))
                     print(f'{name}\t{label}\tnodes {node_count(path)}', flush=True)
         assert ids is not None
-        passes: dict[int, list[list[float]]] = {i: [] for i in range(len(runners))}
-        for round_ in range(args.reps + 1):
-            for i, (_, _, _, runner, backend) in enumerate(runners):
-                times = one_pass(runner, ids, backend)
-                if round_:  # the first round warms up
-                    passes[i].append(times)
+        passes = alternate(dict(enumerate(runners)), lambda entry: one_pass(entry[3], ids, entry[4]), args.reps)
         for i, (name, graph, threads, _, _) in enumerate(runners):
             row: dict[str, Any] = {'model': name, 'graph': graph, 'threads': threads, 'length': args.length}
-            for label, (low, high) in ranges(args.length).items():
-                per_pass = [1000 * statistics.fmean(p[low:high]) for p in passes[i]]
-                row[f'{label}_ms'] = statistics.median(per_pass)
-                row[f'{label}_range'] = [min(per_pass), max(per_pass)]
+            row |= CONDITIONS | {'reps': args.reps}
+            for label, (median, low, high) in range_medians(passes[i], ranges(args.length)).items():
+                row[f'{label}_ms'] = median
+                row[f'{label}_range'] = [low, high]
             rows.append(row)
             cells = '\t'.join(f'{label} {row[f"{label}_ms"]:.3f}' for label in ranges(args.length))
             print(f'{name}\t{graph}\tthreads {threads}\t{cells}', flush=True)

@@ -18,9 +18,10 @@ scores depend on the other rows of its batch); `int8_static`, ONNX Runtime's sta
 as the dynamic graphs' do). The embedding tables stay float32 in all. Every analysis of the graphs needs
 `--train_blocks`.
 
-The timed analyses run every graph in turn, the order reversed every round, a warm-up round and `REPS` timed rounds,
-and report the median over rounds and the rounds' range over it (`_spread`), at 1 and 4 intra-op threads. `REPS` is
-even, so that every graph takes each place in the order as often as the place opposite it.
+The timed analyses time a step as `staticlm_research.step_time` defines it (one call of `OnnxBackend.logits`), run
+every graph in turn, the order reversed every round, a warm-up round and `REPS` timed rounds, and report the median
+over rounds and the rounds' range over it (`_spread`), at 1 and 4 intra-op threads. `REPS` is even, so that every
+graph takes each place in the order as often as the place opposite it.
 
 - `latency` (E8): the decode step, one dev text of 512 tokens fed one token at a time from an empty cache, batch 1,
   the mean step time in each range of context lengths (`STEP_RANGES`). Per byte: the time per token divided by the dev
@@ -37,7 +38,8 @@ even, so that every graph takes each place in the order as often as the place op
   and after decoding 512 positions at batch `MEMORY_BATCHES`; the bytes of the cache those positions fill, and of the
   graph's weights. The probe allocates the cache once for all positions; `OnnxBackend` grows it with copies.
 - `profile` (E8): ONNX Runtime's profile of one decode pass after a warm-up pass, one thread, each graph: the
-  milliseconds per step and the share of kernel time by operator type, and the share of the nodes that write a
+  milliseconds of ONNX Runtime's own run per step (`step_ms`, inside the session, so shorter than the step time of the
+  other analyses) and the share of kernel time by operator type, and the share of the nodes that write a
   vocabulary-wide output (the output layer's products and bias; the quantization of its input is not counted).
 - `int8`: on the first `QUALITY_BLOCKS` dev blocks, the cross-entropy of each graph, scored by feeding each block one
   position at a time at batch 1 as a single request decodes, its change from `fp32` with a 95% bootstrap interval over
@@ -90,6 +92,7 @@ from staticlm.data import DataArguments, load_blocks, load_raw_dataset, read_tok
 from staticlm.evaluation import bootstrap_interval, token_cross_entropy
 from staticlm.models.static_lm.modeling_static_lm import ProjectedInput
 from staticlm_research import input_variants, ort_probe
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
 
 BLOCK = 512
 DEV_BLOCKS = 4033
@@ -97,7 +100,7 @@ DEV_BLOCKS = 4033
 RANK_EDGES = (10, 100, 1000, 10000)
 """The frequency buckets: token ranks 1-10, 11-100, 101-1,000, 1,001-10,000 and the rest, ranked by the counts of the
 training blocks (ties to the smaller id). Fixed so that every cell is cut the same way."""
-STEP_RANGES = ((1, 65), (65, 273), (448, 511))
+STEP_RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511)}
 """Context lengths whose decode steps are averaged, as in the earlier CPU jobs (`bench_step.py`)."""
 THREADS = (1, 4)
 REPS = 4
@@ -394,8 +397,7 @@ def open_backend(directory: Path, graph: str, threads: int = 1, options: Any = N
     import onnxruntime as ort
 
     if options is None:
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
+        options = session_options(threads)
     path = str(graph_file(directory, graph))
     return OnnxBackend(ort.InferenceSession(path, options, providers=['CPUExecutionProvider']))
 
@@ -417,22 +419,15 @@ def checked(scores: np.ndarray) -> np.ndarray:
     return scores
 
 
-def decode_pass(backend: OnnxBackend, ids: np.ndarray) -> list[float]:
+def backend_pass(backend: OnnxBackend, ids: np.ndarray) -> list[float]:
     """Step times in seconds of `ids` `(B, T)` fed one position at a time from an empty cache (`T - 1` steps)."""
-    backend.reset()
-    times = []
-    for t in range(ids.shape[1] - 1):
-        start = time.perf_counter()
-        scores = backend.logits(ids[:, t : t + 1], np.full((len(ids), 1), t, dtype=np.int64))
-        times.append(time.perf_counter() - start)
-    checked(scores)
-    return times
+    return decode_pass(backend.reset, backend.logits, ids)
 
 
 def prefill_round(backend: OnnxBackend, ids: np.ndarray) -> dict[str, float]:
     """One round of `prefill`: a decode pass over `ids` `(1, T)`, then `PROMPT_CALLS` calls on each of `PROMPTS`; the
     milliseconds of the first steps of the pass (`stepwise<P>`) and of one call (`ttft<P>`)."""
-    times = decode_pass(backend, ids)
+    times = backend_pass(backend, ids)
     result = {f'stepwise{prompt}': 1000 * sum(times[:prompt]) for prompt in PROMPTS}
     for prompt in PROMPTS:
         positions = np.arange(prompt, dtype=np.int64)[None]
@@ -445,29 +440,13 @@ def prefill_round(backend: OnnxBackend, ids: np.ndarray) -> dict[str, float]:
     return result
 
 
-def alternate[T](
-    backends: dict[str, OnnxBackend], measure: Callable[[OnnxBackend], T], reps: int
-) -> dict[str, list[T]]:
-    """`reps` measurements of each backend after a warm-up round, the backends in turn and their order reversed every
-    round, so that a drift of the machine falls on all of them alike."""
-    results: dict[str, list[T]] = {name: [] for name in backends}
-    names = list(backends)
-    for round_ in range(reps + 1):
-        for name in names if round_ % 2 == 0 else names[::-1]:
-            value = measure(backends[name])
-            if round_:
-                results[name].append(value)
-    return results
-
-
-def range_medians(passes: list[list[float]]) -> dict[str, tuple[float, float]]:
-    """For each of `STEP_RANGES`, labelled `ctx<first>-<last>` (the step at index `t` reads a context of `t` tokens):
-    the median over passes of the mean step time in milliseconds, and the passes' range over that median."""
-    medians = {}
-    for low, high in STEP_RANGES:
-        per_pass = [1000 * statistics.fmean(times[low:high]) for times in passes]
-        medians[f'ctx{low}-{high - 1}'] = median_spread(per_pass)
-    return medians
+def pass_medians(passes: list[list[float]]) -> dict[str, tuple[float, float]]:
+    """For each of `STEP_RANGES` (the step at index `t` reads a context of `t` tokens): the median over passes of the
+    mean step time in milliseconds, and the passes' range over that median."""
+    return {
+        label: (median, (high - low) / median)
+        for label, (median, low, high) in range_medians(passes, STEP_RANGES).items()
+    }
 
 
 def median_spread(values: list[float]) -> tuple[float, float]:
@@ -481,8 +460,8 @@ def latency_metrics(directory: Path, ids: np.ndarray, per_token_bytes: float) ->
         metrics[f'{graph}_file_mb'] = graph_file(directory, graph).stat().st_size / 1e6
     for threads in THREADS:
         backends = {graph: open_backend(directory, graph, threads) for graph in GRAPHS}
-        for graph, passes in alternate(backends, partial(decode_pass, ids=ids), REPS).items():
-            for label, (median, spread) in range_medians(passes).items():
+        for graph, passes in alternate(backends, partial(backend_pass, ids=ids), REPS).items():
+            for label, (median, spread) in pass_medians(passes).items():
                 key = f'{graph}_t{threads}_{label}'
                 metrics[f'{key}_ms_per_token'] = median
                 metrics[f'{key}_ms_per_byte'] = median / per_token_bytes
@@ -509,8 +488,8 @@ def throughput_metrics(directory: Path, ids: np.ndarray) -> dict[str, float]:
     for threads in THREADS:
         backends = {graph: open_backend(directory, graph, threads) for graph in GRAPHS}
         for batch in BATCHES:
-            for graph, passes in alternate(backends, partial(decode_pass, ids=ids[:batch]), REPS).items():
-                for label, (median, spread) in range_medians(passes).items():
+            for graph, passes in alternate(backends, partial(backend_pass, ids=ids[:batch]), REPS).items():
+                for label, (median, spread) in pass_medians(passes).items():
                     key = f'{graph}_t{threads}_b{batch}_{label}'
                     metrics[f'{key}_ms_per_step'] = median
                     metrics[f'{key}_tokens_per_s'] = 1000 * batch / median
@@ -545,7 +524,7 @@ def profile_metrics(directory: Path, ids: np.ndarray, vocab_size: int) -> dict[s
         options.profile_file_prefix = str(directory / f'profile_{graph}')
         backend = open_backend(directory, graph, options=options)
         for _ in range(2):
-            decode_pass(backend, ids)
+            backend_pass(backend, ids)
         events = json.loads(Path(backend.session.end_profiling()).read_text())
         metrics |= {f'{graph}_{key}': value for key, value in profile_shares(events, ids.shape[1] - 1, vocab_size)}
     return metrics
@@ -625,14 +604,20 @@ def cpu_conditions() -> dict[str, Any]:
 
 def graph_conditions(analysis: str) -> dict[str, Any]:
     """What an analysis of the graphs records of its protocol, besides the machine."""
-    timed: dict[str, Any] = {'threads': list(THREADS), 'reps': REPS, 'order': 'graphs in turn, reversed every round'}
-    ranges: dict[str, Any] = {'step_ranges': [f'{low}-{high - 1}' for low, high in STEP_RANGES]}
+    timed: dict[str, Any] = CONDITIONS | {'threads': list(THREADS), 'reps': REPS}
+    ranges: dict[str, Any] = {'step_ranges': [label.removeprefix('ctx') for label in STEP_RANGES]}
     protocols: dict[str, dict[str, Any]] = {
         'latency': timed | ranges | {'batch': 1, 'tokens_fed': BLOCK - 1},
         'prefill': timed | {'batch': 1, 'prompts': list(PROMPTS), 'calls_per_prompt': PROMPT_CALLS},
         'throughput': timed | ranges | {'batches': list(BATCHES), 'tokens_fed': BLOCK - 1},
         'memory': {'threads': [1], 'batches': list(MEMORY_BATCHES), 'positions': BLOCK},
-        'profile': {'threads': [1], 'reps': 1, 'batch': 1, 'tokens_fed': BLOCK - 1},
+        'profile': {
+            'threads': [1],
+            'reps': 1,
+            'batch': 1,
+            'tokens_fed': BLOCK - 1,
+            'step_ms': 'onnxruntime model_run',
+        },
         'int8': {'batch': 1, 'dev_blocks': QUALITY_BLOCKS},
         'int8_suite': {'suite': 'training', 'batch': 1, 'torch_batch': SUITE_BATCH},
     }
