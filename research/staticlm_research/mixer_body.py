@@ -16,7 +16,6 @@ in plain PyTorch, so that they train without a compiled kernel. On CUDA, `rwkv7_
 flash-linear-attention's chunked kernel instead (`fla_rwkv7`; the optional `fla-core`).
 """
 
-import math
 from typing import Any, Protocol, cast
 
 import torch
@@ -181,7 +180,9 @@ def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Te
     `(B, T, heads, d)` instead of `(B, heads, T, d)`.
 
     `log_w` stays in float32; the rest go in `q`'s dtype (bf16 under autocast; in float32, FLA's products round
-    to TF32 and it warns). The bound `log_w >= LOG_DECAY_MIN`, which `log_decay` guarantees, lets the kernel take chunks of 64 positions on tensor cores, as FLA's own RWKV-7 layer does.
+    to TF32 and it warns). FLA's default chunks of 16 positions: the chunks of 64 that FLA's own RWKV-7 layer asks
+    for (`safe_gate`, `lower_bound`, `chunk_size=64`) made the recurrence 5.8x slower on an A100 (164.6 against
+    28.2 ms forward and backward per layer at 128 x 2,048 x 4 heads).
 
     Raises:
         ImportError: Without flash-linear-attention's kernels.
@@ -194,9 +195,7 @@ def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Te
             "staticlm extra 'fla'), on a machine with CUDA and Triton"
         ) from error
     k, v, a, b = (t.to(q.dtype) for t in (k, v, a, b))
-    out, _ = chunk_rwkv7(
-        q, log_w.float(), k, v, a, b, scale=1.0, safe_gate=True, lower_bound=LOG_DECAY_MIN, chunk_size=64
-    )
+    out, _ = chunk_rwkv7(q, log_w.float(), k, v, a, b, scale=1.0)
     return out
 
 
@@ -218,10 +217,6 @@ def decay_init(width: int, head_dim: int, depth: float) -> torch.Tensor:
     zigzag = ((n % head_dim) - (head_dim - 1) / 2) / ((head_dim - 1) / 2)
     zigzag = zigzag * zigzag.abs()
     return -6 + 6 * (n / (width - 1)) ** (1 + depth**0.3) + 0.5 + zigzag * 2.5
-
-
-LOG_DECAY_MIN = -math.exp(-0.5)
-"""The lower end of `log_decay`'s range."""
 
 
 def log_decay(w: torch.Tensor) -> torch.Tensor:

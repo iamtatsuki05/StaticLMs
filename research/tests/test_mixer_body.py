@@ -323,7 +323,7 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
     length: int, compiled: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Logits and every gradient of a 3-layer RWKV-7 body under bf16 autocast, as the grid trains it: FLA's kernel
-    (bf16 inputs, chunks of 64; eager and under torch.compile, which stops at FLA's call) against `dplr_chunked`
+    (bf16 inputs, chunks of 16; eager and under torch.compile, which stops at FLA's call) against `dplr_chunked`
     (float32, chunks of 16), from the same weights. Under bf16 autocast a change as small as rounding the
     recurrence's inputs to bf16 moves the logits by about 1% and some gradients by 4-7% (measured on an A100), so
     the bound is that change itself: the plain kernel fed the same bf16-rounded inputs. FLA may differ from the plain
@@ -341,10 +341,8 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
     models['dplr_chunked'].zero_grad()
 
     def rounded(*inputs: torch.Tensor) -> torch.Tensor:
-        q, k, v, log_w, a, b = inputs
-        return dplr_chunked(
-            *(t.to(torch.bfloat16) for t in (q, k, v)), log_w, a.to(torch.bfloat16), b.to(torch.bfloat16)
-        )
+        q, k, v, log_w, a, b = (t if t is inputs[3] else t.to(torch.bfloat16) for t in inputs)
+        return dplr_chunked(q, k, v, log_w, a, b)
 
     monkeypatch.setattr('staticlm_research.mixer_body.dplr_chunked', rounded)
     rounded_logits, rounded_grads = _train_step(models['dplr_chunked'], x)
