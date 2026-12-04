@@ -20,7 +20,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 
 import staticlm.backend.onnx as onnx_backend
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
-from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend
+from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend, ScoredPositions
 from staticlm.generator import TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.backend.models import BODIES, MAX_POSITIONS, OUTPUTS, prompt, save_model
@@ -175,6 +175,28 @@ def test_an_export_whose_step_scores_otherwise_than_the_model_is_refused(
     with pytest.raises(ValueError, match='scores differ from the model by up to'):
         export_onnx_model(str(tmp_path))
     assert not (tmp_path / 'onnx' / 'model.onnx').exists()
+
+
+@pytest.mark.parametrize('scores', ['last', 'chosen'])
+def test_an_export_whose_scores_go_wrong_once_the_cache_grows_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scores: ScoredPositions
+) -> None:
+    save_model(tmp_path)
+    sharpen(tmp_path)
+    write = OnnxBackend._write
+
+    def grown_wrong(self: OnnxBackend, states: list[np.ndarray], count: int, keep: np.ndarray) -> None:
+        # Buffers that grow past their first chunk with the positions after the history attended, as a step or a
+        # growth that mishandled the padding would leave them.
+        capacity = self._bias.shape[1]
+        write(self, states, count, keep)
+        if 0 < capacity < self._bias.shape[1]:
+            self._bias[:, self._length :] = 0
+
+    monkeypatch.setattr(OnnxBackend, '_write', grown_wrong)
+
+    with pytest.raises(ValueError, match='scores differ from the model by up to'):
+        export_onnx_model(str(tmp_path), scores=scores)
 
 
 @pytest.mark.parametrize('body', sorted(BODIES))
@@ -695,6 +717,12 @@ def test_num_threads_and_session_options_together_are_refused(exported: Path) ->
         OnnxBackend.from_pretrained(str(exported), num_threads=2, session_options=onnxruntime.SessionOptions())
 
 
+def test_export_and_a_file_name_together_are_refused(exported: Path) -> None:
+    # Exporting would return the float graph it exports in place of the file named.
+    with pytest.raises(ValueError, match="pass file_name or export, not both: export exports 'model.onnx'"):
+        OnnxBackend.from_pretrained(str(exported), file_name='my_own_graph.onnx', export=True)
+
+
 def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -707,10 +735,22 @@ def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
     assert session_threads(generator) == 2
 
 
+def batch_backend(directory: Path, body: str, graph: str) -> OnnxBackend:
+    """The backend of a saved model whose graph scores the last position or chosen ones."""
+    save_model(directory, body)
+    if graph == 'chosen':
+        export_onnx_model(str(directory), scores='chosen')
+    loaded = OnnxBackend.from_pretrained(str(directory))
+    assert loaded.scores_chosen == (graph == 'chosen')
+    return loaded
+
+
+@pytest.mark.parametrize('graph', ['last', 'chosen'])
 @pytest.mark.parametrize('body', list(BODIES))
-def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(tmp_path: Path, body: str) -> None:
-    save_model(tmp_path, body)
-    loaded = OnnxBackend.from_pretrained(str(tmp_path))
+def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(
+    tmp_path: Path, body: str, graph: str
+) -> None:
+    loaded = batch_backend(tmp_path, body, graph)
     rng = np.random.default_rng(0)
     # Prompts of different lengths, so that the rows' histories differ, and a cache past one chunk of 64.
     prompts = [rng.integers(0, 60, (1, length)) for length in (3, 70, 9, 1)]
@@ -761,10 +801,12 @@ def test_rows_that_join_and_leave_a_decode_batch_get_the_scores_they_get_alone(t
             np.testing.assert_allclose(got_scores, want, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize('graph', ['last', 'chosen'])
 @pytest.mark.parametrize('body', list(BODIES))
-def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(tmp_path: Path, body: str) -> None:
-    save_model(tmp_path, body)
-    loaded = OnnxBackend.from_pretrained(str(tmp_path))
+def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(
+    tmp_path: Path, body: str, graph: str
+) -> None:
+    loaded = batch_backend(tmp_path, body, graph)
     prompts = [np.arange(60)[None] % 50, np.arange(3)[None], np.arange(5)[None]]
 
     def scored(rows: list[int], steps: int, leave_after: int | None = None) -> dict[int, list[np.ndarray]]:
@@ -790,6 +832,45 @@ def test_a_decode_batch_grows_within_steps_and_shrinks_when_long_rows_leave(tmp_
     for row in (0, 1, 2):
         alone = scored([row], steps=7 if row == 0 else 12)
         np.testing.assert_allclose(np.stack(together[row]), np.stack(alone[row]), rtol=1e-5, atol=1e-5)
+
+
+class FeedRecorder:
+    """Stands in for an ONNX Runtime session and records the inputs fed to it that are not C-contiguous, which ONNX
+    Runtime copies before every run."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+        self.strided: list[str] = []
+
+    def run(self, names: Any, feed: dict[str, np.ndarray]) -> Any:
+        self.strided += [name for name, value in feed.items() if not value.flags['C_CONTIGUOUS']]
+        return self.session.run(names, feed)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.session, name)
+
+
+@pytest.mark.parametrize('graph', ['last', 'chosen'])
+@pytest.mark.parametrize('body', list(BODIES))
+def test_a_decode_batch_feeds_contiguous_arrays_after_rows_leave(tmp_path: Path, body: str, graph: str) -> None:
+    loaded = batch_backend(tmp_path, body, graph)
+    recorder = FeedRecorder(loaded.session)
+    loaded.session = recorder
+    batch = DecodeBatch(loaded)
+    # A row past one chunk of 64 positions and two short ones; when the long row leaves, the buffers shrink.
+    for length in (70, 3, 5):
+        backend = copy.copy(loaded)
+        backend.reset()
+        backend.logits(np.arange(length)[None] % 50, np.arange(length)[None])
+        batch.add(backend)
+    batch.step(np.full(3, 7))
+    batch.remove(np.array([0]))
+    recorder.strided.clear()
+
+    for step in range(3):
+        batch.step(np.full(2, 8 + step))
+
+    assert recorder.strided == []
 
 
 def test_export_without_model_safetensors_is_an_error(tmp_path: Path) -> None:

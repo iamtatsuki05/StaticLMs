@@ -317,8 +317,10 @@ class _ChosenStep(_Step):
 
 
 def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
-    """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 4 tokens,
-    then 3 tokens one at a time, in a batch of 2; a graph that scores chosen positions is compared at every position.
+    """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 62 tokens,
+    then 4 tokens one at a time, in a batch of 2, so that the cache grows past its first chunk of 64 positions
+    (fewer when the Transformer has fewer positions); a graph that scores chosen positions is compared at every
+    position.
 
     The step is written out from the Transformer's modules, so a setting of the Transformer that it does not read
     would otherwise give a graph that scores otherwise, without an error.
@@ -331,11 +333,14 @@ def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
     backend = OnnxBackend(ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider']))
-    ids = torch.randint(0, model.config.vocab_size, (2, 7), generator=torch.Generator().manual_seed(0))
-    positions = torch.arange(7).expand(2, -1)
+    limit = getattr(model.config.get_text_config(), 'max_position_embeddings', None)
+    length = _CACHE_CHUNK + 2 if limit is None else min(_CACHE_CHUNK + 2, limit)
+    ids = torch.randint(0, model.config.vocab_size, (2, length), generator=torch.Generator().manual_seed(0))
+    positions = torch.arange(length).expand(2, -1)
     cache = DynamicCache(config=model.config)
     worst, largest = 0.0, 1.0
-    for start, end in ((0, 4), (4, 5), (5, 6), (6, 7)):
+    prompt = max(1, length - 4)
+    for start, end in ((0, prompt), *((i, i + 1) for i in range(prompt, length))):
         with torch.no_grad():
             out = model(ids[:, start:end], position_ids=positions[:, start:end], cache=cache, use_cache=True)
         if backend.scores_chosen:
@@ -734,7 +739,8 @@ class OnnxBackend:
         Raises:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
             ValueError: `num_threads` is negative; `num_threads` and `session_options` are both given; `quantize` is
-                not `'output'` or `'linear'`, or is given with a `file_name` other than `model.onnx`.
+                not `'output'` or `'linear'`; or `quantize` or `export` is given with a `file_name` other than
+                `model.onnx`.
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
                 `export_config.json` is missing or names another graph format (`ONNX_FORMAT`) or opset, it was
                 exported from other weights than the model's `model.safetensors` (checked on a Hub repository only
@@ -754,6 +760,9 @@ class OnnxBackend:
         if session_options is None:
             session_options = ort.SessionOptions()
             session_options.intra_op_num_threads = _intra_op_threads(num_threads)
+        if export and file_name != ONNX_FILE_NAME:
+            # Exporting would return the float graph it exports in place of the file named.
+            raise ValueError(f'pass file_name or export, not both: export exports {ONNX_FILE_NAME!r}')
         if quantize is not None:
             if quantize not in get_args(QuantizedLayers):
                 raise ValueError(f"quantize must be 'output' or 'linear', not {quantize!r}")
@@ -1021,7 +1030,7 @@ class DecodeBatch:
         keep = np.setdiff1d(np.arange(len(self)), rows)
         lengths = self.lengths[keep]
         capacity = -(-int(lengths.max(initial=0)) // _CACHE_CHUNK) * _CACHE_CHUNK
-        self._past = [p[keep] if conv else p[keep][:, :, :capacity] for p, conv in zip(self._past, self.backend._conv)]
+        self._past = [p[keep] if conv else p[keep, :, :capacity] for p, conv in zip(self._past, self.backend._conv)]
         self._bias, self.lengths = self._bias[keep, :capacity], lengths
 
     def step(self, tokens: np.ndarray) -> np.ndarray:
@@ -1034,19 +1043,24 @@ class DecodeBatch:
             'past_bias': self._bias,
             'new_bias': np.zeros((len(self), 1, 1), dtype=np.float32),
         }
+        if self.backend.scores_chosen:
+            feed['score_positions'] = np.zeros((len(self), 1), dtype=np.int64)
         out = self.backend.session.run(None, feed | dict(zip(self.backend._past_names, self._past, strict=True)))
         if self.lengths.max() >= self._bias.shape[1]:
             capacity = self._bias.shape[1] + _CACHE_CHUNK
             self._past = [_widened(p, capacity, conv) for p, conv in zip(self._past, self.backend._conv, strict=True)]
             self._bias = _widened(self._bias, capacity)
         for i, new in enumerate(out[1:]):
-            if self.backend._conv[i]:
-                self._past[i] = new
-            else:
+            if not self.backend._conv[i]:
                 self._past[i][rows, :, self.lengths] = new[:, :, 0]
+            elif self.backend.scores_chosen:
+                # The whole window: the state after the new position is the kernel - 1 inputs that end there.
+                self._past[i] = np.ascontiguousarray(new[:, :, 1:])
+            else:
+                self._past[i] = new
         self._bias[rows, self.lengths] = 0
         self.lengths += 1
-        return out[0]
+        return out[0][:, 0] if self.backend.scores_chosen else out[0]
 
 
 def _widened(array: np.ndarray, capacity: int, conv: bool = False) -> np.ndarray:
