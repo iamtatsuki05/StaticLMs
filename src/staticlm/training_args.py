@@ -100,7 +100,6 @@ class StaticLMTrainingArguments(TrainingArguments):
     """`TrainingArguments` with StaticLM's batch and optimizer options.
 
     `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
-    `logging_nan_inf_filter` defaults to false, so that no step waits for the GPU to check its loss.
 
     Args:
         lr_scheduler_type (`str` or `SchedulerType`, *optional*, defaults to `'warmup_stable_decay'`):
@@ -108,11 +107,6 @@ class StaticLMTrainingArguments(TrainingArguments):
             (`cosine`, `cosine_with_min_lr`, `linear`, ...) can be chosen. Without them in `lr_scheduler_kwargs`, WSD
             decays linearly (`decay_type: linear`) over the last 30% of the steps (`num_decay_steps: 0.3`). Its
             `num_decay_steps` is a number of steps, or, as a float below 1, a share of the training steps.
-        logging_nan_inf_filter (`bool`, *optional*, defaults to `False`):
-            The Trainer's option, false by default in StaticLM (true in the Trainer). When true, every step checks its
-            loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average of the others,
-            and leaves NaN or inf blocks out of `eval_loss`. When false, a NaN or inf training loss stops training at
-            the next log.
         global_batch_size (`int`, *optional*):
             Blocks per optimizer step over all processes. Sets `per_device_train_batch_size` to
             `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`; leave
@@ -155,16 +149,6 @@ class StaticLMTrainingArguments(TrainingArguments):
             'per_device_train_batch_size at its default when you set this.'
         },
     )
-    logging_nan_inf_filter: bool = field(
-        default=False,
-        metadata={
-            'help': "The Trainer's option, false by default in StaticLM (true in the Trainer). When true, every step "
-            'checks its loss for NaN or inf, which makes the CPU wait for the GPU, logs such a loss as the average '
-            'of the others, and leaves NaN or inf blocks out of eval_loss. When false, a NaN or inf training loss '
-            'stops training at the next log.'
-        },
-    )
-
     use_muon: bool = field(
         default=False,
         metadata={

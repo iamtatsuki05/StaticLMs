@@ -71,7 +71,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは StaticLM 
 
 - Model(`ModelArguments`): static なモデル、モデルの設定、その上書き
 - Data(`DataTrainingArguments`): 名前と既定値を transformers の `run_clm.py` と `run_mlm.py`(v4.55.0)に揃えた引数
-- Training(`StaticLMTrainingArguments`): `transformers.TrainingArguments` に `global_batch_size`、`use_muon`、`muon_learning_rate`、`muon_momentum` を足し、`logging_nan_inf_filter` の既定値を `false` にしたもの
+- Training(`StaticLMTrainingArguments`): `transformers.TrainingArguments` に `global_batch_size`、`use_muon`、`muon_learning_rate`、`muon_momentum` を足したもの
 
 `staticlm schema train` は同じ引数を JSON Schema で出力します([後述](#設定ファイルの-schemastaticlm-schema))。help にない説明は、それぞれを使う場面のページにあります。
 
@@ -111,7 +111,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは StaticLM 
 
 ## transformers と torch から受け継ぐ既定値
 
-transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。ただし 2 つは、意図して別の既定値にしています。`lr_scheduler_type`(`warmup_stable_decay`、[training.md](training.md#学習率の-scheduler) を参照)と `logging_nan_inf_filter`(false、[training.md](training.md#gpu-を待つ-step) を参照)です。`packing_strategy` の既定は `bfd_split` です。trl の `pack_dataset` の既定 `bfd` は、長い text を切り捨てます。次の 4 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
+transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。ただし `lr_scheduler_type` は、意図して別の既定値(`warmup_stable_decay`、[training.md](training.md#学習率の-scheduler) を参照)にしています。`packing_strategy` の既定は `bfd_split` です。trl の `pack_dataset` の既定 `bfd` は、長い text を切り捨てます。次の 5 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
 
 | 引数 | 以前 | 現在 | 元の引数 |
 |---|---|---|---|
@@ -119,8 +119,9 @@ transformers や torch の引数と同じ名前の引数は、その既定値を
 | `per_device_eval_batch_size`(`staticlm eval`) | 256 | 8 | `TrainingArguments` |
 | `bf16`(`staticlm eval`) | true | false | `TrainingArguments` |
 | `seed`(`staticlm eval`) | 0 | 42 | `TrainingArguments` |
+| `logging_nan_inf_filter`(`staticlm train`) | false | true | `TrainingArguments` |
 
-`seed` はノイズ、サンプリング、bootstrap の resample を決めます。そのため、`seed` を書いていない設定では信頼区間が変わり、生成(`evaluator_name_or_path`)を使うときはサンプリングした指標の値も変わります。`bf16` は CUDA での `ce` を変えます。`per_device_eval_batch_size` は評価にかかる時間を変えます。`backend` を使うときの `decode_step_ms` と、int8 のグラフ(`quantize`)の `ce` も変わります。int8 の `ce` は batch の大きさで変わるためです([generation.md](generation.md) を参照)。同梱の評価の設定は 3 つとも明示しているので、結果は変わりません。
+`seed` はノイズ、サンプリング、bootstrap の resample を決めます。そのため、`seed` を書いていない設定では信頼区間が変わり、生成(`evaluator_name_or_path`)を使うときはサンプリングした指標の値も変わります。`bf16` は CUDA での `ce` を変えます。`per_device_eval_batch_size` は評価にかかる時間を変えます。`backend` を使うときの `decode_step_ms` と、int8 のグラフ(`quantize`)の `ce` も変わります。int8 の `ce` は batch の大きさで変わるためです([generation.md](generation.md) を参照)。同梱の評価の設定は 3 つとも明示しているので、結果は変わりません。`logging_nan_inf_filter: true` では、毎 step で loss を確かめるために GPU を待ちます([training.md](training.md#gpu-を待つ-step) を参照)。同梱の学習設定と研究用の grid は false にしているので、学習は変わりません。
 
 ## 評価(`staticlm eval`)
 

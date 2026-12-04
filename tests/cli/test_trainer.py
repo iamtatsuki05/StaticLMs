@@ -109,7 +109,7 @@ def test_token_counts_add_up_the_batches_without_the_trainers_count(
 ) -> None:
     train_config.update(max_steps=20, logging_steps=5, eval_strategy='steps', eval_steps=10, **batch)
     trainer = build_trainer(parse(train_config))
-    assert trainer.args.include_num_input_tokens_seen == 'no' and not trainer.args.logging_nan_inf_filter
+    assert trainer.args.include_num_input_tokens_seen == 'no'
     trainer.train()
 
     _check_token_counts(trainer.state.log_history)
@@ -321,7 +321,9 @@ def _nan_from_step(step: int, compute_loss: Callable[..., Any]) -> Callable[...,
 
 def test_a_nan_loss_stops_training_before_the_next_save(train_config: dict[str, Any], parse: Parse) -> None:
     out = Path(train_config['output_dir'])
-    train_config.update(max_steps=20, logging_steps=5, save_strategy='steps', save_steps=5)
+    train_config.update(
+        max_steps=20, logging_steps=5, save_strategy='steps', save_steps=5, logging_nan_inf_filter=False
+    )
     trainer = build_trainer(parse(train_config))
     trainer.compute_loss = _nan_from_step(7, trainer.compute_loss)  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match='up to 10 is nan'):
@@ -335,7 +337,7 @@ def test_a_nan_loss_after_the_last_log_stops_before_the_final_model(
     train_config: dict[str, Any], parse: Parse
 ) -> None:
     # train() saves the final model only after trainer.train() returns.
-    train_config.update(max_steps=12, logging_steps=5)
+    train_config.update(max_steps=12, logging_steps=5, logging_nan_inf_filter=False)
     trainer = build_trainer(parse(train_config))
     trainer.compute_loss = _nan_from_step(12, trainer.compute_loss)  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match='up to 12 is nan'):

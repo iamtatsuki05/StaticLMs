@@ -71,7 +71,7 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 - Model (`ModelArguments`): the static model, the model config and the overrides
 - Data (`DataTrainingArguments`): the arguments of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0), with their names and defaults
-- Training (`StaticLMTrainingArguments`): `transformers.TrainingArguments` plus `global_batch_size`, `use_muon`, `muon_learning_rate` and `muon_momentum`, with a default of `false` for `logging_nan_inf_filter`
+- Training (`StaticLMTrainingArguments`): `transformers.TrainingArguments` plus `global_batch_size`, `use_muon`, `muon_learning_rate` and `muon_momentum`
 
 `staticlm schema train` gives the same arguments as a JSON Schema ([below](#config-file-schema-staticlm-schema)). The rest is described where it is used:
 
@@ -111,7 +111,7 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 ## Defaults taken from transformers and torch
 
-An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. Two keep another default on purpose: `lr_scheduler_type` (`warmup_stable_decay`, see [training.md](training.md#learning-rate-schedules)) and `logging_nan_inf_filter` (false, see [training.md](training.md#steps-that-wait-for-the-gpu)); `packing_strategy` defaults to `bfd_split`, where trl's `pack_dataset` takes `bfd`, which cuts long texts off. These four took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
+An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. One keeps another default on purpose: `lr_scheduler_type` (`warmup_stable_decay`, see [training.md](training.md#learning-rate-schedules)); `packing_strategy` defaults to `bfd_split`, where trl's `pack_dataset` takes `bfd`, which cuts long texts off. These five took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
 
 | Argument | Before | Now | Taken from |
 |---|---|---|---|
@@ -119,8 +119,9 @@ An argument named after one of transformers or torch takes that one's default, s
 | `per_device_eval_batch_size` (`staticlm eval`) | 256 | 8 | `TrainingArguments` |
 | `bf16` (`staticlm eval`) | true | false | `TrainingArguments` |
 | `seed` (`staticlm eval`) | 0 | 42 | `TrainingArguments` |
+| `logging_nan_inf_filter` (`staticlm train`) | false | true | `TrainingArguments` |
 
-`seed` decides the noise, the sampling and the bootstrap resamples, so the confidence intervals, and with generation (`evaluator_name_or_path`) the sampled scores, of a config that leaves it out change; `bf16` changes `ce` on CUDA. `per_device_eval_batch_size` changes the time of an evaluation, `decode_step_ms` with `backend`, and the `ce` of an int8 graph (`quantize`), which depends on the batch (see [generation.md](generation.md)). The shipped evaluation configs state all three, so their results do not change.
+`seed` decides the noise, the sampling and the bootstrap resamples, so the confidence intervals, and with generation (`evaluator_name_or_path`) the sampled scores, of a config that leaves it out change; `bf16` changes `ce` on CUDA. `per_device_eval_batch_size` changes the time of an evaluation, `decode_step_ms` with `backend`, and the `ce` of an int8 graph (`quantize`), which depends on the batch (see [generation.md](generation.md)). The shipped evaluation configs state all three, so their results do not change. `logging_nan_inf_filter: true` makes every step wait for the GPU to check its loss ([training.md](training.md#steps-that-wait-for-the-gpu)); the shipped training configs and the research grids set it to false, so their runs do not change.
 
 ## Evaluation (`staticlm eval`)
 

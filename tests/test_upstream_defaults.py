@@ -15,8 +15,6 @@ from staticlm.training_args import StaticLMTrainingArguments
 KEPT_APART = {
     # The author asked for WSD as the default schedule (2026-11-29).
     'lr_scheduler_type': 'warmup_stable_decay',
-    # Waits for the GPU at every step; whether to follow transformers is the author's decision.
-    'logging_nan_inf_filter': False,
 }
 """Fields named after `TrainingArguments` that keep another default on purpose, with that default."""
 

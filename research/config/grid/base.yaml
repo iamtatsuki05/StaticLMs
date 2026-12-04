@@ -42,7 +42,7 @@ average_tokens_across_devices: true
 ddp_find_unused_parameters: null
 ignore_data_skip: false
 logging_steps: 250
-# staticlm's default, which transformers sets to true: no step waits for the GPU to check its loss.
+# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

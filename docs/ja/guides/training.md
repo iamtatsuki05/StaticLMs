@@ -244,9 +244,9 @@ lr_scheduler_kwargs: {}
 
 ## GPU を待つ step
 
-CPU は、GPU が今の step を計算している間に次の step の処理を GPU に積みます。ただし step の中で GPU 上の値を読むと、そこで GPU を待ちます。Trainer の次の 2 つの設定は毎 step 値を読むので、StaticLM は両方を無効にしています。
+CPU は、GPU が今の step を計算している間に次の step の処理を GPU に積みます。ただし step の中で GPU 上の値を読むと、そこで GPU を待ちます。Trainer の次の 2 つの設定は毎 step 値を読むので、同梱の学習設定は両方を無効にしています。
 
-- `logging_nan_inf_filter` は毎 step の loss が NaN か inf かを確かめます。StaticLM は既定値を `false` にしています(Trainer の既定は `true`)。NaN や無限大の loss が出ると、次の log で学習が止まります([NaN や無限大の loss で学習が止まる](#nan-や無限大の-loss-で学習が止まる) を参照)。
+- `logging_nan_inf_filter` は毎 step の loss が NaN か inf かを確かめます。既定値は Trainer と同じ `true` で、同梱の学習設定は `false` にしています。`false` では、NaN や無限大の loss が出ると次の log で学習が止まります([NaN や無限大の loss で学習が止まる](#nan-や無限大の-loss-で学習が止まる) を参照)。
 - `include_num_input_tokens_seen` は batch ごとのトークン数を `.item()` で数えます。Trainer の既定は `no` で、同梱の設定でも指定しなくなりました。StaticLM は代わりに各 batch のトークン数を device 上で数え、log と checkpoint の保存のときだけ読み、同じ名前で log します([トークン数](#トークン数) を参照)。
 
 RTX 3090 で Trainer を使い、交互に 3 回ずつ測った値は、両方有効で 442.5k トークン/秒、両方無効で 450.6k トークン/秒(+1.8%)でした。loss と重みはビット単位で同じです。Trainer の動作に戻すには、設定ファイルかフラグで `logging_nan_inf_filter: true` または `include_num_input_tokens_seen: true` を指定してください。
@@ -310,11 +310,11 @@ Trainer 自身の数え方を使わないのは、micro-batch ごとに `.item()
 
 ### NaN や無限大の loss で学習が止まる
 
-StaticLM は `logging_nan_inf_filter: false` にしています(Trainer の既定は `true`)。どこかの step の loss が NaN か無限大になると、その間隔で log する `loss` も NaN か無限大になります。`StaticLMTrainer.log` はその log を `log_history` と tracker に渡してから `RuntimeError` を投げます。同梱の設定のように log の step で checkpoint を保存する場合は、その step の checkpoint を保存する前に止まるので、`save_total_limit` が最後の正常な checkpoint を消すことはありません。次の場合は、2 つの log の間に保存した checkpoint の重みが NaN になることがあります。`save_steps` が `logging_steps` の倍数でない場合と、`max_steps` が `logging_steps` の倍数でないときの最後の step です。最後の log の後に NaN が出ると最後の `train_loss` が NaN になり、その log で学習が止まります。`staticlm train` がモデルを保存する前です。fp16 の loss scaler を使わない場合、そのような step が 1 回あると重みが NaN になり、学習は元に戻りません。最後の checkpoint から、たとえば `learning_rate` を下げて再開してください。
+同梱の学習設定のように `logging_nan_inf_filter: false` にすると(既定値は Trainer と同じ `true`)、どこかの step の loss が NaN か無限大になったとき、その間隔で log する `loss` も NaN か無限大になります。`StaticLMTrainer.log` はその log を `log_history` と tracker に渡してから `RuntimeError` を投げます。同梱の設定のように log の step で checkpoint を保存する場合は、その step の checkpoint を保存する前に止まるので、`save_total_limit` が最後の正常な checkpoint を消すことはありません。次の場合は、2 つの log の間に保存した checkpoint の重みが NaN になることがあります。`save_steps` が `logging_steps` の倍数でない場合と、`max_steps` が `logging_steps` の倍数でないときの最後の step です。最後の log の後に NaN が出ると最後の `train_loss` が NaN になり、その log で学習が止まります。`staticlm train` がモデルを保存する前です。fp16 の loss scaler を使わない場合、そのような step が 1 回あると重みが NaN になり、学習は元に戻りません。最後の checkpoint から、たとえば `learning_rate` を下げて再開してください。
 
 この確認は、Trainer が `logging_steps` ごとにすでに平均している loss を読むだけなので、待ちは増えません。有限のまま大きくなる loss は検出しません。それには `loss`、`grad_norm`、`optimizer/*` のノルムを見てください。
 
-`logging_nan_inf_filter: true` にすると、Trainer は NaN や無限大の step の loss を、その間隔のそれまでの step の平均で置き換え、学習は `max_steps` まで続きます。評価でも NaN や無限大のブロックを `eval_loss` から除きます。重みが NaN になると以降の step はすべて NaN になり、log される `loss` は `0.0`(`perplexity` は 1.0)、`grad_norm` は NaN になります。fp16 で loss scaler にそのような step を飛ばさせて学習を続けたい場合は `true` にしてください。
+`logging_nan_inf_filter: true`(既定値)では、Trainer は NaN や無限大の step の loss を、その間隔のそれまでの step の平均で置き換え、学習は `max_steps` まで続きます。評価でも NaN や無限大のブロックを `eval_loss` から除きます。重みが NaN になると以降の step はすべて NaN になり、log される `loss` は `0.0`(`perplexity` は 1.0)、`grad_norm` は NaN になります。fp16 で loss scaler にそのような step を飛ばさせて学習を続けたい場合は `true` にしてください。
 
 ## 保存と共有
 
