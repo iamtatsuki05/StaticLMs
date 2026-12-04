@@ -27,6 +27,7 @@ from staticlm_research.scaling import (
     column_grid,
     common_flags,
     fit_lr,
+    fit_tag,
     lr_centre,
     lr_sweep_grid,
     main,
@@ -85,10 +86,10 @@ def test_each_familys_column_reads_its_law_at_its_own_parameter_count() -> None:
     def rate(name: str) -> float:
         return float(runs[name].flags.split('--learning_rate ')[1].split()[0])
 
-    assert rate(f'p1_d0.706_{T}_static_S2_s0') == pytest.approx(
+    assert rate(f'p1_d0.706_{T}_{fit_tag(fit)}_static_S2_s0') == pytest.approx(
         math.exp(-1.0 - 0.36 * math.log(FAMILIES['static'].trainable(s2))), rel=1e-3
     )
-    assert rate(f'p1_d0.706_{T}_twin_S2_s0') == pytest.approx(
+    assert rate(f'p1_d0.706_{T}_{fit_tag(fit)}_twin_S2_s0') == pytest.approx(
         math.exp(-1.0 - 0.36 * math.log(FAMILIES['twin'].trainable(s2))), rel=1e-3
     )
 
@@ -315,7 +316,7 @@ def test_a_control_family_reads_the_law_it_borrows_at_its_own_count() -> None:
     s2 = SIZES[2]
     for family in ('trained', 'factored', 'tied'):
         expected = math.exp(-1.0 - 0.36 * math.log(FAMILIES[family].trainable(s2)))
-        assert _rate(runs[f'p1_d0.706_{T}_{family}_S2_s0'].flags) == pytest.approx(expected, rel=1e-3)
+        assert _rate(runs[f'p1_d0.706_{T}_{fit_tag(FIT)}_{family}_S2_s0'].flags) == pytest.approx(expected, rel=1e-3)
     with pytest.raises(ValueError, match='sweep tied first'):
         column_grid('0.706', {'static': FIT['static'], 'twin': FIT['twin']}, families=['tied'])
     with pytest.raises(ValueError, match='unknown families'):
@@ -341,7 +342,7 @@ def test_the_optional_axes_add_the_rate_and_seed_checks_to_named_cells() -> None
     )
     runs = {run.name: run.flags for run in expand(grid)}
     assert len(runs) == 2 * 2 * 2
-    flags = runs[f'p1_d0.353_{T}_twin_S5_x1.41_in16_d1_s0']
+    flags = runs[f'p1_d0.353_{T}_{fit_tag(FIT)}_twin_S5_x1.41_in16_d1_s0']
     centre = math.exp(-1.0 - 0.36 * math.log(FAMILIES['twin'].trainable(SIZES[5])))
     assert _rate(flags) == pytest.approx(1.41 * centre, rel=1e-3)
     assert {'--input_lr_multiplier 16', '--data_seed 1', '--seed 0'} <= set(flag_pairs(flags))
@@ -502,3 +503,19 @@ def test_a_context_or_batch_that_cannot_train_is_refused(context: int, batch: in
 def test_a_batch_that_the_micro_batch_does_not_divide_is_refused() -> None:
     with pytest.raises(ValueError, match='micro-batches of 64 at S7'):
         run_flags(SIZE['S7'], '1.41', 1e-3, Recipe(body='llama', context=2048, batch=96))
+
+
+def test_a_refit_renames_the_grid_and_a_seed_states_its_data_order() -> None:
+    other = {law: {'slope': -0.36, 'intercept': -0.9} for law in FIT}
+    names = {run.name for run in expand(column_grid('0.706', FIT))}
+    assert names.isdisjoint(run.name for run in expand(column_grid('0.706', other)))
+    assert fit_tag(FIT) == fit_tag(dict(reversed(FIT.items())) | {'recipe_tag': T})  # the laws alone
+    flags = {run.name: run.flags for run in expand(column_grid('0.706', FIT, seeds=(0, 2)))}
+    assert all(f' --seed {n[-1]} --data_seed {n[-1]} ' in f' {f} ' for n, f in flags.items())
+    with_data = expand(column_grid('0.706', FIT, seeds=(2,), data_seeds=[5]))
+    assert all(run.flags.count('--data_seed') == 1 and '--data_seed 5' in run.flags for run in with_data)
+
+
+def test_the_dev_evaluation_has_one_batch_shape_at_2048() -> None:
+    assert '--max_eval_samples 1008 --per_device_eval_batch_size 63 ' in common_flags(2048)
+    assert '--max_eval_samples 4033 --per_device_eval_batch_size 64 ' in common_flags()  # 512 as before

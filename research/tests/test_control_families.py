@@ -378,7 +378,7 @@ def test_the_data_order_seed_and_the_initialisation_seed_act_independently(
 
 def test_a_familys_flags_name_its_layers_and_tables() -> None:
     grid = column_grid('0.706', FIT, families=list(FAMILIES), sizes=[SIZE['S0']])
-    runs = {run.name.split('_')[3]: run.flags for run in expand(grid)}
+    runs = {run.name.split('_')[4]: run.flags for run in expand(grid)}
     assert '--config_overrides input_embedding=static_small_trained,output_embedding=learned ' in runs['trained']
     assert '--config_overrides input_embedding=learned,output_embedding=tied ' in runs['tied']
     assert '--static_model_name_or_path data/static_tables/potion-base-8M-normperm20-s0 ' in runs['normperm']
