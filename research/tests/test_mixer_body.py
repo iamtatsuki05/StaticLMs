@@ -416,3 +416,25 @@ def test_learning_rate_multipliers_address_each_kind_of_mixer() -> None:
         for name, c in by_name.items()
         if not name.startswith(('model.text_model.layers.1.', 'model.text_model.layers.3.'))
     } == {'body'}
+
+
+def test_an_int8_graphs_check_scores_each_block_as_it_would_be_scored_alone(tmp_path: Path) -> None:
+    # Dynamic quantization scales a layer's input over the batch: scored together, a block's CE depends on the others.
+    for module in ('onnx', 'onnxruntime', 'onnxscript'):  # the onnx extra
+        pytest.importorskip(module)
+    sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
+    from mixer_step_onnx import BLOCK, check, export_step, quantize_output
+
+    model = _model('cd', perturb=0.05)
+    step = MixerStep(model).eval()
+    export_step(step, tmp_path / 'step.onnx')
+    quantize_output(tmp_path / 'step.onnx', tmp_path / 'int8.onnx', model.config.vocab_size)
+    blocks = torch.randint(0, V, (3, BLOCK), generator=torch.Generator().manual_seed(0)).numpy()
+    blocks[0] = blocks[0] % 3  # a block whose inputs differ in range from the others'
+
+    alone, _ = check(model, step, tmp_path / 'int8.onnx', blocks, alone=True)
+    together, _ = check(model, step, tmp_path / 'int8.onnx', blocks)
+    each = [check(model, step, tmp_path / 'int8.onnx', block[None])[0] for block in blocks]
+
+    assert alone == pytest.approx(np.mean(each), rel=1e-9)
+    assert together != pytest.approx(alone, rel=1e-9)  # the rows of a batch do mix

@@ -15,14 +15,14 @@ Checks: every float graph, fed 40 random tokens one at a time, gives the PyTorch
 within 1e-4 (exit 1 otherwise). Counts, from each float graph: multiply-adds per token in the matrices (every MatMul
 or Gemm with a weight runs once per decoded token), the attention's per earlier token, and the bytes of its weights
 (each stored tensor once). Timing as round 2's `mixer_step_onnx.py`: one pass of 512 random tokens from the empty
-cache, each step's `session.run` timed, the models, graphs and thread counts interleaved in every round, the first
-round a warm-up; per model, graph and threads the median over rounds of the mean step over positions 1-64, 65-272,
-448-510 and 1-510, and the range over rounds.
+cache, a step as `staticlm_research.step_time` defines it (one call of the backend's `logits`), the models, graphs and
+thread counts interleaved in every round in an order reversed every round, the first round a warm-up; per model,
+graph and threads the median over rounds of the mean step over positions 1-64, 65-272, 448-510 and 1-510, and the
+range over rounds, with the definition and the protocol (`step_time.CONDITIONS`, `reps`).
 """
 
 import argparse
 import json
-import statistics
 import sys
 import tempfile
 from pathlib import Path
@@ -32,7 +32,7 @@ import numpy as np
 import onnx
 import onnxruntime as ort
 import torch
-from mixer_step_onnx import RANGES, TimedSession, node_count
+from mixer_step_onnx import RANGES, node_count
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
 import staticlm_research  # noqa: F401 (registers the looped body)
@@ -42,6 +42,7 @@ from staticlm.backend.quantize import _output_layer
 from staticlm_research import input_variants
 from staticlm_research.input_variants import NgramInput
 from staticlm_research.loop_body import unrolled
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
 
 CONFIGS = Path(__file__).parents[1] / 'config' / 'model'
 LLAMA_S2 = {'hidden_size': 256, 'num_hidden_layers': 4, 'num_attention_heads': 4, 'num_key_value_heads': 4}
@@ -257,22 +258,8 @@ def check(model: StaticLMForCausalLM, backend: OnnxBackend, length: int = CHECK_
 
 
 def open_backend(name: str, path: Path, threads: int, vocab_size: int) -> OnnxBackend:
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = threads
-    session = TimedSession(ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider']))
+    session = ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
     return WindowBackend(session, vocab_size) if name == 'ngram' else OnnxBackend(session)
-
-
-def one_pass(backend: OnnxBackend, ids: np.ndarray) -> list[float]:
-    backend.reset()
-    session = backend.session
-    assert isinstance(session, TimedSession)
-    session.times.clear()
-    for t in range(ids.shape[1] - 1):
-        scores = backend.logits(ids[:, t : t + 1], np.full((1, 1), t, dtype=np.int64))
-    if not np.isfinite(scores).all():
-        raise ValueError('the graph gave a score that is not finite')
-    return list(session.times)
 
 
 def main() -> None:
@@ -311,17 +298,14 @@ def main() -> None:
                 print(json.dumps(row), flush=True)
                 for threads in args.threads:
                     runners.append(({**row, 'threads': threads}, open_backend(name, path, threads, 29528)))
-        passes: list[list[list[float]]] = [[] for _ in runners]
-        for round_ in range(args.reps + 1):
-            for i, (_, backend) in enumerate(runners):
-                times = one_pass(backend, ids)
-                if round_:  # the first round warms up
-                    passes[i].append(times)
-        for (row, _), timed in zip(runners, passes, strict=True):
-            for label, (low, high) in RANGES.items():
-                per_pass = [1000 * statistics.fmean(p[low:high]) for p in timed]
-                row[f'{label}_ms'] = statistics.median(per_pass)
-                row[f'{label}_range'] = [min(per_pass), max(per_pass)]
+        passes = alternate(
+            dict(enumerate(runners)), lambda entry: decode_pass(entry[1].reset, entry[1].logits, ids), args.reps
+        )
+        for i, (row, _) in enumerate(runners):
+            row |= CONDITIONS | {'reps': args.reps}
+            for label, (median, low, high) in range_medians(passes[i], RANGES).items():
+                row[f'{label}_ms'] = median
+                row[f'{label}_range'] = [low, high]
             rows.append(row)
             print(json.dumps({k: row[k] for k in ('model', 'graph', 'threads', 'ctx1-510_ms', 'ctx1-510_range')}))
     if args.output:

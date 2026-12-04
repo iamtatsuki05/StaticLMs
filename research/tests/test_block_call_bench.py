@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pytest
@@ -121,3 +122,37 @@ def test_a_tuned_call_leaves_the_cache_that_reading_its_tokens_leaves(tmp_path: 
     expected = tool.prefill(session, np.concatenate([ids, step.input_ids], axis=1))
     for past, state, conv in zip(step.past, expected, step.conv, strict=True):
         np.testing.assert_allclose(past if conv else past[:, :, 4:7], state if conv else state[:, :, 4:7], atol=1e-5)
+
+
+def test_every_session_of_a_run_spins_alike(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The step's and the output layer's times are added and subtracted, so their sessions must wait alike, and asleep:
+    # they alternate call by call.
+    settings = []
+    session = ort.InferenceSession
+    timing = [True]
+
+    def recording(path: str, options: Any = None, **kwargs: Any) -> Any:
+        if timing[0]:
+            try:
+                settings.append(options.get_session_config_entry('session.intra_op.allow_spinning'))
+            except RuntimeError:
+                settings.append('default')
+        return session(path, options, **kwargs)
+
+    def untimed(export: Any) -> Any:
+        # The exports check their graphs in sessions of their own, which time nothing.
+        def exporting(*args: Any, **kwargs: Any) -> Any:
+            timing[0] = False
+            try:
+                return export(*args, **kwargs)
+            finally:
+                timing[0] = True
+
+        return exporting
+
+    monkeypatch.setattr(ort, 'InferenceSession', recording)
+    for name in ('export_onnx_model', 'export_dynamic_quantized_onnx_model'):
+        monkeypatch.setattr(tool, name, untimed(getattr(tool, name)))
+
+    assert run(tmp_path) == 0
+    assert len(settings) > 2 and set(settings) == {'0'}

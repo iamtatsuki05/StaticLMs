@@ -22,8 +22,8 @@ from staticlm_research.analyses import (
     CALIBRATION_BLOCKS,
     GRAPHS,
     main,
+    pass_medians,
     profile_shares,
-    range_medians,
     table_metrics,
     token_losses,
     tokens_metrics,
@@ -164,7 +164,7 @@ def test_each_range_averages_the_steps_of_its_context_lengths() -> None:
     # Step t (0-based) reads a context of t tokens and takes t ms in the first pass, t + 2 in the second, t + 1 in the third.
     passes = [[t / 1000 + extra / 1000 for t in range(BLOCK - 1)] for extra in (0, 2, 1)]
 
-    medians = range_medians(passes)
+    medians = pass_medians(passes)
 
     assert medians['ctx1-64'] == pytest.approx((32.5 + 1, 2 / 33.5))
     assert medians['ctx65-272'] == pytest.approx((168.5 + 1, 2 / 169.5))

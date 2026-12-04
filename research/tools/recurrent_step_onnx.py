@@ -12,17 +12,18 @@
    graph, against the PyTorch model on the whole blocks in float32. Exits 1 above 1e-4.
 3. Makes the output layer's matrix int8 with ONNX Runtime's `quantize_dynamic` restricted to that one `MatMul` node:
    staticlm's `export_dynamic_quantized_onnx_model` exports its own graph with a key and value cache and does not
-   take this one. Prints the int8 graph's cross-entropy on the same blocks.
-4. Times the step as `bench_step.py` times the onnx backend: per graph and thread count, `--reps` passes after one
-   warm-up pass, each feeding one 512-token text (the first of the data with 512 tokens, without special tokens) one
-   token at a time from zero states; the median over passes of the mean step time per context range.
+   take this one. Prints the int8 graph's cross-entropy on the same blocks, each block scored alone as a single
+   request decodes: dynamic quantization scales a layer's input over the whole batch, so a row's scores would depend
+   on the other rows.
+4. Times the step as `staticlm_research.step_time` defines it (one call of `RecurrentRunner.logits`, the states
+   passed back included): one 512-token text (the first of the data with 512 tokens, without special tokens) fed one
+   token at a time from zero states, every graph and thread count in turn, in an order reversed every round, a warm-up
+   round and `--reps` rounds; the median over passes of the mean step time per context range, and the range.
 """
 
 import argparse
-import statistics
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import numpy as np
@@ -36,9 +37,10 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, P
 import staticlm_research  # noqa: F401 (registers the recurrent body)
 from staticlm.backend.onnx import ONNX_OPSET
 from staticlm_research.recurrent_body import RecurrentStep
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
 
 BLOCK = 512
-RANGES = ((1, 65), (65, 273), (448, 511))  # those of bench_step.py
+RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511)}  # those of bench_step.py
 TOLERANCE = 1e-4
 
 
@@ -100,9 +102,22 @@ def dev_blocks(tokenizer: PreTrainedTokenizerBase, texts: list[str], count: int)
 
 
 def session(path: Path, threads: int) -> ort.InferenceSession:
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = threads
-    return ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
+    return ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
+
+
+class RecurrentRunner:
+    """Runs the exported step one token at a time, passing its states back."""
+
+    def __init__(self, session: ort.InferenceSession, initial: np.ndarray) -> None:
+        self.session, self.initial = session, initial
+        self.reset()
+
+    def reset(self) -> None:
+        self.states = self.initial
+
+    def logits(self, input_ids: np.ndarray, position_ids: np.ndarray | None = None) -> np.ndarray:
+        scores, self.states = self.session.run(None, {'input_ids': input_ids, 'states': self.states})
+        return scores
 
 
 def onnx_ce(sess: ort.InferenceSession, blocks: np.ndarray, states: np.ndarray) -> float:
@@ -114,21 +129,6 @@ def onnx_ce(sess: ort.InferenceSession, blocks: np.ndarray, states: np.ndarray) 
     return total / (len(blocks) * (BLOCK - 1))
 
 
-def time_steps(sess: ort.InferenceSession, ids: np.ndarray, states: np.ndarray, reps: int) -> list[list[float]]:
-    passes = []
-    for rep in range(reps + 1):
-        s = states
-        times = []
-        for t in range(BLOCK - 1):
-            start = time.perf_counter()
-            scores, s = sess.run(None, {'input_ids': ids[:, t : t + 1], 'states': s})
-            times.append(time.perf_counter() - start)
-        assert np.isfinite(scores).all()
-        if rep:  # the first pass warms up
-            passes.append(times)
-    return passes
-
-
 def check(model: PreTrainedModel, step: RecurrentStep, blocks: np.ndarray, graphs: dict[str, Path]) -> int:
     """Print the dev CE of each graph beside the PyTorch model's; return 1 if the float graph is off by more than
     `TOLERANCE`."""
@@ -137,7 +137,11 @@ def check(model: PreTrainedModel, step: RecurrentStep, blocks: np.ndarray, graph
     reference /= len(blocks)
     status = 0
     for name, path in graphs.items():
-        ce = onnx_ce(session(path, 4), blocks, step.initial_states(len(blocks)).numpy())
+        sess = session(path, 4)
+        if name == 'float':
+            ce = onnx_ce(sess, blocks, step.initial_states(len(blocks)).numpy())
+        else:  # each block alone, as a single request decodes (dynamic quantization mixes the rows of a batch)
+            ce = float(np.mean([onnx_ce(sess, b[None], step.initial_states(1).numpy()) for b in blocks]))
         line = f'{name}\tdev ce of {len(blocks)} blocks {ce:.6f}\tpytorch {reference:.6f}\tdiff {ce - reference:+.2e}'
         if name == 'float' and abs(ce - reference) > TOLERANCE:
             line += f'\tFAIL (tolerance {TOLERANCE})'
@@ -174,16 +178,21 @@ def main() -> None:
             if len(ids) >= BLOCK
         )
         ids = np.array([row], dtype=np.int64)
-        for name, path in graphs.items():
-            for threads in args.threads:
-                passes = time_steps(session(path, threads), ids, step.initial_states(1).numpy(), args.reps)
-                for a, b in RANGES:
-                    per_pass = [1000 * statistics.fmean(p[a:b]) for p in passes]
-                    print(
-                        f'{name}\tthreads {threads}\tcontext {a}-{b - 1}\tstep ms median '
-                        f'{statistics.median(per_pass):.3f}\trange {min(per_pass):.3f}-{max(per_pass):.3f}',
-                        flush=True,
-                    )
+        initial = step.initial_states(1).numpy()
+        runners = {
+            (name, threads): RecurrentRunner(session(path, threads), initial)
+            for name, path in graphs.items()
+            for threads in args.threads
+        }
+        print(f'step time: {CONDITIONS | {"reps": args.reps}}', flush=True)
+        passes = alternate(runners, lambda runner: decode_pass(runner.reset, runner.logits, ids), args.reps)
+        for (name, threads), timed in passes.items():
+            for label, (median, low, high) in range_medians(timed, RANGES).items():
+                print(
+                    f'{name}\tthreads {threads}\tcontext {label.removeprefix("ctx")}\tstep ms median {median:.3f}'
+                    f'\trange {low:.3f}-{high:.3f}',
+                    flush=True,
+                )
     sys.exit(status)
 
 
