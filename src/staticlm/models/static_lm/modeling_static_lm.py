@@ -4,7 +4,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum, StrEnum
 from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Self, cast
@@ -13,7 +13,14 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import HfApi
 from torch import nn
-from transformers import AutoModel, AutoTokenizer, GenerationMixin, PreTrainedModel, PreTrainedTokenizerFast
+from transformers import (
+    AutoModel,
+    AutoTokenizer,
+    GenerationMixin,
+    PreTrainedConfig,
+    PreTrainedModel,
+    PreTrainedTokenizerFast,
+)
 from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import (
@@ -53,6 +60,78 @@ class TableUse(StrEnum):
     table when it is built. The model does not hold the table."""
     NONE = 'none'
     """The mode reads no static rows."""
+
+
+class TableSlot(Enum):
+    """Which of the two static tables of a config: the input's, or the separate output table of a head model."""
+
+    INPUT = ''
+    OUTPUT = 'output_'
+
+    @property
+    def buffer_name(self) -> str:
+        """Name of the buffer (or research's frozen parameter) that holds the table."""
+        return f'{self.value}static_table'
+
+    def width(self, config: PreTrainedConfig) -> int:
+        """The width of the table, `embedding_size` or `output_embedding_size`."""
+        return cast(int, getattr(config, f'{self.value}embedding_size'))
+
+    def field(self, name: Literal['id', 'revision', 'sha256']) -> str:
+        """Name of the config field that records where the table came from."""
+        return f'{self.value}static_model_{name}'
+
+    def recorded(self, config: PreTrainedConfig, name: Literal['id', 'revision', 'sha256']) -> str | None:
+        """What the config records for the table under `static_model_<name>`."""
+        return cast(str | None, getattr(config, self.field(name)))
+
+
+@dataclass(frozen=True)
+class TablePlan:
+    """Which static tables a config makes the model hold and read, from the registries as they are when built.
+
+    Args:
+        input (`TableUse`):
+            How the input mode uses the static table.
+        output (`TableUse`):
+            How the output mode uses the output table.
+        separate_output (`bool`):
+            The config names a separate output table (`output_embedding_size`) in place of the input's.
+    """
+
+    input: TableUse
+    output: TableUse
+    separate_output: bool
+
+    @classmethod
+    def of(cls, config: StaticLMConfig) -> Self:
+        return cls(
+            INPUT_EMBEDDINGS[config.input_embedding].table,
+            OUTPUT_EMBEDDINGS[config.output_embedding].table,
+            config.output_embedding_size is not None,
+        )
+
+    @property
+    def body_holds_table(self) -> bool:
+        """Whether the body holds `static_table`: its input reads it, or the output reads it for want of a table of
+        its own. The body holds the output's table so that a head checkpoint keeps it under `model.static_table`,
+        which `AutoModel` reads into the body alone."""
+        return self.input is TableUse.READ or (self.output is TableUse.READ and not self.separate_output)
+
+    @property
+    def head_holds_output_table(self) -> bool:
+        """Whether the head holds the separate `output_static_table`."""
+        return self.separate_output and self.output is TableUse.READ
+
+    @property
+    def output_slot(self) -> TableSlot:
+        """The table the output mode reads or copies rows from."""
+        return TableSlot.OUTPUT if self.separate_output else TableSlot.INPUT
+
+    @property
+    def input_table_used(self) -> bool:
+        """Whether the input's table is read or copied from, by the input or by an output without a table of its own."""
+        return self.input is not TableUse.NONE or (self.output is not TableUse.NONE and not self.separate_output)
 
 
 @dataclass(frozen=True)
@@ -328,35 +407,57 @@ transformers' `layer_types`, that name. Adding a body is one entry; `StaticLMPre
 reads it."""
 
 
-def _holds_static_table(config: StaticLMConfig) -> bool:
-    """Whether the body holds `static_table`: its input reads it, or the output reads it for want of a table of its
-    own. The body holds the output's table so that a head checkpoint keeps it under `model.static_table`, which
-    `AutoModel` reads into the body alone."""
-    output_reads = OUTPUT_EMBEDDINGS[config.output_embedding].table is TableUse.READ
-    return INPUT_EMBEDDINGS[config.input_embedding].table is TableUse.READ or (
-        output_reads and config.output_embedding_size is None
-    )
-
-
-def _checked_static_table(config: StaticLMConfig, static_table: torch.Tensor | None, prefix: str = '') -> torch.Tensor:
+def check_table_shape(config: PreTrainedConfig, static_table: torch.Tensor | None, slot: TableSlot) -> torch.Tensor:
     """`static_table` in the default dtype, after checking its shape against the config.
 
     Args:
-        config: Model configuration.
-        static_table: `(vocab_size, <prefix>embedding_size)` preprocessed table. `None` gives an all-zero table, for a
-            model whose weights are loaded afterwards.
-        prefix: `output_` for the separate output table of a head model.
+        config: A config with `vocab_size` and the width of `slot`.
+        static_table: `(vocab_size, width)` preprocessed table. `None` gives an all-zero table, for a model whose
+            weights are loaded afterwards.
+        slot: The table `static_table` is.
 
     Raises:
         ValueError: The table has another shape.
     """
-    expected = (config.vocab_size, getattr(config, f'{prefix}embedding_size'))
+    expected = (config.vocab_size, slot.width(config))
     if static_table is None:
         static_table = torch.zeros(expected)
     elif tuple(static_table.shape) != expected:
-        raise ValueError(f'{prefix}static_table has shape {tuple(static_table.shape)}, config expects {expected}')
+        raise ValueError(f'{slot.buffer_name} has shape {tuple(static_table.shape)}, config expects {expected}')
     # In the default dtype like every parameter: from_pretrained builds the model with its `dtype` as the default.
     return static_table.to(torch.get_default_dtype())
+
+
+def missing_table_error(cls: type[PreTrainedModel], loading_info: dict[str, Any]) -> ValueError | None:
+    """The error for a checkpoint that lacks a static table, or holds it in another shape, or `None`.
+
+    transformers reports such a table as newly initialized, but a static table is read, not trained, so it would
+    stay all zero. A table of another shape is left out like a missing one under `ignore_mismatched_sizes`.
+
+    Args:
+        cls: The model class loaded.
+        loading_info: `output_loading_info` of `from_pretrained`.
+    """
+    missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
+    mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
+    if not (missing or mismatched):
+        return None
+    lacking = []
+    if missing:
+        lacking.append(f'{missing}')
+    if mismatched:
+        lacking.append(f'{mismatched} of the shape the config states')
+    message = (
+        f'the checkpoint has no {" and no ".join(lacking)}: these static tables of {cls.__name__} would stay all zero.'
+    )
+    if TableSlot.OUTPUT.buffer_name in missing:
+        message += (
+            ' A checkpoint saved from the body alone (`model.model.save_pretrained`) has no separate output '
+            'table: load one saved with save_pretrained of the whole model, or build the model with its '
+            f'tables ({cls.__name__}(config, static_table, output_static_table=...)) and load the body weights '
+            'into `model.model`.'
+        )
+    return ValueError(message)
 
 
 def _check_same_token_ids(models: tuple[tuple[str | Path, str | None], tuple[str | Path, str | None]]) -> None:
@@ -397,9 +498,7 @@ def _read_output_table(
             f'output_embedding_size={config.output_embedding_size}'
         )
     config.output_embedding_size = width
-    config.output_static_model_id = output_source.model_id
-    config.output_static_model_revision = output_source.revision
-    config.output_static_model_sha256 = output_source.sha256()
+    output_source.record(config, TableSlot.OUTPUT)
     return output_table
 
 
@@ -611,8 +710,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         source = static_model_file(model_name_or_path, revision)
         table = read_static_table(source.path, random_seed)
         config.vocab_size, config.embedding_size = table.shape
-        config.static_model_id, config.static_model_revision = source.model_id, source.revision
-        config.static_model_sha256, config.static_table_random_seed = source.sha256(), random_seed
+        source.record(config, TableSlot.INPUT)
+        config.static_table_random_seed = random_seed
         tables = {'static_table': table}
         if output_model_name_or_path is not None:
             tables['output_static_table'] = _read_output_table(
@@ -720,27 +819,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             super().from_pretrained(*args, output_loading_info=True, **kwargs),
         )
         _refuse_other_head(cls, model, loading_info)
-        missing = sorted(key for key in loading_info['missing_keys'] if key.endswith('static_table'))
-        # With ignore_mismatched_sizes, a table of another shape is left out like a missing one.
-        mismatched = sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('static_table'))
-        if missing or mismatched:
-            lacking = []
-            if missing:
-                lacking.append(f'{missing}')
-            if mismatched:
-                lacking.append(f'{mismatched} of the shape the config states')
-            message = (
-                f'the checkpoint has no {" and no ".join(lacking)}: these static tables of {cls.__name__} '
-                'would stay all zero.'
-            )
-            if 'output_static_table' in missing:
-                message += (
-                    ' A checkpoint saved from the body alone (`model.model.save_pretrained`) has no separate output '
-                    'table: load one saved with save_pretrained of the whole model, or build the model with its '
-                    f'tables ({cls.__name__}(config, static_table, output_static_table=...)) and load the body weights '
-                    'into `model.model`.'
-                )
-            raise ValueError(message)
+        if error := missing_table_error(cls, loading_info):
+            raise error
         rows = sorted(key for key in loading_info['missing_keys'] if key.endswith('rows_table'))
         rows += sorted(key for key, *_ in loading_info['mismatched_keys'] if key.endswith('rows_table'))
         if rows:
@@ -776,7 +856,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
     static_table: torch.Tensor | None
     """The static table the modes read, `None` when no mode reads it."""
-    input_table_use: TableUse
+    table_plan: TablePlan
     # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('static_table',)
     card_pipeline_tag = 'feature-extraction'
@@ -785,15 +865,15 @@ class StaticLMModel(StaticLMPreTrainedModel):
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
         config.validate_staticlm()
-        held = _checked_static_table(config, static_table) if _holds_static_table(config) else None
+        # Held so that forward follows the module as built, whatever the registry holds later.
+        self.table_plan = plan = TablePlan.of(config)
+        held = check_table_shape(config, static_table, TableSlot.INPUT) if plan.body_holds_table else None
         self.register_buffer('static_table', held)
         text_config = config.get_text_config()
         spec = INPUT_EMBEDDINGS[config.input_embedding]
-        # Held so that forward follows the module as built, whatever the registry holds later.
-        self.input_table_use = spec.table
         self.input_embedding = spec.build(config.vocab_size, config.embedding_size, text_config.hidden_size)
-        if spec.table is TableUse.INIT:
-            _fill_trained_rows(self.input_embedding, _checked_static_table(config, static_table))
+        if plan.input is TableUse.INIT:
+            _fill_trained_rows(self.input_embedding, check_table_shape(config, static_table, TableSlot.INPUT))
         # BERT and RoBERTa build a pooler over the first position unless told not to. Only the hidden states are
         # returned, so the pooler would be a trained parameter that never gets a gradient, which DDP rejects.
         # The class AutoModel.from_config builds, picked among several (Funnel) by `architectures` as it does.
@@ -813,7 +893,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
     def input_table(self) -> torch.Tensor | None:
         """`torch.Tensor` or `None`: The static table the input embedding reads, `static_table` under
         `TableUse.READ`."""
-        if self.input_table_use is TableUse.READ:
+        if self.table_plan.input is TableUse.READ:
             return self.static_table
         return None
 
@@ -956,7 +1036,6 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
     output_static_table: torch.Tensor | None
     """The separate output table, `None` unless the output layer reads one."""
     output_unit_table: torch.Tensor
-    output_table_use: TableUse
     output_tied: bool
     # Every rank holds the same frozen tables, so DDP need not broadcast their V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = (
@@ -993,13 +1072,13 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             output_static_table: The separate output table.
             hidden_size: Width of the states the output layer reads.
         """
-        if config.output_embedding_size is None and output_static_table is not None:
+        if not self.model.table_plan.separate_output and output_static_table is not None:
             raise ValueError('output_static_table was given, but config.output_embedding_size is None')
         spec = OUTPUT_EMBEDDINGS[config.output_embedding]
-        prefix, table = (
-            ('', static_table) if config.output_embedding_size is None else ('output_', output_static_table)
-        )
-        held = _checked_static_table(config, table, prefix) if prefix and spec.table is TableUse.READ else None
+        plan = self.model.table_plan
+        slot = plan.output_slot
+        table = output_static_table if slot is TableSlot.OUTPUT else static_table
+        held = check_table_shape(config, table, slot) if plan.head_holds_output_table else None
         self.register_buffer('output_static_table', held)
         if config.output_static_unit:
             # Scaled once rather than in every forward pass, which would add a pass over the (V, D) table to each
@@ -1007,12 +1086,11 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
             # weights and fills it through `_init_weights`, and load_state_dict runs the hook.
             self.register_buffer('output_unit_table', torch.empty_like(self._stored_output_table), persistent=False)
             self.register_load_state_dict_post_hook(_scale_output_rows)
-        width = getattr(config, f'{prefix}embedding_size')
-        self.output_table_use = spec.table
+        width = slot.width(config)
         self.output_tied = spec.tied
         self.lm_head = spec.build(config.vocab_size, width, hidden_size, config.output_small_size)
-        if spec.table is TableUse.INIT:
-            _fill_trained_rows(self.lm_head, _checked_static_table(config, table, prefix))
+        if plan.output is TableUse.INIT:
+            _fill_trained_rows(self.lm_head, check_table_shape(config, table, slot))
 
     def _init_weights(self, module: nn.Module) -> None:
         super()._init_weights(module)
@@ -1028,7 +1106,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
 
     @property
     def _stored_output_table(self) -> torch.Tensor:
-        table = self.output_static_table if self.config.output_embedding_size is not None else self.static_table
+        table = self.output_static_table if self.model.table_plan.separate_output else self.static_table
         assert table is not None, 'only an output layer that reads static rows has an output table'
         return table
 
@@ -1039,7 +1117,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         the input. `None` for another layer that reads no static rows (`TableUse.INIT` or `NONE`)."""
         if self.output_tied:
             return cast(LearnedInput, self.model.input_embedding).embedding.weight
-        if self.output_table_use is not TableUse.READ:
+        if self.model.table_plan.output is not TableUse.READ:
             return None
         if self.config.output_static_unit:
             return self.output_unit_table

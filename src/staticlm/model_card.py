@@ -3,7 +3,7 @@ import math
 import os
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from huggingface_hub import ModelCard, ModelCardData
 from safetensors import safe_open
@@ -11,6 +11,8 @@ from transformers import PreTrainedConfig
 
 if TYPE_CHECKING:
     from staticlm.models.static_lm import modeling_static_lm
+    from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
+    from staticlm.models.static_lm.modeling_static_lm import TableSlot
 
 logger = logging.getLogger(__name__)
 
@@ -37,34 +39,31 @@ def _saved_values(directory: Path) -> int:
     return total
 
 
-def _table_source(config: PreTrainedConfig, prefix: str = '') -> str | None:
+def _table_source(config: PreTrainedConfig, slot: 'TableSlot') -> str | None:
     """Where a table came from, as the config records it, or `None` for a model built without `from_model2vec`."""
-    sha256 = getattr(config, f'{prefix}static_model_sha256')
+    sha256 = slot.recorded(config, 'sha256')
     if sha256 is None:
         return None
-    model_id = getattr(config, f'{prefix}static_model_id')
+    model_id = slot.recorded(config, 'id')
     if model_id is None:
         where = 'a local model2vec model'
     else:
-        revision = getattr(config, f'{prefix}static_model_revision')
+        revision = slot.recorded(config, 'revision')
         where = f'[{model_id}](https://huggingface.co/{model_id}) at commit `{revision}`'
     return f'{where}, `model.safetensors` with SHA-256 `{sha256}`'
 
 
-def _hub_tables(config: PreTrainedConfig) -> list[str]:
+def _hub_tables(config: 'StaticLMConfig') -> list[str]:
     """The Hub ids of the tables the model reads or starts rows from: not the input table of a model whose layers use
     none (only its tokenizer), nor one replaced by noise (`static_table_random_seed`)."""
     # modeling_static_lm imports this module.
-    from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, OUTPUT_EMBEDDINGS, TableUse
+    from staticlm.models.static_lm.modeling_static_lm import TablePlan
 
-    output_uses = OUTPUT_EMBEDDINGS[config.output_embedding].table is not TableUse.NONE
-    input_used = INPUT_EMBEDDINGS[config.input_embedding].table is not TableUse.NONE or (
-        output_uses and config.output_embedding_size is None
-    )
+    plan = TablePlan.of(config)
     tables = []
-    if input_used and config.static_model_id is not None and config.static_table_random_seed is None:
+    if plan.input_table_used and config.static_model_id is not None and config.static_table_random_seed is None:
         tables.append(config.static_model_id)
-    if config.output_embedding_size is not None and config.output_static_model_id is not None:
+    if plan.separate_output and config.output_static_model_id is not None:
         tables.append(config.output_static_model_id)
     return list(dict.fromkeys(tables))
 
@@ -104,11 +103,13 @@ def write_model_card(
         best_step: The step whose weights were saved, when they are the best evaluation's
             (`load_best_model_at_end`).
     """
+    from staticlm.models.static_lm.modeling_static_lm import TableSlot
+
     readme = Path(directory) / 'README.md'
     if readme.exists() and MARKER not in readme.read_text(encoding='utf-8'):
         logger.info(f'kept the README.md in {Path(directory).name}, which StaticLM did not write')
         return
-    config = model.config
+    config = cast('StaticLMConfig', model.config)
     pipeline_tag = model.card_pipeline_tag
     base_model = _hub_tables(config)
     card_data = ModelCardData(
@@ -142,8 +143,8 @@ def write_model_card(
         transformer=f'`{text_config.model_type}`, hidden size {text_config.hidden_size}, '
         f'{text_config.num_hidden_layers} layer{"" if text_config.num_hidden_layers == 1 else "s"}',
         config=config,
-        table_source=_table_source(config),
-        output_table_source=_table_source(config, 'output_'),
+        table_source=_table_source(config, TableSlot.INPUT),
+        output_table_source=_table_source(config, TableSlot.OUTPUT),
         trained_parameters=f'{model.num_parameters():,}',
         table_values=f'{table_values:,}',
         saved_values=f'{_saved_values(Path(directory)):,}',
