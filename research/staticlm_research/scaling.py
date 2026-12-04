@@ -64,8 +64,12 @@ MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
 300-step pilots of the lfm2 body, StaticLM, on a 3090: S3 at 128 x 1 peaks at 18.4 GiB, S4 at 64 x 2 at 10.3, S7
 at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every size fits an A100, A6000 or 3090.
-At a context of 2,048 the same split fits a GPU of 80 GB or more, the only types a run at 2,048 asks for: S0 and S3
-take 128 whole (45.7 and 56.5 GiB on an RTX PRO 6000 Blackwell), S7 64 (60.1 GiB; 64.8 the learned-input model)."""
+"""
+MICRO_BATCH_LONG = {'S7': 64}
+"""The split above 512 tokens, fixed by size whatever GPU a job gets; a job asks only for GPUs its size fits (S0-S4: 48
+GB or more, S5-S7: 80 GB or more, the learned-input model's S6: 96 GB). Peaks of 128 x 2,048 on an RTX PRO 6000
+Blackwell (96 GB) with the logits left out of the training step (#140): S0 16.9 GiB, S4 33.6 (35.8 the learned-input
+model), S5 48.5 (52.5), S6 66.9 (73.2); S7 does not fit whole (64: 45.9 and 50.6)."""
 
 
 LFM2_TYPES = ('lfm2', 'lfm2_norope', 'lfm2_sinusoidal')
@@ -650,7 +654,10 @@ def run_flags(
     overrides = f'--text_config_overrides {text} ' if text else ''
     files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
     eval_steps = max(1, math.ceil(total / 20))
-    micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+    if recipe.context == CONTEXT:
+        micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+    else:  # at most the 128 sequences measured per pass, whatever the batch
+        micro = min(MICRO_BATCH_LONG.get(size.name, BATCH), recipe.batch)
     if recipe.batch % micro:
         raise ValueError(f'a batch of {recipe.batch} is not a whole number of micro-batches of {micro} at {size.name}')
     batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
