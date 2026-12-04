@@ -64,8 +64,30 @@ A larger budget reads a smaller one's data and more."""
 TRAIN_FILES = tuple(entry['name'] for entry in TOKEN_BLOCKS['directories'])
 
 
-def train_files(sequences: int, context: int = CONTEXT) -> tuple[str, ...]:
-    """The first directories of `TRAIN_FILES` that hold `sequences` sequences of `context` tokens, counted as the reader
+FLAGSHIP_BUDGETS = {'500': 7_629_396 / FILE_STEPS}
+# 0.5T as a whole number of steps: 1,907,349 steps of 128 x 2,048 = 244,140,672 sequences (0.5T is 244,140,625), the
+# 976,562,688 blocks of 512 of 7,629,396 steps of 128 x 512.
+"""Budgets (label: files of 1,378,048 blocks, as `BUDGETS`) read from the longest run's own tokens (FineWeb's crawls weighted by size, without the held-out file's
+documents, tokenised ahead into `tokens/flagship/`), listed in `FLAGSHIP_TABLE` once they are written, not from the
+grid's directories."""
+FLAGSHIP_TABLE = Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks_flagship.json'
+
+
+def directory_table(budget: str) -> dict[str, Any]:
+    """The directories a budget reads from, in order, with their blocks of 512: the grid's, or the longest run's.
+
+    Raises:
+        FileNotFoundError: a budget of the longest run before its tokens' table is written.
+    """
+    if budget not in FLAGSHIP_BUDGETS:
+        return TOKEN_BLOCKS
+    if not FLAGSHIP_TABLE.exists():
+        raise FileNotFoundError(f'{FLAGSHIP_TABLE.name}: the tokens of the longest run are not listed yet')
+    return json.loads(FLAGSHIP_TABLE.read_text())
+
+
+def train_files(sequences: int, context: int = CONTEXT, table: dict[str, Any] = TOKEN_BLOCKS) -> tuple[str, ...]:
+    """The first directories of `table` that hold `sequences` sequences of `context` tokens, counted as the reader
     counts them: a directory of n stored blocks gives n // (context / 512) sequences, none spanning two directories.
 
     Raises:
@@ -73,10 +95,10 @@ def train_files(sequences: int, context: int = CONTEXT) -> tuple[str, ...]:
     """
     per = context // CONTEXT
     held = 0
-    for count, entry in enumerate(TOKEN_BLOCKS['directories'], start=1):
+    for count, entry in enumerate(table['directories'], start=1):
         held += entry['blocks'] // per
         if held >= sequences:
-            return TRAIN_FILES[:count]
+            return tuple(entry['name'] for entry in table['directories'][:count])
     raise ValueError(f'{sequences} sequences of {context} tokens exceed the {held} the training directories hold')
 
 
@@ -85,6 +107,10 @@ MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 300-step pilots of the lfm2 body, StaticLM, on a 3090: S3 at 128 x 1 peaks at 18.4 GiB, S4 at 64 x 2 at 10.3, S7
 at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every size fits an A100, A6000 or 3090.
 """
+PROCESSES_LONG = {'S7': 2}
+"""The GPUs of one node a size trains on above 512 tokens under DDP (the author, 2026-12-04: S7 on two, its step split
+over the processes, never over accumulation on one GPU), for the main experiment's column grids
+(`column_grid(..., processes=PROCESSES_LONG)`, `grid column --ddp`); its launcher starts those runs with NPROC=2."""
 MICRO_BATCH_LONG = {'S7': 64}
 """The split above 512 tokens, fixed by size whatever GPU a job gets; a job asks only for GPUs its size fits (S0-S4: 48
 GB or more, S5-S7: 80 GB or more, the learned-input model's S6: 96 GB). Peaks of 128 x 2,048 on an RTX PRO 6000
@@ -463,7 +489,7 @@ def lr_centre(size: Size, body: str = 'lfm2', centre: float = 3e-3, exponent: fl
 
 
 def steps(budget: str) -> int:
-    return round(FILE_STEPS * BUDGETS[budget])
+    return round(FILE_STEPS * (BUDGETS | FLAGSHIP_BUDGETS)[budget])
 
 
 def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2') -> int:
@@ -658,8 +684,9 @@ def run_flags(
     family: Family = FAMILIES['static'],
     max_steps: int | None = None,
     downstream: bool = True,
+    processes: int = 1,
 ) -> str:
-    """Flags of one run: the family's layers, body, data budget (the first blocks of the training file, one epoch),
+    """Flags of one run on `processes` GPUs (DDP, the step's sequences split evenly over them): the family's layers, body, data budget (the first blocks of the training file, one epoch),
     warmup, rate, and the evaluations: dev CE 20 times, and the `training_wide` downstream suite at steps evenly
     spaced in log tokens, as many as cost under 3% of the run on an A100 and at least two (not without
     `downstream`). `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and
@@ -672,15 +699,20 @@ def run_flags(
     total = samples // recipe.batch
     text = recipe.overrides(size, family)
     overrides = f'--text_config_overrides {text} ' if text else ''
-    files = train_files(samples, recipe.context)
+    files = train_files(samples, recipe.context, directory_table(budget))
     eval_steps = max(1, math.ceil(total / 20))
     if recipe.context == CONTEXT:
-        micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+        micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch // processes)
     else:  # at most the 128 sequences measured per pass, whatever the batch
-        micro = min(MICRO_BATCH_LONG.get(size.name, BATCH), recipe.batch)
-    if recipe.batch % micro:
-        raise ValueError(f'a batch of {recipe.batch} is not a whole number of micro-batches of {micro} at {size.name}')
-    batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
+        micro = min(MICRO_BATCH_LONG.get(size.name, BATCH), recipe.batch // processes)
+    if recipe.batch % (micro * processes):
+        raise ValueError(
+            f'a batch of {recipe.batch} is not a whole number of micro-batches of {micro} on {processes} GPUs at '
+            f'{size.name}'
+        )
+    batch = (
+        f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // (micro * processes)}'
+    )
     # The warmup is a number of tokens, the same at every batch and context.
     warmup = max(
         1, warmup_steps(size, stored // BATCH, recipe.body) * TOKENS_PER_STEP // (recipe.batch * recipe.context)
@@ -712,6 +744,7 @@ def _cell_grid(
     max_steps: int | None = None,
     registry: Mapping[str, Family] = FAMILIES,
     downstream: bool = True,
+    processes: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """A grid of `families` (names in `registry`) x `sizes` at one budget, each run at `rate(size, family)`, with the
     axes that are given: rates `lr_multipliers` (label: factor) times that (`lr`), the input layer's rate a multiple of
@@ -729,7 +762,8 @@ def _cell_grid(
             for label, multiplier in multipliers:
                 when = {'size': [size.name], 'family': [family]} | ({'lr': [label]} if label else {})
                 lr = rate(size, family) * multiplier
-                flags = run_flags(size, budget, lr, recipe, registry[family], max_steps, downstream)
+                gpus = (processes or {}).get(size.name, 1)
+                flags = run_flags(size, budget, lr, recipe, registry[family], max_steps, downstream, gpus)
                 rules.append({'when': when, 'flags': flags})
     axes: dict[str, dict[str, str]] = {'family': dict.fromkeys(families, ''), 'size': {s.name: '' for s in sizes}}
     if lr_multipliers:
@@ -864,8 +898,9 @@ def column_grid(
     lr_multipliers: Sequence[str] = (),
     input_lr_multipliers: Sequence[float] = (),
     data_seeds: Sequence[int] = (),
+    processes: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
-    """One data budget of the grid, each family at its law's fitted rate; the optional axes of `_cell_grid` add the
+    """One data budget of the grid, each family at its law's fitted rate (sizes in `processes` on that many GPUs); the optional axes of `_cell_grid` add the
     checks of the rate (`lr_multipliers`, `input_lr_multipliers`) and of the data order (`data_seeds`).
 
     Raises:
@@ -883,7 +918,45 @@ def column_grid(
         {label: LR_MULTIPLIERS[label] for label in lr_multipliers},
         input_lr_multipliers,
         data_seeds,
+        processes=processes,
     )
+
+
+SNAPSHOT_FRACTIONS = (0.0226, 0.0452, 0.0904, 0.181, 0.362, 0.723)
+"""Where the longest run keeps its weights: six points a factor 2 apart in tokens, 11.3B to 362B of 0.5T, the second
+and third at the grid's two largest budgets (22.6B and 45.2B); its final weights are the run's own."""
+
+
+def flagship_grid(
+    fit: dict[str, Any],
+    recipe: Recipe = Recipe(),
+    families: Sequence[str] = ('static',),
+    size: str = 'S3',
+    gpus: int = 2,
+) -> dict[str, Any]:
+    """The longest run: `size` at 0.5T tokens of its own data at the fitted rate, on `gpus` GPUs under DDP, in jobs of
+    the week's partition (195 hours each, a checkpoint every hour), keeping weights at `SNAPSHOT_FRACTIONS` and the full
+    state at 90% of the run (from which a later run branches), and scoring the in-training downstream suite from step 64
+    on (31 points, as `first_step_for` chooses).
+
+    Raises:
+        FileNotFoundError: the longest run's tokens are not listed yet (`FLAGSHIP_TABLE`).
+    """
+    grid = _cell_grid(
+        f'p1flag_d500_{recipe.tag}_{fit_tag(fit, families)}',
+        'p1-flagship',
+        '500',
+        families,
+        [SIZE[size]],
+        _fitted_rate(fit, recipe),
+        recipe,
+        processes={size: gpus},
+    )
+    fractions = ' '.join(f'{f:g}' for f in SNAPSHOT_FRACTIONS)
+    grid['flags'] = grid['flags'].replace('--max_train_hours 3.25', '--max_train_hours 195') + (
+        f' --weight_snapshot_fractions {fractions} --kept_checkpoint_fractions 0.9'
+    )
+    return grid
 
 
 def ablation_grid(
@@ -1149,8 +1222,10 @@ KIND_OPTIONS = {
         'lr_multipliers',
         'input_lr_multipliers',
         'data_seeds',
+        'ddp',
     },
     'ablation': {'lr_fit', 'seeds'},
+    'flagship': {'lr_fit', 'families', 'sizes'},
     'objective': {'seeds'},
     'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
     'arch2': {'budget', 'families', 'sizes', 'seeds', 'static_rates', 'twin_rates'},
@@ -1163,7 +1238,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
-    grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary', 'objective', 'arch2', 'arch3'))
+    grid.add_argument(
+        'kind', choices=('lr_sweep', 'column', 'ablation', 'flagship', 'canary', 'objective', 'arch2', 'arch3')
+    )
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
     grid.add_argument(
@@ -1179,6 +1256,9 @@ def main(argv: list[str] | None = None) -> None:
         '--input_lr_multipliers', type=float, nargs='+', default=[], help="The input layer's rate over the rest."
     )
     grid.add_argument('--data_seeds', type=int, nargs='+', default=[], help='Data orders (--data_seed).')
+    grid.add_argument(
+        '--ddp', action='store_true', help='Column: the sizes of PROCESSES_LONG on that many GPUs (above 512 tokens).'
+    )
     grid.add_argument('--steps', type=int, default=300, help='Steps of a canary.')
     for law, chosen in ARCH2_DEFAULT_RATES.items():
         grid.add_argument(
@@ -1292,6 +1372,8 @@ def main(argv: list[str] | None = None) -> None:
         fit = json.loads(args.lr_fit.read_text())
         if args.kind == 'ablation':
             out = ablation_grid(fit, tuple(args.seeds or (0, 1, 2)), recipe)
+        elif args.kind == 'flagship':
+            out = flagship_grid(fit, recipe, tuple(args.families or ('static',)), (args.sizes or ['S3'])[0])
         else:
             sizes = [SIZE[name] for name in args.sizes] if args.sizes else SIZES
             out = column_grid(
@@ -1304,9 +1386,10 @@ def main(argv: list[str] | None = None) -> None:
                 args.lr_multipliers,
                 args.input_lr_multipliers,
                 args.data_seeds,
+                PROCESSES_LONG if args.ddp else None,
             )
     # The arguments, not the command line: --lr_fit names a file of the machine.
-    budget = '' if args.kind in ('canary', 'ablation', 'objective') else f' --budget {args.budget}'
+    budget = '' if args.kind in ('canary', 'ablation', 'objective', 'flagship') else f' --budget {args.budget}'
     print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget} {recipe}')
     print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')

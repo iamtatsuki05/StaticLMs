@@ -8,12 +8,14 @@ import pytest
 import yaml
 from transformers import LlamaConfig, LlamaModel
 
+from staticlm_research import scaling
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
     ABLATION_FAMILIES,
     BATCH,
     COMMON,
     FAMILIES,
+    PROCESSES_LONG,
     SIZE,
     SIZES,
     SMALL_DIM,
@@ -30,6 +32,7 @@ from staticlm_research.scaling import (
     common_flags,
     fit_lr,
     fit_tag,
+    flagship_grid,
     lr_centre,
     lr_sweep_grid,
     main,
@@ -506,7 +509,7 @@ def test_a_context_or_batch_that_cannot_train_is_refused(context: int, batch: in
 
 
 def test_a_batch_that_the_micro_batch_does_not_divide_is_refused() -> None:
-    with pytest.raises(ValueError, match='micro-batches of 64 at S7'):
+    with pytest.raises(ValueError, match='micro-batches of 64 on 1 GPUs at S7'):
         run_flags(SIZE['S7'], '1.41', 1e-3, Recipe(body='llama', context=2048, batch=96))
 
 
@@ -557,3 +560,79 @@ def test_a_budget_reads_the_first_directories_that_hold_it_and_never_more_than_t
             assert sum(b // (context // 512) for b in held[: count - 1]) < sequences  # and no directory more
     with pytest.raises(ValueError, match='exceed'):
         train_files(sum(held) // 4 + 1, 2048)
+
+
+def test_s7_under_ddp_splits_its_step_over_two_gpus_not_over_accumulation() -> None:
+    recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    fit = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
+    one = {r.name: r.flags for r in expand(column_grid('1.41', fit, recipe=recipe, sizes=[SIZE['S6'], SIZE['S7']]))}
+    two = {
+        r.name: r.flags
+        for r in expand(
+            column_grid('1.41', fit, recipe=recipe, sizes=[SIZE['S6'], SIZE['S7']], processes=PROCESSES_LONG)
+        )
+    }
+    assert one.keys() == two.keys()
+    for name, flags in one.items():
+        if '_S7_' in name:
+            assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 2' in flags
+            assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 1' in two[name]
+            assert flags.replace('accumulation_steps 2', 'accumulation_steps 1') == two[name]
+        else:
+            assert flags == two[name]  # S6 untouched
+
+
+def test_the_longest_run_reads_its_own_tokens_and_keeps_its_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fit = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
+    recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    monkeypatch.setattr(scaling, 'FLAGSHIP_TABLE', tmp_path / 'none.json')
+    with pytest.raises(FileNotFoundError, match='not listed yet'):
+        flagship_grid(fit, recipe)
+    table = {'directories': [{'name': f'flagship_{i:03d}', 'blocks': 1_400_000} for i in range(700)]}
+    (tmp_path / 'table.json').write_text(json.dumps(table))
+    monkeypatch.setattr(scaling, 'FLAGSHIP_TABLE', tmp_path / 'table.json')
+    grid = flagship_grid(fit, recipe)
+    (run,) = expand(grid)
+    blocks = run.flags.split('--train_blocks ')[1].split(' --')[0].split()
+    sequences = int(run.flags.split('--max_train_samples ')[1].split()[0])
+    assert sequences == 244_140_672 == 1_907_349 * 128 and sequences * 2048 >= 500e9  # whole steps, 0.5T at least
+    assert blocks[0] == 'data/token_blocks/fineweb_flagship_000' and len(blocks) == -(-sequences // 350_000)
+    assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 1' in run.flags  # S3 on two GPUs
+    assert '--downstream_eval_first_step 64' in run.flags and '--max_train_hours 195' in run.flags
+    assert (
+        '--weight_snapshot_fractions 0.0226 0.0452 0.0904 0.181 0.362 0.723 --kept_checkpoint_fractions 0.9'
+        in run.flags
+    )
+    with pytest.raises(ValueError, match='exceed'):
+        train_files(sequences, 2048, {'directories': table['directories'][:10]})
+
+
+def test_the_command_line_writes_the_longest_run_and_a_ddp_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps({law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}))
+    table = {'directories': [{'name': f'flagship_{i:03d}', 'blocks': 1_400_000} for i in range(700)]}
+    (tmp_path / 'table.json').write_text(json.dumps(table))
+    monkeypatch.setattr(scaling, 'FLAGSHIP_TABLE', tmp_path / 'table.json')
+    common = ['--body', 'llama', '--schedule', 'cosine:0.1', '--context', '2048', '--lr_fit', str(fit)]
+    main(['grid', 'flagship', *common])
+    (run,) = expand(yaml.safe_load(capsys.readouterr().out))
+    assert '_static_S3_' in run.name and '--weight_snapshot_fractions' in run.flags
+    main(['grid', 'column', '--budget', '1.41', '--sizes', 'S7', '--families', 'static', '--ddp', *common])
+    (run,) = expand(yaml.safe_load(capsys.readouterr().out))
+    assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 1' in run.flags
+
+
+def test_every_split_keeps_the_step_whatever_the_gpus() -> None:
+    for context in (512, 2048):
+        for batch in (64, 128, 256):
+            for gpus in (1, 2):
+                recipe = Recipe(body='llama', context=context, batch=batch)
+                for size in SIZES:
+                    flags = run_flags(size, '1.41', 1e-3, recipe, processes=gpus)
+                    micro = int(flags.split('--per_device_train_batch_size ')[1].split()[0])
+                    accumulation = int(flags.split('--gradient_accumulation_steps ')[1].split()[0])
+                    assert micro * accumulation * gpus == batch, (context, batch, gpus, size.name)
