@@ -127,6 +127,14 @@ class ModelArguments:
         int | None,
         Field(description='Replace the static table with Gaussian noise from this seed (control condition).'),
     ] = None
+    attn_implementation: Annotated[
+        Literal['eager', 'sdpa', 'flash_attention_2'] | None,
+        Field(
+            description="The Transformer's attention, as transformers names it: sdpa (the default; full blocks go "
+            "without a mask, so a GPU runs PyTorch's FlashAttention 2 kernels), eager, or flash_attention_2 (the "
+            "flash-attn package: pip install 'staticlm[flash-attn]')."
+        ),
+    ] = None
 
     def __post_init__(self) -> None:
         if self.output_static_model_revision is not None and self.output_static_model_name_or_path is None:

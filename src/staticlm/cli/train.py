@@ -70,6 +70,8 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
         if not isinstance(config, StaticLMConfig):
             raise ValueError(f'text_config_overrides needs a static_lm model, got model_type={config.model_type!r}')
         config.get_text_config().update_from_string(model_args.text_config_overrides)
+    if model_args.attn_implementation is not None:
+        config._attn_implementation = model_args.attn_implementation
     if isinstance(config, StaticLMConfig):
         model_class = StaticLMForMaskedLM if mlm else StaticLMForCausalLM
         return model_class.from_model2vec(

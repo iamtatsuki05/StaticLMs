@@ -1,0 +1,89 @@
+"""`attn_implementation` on StaticLM models: the names transformers users pass, and the errors for what cannot run."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+from transformers.utils import is_flash_attn_2_available
+
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA
+
+V, D = 11, 4
+LLAMA = {
+    'model_type': 'llama',
+    'hidden_size': 16,
+    'num_hidden_layers': 1,
+    'num_attention_heads': 2,
+    'num_key_value_heads': 2,
+    'intermediate_size': 32,
+    'max_position_embeddings': 16,
+    'vocab_size': 1,
+    'bos_token_id': None,
+    'eos_token_id': None,
+}
+MAMBA = {'model_type': 'mamba', 'hidden_size': 8, 'num_hidden_layers': 1, 'state_size': 4, 'vocab_size': 1}
+no_flash_attn = pytest.mark.skipif(is_flash_attn_2_available(), reason='flash-attn is installed with a CUDA GPU')
+
+
+def _model(attn_implementation: str | None = None, text_config: dict[str, Any] = LLAMA) -> StaticLMForCausalLM:
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, text_config=text_config)
+    if attn_implementation is not None:
+        config._attn_implementation = attn_implementation
+    return StaticLMForCausalLM(config, torch.randn(V, D))
+
+
+@pytest.mark.parametrize(('given', 'runs'), [(None, FULL_BLOCK_SDPA), ('sdpa', FULL_BLOCK_SDPA), ('eager', 'eager')])
+def test_the_standard_names_reach_the_transformer(given: str | None, runs: str) -> None:
+    model = _model(given)
+
+    assert model.config._attn_implementation == (given or 'sdpa')
+    assert model.model.text_model.config._attn_implementation == runs
+
+
+@no_flash_attn
+def test_flash_attention_2_without_the_package_names_the_package_and_the_extra() -> None:
+    with pytest.raises(ImportError, match=r'flash-attn package.*staticlm\[flash-attn\]'):
+        _model('flash_attention_2')
+
+
+@no_flash_attn
+def test_from_pretrained_refuses_flash_attention_2_without_the_package(tmp_path: Path) -> None:
+    _model().save_pretrained(tmp_path)
+
+    with pytest.raises(ImportError, match='flash-attn package'):
+        StaticLMForCausalLM.from_pretrained(tmp_path, attn_implementation='flash_attention_2')
+    assert (
+        StaticLMForCausalLM.from_pretrained(
+            tmp_path, attn_implementation='eager'
+        ).model.text_model.config._attn_implementation
+        == 'eager'
+    )
+
+
+def test_flash_attention_2_over_a_transformer_without_it_says_so() -> None:
+    with pytest.raises(ValueError, match='not supported by the mamba Transformer'):
+        _model('flash_attention_2', MAMBA)
+
+
+@pytest.mark.parametrize('name', ['flex_attention', 'kernels-community/flash-attn2', 'flash_attention_3'])
+def test_other_implementations_are_refused(name: str) -> None:
+    with pytest.raises(ValueError, match='attn_implementation must be one of'):
+        _model(name)
+
+
+@pytest.mark.parametrize('given', ['document_ids', '4d_mask'])
+def test_flash_attention_2_refuses_packed_rows_and_4d_masks(given: str) -> None:
+    model = _model()
+    # Set after building, as flash-attn is not installed here; the check comes before any attention runs.
+    model.model.text_model.config._attn_implementation = 'flash_attention_2'
+    ids = torch.randint(0, V, (2, 6))
+    inputs: dict[str, torch.Tensor] = (
+        {'document_ids': torch.tensor([[0, 0, 0, 1, 1, 1]] * 2)}
+        if given == 'document_ids'
+        else {'attention_mask': torch.zeros(2, 1, 6, 6)}
+    )
+
+    with pytest.raises(ValueError, match='2D padding mask only'):
+        model(ids, **inputs)
