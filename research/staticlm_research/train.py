@@ -12,7 +12,6 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +19,6 @@ import torch
 import transformers
 from datasets import Dataset
 from transformers import (
-    AutoTokenizer,
     PreTrainedModel,
     TrainerCallback,
     TrainerControl,
@@ -38,8 +36,14 @@ from staticlm.cli.arguments import (
     ParsedArguments,
 )
 from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
-from staticlm.cli.train import build_collator, build_model, build_train_stream, log_output_cost, save_final_model
-from staticlm.data import TextDataset, load_blocks, resolve_block_size
+from staticlm.cli.train import (
+    build_model,
+    build_training_inputs,
+    check_global_batch_size,
+    log_model,
+    save_final_model,
+)
+from staticlm.data import TextDataset
 from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForMaskedLM,
     StaticLMHeadModel,
@@ -292,53 +296,28 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
             raise ValueError('next_chunk_loss_weight reads chunks of whole blocks; set packing: false')
         require_packing_support(model, StaticLMHeadModel)
     check_autotp(model, load_deepspeed_config(args.deepspeed))
-    num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    log_output_cost(model)
-    # A static_lm model records the commit its table was read at; its tokenizer is read there too.
-    revision = getattr(model.config, 'static_model_revision', model_args.static_model_revision)
-    tokenizer = AutoTokenizer.from_pretrained(model_args.static_model_name_or_path, revision=revision)
-    if len(tokenizer) != model.config.vocab_size:
-        raise ValueError(
-            f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
-            f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
-        )
-    # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
-    data_collator = build_collator(tokenizer, data_args)
-    block_size = resolve_block_size(
-        data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
-    )
+    log_model(model, logger)
     if isinstance(model, SpanLM):
         check_whole_spans(data_args.block_size, model.config.span_length)
-    blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
-    with args.main_process_first(desc='tokenizing and grouping the texts'):
         if data_args.train_sources is not None:
-            if isinstance(model, SpanLM):
-                raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not train_sources')
-            train_dataset: TextDataset | SourceStream = build_train_stream(data_args, args, tokenizer, block_size)
-        else:
-            train_dataset = blocks('train', count=data_args.max_train_samples)
-        count = data_args.max_train_samples
-        if count is not None and isinstance(train_dataset, Dataset) and len(train_dataset) < count:
-            # first_blocks takes what there is; a budget must not shrink without a word.
-            raise ValueError(f'max_train_samples is {count} blocks, but the training data hold {len(train_dataset)}')
-        eval_dataset = None
-        if args.do_eval:
-            eval_dataset = blocks('validation', count=data_args.max_eval_samples)
+            raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not train_sources')
+    inputs = build_training_inputs(model, model_args, data_args, args)
+    train_dataset = inputs.train_dataset
+    count = data_args.max_train_samples
+    if count is not None and isinstance(train_dataset, Dataset) and len(train_dataset) < count:
+        # first_blocks takes what there is; a budget must not shrink without a word.
+        raise ValueError(f'max_train_samples is {count} blocks, but the training data hold {len(train_dataset)}')
     if isinstance(model, SpanLM):
         assert not isinstance(train_dataset, SourceStream)
         model.fit_to_data(fit_sample(train_dataset, args.seed))
-    if data_args.packing:
-        # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
-        args.remove_unused_columns = False
     trainer = ResearchTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
-        eval_dataset=eval_dataset,
-        data_collator=data_collator,
+        eval_dataset=inputs.eval_dataset,
+        data_collator=inputs.data_collator,
         # Saved next to the weights, so that AutoTokenizer.from_pretrained reads the model directory.
-        processing_class=tokenizer,
+        processing_class=inputs.tokenizer,
     )
     if args.max_train_hours is not None:
         trainer.add_callback(TimeLimitCallback(trainer, args.max_train_hours, args.checkpoint_hours))
@@ -360,15 +339,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
                 trainer, downstream_specs, args.downstream_eval_steps or 1, first_step=args.downstream_eval_first_step
             )
         )
-    if args.global_batch_size is not None and trainer.get_total_train_batch_size(args) != args.global_batch_size:
-        # WORLD_SIZE missed the GPUs, as in a single process that sees several GPUs and wraps the model in
-        # nn.DataParallel.
-        raise ValueError(
-            f'global_batch_size ({args.global_batch_size}) gave per_device_train_batch_size '
-            f'{args.per_device_train_batch_size}, but the Trainer runs {trainer.get_total_train_batch_size(args)} '
-            f'blocks per step ({args.n_gpu} GPUs in one process); start one process per GPU with torchrun or '
-            'accelerate launch'
-        )
+    check_global_batch_size(trainer)
     return trainer
 
 
