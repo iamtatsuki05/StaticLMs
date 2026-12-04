@@ -177,6 +177,28 @@ def test_an_export_whose_step_scores_otherwise_than_the_model_is_refused(
     assert not (tmp_path / 'onnx' / 'model.onnx').exists()
 
 
+@pytest.mark.parametrize('scores', ['last', 'chosen'])
+def test_an_export_whose_scores_go_wrong_once_the_cache_grows_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scores: str
+) -> None:
+    save_model(tmp_path)
+    sharpen(tmp_path)
+    write = OnnxBackend._write
+
+    def grown_wrong(self: OnnxBackend, states: list[np.ndarray], count: int, keep: np.ndarray) -> None:
+        # Buffers that grow past their first chunk with the positions after the history attended, as a step or a
+        # growth that mishandled the padding would leave them.
+        capacity = self._bias.shape[1]
+        write(self, states, count, keep)
+        if 0 < capacity < self._bias.shape[1]:
+            self._bias[:, self._length :] = 0
+
+    monkeypatch.setattr(OnnxBackend, '_write', grown_wrong)
+
+    with pytest.raises(ValueError, match='scores differ from the model by up to'):
+        export_onnx_model(str(tmp_path), scores=scores)
+
+
 @pytest.mark.parametrize('body', sorted(BODIES))
 def test_a_prompt_at_once_scores_as_one_token_at_a_time(tmp_path: Path, body: str) -> None:
     save_model(tmp_path, body)
