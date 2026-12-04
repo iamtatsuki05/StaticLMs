@@ -1,4 +1,9 @@
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +15,7 @@ import pytest
 from staticlm import sources
 from staticlm.cli.train import build_trainer
 from tests.cli.conftest import Parse, V
+from tests.config_files import write_config
 from tests.text_data import FIRST_WORD_ID
 
 
@@ -119,3 +125,57 @@ def test_an_empty_exclusion_list_is_refused(source_config: dict[str, Any], parse
     (tmp_path / 'empty.txt').write_text('\n')
     with pytest.raises(ValueError, match='lists no id'):
         build_trainer(parse(source_config | {'source_exclude_ids': str(tmp_path / 'empty.txt')}))
+
+
+def _run(config: Path, *flags: str) -> subprocess.Popen[bytes]:
+    code = 'import sys; from staticlm.cli import main; main(sys.argv[1:])'
+    return subprocess.Popen([sys.executable, '-c', code, 'train', str(config), *flags], stderr=subprocess.DEVNULL)
+
+
+def _logged_losses(output: Path) -> dict[int, float]:
+    last = max(output.glob('checkpoint-*'), key=lambda path: int(path.name.split('-')[1]))
+    history = json.loads((last / 'trainer_state.json').read_text())['log_history']
+    return {entry['step']: entry['loss'] for entry in history if 'loss' in entry}
+
+
+def test_a_mixture_of_many_sources_killed_without_warning_resumes_to_the_same_losses(
+    source_config: dict[str, Any], tmp_path: Path
+) -> None:
+    rng = np.random.default_rng(4)
+    specs, weights = [], []
+    for n in range(12):
+        (tmp_path / f'crawl{n}').mkdir()
+        texts = [' '.join(f'w{i - FIRST_WORD_ID}' for i in rng.integers(FIRST_WORD_ID, V, 9)) for _ in range(200)]
+        pq.write_table(pa.table({'text': texts}), tmp_path / f'crawl{n}' / '0.parquet')
+        specs.append(f'crawl{n}={tmp_path / f"crawl{n}" / "0.parquet"}')
+        weights.append(int(rng.integers(1, 6)))
+    config = source_config | {
+        'train_sources': specs,
+        'train_source_weights': weights,
+        'max_steps': 40,
+        'max_train_samples': 40 * 16,
+        'logging_steps': 1,
+        'save_steps': 5,
+        'source_exhausted': 'repeat',
+    }
+    config.pop('output_dir')
+    path = write_config(tmp_path / 'train.yaml', config)
+    assert _run(path, '--output_dir', str(tmp_path / 'unbroken')).wait() == 0
+
+    killed = tmp_path / 'killed'
+    process = _run(path, '--output_dir', str(killed))
+    while not (killed / 'checkpoint-15' / 'trainer_state.json').exists():
+        assert process.poll() is None, 'the run ended before it could be killed'
+        time.sleep(0.05)
+    os.kill(process.pid, signal.SIGKILL)  # no warning: in a step, or in the middle of writing a checkpoint
+    process.wait()
+    complete = max(
+        (p for p in killed.glob('checkpoint-*') if (p / 'trainer_state.json').exists()),
+        key=lambda p: int(p.name.split('-')[1]),
+    )
+    resumed = _run(path, '--output_dir', str(killed), '--resume_from_checkpoint', str(complete))
+    assert resumed.wait() == 0
+    step = int(complete.name.split('-')[1])
+    unbroken, after = _logged_losses(tmp_path / 'unbroken'), _logged_losses(killed)
+    assert {s: v for s, v in after.items() if s > step} == {s: v for s, v in unbroken.items() if s > step}
+    assert len([s for s in after if s > step]) == 40 - step

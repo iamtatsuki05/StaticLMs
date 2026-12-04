@@ -23,6 +23,7 @@ its block without tokenizing what it read before.
 """
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -30,13 +31,15 @@ import math
 import multiprocessing
 import os
 import queue
+import sys
 import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -145,10 +148,11 @@ def mixture_pattern(weights: Sequence[int]) -> list[int]:
     often as its weight, spread as evenly as the weights allow."""
     if not weights or any(weight < 1 for weight in weights):
         raise ValueError(f'weights must be positive integers, got {list(weights)}')
-    total, current, pattern = sum(weights), [0] * len(weights), []
+    step = np.asarray(weights, dtype=np.int64)
+    total, current, pattern = int(step.sum()), np.zeros(len(step), dtype=np.int64), []
     for _ in range(total):
-        current = [c + w for c, w in zip(current, weights, strict=True)]
-        chosen = max(range(len(weights)), key=lambda i: (current[i], -i))
+        current += step
+        chosen = int(np.argmax(current))  # the first of the largest, the lowest index on a tie
         current[chosen] -= total
         pattern.append(chosen)
     return pattern
@@ -157,10 +161,9 @@ def mixture_pattern(weights: Sequence[int]) -> list[int]:
 def blocks_by_source(pattern: Sequence[int], sources: int, position: int) -> list[int]:
     """How many of the first `position` blocks of a mixture with `pattern` each source gave."""
     periods, rest = divmod(position, len(pattern))
-    counts = [periods * pattern.count(index) for index in range(sources)]
-    for index in pattern[:rest]:
-        counts[index] += 1
-    return counts
+    every = np.asarray(pattern)
+    counts = periods * np.bincount(every, minlength=sources) + np.bincount(every[:rest], minlength=sources)
+    return [int(count) for count in counts]
 
 
 def _rng(*key: int | str) -> np.random.Generator:
@@ -199,7 +202,7 @@ def _tokenized_unit(
 ) -> tuple[np.ndarray, tuple[str, ...]]:
     """`tokenize_rows` and the ids of the rows it left out by `exclude`."""
     first, last = unit * unit_rows, (unit + 1) * unit_rows
-    with pq.ParquetFile(path) as parquet:
+    with _parquet(path) as parquet:
         names = parquet.schema_arrow.names
         column = 'text' if 'text' in names else names[0]
         groups: list[int] = []
@@ -234,8 +237,59 @@ def _tokenized_unit(
     return ids[: len(ids) // block_size * block_size].reshape(-1, block_size), dropped
 
 
+def _retried[T](what: str, read: Callable[[], T], closed: threading.Event | None = None) -> T:
+    """`read()`, tried again after a failure, with the pauses and the limit of `Downloads`; each failure is written to
+    standard error (a tokenizing process has no logging of the run's)."""
+    start, pause, attempt = time.monotonic(), 2.0, 0
+    while True:
+        attempt += 1
+        try:
+            return read()
+        except ValueError:
+            raise  # what the data is, not a failure of the network
+        except Exception as error:
+            waited = time.monotonic() - start
+            if waited > RETRY_SECONDS or (closed is not None and closed.is_set()):
+                raise OSError(f'could not read {what}: {attempt} attempts over {waited:.0f} s') from error
+            print(
+                f'reading {what} failed (attempt {attempt}): {error!r}; trying again in {pause:.0f} s',
+                file=sys.stderr,
+                flush=True,
+            )
+            if closed is not None:
+                closed.wait(pause)
+            else:
+                time.sleep(pause)
+            pause = min(2 * pause, 300.0)
+
+
 def _ids_sha256(ids: frozenset[str]) -> str:
     return hashlib.sha256('\n'.join(sorted(ids)).encode()).hexdigest()
+
+
+@contextlib.contextmanager
+def _parquet(path: str) -> Iterator[pq.ParquetFile]:
+    """A local file opened for this read; a remote one (read with download false) through fsspec, which reads only
+    the row groups asked for, kept open with its footer (`_remote`) for the next units of the file."""
+    if not _is_remote(path):
+        with pq.ParquetFile(path) as parquet:
+            yield parquet
+        return
+    try:
+        yield _remote(path)
+    except Exception:
+        _remote.cache_clear()  # a broken connection is opened again on the retry
+        raise
+
+
+@functools.lru_cache(maxsize=256)
+def _remote(path: str) -> pq.ParquetFile:
+    return pq.ParquetFile(fsspec.open(path, 'rb').open())
+
+
+def _num_rows(path: str) -> int:
+    with fsspec.open(path, 'rb') as file, pq.ParquetFile(file) as parquet:
+        return parquet.metadata.num_rows
 
 
 def _worker_context() -> multiprocessing.context.BaseContext:
@@ -271,7 +325,12 @@ def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, tup
     unit_rows, unit_blocks = _WORKER['units']
     if not directory:
         tokenizer, block_size, special = _WORKER['tokenizer'], _WORKER['block_size'], _WORKER['special']
-        return _tokenized_unit(path, unit, tokenizer, block_size, special, unit_rows, _WORKER['exclude'])
+        if not _is_remote(path):
+            return _tokenized_unit(path, unit, tokenizer, block_size, special, unit_rows, _WORKER['exclude'])
+        return _retried(
+            f'unit {unit} of {path}',
+            lambda: _tokenized_unit(path, unit, tokenizer, block_size, special, unit_rows, _WORKER['exclude']),
+        )
     directories: dict[str, Dataset] = _WORKER['directories']
     if path not in directories:
         directories[path] = load_from_disk(path)
@@ -320,7 +379,7 @@ class Downloads:
         cache_dir.mkdir(parents=True, exist_ok=True)
         self._pool = ThreadPoolExecutor(max_workers=2)
         self._futures: dict[str, Future[str]] = {}
-        self._closed = closed
+        self.closed = closed
         self.status = ''
 
     def _fetch(self, url: str) -> str:
@@ -335,13 +394,13 @@ class Downloads:
                 fs.get_file(path, str(partial))
                 if partial.stat().st_size != size:
                     raise OSError(f'got {partial.stat().st_size} bytes of {size}')
-                if self._closed.is_set():
+                if self.closed.is_set():
                     partial.unlink()
                     raise OSError('closed')
                 partial.rename(target)
                 return str(target)
             except Exception as error:
-                if self._closed.is_set():
+                if self.closed.is_set():
                     partial.unlink(missing_ok=True)
                     raise OSError(f'the download of {url} was abandoned') from error
                 waited = time.monotonic() - start
@@ -349,7 +408,7 @@ class Downloads:
                     raise OSError(f'could not download {url}: {attempt} attempts over {waited:.0f} s') from error
                 self.status = f'the download of {url} failed (attempt {attempt}): {error!r}'
                 logger.warning(f'{self.status}; trying again in {pause:.0f} s')
-                self._closed.wait(pause)
+                self.closed.wait(pause)
                 pause = min(2 * pause, 300.0)
 
     def prefetch(self, urls: Sequence[str]) -> None:
@@ -364,7 +423,7 @@ class Downloads:
         self.prefetch([url])
         future = self._futures[url]
         while True:  # waiting in steps, so that closing does not wait for a download in an outage
-            if self._closed.is_set():
+            if self.closed.is_set():
                 raise OSError(f'stopped while waiting for the download of {url}')
             try:
                 return future.result(timeout=1)
@@ -377,7 +436,7 @@ class Downloads:
             Path(future.result()).unlink(missing_ok=True)
 
     def close(self) -> None:
-        self._closed.set()
+        self.closed.set()
         self._pool.shutdown(wait=False, cancel_futures=True)
         for url in list(self._futures):
             self.release(url)
@@ -455,6 +514,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             None keeps neither, and a resume then tokenizes the blocks before its start again to skip them.
         workers: Tokenizing processes.
         cache_dir: Where remote files are downloaded (a new directory in the temporary directory when None).
+        download: Download each remote Parquet file whole, `PREFETCH_FILES` ahead, into `cache_dir`; False reads only
+            the row groups of each unit over the network (fsspec), with no disk, as many sources need.
         on_exhausted: When all the files of a source are read: `error` fails the run; `repeat` reads them again, as
             the next epoch, whose windows are shuffled anew.
 
@@ -474,6 +535,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         cache_dir: Path | None = None,
         on_exhausted: OnExhausted = 'error',
         exclude_ids: frozenset[str] = frozenset(),
+        download: bool = True,
     ) -> None:
         super().__init__()
         if not sources:
@@ -486,6 +548,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         self.workers, self.on_exhausted = workers, on_exhausted
         self.cache_dir = cache_dir
         self.exclude_ids = frozenset(exclude_ids)
+        self.download = download
         self._counts: dict[str, UnitCounts] = {}
         self.pattern = mixture_pattern([source.weight for source in self.sources])
         self.start_block = 0
@@ -668,11 +731,13 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             if file not in counts.files:
                 if url in self.directories:
                     units = math.ceil(self.directories[url] / UNIT_BLOCKS)
+                elif not self.download and _is_remote(url):
+                    self.status = f'reading the footer of {url}'
+                    units = math.ceil(_retried(url, partial(_num_rows, url), downloads.closed) / UNIT_ROWS)
                 else:
                     downloads.prefetch(files[file : file + 1 + PREFETCH_FILES])
                     self.status = f'reading the units of {url}'
-                    with pq.ParquetFile(downloads.local(url)) as parquet:
-                        units = math.ceil(parquet.metadata.num_rows / UNIT_ROWS)
+                    units = math.ceil(_num_rows(downloads.local(url)) / UNIT_ROWS)
                 counts.add_file(file, units)
             for unit in range(counts.files[file]):
                 yield _Unit(number, file, unit)
@@ -758,9 +823,11 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             unit = pending.popleft()
             url = source.files[unit.file]
             directory = url in self.directories
-            if not directory:
+            if directory or (not self.download and _is_remote(url)):
+                path = url
+            else:
                 downloads.prefetch(source.files[unit.file : unit.file + 1 + PREFETCH_FILES])
-            path = url if directory else downloads.local(url)
+                path = downloads.local(url)
             futures.append((unit, pool.submit(_unit_blocks, path, directory, unit.index)))
             return True
 

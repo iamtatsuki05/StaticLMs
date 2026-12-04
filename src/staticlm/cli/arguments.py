@@ -216,6 +216,14 @@ class DataTrainingArguments(DataArguments):
         ),
     ] = None
 
+    source_download: Annotated[
+        bool,
+        Field(
+            description='Download each remote Parquet file of train_sources whole, two ahead, into source_cache_dir '
+            '(about 2 GB a FineWeb file, per source). false reads only the row groups each unit needs over the '
+            'network and keeps nothing on disk, as a mixture of many sources needs.'
+        ),
+    ] = True
     source_exclude_ids: Annotated[
         str | None,
         Field(
@@ -228,6 +236,7 @@ class DataTrainingArguments(DataArguments):
 
     TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (*DataArguments.TEXT_ARGUMENTS, 'train_file')
     SOURCE_SETTINGS: ClassVar[tuple[str, ...]] = (
+        'source_download',
         'source_exclude_ids',
         'train_source_weights',
         'source_exhausted',

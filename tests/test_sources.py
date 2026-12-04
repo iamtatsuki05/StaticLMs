@@ -389,3 +389,47 @@ def test_exclusion_needs_a_string_id_column(tmp_path: Path, tokenizer: BertToken
         stream = _stream(tokenizer, [Source('web', files)], total_blocks=5, exclude_ids=frozenset({'3'}))
         with pytest.raises(ValueError, match='no string column id'):
             _blocks(stream)
+
+
+def test_reading_remote_files_by_row_groups_gives_the_downloaded_blocks(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    local = _files(tmp_path, 3)
+    remote = tuple(f'simplecache::file://{path}' for path in local)  # opened through fsspec in each process
+    expected = _blocks(_stream(tokenizer, [Source('web', tuple(local))], total_blocks=60))
+    streamed = _stream(tokenizer, [Source('web', remote)], total_blocks=60, download=False, cache_dir=tmp_path / 'c')
+    np.testing.assert_array_equal(_blocks(streamed), expected)
+    assert not list((tmp_path / 'c').iterdir())  # nothing downloaded
+
+
+def test_reads_are_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sources.time, 'sleep', lambda seconds: None)
+    failures = iter([ConnectionError('reset'), TimeoutError('slow')])
+
+    def read() -> int:
+        error = next(failures, None)
+        if error is not None:
+            raise error
+        return 7
+
+    assert sources._retried('a unit', read) == 7
+    with pytest.raises(ValueError, match='bad data'):
+        sources._retried('a unit', lambda: (_ for _ in ()).throw(ValueError('bad data')))
+
+
+def test_many_sources_resume_each_at_its_block(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    rng = np.random.default_rng(11)
+    weights = [int(w) for w in rng.integers(1, 9, 12)]
+    source_list = []
+    for n, weight in enumerate(weights):
+        (tmp_path / f's{n}').mkdir()
+        paths = tuple(
+            _parquet(tmp_path / f's{n}' / f'{k}.parquet', _texts(rng, 60, FIRST_WORD_ID, V)) for k in range(2)
+        )
+        source_list.append(Source(f'crawl{n}', paths, weight))
+    total = 40 * sum(weights)
+    stream = _stream(tokenizer, source_list, total_blocks=total, record_dir=tmp_path / 'record', on_exhausted='repeat')
+    full = _blocks(stream)
+    for start in (1, 97, total // 2, total - 3):
+        np.testing.assert_array_equal(_blocks(stream, start), full[start:])
+    assert sum(stream.blocks_by_source(total).values()) == total

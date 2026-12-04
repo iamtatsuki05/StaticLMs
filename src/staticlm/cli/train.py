@@ -261,6 +261,7 @@ def build_train_stream(
         cache_dir=None if data_args.source_cache_dir is None else Path(data_args.source_cache_dir),
         on_exhausted=data_args.source_exhausted,
         exclude_ids=read_exclude_ids(data_args.source_exclude_ids),
+        download=data_args.source_download,
     )
 
 

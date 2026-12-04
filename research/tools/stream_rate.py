@@ -1,0 +1,83 @@
+"""How fast a mixture of streamed sources delivers blocks on this machine's CPUs, without training:
+
+    python research/tools/stream_rate.py SOURCES.yaml OUT.json --workers 4 --seconds 300 [--exclude_ids IDS.txt]
+
+SOURCES.yaml holds `train_sources` and `train_source_weights` (as `research/tools/fineweb_crawls.py` writes them).
+The stream reads remote files by row groups (download false), with `--workers` tokenizing processes, the potion-base-8M
+tokenizer and blocks of 512. After `--warmup` seconds it counts the blocks taken for `--seconds` and writes the rate,
+the blocks by source and the excluded ids found to OUT.json.
+"""
+
+import argparse
+import json
+import tempfile
+import time
+from pathlib import Path
+
+import yaml
+from transformers import AutoTokenizer
+
+from staticlm.cli.train import read_exclude_ids
+from staticlm.sources import SourceStream, build_sources
+
+STATIC = 'minishlab/potion-base-8M'
+STATIC_REVISION = 'bf8b056651a2c21b8d2565580b8569da283cab23'
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('sources', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--workers', type=int, required=True)
+    parser.add_argument('--seconds', type=float, default=300.0)
+    parser.add_argument('--warmup', type=float, default=120.0)
+    parser.add_argument('--exclude_ids')
+    args = parser.parse_args(argv)
+    config = yaml.safe_load(args.sources.read_text())
+    started = time.monotonic()
+    built = build_sources(config['train_sources'], config.get('train_source_weights'))
+    listing = time.monotonic() - started
+    tokenizer = AutoTokenizer.from_pretrained(STATIC, revision=STATIC_REVISION)
+    with tempfile.TemporaryDirectory() as record:
+        stream = SourceStream(
+            built,
+            tokenizer,
+            512,
+            True,
+            seed=0,
+            record_dir=Path(record),
+            workers=args.workers,
+            download=False,
+            exclude_ids=read_exclude_ids(args.exclude_ids),
+        )
+        blocks = 0
+        iterator = iter(stream)
+        start = time.monotonic()
+        counting_from = None
+        for _ in iterator:
+            now = time.monotonic()
+            if counting_from is None and now - start >= args.warmup:
+                counting_from, blocks = now, 0
+            blocks += 1
+            if counting_from is not None and now - counting_from >= args.seconds:
+                break
+        seconds = time.monotonic() - (counting_from or start)
+        first_block = None if counting_from is None else counting_from - start
+        result = {
+            'sources': len(built),
+            'files': sum(len(source.files) for source in built),
+            'listing_seconds': listing,
+            'workers': args.workers,
+            'warmup_seconds': args.warmup,
+            'seconds': seconds,
+            'blocks': blocks,
+            'tokens_per_second': blocks * 512 / seconds,
+            'first_counted_block_after_seconds': first_block,
+            'excluded_found': stream.excluded_documents(),
+        }
+    args.out.write_text(json.dumps(result, indent=1) + '\n')
+    print(json.dumps({key: value for key, value in result.items() if key != 'excluded_found'}, indent=1))
+
+
+if __name__ == '__main__':
+    main()
