@@ -18,6 +18,8 @@ from staticlm_research.scaling import (
     SIZES,
     SMALL_DIM,
     STATIC_DIM,
+    TOKEN_BLOCKS,
+    TRAIN_FILES,
     VOCAB,
     Recipe,
     Size,
@@ -34,6 +36,7 @@ from staticlm_research.scaling import (
     objective_grid,
     run_flags,
     steps,
+    train_files,
     warmup_steps,
 )
 from staticlm_research.scored_steps import doubling_steps
@@ -133,8 +136,8 @@ def test_a_run_reads_the_block_directories_its_budget_reaches() -> None:
     assert blocks('1.41') == ['data/token_blocks/fineweb_000', 'data/token_blocks/fineweb_001']
     assert blocks('5.65')[-2:] == ['data/token_blocks/fineweb_006', 'data/token_blocks/fineweb_008']  # not 007
     assert blocks('22.6')[7:9] == ['data/token_blocks/fineweb_008', 'data/token_blocks/fineweb_100bt_000']
-    assert len(blocks('45.2')) == 64
-    assert blocks('45.2')[-1] == 'data/token_blocks/fineweb_100bt_055'
+    assert len(blocks('45.2')) == 74  # the 16 smaller directories at the end make up what 64 full files would
+    assert blocks('45.2')[-1] == 'data/token_blocks/fineweb_100bt_065'
     assert '--validation_blocks data/token_blocks/fineweb_007' in next(iter(expand(column_grid('0.088', fit)))).flags
 
 
@@ -540,3 +543,17 @@ def test_at_2048_only_the_largest_size_splits_a_step() -> None:
     assert '--per_device_train_batch_size 64' in run_flags(SIZE['S4'], '1.41', 1e-3, Recipe())  # 512 as before
     wide = run_flags(SIZE['S6'], '1.41', 1e-3, replace(recipe, batch=256))  # no pass larger than measured
     assert '--per_device_train_batch_size 128 --gradient_accumulation_steps 2' in wide
+
+
+def test_a_budget_reads_the_first_directories_that_hold_it_and_never_more_than_there_is() -> None:
+    held = [entry['blocks'] for entry in TOKEN_BLOCKS['directories']]
+    assert len(held) == len(TRAIN_FILES) == 74 and len(set(TRAIN_FILES)) == 74 and '007' not in TRAIN_FILES
+    for budget, count in (('0.353', 1), ('1.41', 2), ('5.65', 8), ('22.6', 32), ('45.2', 74)):
+        for context in (512, 2048):
+            sequences = steps(budget) * BATCH * 512 // context
+            files = train_files(sequences, context)
+            assert len(files) == count
+            assert sum(b // (context // 512) for b in held[:count]) >= sequences  # enough
+            assert sum(b // (context // 512) for b in held[: count - 1]) < sequences  # and no directory more
+    with pytest.raises(ValueError, match='exceed'):
+        train_files(sum(held) // 4 + 1, 2048)
