@@ -129,6 +129,16 @@ def test_the_ngram_input_is_causal(name: str, registered: None) -> None:
     assert not torch.allclose(rows_before[:, 7:10], rows_after[:, 7:10])
 
 
+def test_a_decode_with_a_cache_is_refused(registered: None) -> None:
+    model = _model('static_small_ngram_frozen')
+    cache = DynamicCache(config=model.config)
+    ids = torch.randint(0, V, (1, 4))
+    with torch.no_grad():
+        model(ids[:, :3], cache=cache, use_cache=True)  # the prompt reads its own N-grams
+        with pytest.raises(ValueError, match='two tokens before a one-token step'):
+            model(ids[:, 3:], cache=cache, use_cache=True)
+
+
 def test_the_frozen_table_is_the_trained_tables_start_and_is_never_trained(registered: None) -> None:
     frozen, trained = _model('static_small_ngram_frozen'), _model('static_small_ngram')
     table, start = _ngram_input(frozen).ngram_static_table, _ngram_input(trained).ngram

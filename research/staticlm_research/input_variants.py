@@ -196,7 +196,20 @@ class NgramInput(nn.Module):
     def forward(
         self, input_ids: torch.Tensor, static_table: torch.Tensor | None, history: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """`(B, T, H)` inputs of the `(B, T)` token ids; `history` as `ngram_ids` takes it."""
+        """`(B, T, H)` inputs of the `(B, T)` token ids; `history` as `ngram_ids` takes it.
+
+        Raises:
+            ValueError: One token without `history`: a decode step with a cache (`generate`), which staticlm calls
+                without the tokens before it, so that its N-gram rows would be those of a block's first position.
+                Whole blocks are scored as they are; a decode step reads its history through
+                `research/tools/arch3_step_onnx.py`'s `WindowBackend`. Packed rows (`document_ids`) are not
+                separated: a document's first positions hash the tokens of the one before it.
+        """
+        if history is None and input_ids.shape[1] == 1:
+            raise ValueError(
+                'the N-gram input needs the two tokens before a one-token step, which a decode with a cache does not '
+                'pass; score whole sequences, or decode through the ONNX step of research/tools/arch3_step_onnx.py'
+            )
         assert static_table is not None
         table = self.ngram if self.ngram is not None else self.ngram_static_table
         assert table is not None
