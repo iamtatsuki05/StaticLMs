@@ -454,19 +454,22 @@ def import_function(reference: str, name: str) -> Callable[..., Any]:
     module_name, colon, attribute = reference.partition(':')
     if not (colon and module_name and attribute):
         raise ValueError(f'{name} must be module:function, such as my_processors.text:restore_case; got {reference!r}')
+    # Every failure is a ValueError, which pydantic reports as an error of the arguments, naming the field.
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as error:
-        if error.name is None or not (module_name == error.name or module_name.startswith(error.name + '.')):
-            raise
-        raise ValueError(
-            f'{name}: no module named {error.name!r}; put the directory that holds it on PYTHONPATH'
-        ) from error
-    function = getattr(module, attribute, None)
+        if error.name is not None and (module_name == error.name or module_name.startswith(error.name + '.')):
+            raise ValueError(
+                f'{name}: no module named {error.name!r}; put the directory that holds it on PYTHONPATH'
+            ) from error
+        raise ValueError(f'{name}: importing {module_name} failed: {error!r}') from error
+    except Exception as error:  # the user's module may raise anything while it is imported
+        raise ValueError(f'{name}: importing {module_name} failed: {error!r}') from error
+    missing = object()
+    function = getattr(module, attribute, missing)
     if callable(function):
         return cast(Callable[..., Any], function)
-    # A ValueError, which pydantic reports as an error of the arguments.
-    found = 'nothing' if function is None else type(function).__name__
+    found = 'nothing' if function is missing else type(function).__name__
     raise ValueError(f'{name}: {module_name} has {found} named {attribute!r}, not a function')
 
 

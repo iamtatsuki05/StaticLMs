@@ -29,7 +29,7 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from staticlm.backend.onnx import DecodeBatch, OnnxBackend
 from staticlm.cli.arguments import ServeArguments
-from staticlm.generator import Decoding, StaticLMGenerator, StaticLMTextGenerator, until_end
+from staticlm.generator import Decoding, StaticLMGenerator, StaticLMTextGenerator, by_length, until_end
 
 UNSUPPORTED_FIELDS: dict[str, Any] = {
     'best_of': 1,
@@ -291,11 +291,8 @@ class BatchingEngine(Engine):
         self._held += 1
         try:
             loop = asyncio.get_running_loop()
-            by_length: dict[int, list[int]] = {}
-            for index, row in enumerate(generation.rows):
-                by_length.setdefault(len(row), []).append(index)
             jobs = []
-            for indices in by_length.values():
+            for indices in by_length(generation.rows).values():
                 decoding = self.generator.decoding(
                     len(indices),
                     max_new_tokens=generation.max_new_tokens,
@@ -532,7 +529,8 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
         ids = await asyncio.to_thread(text_generator.encode, prompts)
         for number, row in enumerate(ids):
             if not row:
-                raise _RequestError(400, f'prompt {number} has no tokens')
+                after = ' after preprocess' if args.preprocess is not None else ''
+                raise _RequestError(400, f'prompt {number} has no tokens{after}')
             # The last new token is returned, not fed back, so it takes no position.
             limit = generator.max_positions
             if limit is not None and len(row) + request.max_tokens - 1 > limit:

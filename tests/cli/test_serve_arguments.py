@@ -62,6 +62,13 @@ def test_a_wrong_argument_is_an_error_that_names_it(argv: list[str], problem: st
         ('no_such_module:tag', "preprocess: no module named 'no_such_module'; put the directory that holds it on "),
         ('tests.text_processors:missing', "preprocess: tests.text_processors has nothing named 'missing', not a"),
         ('tests.text_processors:NOT_A_FUNCTION', "preprocess: tests.text_processors has int named 'NOT_A_FUNCTION'"),
+        (
+            'tests.text_processors_broken:f',
+            (
+                'preprocess: importing tests.text_processors_broken failed: ModuleNotFoundError("No module named '
+                "'a_package_that_is_not_installed'\")"
+            ),
+        ),
     ],
 )
 def test_a_text_processor_that_does_not_import_is_an_error_that_says_what_to_fix(reference: str, problem: str) -> None:

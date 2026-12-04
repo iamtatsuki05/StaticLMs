@@ -349,17 +349,23 @@ class StaticLMGenerator:
         one length go through `generate` as one batch, so a seed draws for them together. `generate_kwargs` are the
         other arguments of `generate`."""
         ends = self.end_ids(generate_kwargs.get('eos_token_id'))
-        by_length: dict[int, list[int]] = {}
-        for index, row in enumerate(rows):
-            by_length.setdefault(len(row), []).append(index)
         new: list[np.ndarray] = [np.empty(0, dtype=np.int64)] * len(rows)
-        for length, indices in by_length.items():
+        for length, indices in by_length(rows).items():
             out = self.generate(
                 np.array([rows[i] for i in indices], dtype=np.int64), max_new_tokens=max_new_tokens, **generate_kwargs
             )
             for index, tokens in zip(indices, out[:, length:]):
                 new[index] = until_end(tokens, ends)
         return new
+
+
+def by_length(rows: list[list[int]]) -> dict[int, list[int]]:
+    """The indices of `rows` by row length, in order: the rows that `generate`, which takes rows of one length, can
+    take as one batch."""
+    indices: dict[int, list[int]] = {}
+    for index, row in enumerate(rows):
+        indices.setdefault(len(row), []).append(index)
+    return indices
 
 
 def until_end(tokens: np.ndarray, end_ids: np.ndarray) -> np.ndarray:
