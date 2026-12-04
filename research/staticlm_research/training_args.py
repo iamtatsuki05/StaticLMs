@@ -123,7 +123,8 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         metadata={
             'help': "Train the input layer's parameters (model.input_embedding.*) at learning_rate times this, in "
             'parameter groups of their own that the schedule scales like the others; with a tied output, its table is '
-            'also the output matrix. Not with use_muon, and not under FSDP.'
+            'also the output matrix. The same as learning_rate_multipliers {"input": this}, which it sets; kept for '
+            'the runs that name it. Not with use_muon, and not under FSDP.'
         },
     )
     downstream_eval_steps: int | None = field(
@@ -193,6 +194,15 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     )
 
     def __post_init__(self) -> None:
+        if self.input_lr_multiplier is not None:
+            if self.input_lr_multiplier <= 0:
+                raise ValueError(f'input_lr_multiplier must be positive, got {self.input_lr_multiplier}')
+            if self.use_muon:
+                raise ValueError('input_lr_multiplier applies to the AdamW groups, not with use_muon')
+            if self.learning_rate_multipliers is not None:
+                raise ValueError('set input_lr_multiplier or learning_rate_multipliers, not both')
+            # The library's mechanism gives the groups, rates and order this flag always gave.
+            self.learning_rate_multipliers = {'input': self.input_lr_multiplier}
         super().__post_init__()
         if self.block_diffusion_rates is not None and self.block_diffusion_size is None:
             raise ValueError('block_diffusion_rates needs block_diffusion_size')
@@ -227,11 +237,6 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 raise ValueError('checkpoint_hours saves checkpoints to resume from, which needs max_train_hours')
             if self.checkpoint_hours <= 0:
                 raise ValueError(f'checkpoint_hours must be positive, got {self.checkpoint_hours}')
-        if self.input_lr_multiplier is not None:
-            if self.input_lr_multiplier <= 0:
-                raise ValueError(f'input_lr_multiplier must be positive, got {self.input_lr_multiplier}')
-            if self.use_muon:
-                raise ValueError('input_lr_multiplier applies to the AdamW groups, not with use_muon')
         if self.downstream_eval_steps is not None:
             if self.downstream_eval_suite is None:
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')

@@ -21,9 +21,6 @@ from staticlm_research.training_args import ResearchTrainingArguments
 
 logger = logging.getLogger(__name__)
 
-INPUT_PREFIX = 'model.input_embedding.'
-"""Parameter names of the input layer of a staticlm head model, which `input_lr_multiplier` scales."""
-
 INCOMPLETE = 'incomplete'
 """The file in `output_dir` of a run that `max_train_hours` stopped or a kill ended; it holds the step of its last
 complete checkpoint (`started` before the first)."""
@@ -71,7 +68,7 @@ def _fsync(path: Path) -> None:
 
 
 class ResearchTrainer(StaticLMTrainer):
-    """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters`, `input_lr_multiplier` and the
+    """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters` and the
     training-only objectives of `staticlm_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
 
     The next-chunk head is a module of the trainer, trained in an optimizer group of its own and left out of the saved
@@ -212,7 +209,7 @@ class ResearchTrainer(StaticLMTrainer):
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
         created = self.optimizer is None
-        optimizer = self._create_model_optimizer(model)
+        optimizer = super().create_optimizer(model)
         head = self.next_chunk_head
         if created and head is not None:
             optimizer.add_param_group({'params': list(head.parameters()), 'weight_decay': self.args.weight_decay})
@@ -225,27 +222,6 @@ class ResearchTrainer(StaticLMTrainer):
             return super()._clip_grad_norm(model)
         parameters = [*model.parameters(), *self.next_chunk_head.parameters()]
         return self.accelerator.clip_grad_norm_(parameters, self.args.max_grad_norm)
-
-    def _create_model_optimizer(self, model: PreTrainedModel | None) -> torch.optim.Optimizer:
-        multiplier = self.args.input_lr_multiplier
-        if multiplier is None or self.optimizer is not None:
-            return super().create_optimizer(model)
-        opt_model = self.model if model is None else model
-        assert opt_model is not None
-        names = {id(p): name for name, p in opt_model.named_parameters()}
-        if not any(name.startswith(INPUT_PREFIX) for name in names.values()):
-            raise ValueError(f'input_lr_multiplier: the model has no parameter under {INPUT_PREFIX}')
-        optimizer = super().create_optimizer(model)
-        # Split each group (decayed, not decayed) before any step, when the optimizer holds no state yet; the
-        # scheduler, made after this, scales every group from its own starting rate.
-        for group in list(optimizer.param_groups):
-            inputs = [p for p in group['params'] if names[id(p)].startswith(INPUT_PREFIX)]
-            if not inputs:
-                continue
-            group['params'] = [p for p in group['params'] if not names[id(p)].startswith(INPUT_PREFIX)]
-            optimizer.add_param_group({**group, 'params': inputs, 'lr': group['lr'] * multiplier})
-        optimizer.param_groups[:] = [group for group in optimizer.param_groups if group['params']]
-        return optimizer
 
     def compute_loss(
         self,

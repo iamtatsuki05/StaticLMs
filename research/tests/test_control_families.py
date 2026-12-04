@@ -17,6 +17,7 @@ from transformers import AutoConfig
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm.static_table import read_static_table
+from staticlm.trainer import StaticLMTrainer
 from staticlm_research import input_variants
 from staticlm_research.export import RUN_FAMILY, parameters_by_part
 from staticlm_research.input_variants import INPUT_NORM_GAIN
@@ -293,6 +294,60 @@ def test_the_input_layers_rate_reaches_the_optimizer_and_the_schedule(
 def test_the_input_layers_rate_is_refused_with_muon(train_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(ValueError, match='not with use_muon'):
         parse(_static_lm_run(train_config, input_lr_multiplier=4.0, use_muon=True))
+
+
+def _named_groups(trainer: StaticLMTrainer, optimizer: torch.optim.Optimizer) -> list[dict[str, Any]]:
+    assert trainer.model is not None
+    names = {id(p): name for name, p in trainer.model.named_parameters()}
+    return [{**g, 'params': [names[id(p)] for p in g['params']]} for g in optimizer.param_groups]
+
+
+def _optimizer_before_the_library_took_the_flag(trainer: StaticLMTrainer, multiplier: float) -> torch.optim.Optimizer:
+    """The optimizer `input_lr_multiplier` gave before `learning_rate_multipliers` existed: the algorithm of
+    `ResearchTrainer._create_model_optimizer` at caa6678, frozen here as the reference."""
+    assert trainer.model is not None
+    names = {id(p): name for name, p in trainer.model.named_parameters()}
+    optimizer = StaticLMTrainer.create_optimizer(trainer)
+    for group in list(optimizer.param_groups):
+        inputs = [p for p in group['params'] if names[id(p)].startswith('model.input_embedding.')]
+        if not inputs:
+            continue
+        group['params'] = [p for p in group['params'] if not names[id(p)].startswith('model.input_embedding.')]
+        optimizer.add_param_group({**group, 'params': inputs, 'lr': group['lr'] * multiplier})
+    optimizer.param_groups[:] = [group for group in optimizer.param_groups if group['params']]
+    return optimizer
+
+
+@pytest.mark.parametrize('decay_all', [False, True])
+@pytest.mark.parametrize('multiplier', [4.0, 16.0])
+@pytest.mark.parametrize(
+    'layers',
+    [
+        'input_embedding=static_small,output_embedding=learned',
+        'input_embedding=learned,output_embedding=learned',
+        'input_embedding=learned,output_embedding=tied',
+        'input_embedding=static_small_trained,output_embedding=learned',
+        'input_embedding=small_only_norm,output_embedding=learned',
+    ],
+)
+def test_the_input_layers_rate_gives_the_optimizer_it_always_gave(
+    train_config: dict[str, Any], parse: Parse, registered: None, layers: str, multiplier: float, decay_all: bool
+) -> None:
+    run = _static_lm_run(train_config, config_overrides=layers, weight_decay=0.1, decay_all_parameters=decay_all)
+    trainer = build_trainer(parse(run | {'input_lr_multiplier': multiplier}))
+    assert trainer.args.learning_rate_multipliers == {'input': multiplier}
+    reference = build_trainer(parse(run))
+    expected = _named_groups(reference, _optimizer_before_the_library_took_the_flag(reference, multiplier))
+    # Parameters, their order, rates, decay and every other setting of every group, in the same group order.
+    assert _named_groups(trainer, trainer.create_optimizer()) == expected
+    assert sorted({g['lr'] for g in expected}) == [3e-3, 3e-3 * multiplier]  # the split did happen
+
+
+def test_the_input_layers_rate_and_learning_rate_multipliers_are_not_both_set(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    with pytest.raises(ValueError, match='not both'):
+        parse(_static_lm_run(train_config, input_lr_multiplier=4.0, learning_rate_multipliers={'input': 2.0}))
 
 
 def _first_batch_and_weights(
