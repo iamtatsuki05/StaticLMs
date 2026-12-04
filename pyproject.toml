@@ -82,6 +82,11 @@ serve = [
     "starlette>=0.37.2",
     "uvicorn>=0.30.0",
 ]
+# staticlm.truecasing.restore_case; tested with truecase 0.0.14 and nltk 3.10.4.
+truecase = [
+    "nltk>=3.10.4",
+    "truecase>=0.0.14",
+]
 # FlashAttention 2 for attn_implementation='flash_attention_2'. It builds against the installed torch and CUDA
 # (no wheel exists for every pair), so install it with --no-build-isolation; see the training guide.
 flash-attn = [

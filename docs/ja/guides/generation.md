@@ -56,6 +56,35 @@ print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 - 停止文字列。`postprocess` で文字列を切っても生成は止まらず、切った部分のトークンも生成されます。
 - モデルと一緒に保存されるもの。読み込むたびに渡してください。`staticlm eval` は受け取らないので、評価の結果がこの関数に左右されることはありません。
 
+### 大文字を戻す
+
+大文字を戻す方法は 2 つあり、費用が大きく違います。上の `sentence_case` のような規則(`i` を `I` にする 1 行を足したもの)は、何も追加せず、費用もかかりません。`staticlm.truecasing.restore_case` は、[truecase](https://pypi.org/project/truecase/) パッケージの統計的な truecaser を使い、人名や地名、略語の大文字も戻します(`pip install 'staticlm[truecase]'`。truecase 0.0.14 と nltk 3.10.4 で確認)。**メモリを約 520 MB 使い、読み込みに約 0.9 秒かかります。** このライブラリのたいていのモデルより大きな負担です。モデルは `staticlm.truecasing` を import した時点で読み込まれ、プロセスが終わるまで保持されます。
+
+```python
+from staticlm.truecasing import restore_case
+
+text_generator = StaticLMTextGenerator.from_pretrained('path/to/model', backend='onnx', postprocess=restore_case)
+```
+
+計測の条件は次のとおりです。FineWeb の検証用ファイル(ファイル 007)のうち 300 文書、約 12 万語を使いました。各文書をこのモデル群の tokenizer(potion-base-8M のもの)に通して戻すと、小文字になり、アクセントが消え、WordPiece の空白が入ります。これはモデルの出力と同じ形です。語の大文字・小文字が元の文と一致したものを正解として数えました。時間は Apple M1 Max の 1 スレッドで、1,000 語あたりの値です。
+
+| 処理 | 全体 | 文頭 (6,665語) | 名前など大文字で始まる語 (11,725語) | 略語 (1,293語) | I (982語) | 小文字のままにすべき語 (99,404語) | 1,000 語あたりの ms |
+|---|---|---|---|---|---|---|---|
+| なし | 82.9% | 9.2% | 0% | 0% | 0% | 100% | 0 |
+| 規則: 文頭と `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
+| `restore_case` | 90.8% | 88.6% | 33.9% | 27.2% | 100% | 98.9% | 14.7 |
+
+1 トークンの decode が約 1 ms なので、`restore_case` による増加は約 1.5% です。各文の最初の語は大文字にしますが、completion の最初の語を大文字にするのは、prompt が文を終えている(`.`、`!`、`?` で終わる)か空のときだけです。そうでなければ、prompt の最後の語を completion の最初の語の文脈に使います。変えるのは文字の大文字・小文字だけです。サーバはこの関数を複数のスレッドから同時に呼びますが、呼び出しはモデルを読むだけで何も書き込まない(`TrueCaser.get_true_case_from_tokens` は頻度を引くだけ)ので安全です。同時に呼ぶテストでも確かめています。
+
+できないこと:
+
+- 学習用の文章に出てこなかった語は小文字のままです。見えている文脈では普通の語にも読める名前も、小文字のままになります。
+- tokenizer が消したアクセントは戻りません(`Zürich` ではなく `zurich` のまま)。
+- 英語用です。ほかの言語の文には英語の統計が当てはめられるか、何も変わりません。
+- 受け取る文字列には改行も見出しも残っていないので、句点のない見出しや箇条書きの先頭は文頭として扱われません。
+
+モデルの出どころ: モデルは truecase パッケージが `truecase/data/english.dist` として同梱しているもので、パッケージと一緒に pip で入ります。StaticLM は再配布しておらず、実行時に何もダウンロードしません。コードのライセンスは MIT です。パッケージの説明には "A model trained on NLTK English corpus comes with the package by default" とあり、`Trainer.py` は `nltk.corpus.brown`、`reuters`、`semcor`、`conll2000`、`state_union` からモデルを作ります。これらのコーパスには、NLTK のデータ一覧に書かれた独自の条件があります。Brown は "May be used for non-commercial purposes."、Reuters-21578 は "Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."、SemCor は Princeton の著作権表示を残すことを条件に "for any purpose" で利用でき、State of the Union は "public domain"、CoNLL 2000 は条件の記載がありません。研究以外で使う前に確認してください。
+
 ## backend の選び方
 
 | `backend` | モデルを動かすもの | install | 用途 |

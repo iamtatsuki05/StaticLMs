@@ -66,6 +66,8 @@ SKIPPED = {
     ('guides/extending.md', "INPUT_EMBEDDINGS['mine']"): 'MyInput stands for a module of the reader',
     ('guides/extending.md', "OUTPUT_EMBEDDINGS['scaled']"): 'ScaledOutput stands for a module of the reader',
     ('guides/extending.md', "GENERATION_BACKENDS['openvino']"): 'OpenVINOBackend stands for a class of the reader',
+    ('guides/serving.md', '--postprocess staticlm.truecasing:restore_case'): 'needs the truecase extra',
+    ('guides/generation.md', 'from staticlm.truecasing import restore_case'): 'needs the truecase extra',
     ('guides/serving.md', '--preprocess my_processors:as_question'): (
         'imports my_processors, a module of the reader that the page shows but does not write'
     ),

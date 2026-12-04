@@ -79,6 +79,12 @@ staticlm serve outputs/lm_static --preprocess my_processors:as_question --postpr
 
 The server imports them when it reads its arguments, before loading the model. A value that is not `module:function` (the function is a name of the module itself, not an attribute of a class in it), a module that is not found (put its directory on `PYTHONPATH`; the server does not look in the working directory on its own) or that fails while it is imported, or a name that is not a function stops it with an error that names the argument. The server calls the functions from several threads at once, also with the default `max_running_requests`, so they must be safe to call that way. Importing a module runs its code in the server's process with the server's rights, so name only code you trust, as you would for any program you start; a request cannot name or change them. `usage.prompt_tokens` counts the tokens of the preprocessed prompts. A function that raises, or returns something other than a `str`, fails the request with 500, and the server's log shows why. Unset, as by default, the server tokenizes and returns text as described above.
 
+The library ships one postprocess, `staticlm.truecasing:restore_case`, which restores capital letters (see [Restore capital letters](generation.md#restore-capital-letters) for what it costs and what it restores). The server imports it when it reads its arguments, which loads its model (about 0.9 s and 520 MB) before the model is loaded and before the first request; without the `truecase` extra the start stops with an error that names `postprocess` and says what to install:
+
+```bash
+staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
+```
+
 ## Concurrent requests
 
 One loaded model serves every request. Without `continuous_batching` (below), the server runs at most `max_running_requests` requests at once (default 1), each on its own thread with its own cache over the shared weights. Further requests wait in arrival order. Past `max_concurrent_requests` requests held at once, running and waiting (default 512, text-embeddings-inference's name and default), the server answers 503. A request may ask for at most `max_client_batch_size` completions, its prompts times `n` (default 32), else 400.

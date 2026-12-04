@@ -81,6 +81,12 @@ staticlm serve outputs/lm_static --preprocess my_processors:as_question --postpr
 
 import したモジュールのコードは、サーバのプロセスでサーバと同じ権限で動くので、ほかのプログラムを起動するときと同じく、信頼できるコードだけを指定してください。リクエストから関数を指定したり変えたりはできません。`usage.prompt_tokens` が数えるのは前処理した prompt のトークンです。関数が例外を出すか `str` 以外を返すと、そのリクエストは 500 になり、原因はサーバのログに出ます。指定しなければ(既定)、トークン化と返す文字列は上で説明したとおりです。
 
+ライブラリには、大文字を戻す後処理 `staticlm.truecasing:restore_case` が 1 つ付いています(費用と戻せるものは[大文字を戻す](generation.md#大文字を戻す)を参照)。サーバは引数を読むときにこれを import し、その時点で、言語モデルより先に、最初のリクエストが来る前にモデル(約 0.9 秒、520 MB)を読み込みます。`truecase` の extra がなければ、`postprocess` の名前と入れるべきパッケージを示すエラーで起動が止まります。
+
+```bash
+staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
+```
+
 ## 同時のリクエスト
 
 読み込んだモデル 1 つがすべてのリクエストに答えます。`continuous_batching`(後述)を使わない場合、同時に動かすリクエストは最大 `max_running_requests` 個(既定 1)で、それぞれが自分のスレッドで共有の重みを読み、キャッシュだけを自分で持つ形です。それを超えるリクエストは到着順に待ちます。動いているものと待っているものを合わせて `max_concurrent_requests` 個(既定 512。text-embeddings-inference の名前と既定値)を超えると、503 を返します。1 つのリクエストが求められる completion は、prompt の数と `n` の積で最大 `max_client_batch_size` 個(既定 32)で、超えれば 400 です。

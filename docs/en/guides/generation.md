@@ -56,6 +56,35 @@ What the functions are not:
 - Not stop strings: a `postprocess` that cuts the text does not stop generation; the cut tokens are still generated.
 - Not saved with the model: give them each time you load it. `staticlm eval` does not take them, so a scoring run never depends on them.
 
+### Restore capital letters
+
+There are two ways to put the capital letters back, and they differ in cost. Rules like `sentence_case` above (with one more for `i` → `I`) need nothing and cost nothing. `staticlm.truecasing.restore_case` also restores the capitals of names and acronyms, with the statistical truecaser of the [truecase](https://pypi.org/project/truecase/) package (`pip install 'staticlm[truecase]'`, tested with truecase 0.0.14 and nltk 3.10.4). **It holds about 520 MB of memory and takes about 0.9 s to load**, more than most models of this library: the model loads when `staticlm.truecasing` is imported, and the process keeps it.
+
+```python
+from staticlm.truecasing import restore_case
+
+text_generator = StaticLMTextGenerator.from_pretrained('path/to/model', backend='onnx', postprocess=restore_case)
+```
+
+Measured on 300 documents of the FineWeb validation file (file 007, about 120,000 words), each passed through the models' tokenizer (potion-base-8M's) and back, which is what the model's output looks like: lower case, accents stripped, WordPiece's spacing. A word counts as right when its case equals the original's. Time per 1,000 words on one thread of an Apple M1 Max.
+
+| Processor | All words | Sentence starts (6,665) | Names and other capitalized words (11,725) | Acronyms (1,293) | "I" (982) | Lower-case words left lower (99,404) | ms per 1,000 words |
+|---|---|---|---|---|---|---|---|
+| none | 82.9% | 9.2% | 0% | 0% | 0% | 100% | 0 |
+| rules: sentence starts and `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
+| `restore_case` | 90.8% | 88.6% | 33.9% | 27.2% | 100% | 98.9% | 14.7 |
+
+At a decode step of about 1 ms per token, `restore_case` adds about 1.5%. It capitalizes the first word of each sentence, and the first word of the completion only when the prompt ends a sentence (with `.`, `!` or `?`) or is blank; otherwise the prompt's last word is the context of the completion's first words. Only the case of letters changes. The server calls it from several threads at once; that is safe, since a call only reads the model (`TrueCaser.get_true_case_from_tokens` looks up counts and writes nothing), which a test checks with concurrent calls.
+
+What it cannot do:
+
+- Words it has not seen in its training text stay lower case, as do names that are also common words in the context it sees.
+- Accents the tokenizer removed stay removed (`zurich`, not `Zürich`).
+- It is for English. Text in another language gets English casing statistics, or none.
+- Line breaks and headings are gone from the text it gets, so the start of a heading or list item without a full stop is not a sentence start.
+
+Where the model comes from: the truecase package ships it, `truecase/data/english.dist`, and pip installs it with the package; StaticLM does not redistribute it, and nothing is downloaded at run time. The code is under the MIT licence. The package says "A model trained on NLTK English corpus comes with the package by default", and its `Trainer.py` builds it from `nltk.corpus.brown`, `reuters`, `semcor`, `conll2000` and `state_union`. Those corpora have terms of their own, which NLTK's data index states: Brown, "May be used for non-commercial purposes."; Reuters-21578, "Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."; SemCor, permission "for any purpose" provided the Princeton copyright notice is kept; State of the Union, "public domain"; CoNLL 2000, no licence stated. Check them before you use the model outside research.
+
 ## Choose a backend
 
 | `backend` | Runs the model in | Install | Use it for |
