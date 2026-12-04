@@ -20,7 +20,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 
 import staticlm.backend.onnx as onnx_backend
 from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
-from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend
+from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend, ScoredPositions
 from staticlm.generator import TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.backend.models import BODIES, MAX_POSITIONS, OUTPUTS, prompt, save_model
@@ -179,7 +179,7 @@ def test_an_export_whose_step_scores_otherwise_than_the_model_is_refused(
 
 @pytest.mark.parametrize('scores', ['last', 'chosen'])
 def test_an_export_whose_scores_go_wrong_once_the_cache_grows_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scores: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scores: ScoredPositions
 ) -> None:
     save_model(tmp_path)
     sharpen(tmp_path)
