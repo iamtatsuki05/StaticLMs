@@ -313,11 +313,11 @@ def save_final_model(trainer: StaticLMTrainer) -> Path:
 def end_distributed() -> None:
     """Wait for every process of a distributed run, then end its process group; nothing in a single process.
 
-    Two-process gloo runs that left without this aborted while exiting (SIGABRT, "terminate called without an active
-    exception", no Python frame) in 3 of 60 runs, after their work was done, and 6 of 240 that ended the group without
-    the wait; with both, see the pull request that added this. Which native thread aborts was not found, and NCCL was
-    not measured. The other processes wait here while the main process saves the final model and removes the
-    checkpoints, up to the process group's timeout.
+    Repeated two-process gloo runs of the DDP tests of research/tests/test_time_limit.py on Linux aborted while
+    exiting (SIGABRT, "terminate called without an active exception", no Python frame), after their work was done, in
+    3 of 60 that left without ending the group and 6 of 240 that ended it without the wait; with the wait, 0 of 220.
+    Which native thread aborts was not found, and NCCL was not measured. The other processes wait here while the main
+    process saves the final model and removes the checkpoints, up to the process group's timeout.
     """
     if torch.distributed.is_available() and torch.distributed.is_initialized():
         torch.distributed.barrier()
