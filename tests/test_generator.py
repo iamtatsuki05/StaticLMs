@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
@@ -375,6 +376,23 @@ def test_sampling_a_batch_draws_the_tokens_it_drew_before() -> None:
         sample_rng = np.random.default_rng(1)
         tokens = np.concatenate([_sample(scores, *setting, sample_rng) for _ in range(3)])
         np.testing.assert_array_equal(tokens, expected, err_msg=str(setting))
+
+
+def test_sampling_a_batch_with_top_k_takes_less_than_half_the_time_of_selecting_its_rows_one_by_one() -> None:
+    # Selecting the top 50 of a whole vocabulary row by row with np.partition, as the sampler did before anything
+    # else, cost as much as a decode step of 32 rows; torch.topk selects every row in one call. Fastest of 5 runs,
+    # each alternating the two, to time the work and not the load of the machine.
+    scores = (np.random.default_rng(0).standard_normal((32, 30_000)) * 3).astype(np.float32)
+    row_by_row, sampling = [], []
+    for _ in range(5):
+        start = time.perf_counter()
+        [np.partition(row, -50) for row in scores]
+        row_by_row.append(time.perf_counter() - start)
+        start = time.perf_counter()
+        _sample(scores, 1.0, 50, 1.0, np.random.default_rng(0))
+        sampling.append(time.perf_counter() - start)
+
+    assert min(sampling) < min(row_by_row) / 2
 
 
 def test_a_generator_without_a_position_limit_checks_no_length() -> None:
