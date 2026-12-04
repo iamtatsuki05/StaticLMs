@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import math
+import sys
 import tempfile
 import threading
 import time
@@ -30,7 +31,7 @@ from transformers.trainer import TRAINER_STATE_NAME, TRAINING_ARGS_NAME
 from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
 from staticlm.model_card import MARKER, write_model_card
-from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
+from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA, StaticLMModel, StaticLMPreTrainedModel
 from staticlm.optimization import (
     MUON,
     ChainedOptimizer,
@@ -152,6 +153,37 @@ class InputTokenCounter(TrainerCallback):
             return
         state.num_input_tokens_seen += accelerator.reduce(self._done, reduction='sum').item() // readers_per_batch
         self._done.zero_()
+
+
+def attention_record(model: nn.Module) -> dict[str, str | bool]:
+    """The attention a training run takes: the Transformer's attention implementation, and whether a batch of full
+    blocks reaches it without a mask (`staticlm_sdpa`, which lets SDPA take its flash kernel on a GPU)."""
+    body = getattr(model, 'model', model)
+    config = body.text_model.config if isinstance(body, StaticLMModel) else getattr(model, 'config', None)
+    implementation = str(getattr(config, '_attn_implementation', None))
+    return {'attn_implementation': implementation, 'full_blocks_without_mask': implementation == FULL_BLOCK_SDPA}
+
+
+class AttentionRecord(TrainerCallback):
+    """Write `attention_record` of the model to the log and, when a W&B run is active, to its config as
+    `staticlm_attention`, at the start of training."""
+
+    def on_train_begin(
+        self,
+        args: TrainingArguments,
+        state: TrainerState,
+        control: TrainerControl,
+        model: nn.Module | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if model is None or not state.is_world_process_zero:
+            return
+        record = attention_record(model)
+        logger.info(f'attention: {record}')
+        # The Trainer's W&B callback has started the run by now; without one, wandb is not even imported.
+        wandb = sys.modules.get('wandb')
+        if wandb is not None and getattr(wandb, 'run', None) is not None:
+            wandb.run.config.update({'staticlm_attention': record}, allow_val_change=True)
 
 
 class StepTimer(TrainerCallback):
@@ -324,6 +356,7 @@ class StaticLMTrainer(Trainer):
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
+        self.add_callback(AttentionRecord())
         self._hub_card_kept_logged = False
         self._multiplier_by_parameter: dict[int, float] = {}
         multipliers = self.args.learning_rate_multipliers
