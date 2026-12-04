@@ -512,6 +512,10 @@ class Recipe:
         if path.parts[1:3] != ('research', 'config'):
             # The checkout, the first part, also gives the train config and the families' own model configs.
             raise ValueError(f'model_config must lie in a checkout: <checkout>/research/config/..., not {path}')
+        if self.context < CONTEXT or self.context % CONTEXT:
+            raise ValueError(f'context must be a multiple of the stored blocks of {CONTEXT}, not {self.context}')
+        if self.batch < 1:
+            raise ValueError(f'batch must be at least 1 sequence per step, not {self.batch}')
         for name, first in OPTIMISATION_DEFAULTS.items():
             # The tag hashes the printed value: 0 and -0.0 written for 0.0 would name the same sweep twice.
             object.__setattr__(self, name, type(first)(getattr(self, name)) + 0)
@@ -549,14 +553,17 @@ class Recipe:
     def overrides(self, size: Size, family: Family = FAMILIES['static']) -> str:
         template = BODY_DEFAULTS[family.body][1] if family.config and family.body else self.size_overrides
         assert template is not None  # set by __post_init__
-        return template.format(
+        text = template.format(
             d=size.d_model,
             layers=size.n_layer,
             heads=size.heads,
             ffn=size.intermediate,
             lstm_layers=size.lstm_layers(),
             deep_layers=ARCH3_LOOPS * size.n_layer,
-        ) + (f',max_position_embeddings={self.context}' if self.context != CONTEXT else '')
+        )
+        if self.context == CONTEXT:
+            return text
+        return ','.join(part for part in (text, f'max_position_embeddings={self.context}') if part)
 
     def schedule_flags(self, total_steps: int) -> str:
         kind, _, value = self.schedule.partition(':')
@@ -629,6 +636,8 @@ def run_flags(
     files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
     eval_steps = max(1, math.ceil(total / 20))
     micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+    if recipe.batch % micro:
+        raise ValueError(f'a batch of {recipe.batch} is not a whole number of micro-batches of {micro} at {size.name}')
     batch = f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // micro}'
     # The warmup is a number of tokens, the same at every batch and context.
     warmup = max(

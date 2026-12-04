@@ -1,6 +1,7 @@
 import itertools
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -472,3 +473,32 @@ def test_a_batch_of_another_size_keeps_the_tokens_of_a_budget() -> None:
     flags = run_flags(SIZE['S0'], '1.41', 1e-3, recipe)
     assert '--per_device_train_batch_size 256 --gradient_accumulation_steps 1' in flags
     assert int(flags.split('--max_train_samples ')[1].split()[0]) * 2048 == steps('1.41') * BATCH * 512
+
+
+def test_a_body_without_size_overrides_gets_a_well_formed_position_limit() -> None:
+    flags = run_flags(SIZE['S3'], '1.41', 1e-3, Recipe(context=2048))  # lfm2: no overrides of its own
+    assert flags.split('--text_config_overrides ')[1].split()[0] == 'max_position_embeddings=2048'
+
+
+def test_a_larger_batch_keeps_the_tokens_of_the_steps_and_of_the_warmup() -> None:
+    base = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    for size in ('S0', 'S7'):
+        one, two = (run_flags(SIZE[size], '1.41', 1e-3, recipe) for recipe in (base, replace(base, batch=256)))
+        steps_of = [int(f.split('--max_train_samples ')[1].split()[0]) // b for f, b in ((one, 128), (two, 256))]
+        warm = [int(f.split('--warmup_steps ')[1].split()[0]) for f in (one, two)]
+        assert abs(steps_of[0] - 2 * steps_of[1]) <= 1 and abs(warm[0] - 2 * warm[1]) <= 1  # floors
+        evals = [int(f.split('--eval_steps ')[1].split()[0]) for f in (one, two)]
+        assert evals[0] == pytest.approx(2 * evals[1], abs=1)
+
+
+@pytest.mark.parametrize(
+    ('context', 'batch'), [(256, 128), (768, 128), (0, 128), (-512, 128), (2048, 0), (2048, -128)]
+)
+def test_a_context_or_batch_that_cannot_train_is_refused(context: int, batch: int) -> None:
+    with pytest.raises(ValueError, match='context|batch'):
+        Recipe(context=context, batch=batch)
+
+
+def test_a_batch_that_the_micro_batch_does_not_divide_is_refused() -> None:
+    with pytest.raises(ValueError, match='micro-batches of 64 at S7'):
+        run_flags(SIZE['S7'], '1.41', 1e-3, Recipe(body='llama', context=2048, batch=96))
