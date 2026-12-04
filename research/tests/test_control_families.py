@@ -98,6 +98,7 @@ FROZEN = {
     'ngram-learned': {'model.static_table'},
     'ngram-frozen': {'model.static_table', 'model.input_embedding.ngram_static_table'},
     'llama-loop2': {'model.static_table'},
+    'llama-deepprompt': {'model.static_table'},
     'llama-loop2-twin': set(),
     'llama-deep2': {'model.static_table'},
 }
