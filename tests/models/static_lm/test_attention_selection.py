@@ -9,6 +9,7 @@ from transformers.utils import is_flash_attn_2_available
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA
+from staticlm.trainer import attention_record
 
 V, D = 11, 4
 LLAMA = {
@@ -87,3 +88,11 @@ def test_flash_attention_2_refuses_packed_rows_and_4d_masks(given: str) -> None:
 
     with pytest.raises(ValueError, match='2D padding mask only'):
         model(ids, **inputs)
+
+
+def test_a_run_on_flash_attention_2_records_full_blocks_without_a_mask() -> None:
+    model = _model()
+    # Set after building, as flash-attn is not installed here.
+    model.model.text_model.config._attn_implementation = 'flash_attention_2'
+
+    assert attention_record(model) == {'attn_implementation': 'flash_attention_2', 'full_blocks_without_mask': True}
