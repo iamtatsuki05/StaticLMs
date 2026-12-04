@@ -600,15 +600,25 @@ DEV_BLOCKS = 4033
 as these hold whole (1,008 of 2,048, the first 4,032 stored blocks), so that every context scores the same tokens."""
 
 
+def eval_batch(dev: int, context: int) -> int:
+    """The dev evaluation's batch: 64 at 512 (4,033 blocks, which no batch near 64 divides, leave a last batch of
+    one); at a longer context the largest batch up to 64 that divides the dev set, so that every batch has one shape
+    and `torch_compile` compiles the evaluation once (1,008 at 2,048: 63)."""
+    if context == CONTEXT:
+        return 64
+    return max(b for b in range(1, 65) if dev % b == 0)
+
+
 def common_flags(context: int = CONTEXT) -> str:
     """The flags every run of a context shares; above 512 the stored blocks are read joined (`join_token_blocks`)."""
     if context % CONTEXT:
         raise ValueError(f'context {context} is not a multiple of the stored blocks of {CONTEXT}')
     joined = ' --join_token_blocks true' if context != CONTEXT else ''
+    dev = DEV_BLOCKS * CONTEXT // context
     return (
         f'--validation_blocks {BLOCKS.format("007")} --block_size {context}{joined} --num_train_epochs 1 '
         '--dataloader_drop_last true --bf16 true --torch_compile true '
-        f'--eval_strategy steps --max_eval_samples {DEV_BLOCKS * CONTEXT // context} --per_device_eval_batch_size 64 '
+        f'--eval_strategy steps --max_eval_samples {dev} --per_device_eval_batch_size {eval_batch(dev, context)} '
         f'{DOWNSTREAM} --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 --checkpoint_hours 1'
     )
 
@@ -678,7 +688,7 @@ def _cell_grid(
 ) -> dict[str, Any]:
     """A grid of `families` (names in `registry`) x `sizes` at one budget, each run at `rate(size, family)`, with the
     axes that are given: rates `lr_multipliers` (label: factor) times that (`lr`), the input layer's rate a multiple of
-    the rest (`inlr`), data orders (`data`), and initialisation seeds (`seed`). An axis that is not given is left out,
+    the rest (`inlr`), data orders (`data`), and seeds (`seed`: the initialisation, and the data order where no data axis is given). An axis that is not given is left out,
     so that the names of the runs without it stay as they were. Without `downstream`, no downstream suite."""
     unknown = sorted(set(families) - set(registry))
     if unknown:
@@ -701,7 +711,9 @@ def _cell_grid(
         axes['inlr'] = {f'in{m:g}': f'--input_lr_multiplier {m:g}' for m in input_lr_multipliers}
     if data_seeds:
         axes['data'] = {f'd{seed}': f'--data_seed {seed}' for seed in data_seeds}
-    axes['seed'] = {f's{seed}': f'--seed {seed}' for seed in seeds}
+    # A run's seed sets its initialisation and, unless a data axis gives its own, its data order: say both.
+    data = '' if data_seeds else ' --data_seed {seed}'
+    axes['seed'] = {f's{seed}': f'--seed {seed}' + data.format(seed=seed) for seed in seeds}
     if any(size.name == 'S7' for size in sizes):
         # The largest body is the last tier: launched once everything else is in.
         rules.append({'when': {'size': ['S7']}, 'tier': 1})
@@ -800,6 +812,21 @@ def _fitted_rate(
     return rate
 
 
+def fit_tag(
+    fit: dict[str, Any], families: Sequence[str] = GRID_FAMILIES, registry: Mapping[str, Family] = FAMILIES
+) -> str:
+    """Six hex digits of the rate laws that `families` (names in `registry`) read (each law's slope and intercept), in the name of every run
+    of a grid at fitted rates: a refit of those laws gives other names, so runs at the old rates are never taken as runs
+    of the new; a law the grid does not read (one swept later for another family) leaves the names as they were."""
+    read = {registry[name].law for name in families if name in registry}  # an unknown name: _cell_grid refuses it
+    laws = {
+        law: {key: float(value[key]) for key in ('slope', 'intercept')}
+        for law, value in sorted(fit.items())
+        if law in read and isinstance(value, dict) and 'slope' in value
+    }
+    return 'f' + hashlib.sha256(json.dumps(laws, sort_keys=True).encode()).hexdigest()[:6]
+
+
 def column_grid(
     budget: str,
     fit: dict[str, Any],
@@ -818,7 +845,7 @@ def column_grid(
         ValueError: `fit` was fitted on a sweep of another recipe, or lacks the law a family reads.
     """
     return _cell_grid(
-        f'p1_d{budget}_{recipe.tag}',
+        f'p1_d{budget}_{recipe.tag}_{fit_tag(fit, families)}',
         'p1-grid',
         budget,
         families,
@@ -837,7 +864,7 @@ def ablation_grid(
 ) -> dict[str, Any]:
     """The ablation table (E7) under the grid's protocol: `ABLATION_FAMILIES` at S2, 0.706B, at fitted rates."""
     return _cell_grid(
-        f'p1abl_d0.706_{recipe.tag}',
+        f'p1abl_d0.706_{recipe.tag}_{fit_tag(fit, ABLATION_FAMILIES)}',
         'p1-ablation',
         '0.706',
         ABLATION_FAMILIES,
@@ -1112,7 +1139,12 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('kind', choices=('lr_sweep', 'column', 'ablation', 'canary', 'objective', 'arch2', 'arch3'))
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
-    grid.add_argument('--seeds', type=int, nargs='+', help='Initialisation seeds (default: 0; the ablations 0 1 2).')
+    grid.add_argument(
+        '--seeds',
+        type=int,
+        nargs='+',
+        help='Seeds of the initialisation and, without --data_seeds, of the data order (default: 0; the ablations 0 1 2).',
+    )
     grid.add_argument('--families', nargs='+', choices=sorted(FAMILIES), help=f'Default: {" ".join(GRID_FAMILIES)}.')
     grid.add_argument('--sizes', nargs='+', choices=sorted(SIZE), help='A column at these sizes only.')
     grid.add_argument('--lr_multipliers', nargs='+', choices=list(LR_MULTIPLIERS), default=[], help='Column.')
