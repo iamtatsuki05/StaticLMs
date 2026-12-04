@@ -33,7 +33,7 @@ from datasets import (
     load_dataset,
     load_from_disk,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.dataclasses import dataclass
 from torch.utils.data import Dataset as TorchDataset
 from transformers import PreTrainedTokenizerBase
@@ -485,9 +485,17 @@ class VerifiedTokenBlocks(BaseModel):
 
 
 def _arrow_files(directory: str) -> dict[str, tuple[int, int]]:
-    return {
-        path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in sorted(Path(directory).glob('*.arrow'))
-    }
+    """The size and modification time of each data file `state.json` names (not the cache files `datasets` may add)."""
+    names = [entry['filename'] for entry in json.loads((Path(directory) / 'state.json').read_text())['_data_files']]
+    stats = {name: (Path(directory) / name).stat() for name in sorted(names)}
+    return {name: (stat.st_size, stat.st_mtime_ns) for name, stat in stats.items()}
+
+
+def _verify_again(directory: str) -> str:
+    return (
+        'read all its blocks again with python -c "from staticlm.data import verify_token_blocks; '
+        f"verify_token_blocks('{directory}')\", or write the directory again"
+    )
 
 
 def _largest_id(blocks: Dataset) -> int:
@@ -525,11 +533,16 @@ def _check_ids(
             continue
         record_file = Path(directory) / TOKEN_BLOCKS_VERIFIED
         if record_file.is_file():
-            record = VerifiedTokenBlocks.model_validate_json(record_file.read_text())
+            try:
+                record = VerifiedTokenBlocks.model_validate_json(record_file.read_text())
+            except ValidationError as error:
+                raise ValueError(f'{record_file} cannot be read ({error}): {_verify_again(directory)}') from error
             if record.files != _arrow_files(directory):
+                # A copy that keeps modification times (cp -a, rsync -a) keeps the record valid; one that does not,
+                # or a file written again, ends here.
                 raise ValueError(
-                    f'the files of {directory} changed since its {TOKEN_BLOCKS_VERIFIED} was written: verify it again '
-                    '(staticlm.data.verify_token_blocks) or write the directory again'
+                    f'the data files of {directory} differ in size or modification time from its '
+                    f'{TOKEN_BLOCKS_VERIFIED}: {_verify_again(directory)}'
                 )
             largest = record.largest_id
         else:

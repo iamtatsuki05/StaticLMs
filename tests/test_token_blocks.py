@@ -428,7 +428,15 @@ def test_a_verified_directory_is_not_read_again_until_its_files_change(
     record_file.write_text(json.dumps(record))
     arrow = next((tmp_path / 'a').glob('*.arrow'))
     os.utime(arrow, ns=(arrow.stat().st_atime_ns, arrow.stat().st_mtime_ns + 1))
-    with pytest.raises(ValueError, match=f'changed since its {TOKEN_BLOCKS_VERIFIED} was written'):
+    with pytest.raises(ValueError, match=f'from its {TOKEN_BLOCKS_VERIFIED}: read all its blocks again'):
+        read_token_blocks([directory], tokenizer, 4, True, None)
+
+    # A cache file that datasets adds beside the data files does not count; an unreadable record stops the run.
+    os.utime(arrow, ns=(arrow.stat().st_atime_ns, record['files'][arrow.name][1]))
+    (tmp_path / 'a' / 'cache-0123456789abcdef.arrow').write_bytes(b'')
+    assert len(read_token_blocks([directory], tokenizer, 4, True, None)) == 2
+    record_file.write_text('')
+    with pytest.raises(ValueError, match=f'{TOKEN_BLOCKS_VERIFIED} cannot be read'):
         read_token_blocks([directory], tokenizer, 4, True, None)
 
 
