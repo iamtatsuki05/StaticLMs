@@ -4,7 +4,7 @@ bootstrap interval (`evaluate_language_model`, used by `staticlm eval`)."""
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import datasets
 import numpy as np
@@ -18,6 +18,11 @@ from transformers import PreTrainedModel, default_data_collator
 from staticlm import __version__
 from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
+
+if TYPE_CHECKING:
+    # For the type alias only: docs/conf.py parses every imported staticlm module to document a variable, and
+    # Sphinx's parser fails on staticlm.data (an f-string in a Field).
+    from staticlm.data import JoinedBlocks
 
 PerBlockMetrics = Iterator[tuple[str, torch.Tensor]]
 """What a metric function yields: `(name, (B,) values)`, one value per block."""
@@ -49,6 +54,8 @@ class EvaluationResult(BaseModel):
             The file the blocks were cut from, if any.
         validation_blocks (`list[str]`, *optional*):
             The token block directories the blocks were read from, in order; left out of the JSON for text.
+        join_token_blocks (`bool`, *optional*):
+            Set when each block joined consecutive blocks of `validation_blocks`; left out of the JSON otherwise.
         num_blocks (`int`):
             Blocks scored. A packed row without a scored token is not counted.
         block_size (`int`):
@@ -91,6 +98,12 @@ class EvaluationResult(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
         description='The token block directories the blocks were read from, in order; left out of the JSON for text.',
+    )
+    join_token_blocks: bool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='Set when each block joined consecutive blocks of validation_blocks; left out of the JSON '
+        'otherwise.',
     )
     num_blocks: int = Field(description='Blocks scored. A packed row without a scored token is not counted.')
     block_size: int = Field(
@@ -258,7 +271,7 @@ class NoBlocksError(ValueError):
     """`evaluate_language_model` found no block to score."""
 
 
-type Rows = Sequence[Mapping[str, Any]] | datasets.Dataset | datasets.IterableDataset
+type Rows = Sequence[Mapping[str, Any]] | datasets.Dataset | datasets.IterableDataset | JoinedBlocks
 
 
 def _checking_collator(

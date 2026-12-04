@@ -270,6 +270,7 @@ def _score_and_write(
             'dataset_config_name': data_args.dataset_config_name,
             'validation_file': data_args.validation_file,
             'validation_blocks': data_args.validation_blocks,
+            'join_token_blocks': data_args.join_token_blocks or None,
             'block_size': block_size,
             'packing_strategy': data_args.packing_strategy if data_args.packing else None,
         }

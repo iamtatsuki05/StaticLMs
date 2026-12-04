@@ -23,7 +23,7 @@ from staticlm.cli.arguments import (
     ModelArguments,
     ParsedArguments,
 )
-from staticlm.data import load_blocks, resolve_block_size
+from staticlm.data import JoinedBlocks, load_blocks, resolve_block_size
 from staticlm.data_collator import (
     BlockMaskedLMCollator,
     PackedCausalLMCollator,
@@ -126,8 +126,8 @@ class TrainingInputs(NamedTuple):
 
     tokenizer: PreTrainedTokenizerBase
     data_collator: DataCollator
-    train_dataset: Dataset | IterableDataset | SourceStream
-    eval_dataset: Dataset | IterableDataset | None
+    train_dataset: Dataset | IterableDataset | JoinedBlocks | SourceStream
+    eval_dataset: Dataset | IterableDataset | JoinedBlocks | None
 
 
 def log_model(model: PreTrainedModel, log: logging.Logger = logger) -> None:
@@ -161,7 +161,7 @@ def build_training_inputs(
     blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
     with args.main_process_first(desc='tokenizing and grouping the texts'):
         if data_args.train_sources is not None:
-            train_dataset: Dataset | IterableDataset | SourceStream = build_train_stream(
+            train_dataset: Dataset | IterableDataset | JoinedBlocks | SourceStream = build_train_stream(
                 data_args, args, tokenizer, block_size
             )
         else:
