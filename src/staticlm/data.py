@@ -15,6 +15,7 @@ holds the vocabulary, and `read_token_blocks` reads one or several of them, memo
 import hashlib
 import json
 import logging
+import shlex
 from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
@@ -492,10 +493,8 @@ def _arrow_files(directory: str) -> dict[str, tuple[int, int]]:
 
 
 def _verify_again(directory: str) -> str:
-    return (
-        'read all its blocks again with python -c "from staticlm.data import verify_token_blocks; '
-        f"verify_token_blocks('{directory}')\", or write the directory again"
-    )
+    code = f'from staticlm.data import verify_token_blocks; verify_token_blocks({directory!r})'
+    return f'read all its blocks again with python -c {shlex.quote(code)}, or write the directory again'
 
 
 def _largest_id(blocks: Dataset) -> int:
@@ -526,7 +525,8 @@ def _check_ids(
     `TOKEN_BLOCKS_VERIFIED`, or by reading them where it has none.
 
     Raises:
-        ValueError: An id is outside the vocabulary, or a directory's files changed since it was verified.
+        ValueError: An id is outside the vocabulary, a directory's files changed since it was verified, or its
+            record cannot be read.
     """
     for directory, part, used in zip(directories, parts, rows, strict=True):
         if not used:

@@ -1,7 +1,9 @@
 import json
 import os
 import pickle
+import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -445,3 +447,17 @@ def test_staticlm_tokenize_verifies_what_it_writes(tmp_path: Path, tokenizer: Be
     record = json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())
     assert record['largest_id'] == max(max(block) for block in _text_blocks(tmp_path / 'a.txt', tokenizer))
     assert set(record['files']) == {path.name for path in directory.glob('*.arrow')}
+
+
+def test_the_command_to_verify_again_runs_for_any_directory_name(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    rows = Dataset.from_dict({'input_ids': [[2, 5, 6, 3]]})
+    directory = tmp_path / 'it\'s "a" $HOME'
+    save_token_blocks(rows, _info(tokenizer, 1), directory)
+    (directory / TOKEN_BLOCKS_VERIFIED).write_text('')
+    with pytest.raises(ValueError, match='python -c') as error:
+        read_token_blocks([str(directory)], tokenizer, 4, True, None)
+    command = (
+        str(error.value).split('read all its blocks again with ', 1)[1].removesuffix(', or write the directory again')
+    )
+    subprocess.run(f'{shlex.quote(sys.executable)} {command.removeprefix("python ")}', shell=True, check=True)
+    assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == 6
