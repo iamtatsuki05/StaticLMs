@@ -317,8 +317,10 @@ class _ChosenStep(_Step):
 
 
 def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
-    """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 4 tokens,
-    then 3 tokens one at a time, in a batch of 2; a graph that scores chosen positions is compared at every position.
+    """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 62 tokens,
+    then 4 tokens one at a time, in a batch of 2, so that the cache grows past its first chunk of 64 positions
+    (fewer when the Transformer has fewer positions); a graph that scores chosen positions is compared at every
+    position.
 
     The step is written out from the Transformer's modules, so a setting of the Transformer that it does not read
     would otherwise give a graph that scores otherwise, without an error.
@@ -331,11 +333,14 @@ def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
     backend = OnnxBackend(ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider']))
-    ids = torch.randint(0, model.config.vocab_size, (2, 7), generator=torch.Generator().manual_seed(0))
-    positions = torch.arange(7).expand(2, -1)
+    limit = getattr(model.config.get_text_config(), 'max_position_embeddings', None)
+    length = _CACHE_CHUNK + 2 if limit is None else min(_CACHE_CHUNK + 2, limit)
+    ids = torch.randint(0, model.config.vocab_size, (2, length), generator=torch.Generator().manual_seed(0))
+    positions = torch.arange(length).expand(2, -1)
     cache = DynamicCache(config=model.config)
     worst, largest = 0.0, 1.0
-    for start, end in ((0, 4), (4, 5), (5, 6), (6, 7)):
+    prompt = max(1, length - 4)
+    for start, end in ((0, prompt), *((i, i + 1) for i in range(prompt, length))):
         with torch.no_grad():
             out = model(ids[:, start:end], position_ids=positions[:, start:end], cache=cache, use_cache=True)
         if backend.scores_chosen:
