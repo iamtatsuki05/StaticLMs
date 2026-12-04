@@ -50,7 +50,6 @@ BUDGETS = {
     '5.65': 8,
     '22.6': 32,
     '45.2': 64,
-    '500': 500e9 / (FILE_STEPS * 128 * 512),
 }
 """Budget label (billions of tokens) -> FineWeb files of FILE_STEPS x 128 blocks of 512 (1,378,048) each: the budget's
 tokens. Which directories a run reads follows from their block counts (`train_files`), not from this number."""
@@ -65,8 +64,8 @@ A larger budget reads a smaller one's data and more."""
 TRAIN_FILES = tuple(entry['name'] for entry in TOKEN_BLOCKS['directories'])
 
 
-FLAGSHIP_BUDGETS = ('500',)
-"""Budgets read from the longest run's own tokens (FineWeb's crawls weighted by size, without the held-out file's
+FLAGSHIP_BUDGETS = {'500': 500e9 / (FILE_STEPS * 128 * 512)}
+"""Budgets (label: files of 1,378,048 blocks, as `BUDGETS`) read from the longest run's own tokens (FineWeb's crawls weighted by size, without the held-out file's
 documents, tokenised ahead into `tokens/flagship/`), listed in `FLAGSHIP_TABLE` once they are written, not from the
 grid's directories."""
 FLAGSHIP_TABLE = Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks_flagship.json'
@@ -488,7 +487,7 @@ def lr_centre(size: Size, body: str = 'lfm2', centre: float = 3e-3, exponent: fl
 
 
 def steps(budget: str) -> int:
-    return round(FILE_STEPS * BUDGETS[budget])
+    return round(FILE_STEPS * (BUDGETS | FLAGSHIP_BUDGETS)[budget])
 
 
 def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2') -> int:
@@ -701,7 +700,7 @@ def run_flags(
     files = train_files(samples, recipe.context, directory_table(budget))
     eval_steps = max(1, math.ceil(total / 20))
     if recipe.context == CONTEXT:
-        micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
+        micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch // processes)
     else:  # at most the 128 sequences measured per pass, whatever the batch
         micro = min(MICRO_BATCH_LONG.get(size.name, BATCH), recipe.batch // processes)
     if recipe.batch % (micro * processes):
@@ -936,7 +935,7 @@ def flagship_grid(
     """The longest run: `size` at 0.5T tokens of its own data at the fitted rate, on `gpus` GPUs under DDP, in jobs of
     the week's partition (195 hours each, a checkpoint every hour), keeping weights at `SNAPSHOT_FRACTIONS` and the full
     state at 90% of the run (from which a later run branches), and scoring the in-training downstream suite from step 64
-    on (about 35 points).
+    on (31 points, as `first_step_for` chooses).
 
     Raises:
         FileNotFoundError: the longest run's tokens are not listed yet (`FLAGSHIP_TABLE`).
@@ -955,11 +954,6 @@ def flagship_grid(
     grid['flags'] = grid['flags'].replace('--max_train_hours 3.25', '--max_train_hours 195') + (
         f' --weight_snapshot_fractions {fractions} --kept_checkpoint_fractions 0.9'
     )
-    for rule in grid['rules']:
-        if 'flags' in rule:
-            rule['flags'] = re.sub(
-                r'--downstream_eval_first_step \d+', '--downstream_eval_first_step 64', rule['flags']
-            )
     return grid
 
 

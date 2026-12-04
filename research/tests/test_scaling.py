@@ -573,16 +573,18 @@ def test_s7_under_ddp_splits_its_step_over_two_gpus_not_over_accumulation() -> N
         )
     }
     assert one.keys() == two.keys()
-    for name in one:
+    for name, flags in one.items():
         if '_S7_' in name:
-            assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 2' in one[name]
+            assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 2' in flags
             assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 1' in two[name]
-            assert one[name].replace('accumulation_steps 2', 'accumulation_steps 1') == two[name]
+            assert flags.replace('accumulation_steps 2', 'accumulation_steps 1') == two[name]
         else:
-            assert one[name] == two[name]  # S6 untouched
+            assert flags == two[name]  # S6 untouched
 
 
-def test_the_longest_run_reads_its_own_tokens_and_keeps_its_snapshots(tmp_path, monkeypatch) -> None:
+def test_the_longest_run_reads_its_own_tokens_and_keeps_its_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fit = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
     recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048)
     monkeypatch.setattr(scaling, 'FLAGSHIP_TABLE', tmp_path / 'none.json')
@@ -605,3 +607,32 @@ def test_the_longest_run_reads_its_own_tokens_and_keeps_its_snapshots(tmp_path, 
     )
     with pytest.raises(ValueError, match='exceed'):
         train_files(sequences, 2048, {'directories': table['directories'][:10]})
+
+
+def test_the_command_line_writes_the_longest_run_and_a_ddp_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps({law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}))
+    table = {'directories': [{'name': f'flagship_{i:03d}', 'blocks': 1_400_000} for i in range(700)]}
+    (tmp_path / 'table.json').write_text(json.dumps(table))
+    monkeypatch.setattr(scaling, 'FLAGSHIP_TABLE', tmp_path / 'table.json')
+    common = ['--body', 'llama', '--schedule', 'cosine:0.1', '--context', '2048', '--lr_fit', str(fit)]
+    main(['grid', 'flagship', *common])
+    (run,) = expand(yaml.safe_load(capsys.readouterr().out))
+    assert '_static_S3_' in run.name and '--weight_snapshot_fractions' in run.flags
+    main(['grid', 'column', '--budget', '1.41', '--sizes', 'S7', '--families', 'static', '--ddp', *common])
+    (run,) = expand(yaml.safe_load(capsys.readouterr().out))
+    assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 1' in run.flags
+
+
+def test_every_split_keeps_the_step_whatever_the_gpus() -> None:
+    for context in (512, 2048):
+        for batch in (64, 128, 256):
+            for gpus in (1, 2):
+                recipe = Recipe(body='llama', context=context, batch=batch)
+                for size in SIZES:
+                    flags = run_flags(size, '1.41', 1e-3, recipe, processes=gpus)
+                    micro = int(flags.split('--per_device_train_batch_size ')[1].split()[0])
+                    accumulation = int(flags.split('--gradient_accumulation_steps ')[1].split()[0])
+                    assert micro * accumulation * gpus == batch, (context, batch, gpus, size.name)
