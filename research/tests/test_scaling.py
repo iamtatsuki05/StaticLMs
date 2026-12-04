@@ -597,7 +597,7 @@ def test_the_longest_run_reads_its_own_tokens_and_keeps_its_snapshots(
     (run,) = expand(grid)
     blocks = run.flags.split('--train_blocks ')[1].split(' --')[0].split()
     sequences = int(run.flags.split('--max_train_samples ')[1].split()[0])
-    assert sequences * 2048 == pytest.approx(500e9, rel=1e-3) and sequences // 128 == pytest.approx(1.907e6, rel=1e-3)
+    assert sequences == 244_140_672 == 1_907_349 * 128 and sequences * 2048 >= 500e9  # whole steps, 0.5T at least
     assert blocks[0] == 'data/token_blocks/fineweb_flagship_000' and len(blocks) == -(-sequences // 350_000)
     assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 1' in run.flags  # S3 on two GPUs
     assert '--downstream_eval_first_step 64' in run.flags and '--max_train_hours 195' in run.flags

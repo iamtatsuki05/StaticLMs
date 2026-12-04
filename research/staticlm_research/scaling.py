@@ -64,7 +64,9 @@ A larger budget reads a smaller one's data and more."""
 TRAIN_FILES = tuple(entry['name'] for entry in TOKEN_BLOCKS['directories'])
 
 
-FLAGSHIP_BUDGETS = {'500': 500e9 / (FILE_STEPS * 128 * 512)}
+FLAGSHIP_BUDGETS = {'500': 7_629_396 / FILE_STEPS}
+# 0.5T as a whole number of steps: 1,907,349 steps of 128 x 2,048 = 244,140,672 sequences (0.5T is 244,140,625), the
+# 976,562,688 blocks of 512 of 7,629,396 steps of 128 x 512.
 """Budgets (label: files of 1,378,048 blocks, as `BUDGETS`) read from the longest run's own tokens (FineWeb's crawls weighted by size, without the held-out file's
 documents, tokenised ahead into `tokens/flagship/`), listed in `FLAGSHIP_TABLE` once they are written, not from the
 grid's directories."""
