@@ -1257,6 +1257,7 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
         use_cache: bool | None = None,
         labels: torch.Tensor | None = None,
         token_type_ids: torch.Tensor | None = None,
+        return_logits: bool = True,
         **kwargs: Any,
     ) -> CausalLMOutputWithPast:
         """Score the next token at every position.
@@ -1279,12 +1280,16 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             token_type_ids (`torch.Tensor`, *optional*):
                 Not read (see `StaticLMModel.forward`). Named here so that `generate` accepts the tokenizer's full
                 output, as in `model.generate(**tokenizer(text, return_tensors='pt'))`.
+            return_logits (`bool`, *optional*, defaults to `True`):
+                Return the logits. `StaticLMTrainer` sets it false in training, where only the loss is read:
+                accelerate converts every returned tensor to float32 under mixed precision, which for the
+                `(B, T, V)` logits costs as much as a third of a step.
             **kwargs (`dict[str, Any]`, *optional*):
                 Passed to `StaticLMModel`.
 
         Returns:
-            `CausalLMOutputWithPast`: `(B, T, V)` `logits` and, if `labels` is given, the mean token cross-entropy
-            `loss`.
+            `CausalLMOutputWithPast`: `(B, T, V)` `logits` (`None` with `return_logits=False`) and, if `labels` is
+            given, the mean token cross-entropy `loss`.
         """
         if labels is not None and use_cache is None:
             use_cache = False
@@ -1303,7 +1308,7 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)
         return CausalLMOutputWithPast(
             loss=loss,
-            logits=logits,
+            logits=logits if return_logits else None,
             cache=out.cache,
             hidden_states=out.hidden_states,
             attentions=out.get('attentions'),
@@ -1360,6 +1365,7 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.Tensor | None = None,
         labels: torch.Tensor | None = None,
+        return_logits: bool = True,
         **kwargs: Any,
     ) -> MaskedLMOutput:
         """Score every position's own token.
@@ -1373,6 +1379,8 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
                 `(B, T)` positions; see `StaticLMModel.forward`.
             labels (`torch.Tensor`, *optional*):
                 `(B, T)` original ids at the masked positions and `-100` elsewhere. Not shifted.
+            return_logits (`bool`, *optional*, defaults to `True`):
+                Return the logits; see `StaticLMForCausalLM.forward`.
             **kwargs (`dict[str, Any]`, *optional*):
                 Passed to `StaticLMModel`, which also takes the tokenizer's `token_type_ids`.
 
@@ -1390,7 +1398,12 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size)
-        return MaskedLMOutput(loss=loss, logits=logits, hidden_states=out.hidden_states, attentions=out.attentions)
+        return MaskedLMOutput(
+            loss=loss,
+            logits=logits if return_logits else None,
+            hidden_states=out.hidden_states,
+            attentions=out.attentions,
+        )
 
 
 class StaticLMForSequenceClassification(StaticLMPreTrainedModel):

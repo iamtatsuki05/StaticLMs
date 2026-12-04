@@ -31,7 +31,13 @@ from transformers.trainer import TRAINER_STATE_NAME, TRAINING_ARGS_NAME
 from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
 from staticlm.model_card import MARKER, write_model_card
-from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA, StaticLMModel, StaticLMPreTrainedModel
+from staticlm.models.static_lm.modeling_static_lm import (
+    FULL_BLOCK_SDPA,
+    StaticLMForCausalLM,
+    StaticLMForMaskedLM,
+    StaticLMModel,
+    StaticLMPreTrainedModel,
+)
 from staticlm.optimization import (
     MUON,
     ChainedOptimizer,
@@ -610,6 +616,21 @@ class StaticLMTrainer(Trainer):
                 yield batch
 
         return super().get_batch_samples(timed(), num_batches, device)
+
+    def compute_loss(
+        self,
+        model: nn.Module,
+        inputs: dict[str, Any],
+        return_outputs: bool = False,
+        num_items_in_batch: torch.Tensor | int | None = None,
+    ) -> Any:
+        # Only the loss is read here, while accelerate converts every tensor the forward returns to float32 under
+        # mixed precision: the (B, T, V) logits took a third of a step at 128 x 2,048 tokens. Kept where something
+        # reads them: the outputs asked for, label smoothing, a custom loss.
+        reads_logits = return_outputs or self.label_smoother is not None or self.compute_loss_func is not None
+        if not reads_logits and isinstance(self.model, (StaticLMForCausalLM, StaticLMForMaskedLM)):
+            inputs = {**inputs, 'return_logits': False}
+        return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
 
     def training_step(
         self,
