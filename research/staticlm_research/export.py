@@ -114,13 +114,22 @@ def downstream_scores(out: Path) -> dict[str, float]:
     return scores
 
 
-def analysis_metrics(out: Path) -> dict[str, float]:
-    """The metrics of the analyses run on the saved model (`staticlm_research.analyses`); one that does not apply to
-    the run has none."""
-    metrics: dict[str, float] = {}
+def analysis_metrics(out: Path) -> dict[str, Any]:
+    """The metrics of the analyses run on the saved model (`staticlm_research.analyses`), and beside them the
+    conditions each was measured under (`<analysis>/conditions/<name>`: the CPU, the CPUs it could use, the load, the
+    versions, the protocol), so that times from different machines or protocols do not pass for one column; one that
+    does not apply to the run has none."""
+    metrics: dict[str, Any] = {}
     for path in sorted(out.glob('analysis_*.json')):
         result = json.loads(path.read_text())
-        metrics |= {f'{result["analysis"]}/{name}': value for name, value in result['metrics'].items()}
+        if not result['metrics']:
+            continue
+        analysis = result['analysis']
+        metrics |= {f'{analysis}/{name}': value for name, value in result['metrics'].items()}
+        metrics |= {
+            f'{analysis}/conditions/{name}': value if isinstance(value, str | int | float) else json.dumps(value)
+            for name, value in result['conditions'].items()
+        }
     return metrics
 
 
@@ -135,7 +144,8 @@ def chunks(out: Path) -> dict[str, Any]:
     A job the scheduler killed in training has a `train_start` without `train_end` and no `train_runtime`: its time
     is left out (`killed_jobs` counts it), and the pairing of the other jobs' starts and ends is kept. The first
     logged interval of each job (torch.compile's warm-up) and the interval after an in-training downstream
-    evaluation (whose time falls into it) are left out of the rate."""
+    evaluation (whose time falls into it) are left out of the rate. The intervals hold the same number of tokens, so
+    the rate over them is the harmonic mean of their rates."""
     wall, killed, start = 0.0, 0, None
     for line in (out / 'stages.txt').read_text().splitlines():
         fields = line.split()
@@ -176,7 +186,7 @@ def chunks(out: Path) -> dict[str, Any]:
         'killed_jobs': killed,
         'train_wall_sec': wall,
         'train_runtime_sec': runtime,
-        'tokens_per_sec_steady': sum(rates) / len(rates) if rates else None,
+        'tokens_per_sec_steady': len(rates) / sum(1 / rate for rate in rates) if rates else None,
         'max_memory_allocated_gib': max(memory, default=None),
         'slurm_job_ids': ';'.join(jobs),
         'code_commits': ';'.join(commits),

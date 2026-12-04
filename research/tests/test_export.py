@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 from safetensors.numpy import save_file
 
 from staticlm import StaticLMForCausalLM
@@ -69,7 +70,9 @@ def test_the_table_has_a_row_per_finished_run_with_its_counts_and_scores(tmp_pat
         'warmup_stable_decay',
         '{"num_decay_steps":3230}',
     )
-    assert float(row['tokens_per_sec_steady']) == 400.0 and float(row['max_memory_allocated_gib']) == 2.5
+    # The tokens of the two steady intervals over their time: 2 / (1/300 + 1/500).
+    assert float(row['tokens_per_sec_steady']) == pytest.approx(375.0)
+    assert float(row['max_memory_allocated_gib']) == 2.5
     assert (row['dev_ce'], row['dev_tokens'], row['sciq_0shot/acc']) == ('4.2', '5110', '0.3')
     assert row['wandb_run_id'] == 'v10j1' and row['gpu'] == 'NVIDIA A100'
 
@@ -96,7 +99,7 @@ def test_a_run_split_into_jobs_counts_every_job(tmp_path: Path) -> None:
     assert float(row['train_wall_sec']) == 60 + 100
     assert float(row['train_runtime_sec']) == 55 + 95
     # Each job's first interval (torch.compile's warm-up) is left out: 300, 500 and 700.
-    assert float(row['tokens_per_sec_steady']) == 500.0
+    assert float(row['tokens_per_sec_steady']) == pytest.approx(3 / (1 / 300 + 1 / 500 + 1 / 700))
     assert (row['jobs'], row['slurm_job_ids'], row['code_commits']) == ('2', '11;12', 'abc')
 
 
@@ -152,7 +155,7 @@ def test_a_killed_job_keeps_the_other_jobs_times_and_rates(tmp_path: Path) -> No
     assert float(row['train_wall_sec']) == 60 + 100  # not 9110 - 1010
     assert row['killed_jobs'] == '1'
     assert float(row['train_runtime_sec']) == 55 + 95
-    assert float(row['tokens_per_sec_steady']) == (300 + 500 + 700 + 700) / 4
+    assert float(row['tokens_per_sec_steady']) == pytest.approx(4 / (1 / 300 + 1 / 500 + 2 / 700))
     assert row['sciq_0shot/acc'] == '0.3'  # not the subset check's 0.99
     assert (row['jobs'], row['code_commits']) == ('3', 'abc;abd')
 
@@ -192,3 +195,23 @@ def test_the_analyses_of_a_run_join_its_row_and_one_that_does_not_apply_adds_not
 
     assert (row['tokens/unk_share'], row['tokens/ce_rank1-10']) == ('0.01', '2.5')
     assert not any(column.startswith('table/') for column in row)
+
+
+def test_the_conditions_of_an_analysis_join_its_metrics(tmp_path: Path) -> None:
+    outputs = tmp_path / 'root' / 'outputs'
+    for name, cpu in (('p1_S0', 'AMD EPYC 7313P'), ('p1_S1', 'Intel Xeon')):
+        make_run(outputs, name, tmp_path)
+        latency = {
+            'analysis': 'latency',
+            'applies': True,
+            'metrics': {'fp32_t1_ctx1-64_ms_per_token': 1.0},
+            'conditions': {'cpu': cpu, 'usable_cpus': 4, 'threads': [1, 4], 'step_time': 'call'},
+        }
+        (outputs / name / 'analysis_latency.json').write_text(json.dumps(latency))
+
+    rows = list(csv.DictReader(export(tmp_path / 'root', tmp_path / 'paper', 't').open()))
+
+    assert {row['latency/conditions/cpu'] for row in rows} == {'AMD EPYC 7313P', 'Intel Xeon'}
+    assert {(row['latency/conditions/step_time'], row['latency/conditions/threads']) for row in rows} == {
+        ('call', '[1, 4]')
+    }
