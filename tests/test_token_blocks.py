@@ -507,7 +507,11 @@ def test_compacting_a_directory_keeps_its_rows_and_its_record(
         verify_token_blocks(str(directory))
     assert _batch_rows(directory) == [[100] * 12 + [50], [100] * 12 + [50]]
 
-    kept = compact_token_blocks(str(directory))
+    with monkeypatch.context() as patch:
+        if verified:
+            # A valid record is carried over file by file: the blocks are not read again.
+            patch.setattr(staticlm.data, '_largest_id', lambda blocks: pytest.fail('read the blocks again'))
+        kept = compact_token_blocks(str(directory))
     assert _batch_rows(directory) == [[1000, 250], [1000, 250]]
     assert read_token_blocks([str(directory)], tokenizer, 4, True, None)['input_ids'] == rows
     assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == max(map(max, rows))

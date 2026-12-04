@@ -452,14 +452,21 @@ def _rewrite_in_large_batches(path: Path, keep_old: bool) -> bool:
         table = pa.ipc.open_stream(source).read_all()
     if len(table.to_batches()) <= max(1, -(-table.num_rows // BATCH_ROWS)):
         return False
-    partial = path.with_name(f'{path.name}.{os.getpid()}.partial')
-    with pa.OSFile(str(partial), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
-        for start in range(0, table.num_rows, BATCH_ROWS):
-            # One batch in memory at a time, not a copy of the whole file.
-            writer.write_table(table.slice(start, BATCH_ROWS).combine_chunks())
     if keep_old:
-        os.link(path, path.with_name(f'{path.name}.uncompacted'))
-    partial.replace(path)
+        old = path.with_name(f'{path.name}.uncompacted')
+        if not old.exists():
+            os.link(path, old)  # before writing, so that a filesystem without hard links fails at once
+        elif not os.path.samefile(path, old):
+            raise ValueError(f'{old} exists and is not {path}: delete it once no run reads it, then compact again')
+    partial = path.with_name(f'{path.name}.{os.getpid()}.partial')
+    try:
+        with pa.OSFile(str(partial), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            for start in range(0, table.num_rows, BATCH_ROWS):
+                # One batch in memory at a time, not a copy of the whole file.
+                writer.write_table(table.slice(start, BATCH_ROWS).combine_chunks())
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
     return True
 
 
@@ -479,7 +486,9 @@ def compact_token_blocks(directory: str) -> list[str]:
         if _rewrite_in_large_batches(root / name, keep_old=True):
             kept.append(str(root / f'{name}.uncompacted'))
             if record is not None:
-                record = VerifiedTokenBlocks(largest_id=record.largest_id, files=_arrow_files(directory))
+                stat = (root / name).stat()
+                files = record.files | {name: (stat.st_size, stat.st_mtime_ns)}
+                record = VerifiedTokenBlocks(largest_id=record.largest_id, files=files)
                 _write_record(directory, record)
     if record is None:
         verify_token_blocks(directory)
@@ -588,7 +597,7 @@ def _valid_record(directory: str) -> VerifiedTokenBlocks | None:
         return None
     try:
         record = VerifiedTokenBlocks.model_validate_json(record_file.read_text())
-    except ValidationError:
+    except (ValidationError, UnicodeDecodeError):
         return None
     return record if record.files == _arrow_files(directory) else None
 
