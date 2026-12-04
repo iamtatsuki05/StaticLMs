@@ -381,3 +381,16 @@ def test_join_token_blocks_needs_token_block_directories() -> None:
     with pytest.raises(ValueError, match='join_token_blocks joins the blocks of token block directories'):
         DataArguments(validation_file='valid.txt', join_token_blocks=True)
     assert DataTrainingArguments(train_blocks=['a'], validation_blocks=['b'], join_token_blocks=True)
+
+
+def test_an_id_outside_the_vocabulary_is_refused_in_the_joined_blocks_read(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    good, bad = [2, 5, 6, 3], [2, 7, V, 3]
+    for name, rows in (('last', [good, good, good, bad, good]), ('unread', [good, good, good, good, bad])):
+        save_token_blocks(Dataset.from_dict({'input_ids': rows}), _info(tokenizer, 5), tmp_path / name)
+
+    with pytest.raises(ValueError, match=f'the token blocks hold id {V}, outside the vocabulary of {V} tokens'):
+        read_joined_token_blocks([str(tmp_path / 'last')], tokenizer, 16, True, None)
+    # The fifth block joins no block of 16, so it is not read.
+    assert len(read_joined_token_blocks([str(tmp_path / 'unread')], tokenizer, 16, True, None)) == 1

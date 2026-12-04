@@ -171,11 +171,12 @@ class DataArguments:
         bool,
         Field(
             description='Read each block of block_size tokens as consecutive blocks of the token block directories '
-            'joined, block_size being a multiple of their block size (2048 from blocks of 512). A directory of n '
-            'blocks gives n // k blocks of k = block_size / its block size; nothing is copied. A joined block equals '
-            'the block that cutting the text at block_size gives, shifted, except where it spans the end of a batch '
-            'of 1,000 texts: the tokens after the last full stored block of the batch (fewer than one stored block) '
-            'were dropped, so a text is cut short there and the next one starts without the end token between them.'
+            'of train_blocks and validation_blocks joined (not of train_sources), block_size being a multiple of '
+            'their block size (2048 from blocks of 512). A directory of n blocks gives n // k blocks of k = '
+            'block_size / its block size; nothing is copied. A joined block is a run of the text tokens except '
+            'where it spans the end of a batch of 1,000 texts (or of a share of preprocessing_num_workers): the '
+            'tokens after the last full stored block of the batch (fewer than one stored block) were dropped, so a '
+            'text is cut short there and the next one starts without the end token between them.'
         ),
     ] = False
 

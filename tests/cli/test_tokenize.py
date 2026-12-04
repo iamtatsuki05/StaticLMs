@@ -234,5 +234,7 @@ def test_eval_on_joined_blocks_scores_the_blocks_of_the_text(
 
     assert on_blocks.num_blocks == on_text.num_blocks > 8
     assert on_blocks.metrics == on_text.metrics
+    assert on_blocks.model_dump(mode='json')['join_token_blocks'] is True
+    assert 'join_token_blocks' not in on_text.model_dump(mode='json')
     with pytest.raises(ValueError, match='join_token_blocks true reads 4 of its blocks as one'):
         evaluate(*parse_eval_arguments([*common, *flags]))

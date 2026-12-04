@@ -54,6 +54,8 @@ class EvaluationResult(BaseModel):
             The file the blocks were cut from, if any.
         validation_blocks (`list[str]`, *optional*):
             The token block directories the blocks were read from, in order; left out of the JSON for text.
+        join_token_blocks (`bool`, *optional*):
+            Set when each block joined consecutive blocks of `validation_blocks`; left out of the JSON otherwise.
         num_blocks (`int`):
             Blocks scored. A packed row without a scored token is not counted.
         block_size (`int`):
@@ -96,6 +98,12 @@ class EvaluationResult(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
         description='The token block directories the blocks were read from, in order; left out of the JSON for text.',
+    )
+    join_token_blocks: bool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description='Set when each block joined consecutive blocks of validation_blocks; left out of the JSON '
+        'otherwise.',
     )
     num_blocks: int = Field(description='Blocks scored. A packed row without a scored token is not counted.')
     block_size: int = Field(
