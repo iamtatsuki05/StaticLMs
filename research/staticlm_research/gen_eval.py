@@ -289,7 +289,8 @@ def main(argv: list[str] | None = None) -> None:
         '--postprocess',
         metavar='MODULE:FUNCTION',
         help='A function of your own, function(prompt, continuation) -> str, applied to the continuation text of '
-        'every sample and reference before the judge and MAUVE read it; imported as staticlm serve imports it. The '
+        "every sample and reference, and as function('', prompt) to the judge's prompts, before the judge and MAUVE "
+        'read them; imported as staticlm serve imports it. The '
         'scores on tokens do not change. Scores with a function are not comparable with scores without one.',
     )
     args = parser.parse_args(argv)
