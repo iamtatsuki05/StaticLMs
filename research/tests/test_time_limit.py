@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import torch
 from safetensors.torch import load_file
@@ -15,7 +17,7 @@ from safetensors.torch import load_file
 import staticlm_research.train as module
 from staticlm_research.train import INCOMPLETE, train
 from staticlm_research.trainer import COMPLETE, ResearchTrainer, complete_checkpoints
-from tests.cli.conftest import Parse
+from tests.cli.conftest import Parse, V
 from tests.text_data import FIRST_WORD_ID, write_text
 
 KEYS = ('loss', 'learning_rate', 'grad_norm', 'eval_loss')
@@ -346,3 +348,27 @@ def test_a_failed_final_save_leaves_the_run_resumable(
     with pytest.raises(OSError):
         train(parse(config))
     assert (tmp_path / 'run' / INCOMPLETE).exists()
+
+
+def test_a_stopped_run_on_streamed_sources_resumes_to_the_weights_of_an_unbroken_run(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    rng = np.random.default_rng(2)
+    texts = [' '.join(f'w{i - FIRST_WORD_ID}' for i in rng.integers(FIRST_WORD_ID, V, 9)) for _ in range(1500)]
+    pq.write_table(pa.table({'text': texts}), tmp_path / 'web.parquet')
+    del train_config['train_file']
+    config = train_config | {
+        'train_sources': [f'web={tmp_path / "web.parquet"}'],
+        'source_workers': 1,
+        'max_train_samples': 40 * 16,
+        'dataloader_num_workers': 0,
+    }
+    unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
+
+    config |= {'output_dir': str(tmp_path / 'broken')}
+    stopped = train(parse(config | {'max_train_hours': 1e-9}))  # stops early, at a step the time limit chooses
+    assert 0 < int((stopped / INCOMPLETE).read_text()) < 40
+    resumed = train(parse(config | {'max_train_hours': 1.0}))
+    expected, got = load_file(unbroken / 'model.safetensors'), load_file(resumed / 'model.safetensors')
+    for name in expected:
+        torch.testing.assert_close(got[name], expected[name], rtol=0, atol=0, msg=name)

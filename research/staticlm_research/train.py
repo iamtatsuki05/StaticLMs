@@ -38,9 +38,10 @@ from staticlm.cli.arguments import (
     ParsedArguments,
 )
 from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
-from staticlm.cli.train import build_collator, build_model, log_output_cost, save_final_model
+from staticlm.cli.train import build_collator, build_model, build_train_stream, log_output_cost, save_final_model
 from staticlm.data import TextDataset, load_blocks, resolve_block_size
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForMaskedLM, StaticLMHeadModel
+from staticlm.sources import SourceStream
 from staticlm.training_args import autotp_size, load_deepspeed_config
 from staticlm_research import input_variants
 from staticlm_research.backbones import Backbone
@@ -309,7 +310,12 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         check_whole_spans(data_args.block_size, model.config.span_length)
     blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
     with args.main_process_first(desc='tokenizing and grouping the texts'):
-        train_dataset = blocks('train', count=data_args.max_train_samples)
+        if data_args.train_sources is not None:
+            if isinstance(model, SpanLM):
+                raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not train_sources')
+            train_dataset: TextDataset | SourceStream = build_train_stream(data_args, args, tokenizer, block_size)
+        else:
+            train_dataset = blocks('train', count=data_args.max_train_samples)
         count = data_args.max_train_samples
         if count is not None and isinstance(train_dataset, Dataset) and len(train_dataset) < count:
             # first_blocks takes what there is; a budget must not shrink without a word.
@@ -318,6 +324,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         if args.do_eval:
             eval_dataset = blocks('validation', count=data_args.max_eval_samples)
     if isinstance(model, SpanLM):
+        assert not isinstance(train_dataset, SourceStream)
         model.fit_to_data(fit_sample(train_dataset, args.seed))
     if data_args.packing:
         # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
