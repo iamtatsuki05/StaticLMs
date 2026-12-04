@@ -172,7 +172,7 @@ loss   = cross_entropy(logits[labels != -100], labels[labels != -100])   # trans
   学習したモデルからではなく model2vec のモデルから新しく `static_init` のモデルを作るなら、`StaticLMForCausalLM.from_model2vec(name, input_embedding='static_init')` です。
 - `staticlm train` は static なモデルの tokenizer をモデルと同じディレクトリに保存します。自分でモデルを作ったときは `tokenizer.save_pretrained(path)` で保存してください。`AutoTokenizer.from_pretrained(path)` で特殊トークンの id ごと読み直せます。`minishlab/potion-base-8M` では `[PAD]` が 0、`[CLS]` が 2、`[SEP]` が 3、`[MASK]` が 4 です。
 - 言語モデルの Transformer は自分の初期化を使います(GPT-2 では正規分布、標準偏差 0.02。各層の出力の射影は深さに応じて小さくする)。StaticLM が足す層は transformers の既定で、行列と表は正規分布(標準偏差 0.02)、bias はゼロです。例外は出力層 `static_small` と `small_only` の学習する表 `S` で、標準偏差 `1 / sqrt(s)` の正規分布から取ります([言語モデル](#言語モデル) を参照)。
-- `attn_implementation`(既定の `sdpa` か `eager`)は Transformer まで届きます。flash attention と flex attention は、対応する Transformer で確かめるまで拒否します。activation checkpointing は transformers のものを使います。
+- `attn_implementation`(既定の `sdpa`、`eager`、`flash-attn` パッケージを使う `flash_attention_2`)は Transformer まで届きます([attention の kernel](../guides/training.md#attention-の-kernel) を参照)。flex attention と Hub の kernel は拒否します。activation checkpointing は transformers のものを使います。
 
 ## パッケージの構成
 
