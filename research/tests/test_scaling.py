@@ -530,3 +530,11 @@ def test_a_refit_renames_the_grid_and_a_seed_states_its_data_order() -> None:
 def test_the_dev_evaluation_has_one_batch_shape_at_2048() -> None:
     assert '--max_eval_samples 1008 --per_device_eval_batch_size 63 ' in common_flags(2048)
     assert '--max_eval_samples 4033 --per_device_eval_batch_size 64 ' in common_flags()  # 512 as before
+
+
+def test_at_2048_only_the_largest_size_splits_a_step() -> None:
+    recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    for name, micro in (('S0', 128), ('S5', 128), ('S6', 128), ('S7', 64)):
+        flags = run_flags(SIZE[name], '1.41', 1e-3, recipe)
+        assert f'--per_device_train_batch_size {micro} --gradient_accumulation_steps {128 // micro}' in flags
+    assert '--per_device_train_batch_size 64' in run_flags(SIZE['S4'], '1.41', 1e-3, Recipe())  # 512 as before
