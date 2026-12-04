@@ -25,6 +25,7 @@ from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, St
 from staticlm_research import input_variants
 from staticlm_research.evaluation import (
     ResearchEvalArguments,
+    causal_lm_metrics,
     flow_generation,
     rescan_metrics,
     span_metrics,
@@ -113,6 +114,8 @@ def evaluate_masked_lm(args: ResearchEvalArguments, data_args: DataArguments) ->
 
 def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> EvaluationResult:
     """`staticlm.cli.evaluate.evaluate`, also for `ReScanDecoder`, `SpanLM` and `StaticLMForMaskedLM`."""
+    if args.score_from is not None and (args.backend is not None or data_args.packing):
+        raise ValueError('score_from scores blocks in torch, without backend or packing')
     if args.backend is None and 'StaticLMForMaskedLM' in (
         AutoConfig.from_pretrained(args.model_name_or_path).architectures or []
     ):
@@ -125,7 +128,8 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
     metrics: run.Metrics = {
         ReScanDecoder: run.ModelScoring(rescan_metrics),
         StaticLMForCausalLM: run.ModelScoring(
-            run.METRICS[StaticLMForCausalLM].per_block_metrics, check_decoder_options
+            causal_lm_metrics if args.score_from is not None else run.METRICS[StaticLMForCausalLM].per_block_metrics,
+            check_decoder_options,
         ),
         SpanLM: run.ModelScoring(span_metrics, check_span_options),
     }

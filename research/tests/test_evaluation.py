@@ -7,13 +7,14 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.data import DataArguments
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 from staticlm_research.evaluate import evaluate, main
-from staticlm_research.evaluation import ResearchEvalArguments
+from staticlm_research.evaluation import ResearchEvalArguments, causal_lm_metrics
 from staticlm_research.input_variants import INPUT_VARIANTS
 from tests.config_files import write_config
 from tests.text_configs import SMALL_GPT2
@@ -157,6 +158,28 @@ def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'model')
     assert set(evaluate(*_arguments(tmp_path)).metrics) == {'ce'}
+
+
+def test_score_from_adds_the_mean_over_the_later_predictions_and_keeps_ce(tmp_path: Path) -> None:
+    torch.manual_seed(0)
+    model = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 16, 'n_positions': 16}),
+        torch.randn(20, 4),
+    ).eval()
+    model.save_pretrained(tmp_path / 'model')
+    plain = evaluate(*_arguments(tmp_path)).metrics
+    scored = evaluate(*_arguments(tmp_path, score_from=3)).metrics
+    assert set(scored) == {'ce', 'ce_from3'} and scored['ce'] == plain['ce']
+
+    batch = torch.randint(FIRST_WORD_ID, 20, (3, 8), generator=torch.Generator().manual_seed(1))
+    metrics = dict(causal_lm_metrics(model, batch, _arguments(tmp_path, score_from=3)[0]))
+    with torch.no_grad():
+        logits = model(batch).logits
+    # The prediction at position t is of token t + 1; positions 3 to 6 predict tokens 4 to 7.
+    later = F.cross_entropy(logits[:, 3:7].reshape(-1, 20), batch[:, 4:].reshape(-1), reduction='none').view(3, 4)
+    torch.testing.assert_close(metrics['ce_from3'], later.mean(dim=1))
+    with pytest.raises(ValueError, match='score_from must be below 7'):
+        dict(causal_lm_metrics(model, batch, _arguments(tmp_path, score_from=7)[0]))
 
 
 def test_main_loads_an_input_variant_without_its_registration_by_the_caller(

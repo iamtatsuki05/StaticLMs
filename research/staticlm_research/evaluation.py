@@ -45,12 +45,33 @@ class ResearchEvalArguments(EvalArguments):
     flow_steps: Annotated[
         list[Annotated[int, Field(ge=1)]], Field(description='Euler steps of the flow sampler for span_lm.')
     ] = dataclasses.field(default_factory=lambda: [32, 8])
+    score_from: Annotated[
+        int | None,
+        Field(
+            ge=0,
+            description='Also score a causal language model on the predictions made at positions from this one on '
+            '(ce_from<N>: the tokens after position N, each from the positions before it).',
+        ),
+    ] = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
         if len(set(self.flow_steps)) != len(self.flow_steps):
             raise ValueError(f'flow_steps must be distinct, got {self.flow_steps}')
+
+
+def causal_lm_metrics(model: StaticLMForCausalLM, batch: torch.Tensor, args: ResearchEvalArguments) -> PerBlockMetrics:
+    """`ce` as `staticlm eval` scores it, and with `score_from` N, `ce_from<N>`, the mean over the predictions made at
+    positions N to the block's last but one."""
+    logits = model(batch, use_cache=False).logits
+    assert logits is not None
+    losses = token_cross_entropy(logits[:, :-1], batch[:, 1:])
+    yield 'ce', losses.mean(dim=1)
+    if args.score_from is not None:
+        if args.score_from >= batch.shape[1] - 1:
+            raise ValueError(f'score_from must be below {batch.shape[1] - 1}, the last scored position')
+        yield f'ce_from{args.score_from}', losses[:, args.score_from :].mean(dim=1)
 
 
 def quarter_means(per_token: torch.Tensor) -> list[torch.Tensor]:

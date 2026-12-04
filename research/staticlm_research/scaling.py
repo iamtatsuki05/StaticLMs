@@ -144,6 +144,7 @@ ARCH3_LOOPS = 2
 """Passes of the round-3 looped body (`staticlm_research.loop_body`); `llama-deep2` is its unshared twin of equal
 compute, the Llama body with `ARCH3_LOOPS` times the layers."""
 ARCH3_LOOP_CONFIG = 'research/config/model/arch3/lm_llama_loop2.json'
+ARCH4_DEEP_PROMPT_CONFIG = 'research/config/model/arch4/lm_llama_deep_prompt.json'
 NGRAM_ROWS = 262139
 """Rows of each N-gram table of the round-3 input (`input_variants.NgramInput`): the largest prime below 2^18,
 coprime with the 29,528 tokens of potion-base-8M."""
@@ -189,7 +190,8 @@ class Size:
         recurrent body of the ablations (`staticlm_research.recurrent_body`): `lstm_layers()` pre-norm LSTM layers
         and a final LayerNorm."""
         d = self.d_model
-        if body in ('llama', 'llama-loop2'):  # the looped body runs the same weights again
+        # The looped body runs the same weights again; the deep-prompt body runs fewer of them on a continuation.
+        if body in ('llama', 'llama-loop2', 'llama-deepprompt'):
             return self.n_layer * (4 * d * d + 3 * d * self.intermediate + 2 * d) + d
         if body == 'llama-deep2':
             return ARCH3_LOOPS * (self.body('llama') - d) + d
@@ -458,6 +460,9 @@ FAMILIES = {
     'llama-loop2': Family('static_small', body='llama-loop2', config=ARCH3_LOOP_CONFIG),
     'llama-loop2-twin': Family('learned', law='twin', body='llama-loop2', config=ARCH3_LOOP_CONFIG),
     'llama-deep2': Family('static_small', body='llama-deep2', config='research/config/model/lm_llama.json'),
+    # The round-4 pilot 2 (p1-arch-exploration-4.md section 7): the prompt read by every layer of the Llama body, the
+    # continuation by its top layer only.
+    'llama-deepprompt': Family('static_small', body='llama-deepprompt', config=ARCH4_DEEP_PROMPT_CONFIG),
 }
 """The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
 its law's fitted rate read at its own trained count."""
@@ -468,6 +473,7 @@ ARCH2_REFERENCES = ('static', 'twin', 'llama', 'llama-twin')
 """Families the round-2 pilots may add as references: lfm2 (the recipe's body) and Llama, both input families."""
 ARCH2_PROBES = tuple(name for name in FAMILIES if name.startswith('llama-conv'))
 ARCH3_FAMILIES = ('ngram-learned', 'ngram-frozen', 'llama-loop2', 'llama-loop2-twin', 'llama-deep2')
+ARCH4_FAMILIES = ('llama-deepprompt',)
 ABLATION_FAMILIES = tuple(
     name
     for name in FAMILIES
@@ -476,6 +482,7 @@ ABLATION_FAMILIES = tuple(
     and name not in ARCH2_FAMILIES
     and name not in ARCH2_PROBES
     and name not in ARCH3_FAMILIES
+    and name not in ARCH4_FAMILIES
 )
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
@@ -513,6 +520,7 @@ BODY_DEFAULTS = {
     },
     'llama-loop2': (f'code/{ARCH3_LOOP_CONFIG}', LLAMA_OVERRIDES),
     'llama-deep2': ('code/research/config/model/lm_llama.json', LLAMA_OVERRIDES.replace('{layers}', '{deep_layers}')),
+    'llama-deepprompt': (f'code/{ARCH4_DEEP_PROMPT_CONFIG}', LLAMA_OVERRIDES),
 }
 """Per body: the model config (run-root relative; `{size}` is the size's name) and the `text_config_overrides` of a
 size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3), `{lstm_layers}`, `{deep_layers}` = `ARCH3_LOOPS` x
@@ -1075,6 +1083,23 @@ def arch3_grid(
     return _pilot_grid('p1arch3', 'p1-arch3', allowed, families, '0.353', (SIZE['S2'],), rates, seeds, recipe)
 
 
+def arch4_grid(
+    families: Sequence[str],
+    sizes: Sequence[Size] = (SIZE['S2'],),
+    rates: Mapping[str, Sequence[str]] = ARCH3_DEFAULT_RATES,
+    seeds: tuple[int, ...] = (0,),
+    recipe: Recipe = Recipe(),
+) -> dict[str, Any]:
+    """The round-4 pilot 2 (`p1-arch-exploration-4.md` section 7) at 0.353B and round 3's rates: `ARCH4_FAMILIES`,
+    and `static` (the recipe's body) at the sizes of the next-token frontier.
+
+    Raises:
+        ValueError: A family is not a round-4 family or `static`, or a rate label is unknown.
+    """
+    allowed = (*ARCH4_FAMILIES, 'static')
+    return _pilot_grid('p1arch4', 'p1-arch4', allowed, families, '0.353', sizes, rates, seeds, recipe)
+
+
 def _pilot_grid(
     prefix: str,
     group: str,
@@ -1230,6 +1255,7 @@ KIND_OPTIONS = {
     'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
     'arch2': {'budget', 'families', 'sizes', 'seeds', 'static_rates', 'twin_rates'},
     'arch3': {'families', 'seeds', 'static_rates', 'twin_rates'},
+    'arch4': {'families', 'sizes', 'seeds', 'static_rates'},
 }
 """The options of `grid` that each kind takes (the recipe's options apply to every kind)."""
 
@@ -1239,7 +1265,8 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
     grid.add_argument(
-        'kind', choices=('lr_sweep', 'column', 'ablation', 'flagship', 'canary', 'objective', 'arch2', 'arch3')
+        'kind',
+        choices=('lr_sweep', 'column', 'ablation', 'flagship', 'canary', 'objective', 'arch2', 'arch3', 'arch4'),
     )
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
@@ -1265,7 +1292,7 @@ def main(argv: list[str] | None = None) -> None:
             f'--{law}_rates',
             nargs='+',
             choices=list(ARCH2_RATES),
-            help=f'arch2, arch3: {law} rates (arch2: {" ".join(chosen)}; arch3: '
+            help=f'arch2, arch3, arch4: {law} rates (arch2: {" ".join(chosen)}; arch3 and arch4: '
             f'{" ".join(ARCH3_DEFAULT_RATES[law])}).',
         )
     grid.add_argument('--body', choices=BODIES, default=Recipe.body)
@@ -1366,6 +1393,12 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f'arch3 needs --families (of {" ".join(ARCH3_FAMILIES)} static twin)')
         rates = {law: getattr(args, f'{law}_rates') or chosen for law, chosen in ARCH3_DEFAULT_RATES.items()}
         out = arch3_grid(families, rates, tuple(args.seeds or (0,)), recipe)
+    elif args.kind == 'arch4':
+        if args.families is None:
+            parser.error(f'arch4 needs --families (of {" ".join(ARCH4_FAMILIES)} static)')
+        sizes = [SIZE[name] for name in args.sizes] if args.sizes else [SIZE['S2']]
+        rates = {'static': args.static_rates or ARCH3_DEFAULT_RATES['static']}
+        out = arch4_grid(families, sizes, rates, tuple(args.seeds or (0,)), recipe)
     else:
         if args.lr_fit is None:
             parser.error(f'{args.kind} needs --lr_fit')
