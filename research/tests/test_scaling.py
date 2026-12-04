@@ -1,6 +1,7 @@
 import itertools
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from staticlm_research.scaling import (
     best_lr,
     canary_grid,
     column_grid,
+    common_flags,
     fit_lr,
     lr_centre,
     lr_sweep_grid,
@@ -439,3 +441,64 @@ def test_a_cell_scores_downstream_as_often_as_three_percent_of_its_run_allows(
 
 def test_a_long_cell_checkpoints_every_hour_inside_its_job() -> None:
     assert '--max_train_hours 3.25 --checkpoint_hours 1' in COMMON
+
+
+def test_a_longer_context_keeps_the_tokens_of_a_budget_and_of_its_warmup() -> None:
+    short, long = (
+        Recipe(body='llama', schedule='cosine:0.1'),
+        Recipe(body='llama', schedule='cosine:0.1', context=2048),
+    )
+    assert Recipe(context=512).tag == Recipe().tag == 'r78fb0b'
+    assert long.tag != short.tag
+
+    def flag(flags: str, name: str) -> str:
+        return flags.split(f'--{name} ')[1].split()[0]
+
+    for size, budget in (('S0', '0.353'), ('S7', '1.41')):
+        a, b = (run_flags(SIZE[size], budget, 1e-3, recipe) for recipe in (short, long))
+        assert int(flag(b, 'max_train_samples')) * 2048 == int(flag(a, 'max_train_samples')) * 512
+        assert abs(int(flag(b, 'warmup_steps')) * 4 - int(flag(a, 'warmup_steps'))) < 4  # the same tokens
+        assert 'max_position_embeddings=2048' in flag(b, 'text_config_overrides')
+    assert int(flag(run_flags(SIZE['S0'], '0.353', 1e-3, long), 'max_train_samples')) // 128 == 1345
+    grid = column_grid('1.41', {f: {'slope': 0.0, 'intercept': -6.0} for f in ('static', 'twin')}, recipe=long)
+    assert grid['evals'] == '2048'
+    for flags in (grid['flags'], common_flags(2048)):
+        assert '--block_size 2048 --join_token_blocks true' in flags
+        assert '--max_eval_samples 1008' in flags
+    assert '--join_token_blocks' not in common_flags()
+
+
+def test_a_batch_of_another_size_keeps_the_tokens_of_a_budget() -> None:
+    recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048, batch=256)
+    flags = run_flags(SIZE['S0'], '1.41', 1e-3, recipe)
+    assert '--per_device_train_batch_size 256 --gradient_accumulation_steps 1' in flags
+    assert int(flags.split('--max_train_samples ')[1].split()[0]) * 2048 == steps('1.41') * BATCH * 512
+
+
+def test_a_body_without_size_overrides_gets_a_well_formed_position_limit() -> None:
+    flags = run_flags(SIZE['S3'], '1.41', 1e-3, Recipe(context=2048))  # lfm2: no overrides of its own
+    assert flags.split('--text_config_overrides ')[1].split()[0] == 'max_position_embeddings=2048'
+
+
+def test_a_larger_batch_keeps_the_tokens_of_the_steps_and_of_the_warmup() -> None:
+    base = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    for size in ('S0', 'S7'):
+        one, two = (run_flags(SIZE[size], '1.41', 1e-3, recipe) for recipe in (base, replace(base, batch=256)))
+        steps_of = [int(f.split('--max_train_samples ')[1].split()[0]) // b for f, b in ((one, 128), (two, 256))]
+        warm = [int(f.split('--warmup_steps ')[1].split()[0]) for f in (one, two)]
+        assert abs(steps_of[0] - 2 * steps_of[1]) <= 1 and abs(warm[0] - 2 * warm[1]) <= 1  # floors
+        evals = [int(f.split('--eval_steps ')[1].split()[0]) for f in (one, two)]
+        assert evals[0] == pytest.approx(2 * evals[1], abs=1)
+
+
+@pytest.mark.parametrize(
+    ('context', 'batch'), [(256, 128), (768, 128), (0, 128), (-512, 128), (2048, 0), (2048, -128)]
+)
+def test_a_context_or_batch_that_cannot_train_is_refused(context: int, batch: int) -> None:
+    with pytest.raises(ValueError, match='context|batch'):
+        Recipe(context=context, batch=batch)
+
+
+def test_a_batch_that_the_micro_batch_does_not_divide_is_refused() -> None:
+    with pytest.raises(ValueError, match='micro-batches of 64 at S7'):
+        run_flags(SIZE['S7'], '1.41', 1e-3, Recipe(body='llama', context=2048, batch=96))
