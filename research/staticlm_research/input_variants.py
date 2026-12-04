@@ -18,6 +18,13 @@ And the inputs of the scaling paper's controls and ablations, built from staticl
 | `small_only_norm` | `small_only` (the learned 64-d rows and the projection), then `InputNorm` |
 | `static_norm` | `static` (the frozen rows and the projection), then `InputNorm` |
 
+And the N-gram inputs of the round-3 pilot B (`p1-arch-exploration-3.md`), `NgramInput`:
+
+| name | what it reads |
+|---|---|
+| `static_small_ngram` | `static_small`'s rows and rows of hashed bigrams and trigrams, the N-gram tables trained |
+| `static_small_ngram_frozen` | the same, the N-gram tables frozen at their random initialisation |
+
 The subsets are the token ids of `input_subsets.json`, written by `research/tools/input_subsets.py` for
 potion-base-8M and FineWeb `sample/10BT/000_00000.parquet`.
 """
@@ -39,6 +46,7 @@ from staticlm.models.static_lm.modeling_static_lm import (
     ProjectedInput,
     TableUse,
 )
+from staticlm_research.scaling import NGRAM_ROWS, NGRAM_WIDTH
 
 SUBSETS_FILE = Path(__file__).with_name('input_subsets.json')
 WIDTHS = (16, 32, 128)
@@ -127,6 +135,78 @@ class NormedInput(ProjectedInput):
         return self.norm(super().forward(input_ids, static_table))
 
 
+NGRAM_SEED = 0
+
+
+def ngram_ids(input_ids: torch.Tensor, vocab_size: int, history: torch.Tensor | None = None) -> torch.Tensor:
+    """The row of each position's bigram and trigram in `NgramInput`'s two tables, stacked as one `(2 R, W)` table.
+
+    With `P = vocab_size + 1` symbols (the token ids and `vocab_size` for "no token"), the N-gram ending at a position
+    with tokens `a, b, c` (`c` the position's own) is hashed as `(b P + c) mod R` (bigram) and
+    `R + ((a P + b) P + c) mod R` (trigram), in int64 (the largest value, about 2.6e13, fits), so that any language
+    reproduces it. A position whose predecessors lie before the sequence reads `vocab_size` for them: the first
+    position of a block of training or scoring, and the first position of a decode, unless `history` gives them.
+
+    Args:
+        input_ids: `(B, T)` token ids.
+        vocab_size: Tokens of the vocabulary.
+        history: `(B, 2)` the two tokens before `input_ids` (`vocab_size` where there is none), for a decode step.
+
+    Returns:
+        `(B, T, 2)` int64 rows.
+    """
+    if history is None:
+        history = input_ids.new_full((input_ids.shape[0], 2), vocab_size)
+    window = torch.cat([history, input_ids], dim=1).long()
+    symbols = vocab_size + 1
+    a, b, c = window[:, :-2], window[:, 1:-1], window[:, 2:]
+    bigram = (b * symbols + c) % NGRAM_ROWS
+    trigram = ((a * symbols + b) * symbols + c) % NGRAM_ROWS + NGRAM_ROWS
+    return torch.stack([bigram, trigram], dim=-1)
+
+
+class NgramInput(nn.Module):
+    """`static_small` with the rows of the bigram and the trigram that end at each position appended:
+    `proj([static row ; learned row ; bigram row ; trigram row])`, the projection 384 wide instead of 320.
+
+    The two N-gram tables (`NGRAM_ROWS` x `NGRAM_WIDTH` each, rows from `ngram_ids`) start as N(0, 1/W) from the
+    seed `NGRAM_SEED`, so that a row has a length of about 1, as the static rows have (median 1). Trained, they are the
+    parameter `ngram`. Frozen, they are the buffer `ngram_static_table`, saved with the weights like the static table
+    (from_pretrained builds the model on the meta device and fills only what the checkpoint holds, so a table rebuilt
+    from the seed would not survive loading), never trained and not counted among the parameters.
+
+    Args:
+        vocab_size: Rows of the static table.
+        embedding_size: Width of the static table.
+        hidden_size: Model width.
+        trained: Train the N-gram tables.
+    """
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int, trained: bool) -> None:
+        super().__init__()
+        self.vocab_size = vocab_size
+        generator = torch.Generator().manual_seed(NGRAM_SEED)
+        rows = torch.randn(2 * NGRAM_ROWS, NGRAM_WIDTH, generator=generator) / NGRAM_WIDTH**0.5
+        self.ngram: nn.Parameter | None = nn.Parameter(rows) if trained else None
+        self.ngram_static_table: torch.Tensor | None
+        self.register_buffer('ngram_static_table', None if trained else rows)
+        self.small = nn.Embedding(vocab_size, SMALL_EMBEDDING_DIM)
+        self.proj = nn.Linear(embedding_size + SMALL_EMBEDDING_DIM + 2 * NGRAM_WIDTH, hidden_size)
+
+    def forward(
+        self, input_ids: torch.Tensor, static_table: torch.Tensor | None, history: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """`(B, T, H)` inputs of the `(B, T)` token ids; `history` as `ngram_ids` takes it."""
+        assert static_table is not None
+        table = self.ngram if self.ngram is not None else self.ngram_static_table
+        assert table is not None
+        dtype = self.proj.weight.dtype
+        ngrams = F.embedding(ngram_ids(input_ids, self.vocab_size, history), table).flatten(-2)
+        # DeepSpeed's bf16 and fp16 cast the parameters and leave the frozen tables, buffers, in float32.
+        parts = [static_table[input_ids].to(dtype), self.small(input_ids), ngrams.to(dtype)]
+        return self.proj(torch.cat(parts, dim=-1))
+
+
 @cache
 def _subsets() -> dict[str, Any]:
     """`input_subsets.json`: `vocab_size` and `static_model`, the vocabulary its token ids belong to, and `subsets`."""
@@ -167,6 +247,8 @@ INPUT_VARIANTS: dict[str, InputSpec] = {
     ),
     'small_only_norm': InputSpec(TableUse.NONE, partial(NormedInput, rows=None, small=True)),
     'static_norm': InputSpec(TableUse.READ, partial(NormedInput, rows='scaled', small=False)),
+    'static_small_ngram': InputSpec(TableUse.READ, partial(NgramInput, trained=True)),
+    'static_small_ngram_frozen': InputSpec(TableUse.READ, partial(NgramInput, trained=False)),
 }
 """The input variants, by the name `config.input_embedding` gives."""
 
