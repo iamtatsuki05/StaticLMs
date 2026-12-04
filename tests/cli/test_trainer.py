@@ -468,3 +468,37 @@ def test_an_eager_run_records_that_full_blocks_keep_the_mask() -> None:
     model = StaticLMForCausalLM(config, torch.randn(11, 4))
 
     assert attention_record(model) == {'attn_implementation': 'eager', 'full_blocks_without_mask': False}
+
+
+def test_a_training_step_returns_no_logits_while_evaluation_keeps_them(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    train_config.update(max_steps=2)
+    trainer = build_trainer(parse(train_config))
+    model = trainer.model
+    assert model is not None
+    asked: list[bool] = []
+    model.register_forward_pre_hook(
+        lambda module, args, kwargs: asked.append(kwargs.get('return_logits', True)), with_kwargs=True
+    )
+    trainer.train()
+
+    assert asked == [False, False]
+    batch = trainer._prepare_inputs(next(iter(trainer.get_train_dataloader())))
+    loss, logits, _ = trainer.prediction_step(model.eval(), batch, prediction_loss_only=False)
+    assert loss is not None and logits is not None
+
+
+def test_label_smoothing_keeps_the_logits_it_reads(train_config: dict[str, Any], parse: Parse) -> None:
+    train_config.update(max_steps=1, label_smoothing_factor=0.1)
+    trainer = build_trainer(parse(train_config))
+    model = trainer.model
+    assert model is not None
+    asked: list[bool] = []
+    model.register_forward_pre_hook(
+        lambda module, args, kwargs: asked.append(kwargs.get('return_logits', True)), with_kwargs=True
+    )
+    trainer.train()
+
+    assert asked == [True]
+    assert math.isfinite(trainer.state.log_history[-1]['train_loss'])

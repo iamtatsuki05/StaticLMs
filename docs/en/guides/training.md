@@ -265,7 +265,7 @@ Tokens per optimizer step = `per_device_train_batch_size x data-parallel process
 
 ## Precision
 
-With `bf16: true` the forward pass runs under bf16 autocast; weights and optimizer state stay float32, and the loss is computed from float32 logits. Under `deepspeed` with the shipped `ds_config` files, DeepSpeed's own bf16 mode applies instead and casts the whole model to bfloat16; see [distributed.md](distributed.md#deepspeed).
+With `bf16: true` the forward pass runs under bf16 autocast; weights and optimizer state stay float32, and the loss is computed from float32 logits. In training, the model returns the loss without the logits (`return_logits=False`), so that accelerate does not copy them to float32 as it does with every returned tensor; evaluation and generation get them. Under `deepspeed` with the shipped `ds_config` files, DeepSpeed's own bf16 mode applies instead and casts the whole model to bfloat16; see [distributed.md](distributed.md#deepspeed).
 
 ## Attention kernel
 
