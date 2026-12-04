@@ -26,11 +26,13 @@ def block_model(tmp_path: Path, size: int) -> StaticLMForCausalLM:
 
 
 def next_token_nll(model: StaticLMForCausalLM, tokens: list[int]) -> list[float]:
-    """-log p(x_i | x_<i) of the one-token block decoder at every position: a forward over x_<i and a mask token."""
+    """-log p(x_i | x_<i) of the one-token block decoder at every position: a forward over x_<i and a mask token,
+    over every token but the mask token."""
     out = []
     for i in range(len(tokens)):
         with torch.no_grad():
             logits = model(torch.tensor([tokens[:i] + [MASK]])).logits[0, -1]
+        logits[MASK] = -torch.inf
         out.append(F.cross_entropy(logits, torch.tensor(tokens[i])).item())
     return out
 

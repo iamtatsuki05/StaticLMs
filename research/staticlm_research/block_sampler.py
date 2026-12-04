@@ -4,8 +4,9 @@ decoder with its commit rule, and the autoregressive loop with the same sampler,
 
 Block decoding. Blocks of `block_size` positions in order, from position 0, as in training; the prompt's positions
 are known tokens, every other position of a block starts as the mask token. Each call scores the masked positions of
-the current block given the committed blocks before it, samples a token at each from the full softmax at
-`temperature` (nucleus `top_p`), and commits some of them (`Commit`); the block is done when no position is masked.
+the current block given the committed blocks before it, samples a token at each from the softmax over every token but
+the mask token (MDLM's SUBS parameterisation) at `temperature` (nucleus `top_p`), and commits some of them
+(`Commit`); the block is done when no position is masked.
 Committed blocks attend among themselves both ways, as the clean copy did in training. On ONNX the first call of a
 block also writes the blocks finished since the last write into the cache (the fused call of the design), and the
 other calls keep nothing.
@@ -245,6 +246,7 @@ def block_generate(
             # Each row's masked positions, padded with its first one so that the rows stack.
             wanted = np.stack([np.resize(np.flatnonzero(row) if row.any() else [0], count) for row in open_])
             scores = denoiser(tokens, start, end, wanted)
+            scores[..., mask_token_id] = -np.inf
             calls += open_.any(axis=1)
             uniforms = rng.random((batch, end - start))
             for row in range(batch):

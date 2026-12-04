@@ -9,7 +9,7 @@ Prompts: in each token block from `--start` on (negative: from the end), the fir
 by `prompt + new` tokens with no other document boundary; its first `prompt` tokens are the prompt, the rest the
 reference. Sampling: a model whose config records `block_diffusion_size` (`ResearchTrainer`) decodes by
 `block_sampler.block_generate` with its commit rule; any other causal StaticLM by `block_sampler.ar_generate`; both
-from the full softmax in float64 at `--temperature`, nucleus `--top_p`, the same draws for the same `--seed`. Scores
+from the softmax in float64 at `--temperature`, nucleus `--top_p`, the same draws for the same `--seed`. Scores
 per sample, of the continuation: the judge's mean NLL per judge token on the detokenized text (GPT-2 Large reads the
 lower-cased text our tokenizer gives, references included), the in-family judge's (a StaticLM of the same
 tokenizer) mean NLL per token, the unigram entropy in nats, seq-rep-4 (1 - distinct 4-grams / 4-grams, Welleck et

@@ -122,12 +122,13 @@ def test_the_masks_follow_bd3_lm() -> None:
 
 def ar_cross_entropy(model: StaticLMForCausalLM, clean: torch.Tensor, first: int = 0) -> torch.Tensor:
     """Mean over tokens from `first` of -log p(x_i | x_<i) of the one-token block decoder: a causal forward over x_<i
-    and a mask token at i, scored at i."""
+    and a mask token at i, scored at i over every token but the mask token."""
     losses = []
     for i in range(first, clean.shape[1]):
         tokens = torch.cat([clean[:, :i], torch.full((clean.shape[0], 1), MASK)], dim=1)
         with torch.no_grad():
             logits = model(tokens).logits[:, -1]
+        logits[:, MASK] = -torch.inf
         losses.append(F.cross_entropy(logits, clean[:, i], reduction='none'))
     return torch.stack(losses).mean()
 
@@ -148,6 +149,23 @@ def test_at_one_token_per_block_the_objective_and_the_bound_are_next_token_cross
     torch.testing.assert_close(loss, expected, rtol=0, atol=1e-5)
     # The bound leaves out the first token, as next-token cross-entropy does.
     torch.testing.assert_close(bound, ar_cross_entropy(model, clean, first=1), rtol=0, atol=1e-5)
+
+
+def test_the_objective_gives_the_mask_token_no_probability_and_does_not_score_it(tmp_path: Path) -> None:
+    model = tiny(tmp_path, 'lfm2')
+    clean = torch.randint(5, V, (1, 8), generator=torch.Generator().manual_seed(4))
+    clean[0, 2] = MASK  # a mask token in the text itself
+    masked = torch.tensor([[False, True, True, True, False, True, False, True]])
+
+    with torch.no_grad():
+        total = weighted_loss(model, clean, masked, torch.ones(clean.shape), 4, MASK) * clean.numel()
+
+    logits = denoiser_logits(model, torch.where(masked, MASK, clean), clean, 4)[masked]
+    others = torch.arange(logits.shape[-1]) != MASK
+    scored = clean[masked] != MASK
+    # Every scored token is above MASK, so dropping MASK's column moves its index down by one.
+    expected = F.cross_entropy(logits[scored][:, others], clean[masked][scored] - 1, reduction='sum')
+    assert total.item() == pytest.approx(expected.item(), abs=1e-5)
 
 
 def exact_bound_terms(model: StaticLMForCausalLM, clean: torch.Tensor, size: int) -> dict[tuple[int, ...], float]:
