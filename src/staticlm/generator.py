@@ -392,6 +392,8 @@ def _sample(scores: np.ndarray, temperature: float, top_k: int, top_p: float, rn
     float32 over the whole vocabulary, the precision transformers' warpers sample in: float64 there costs as much as
     the step that scored the row.
     """
+    # torch.from_numpy takes neither a negative stride nor, without a warning, a read-only array.
+    scores = np.require(scores, requirements=['C', 'W'])
     draws = rng.random(len(scores))
     tokens = np.empty(len(scores), dtype=np.int64)
     whole, rest = np.ones(len(scores), dtype=bool), scores

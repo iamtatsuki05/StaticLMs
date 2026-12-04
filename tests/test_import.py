@@ -97,7 +97,7 @@ def test_every_distribution_the_package_imports_is_declared() -> None:
         {
             name.split('.')[0]
             for path in Path(staticlm.__file__).parent.rglob('*.py')
-            for node in ast.parse(path.read_text()).body
+            for node in ast.walk(ast.parse(path.read_text()))
             for name in (
                 [alias.name for alias in node.names]
                 if isinstance(node, ast.Import)

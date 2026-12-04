@@ -458,21 +458,32 @@ def test_top_p_and_the_draw_follow_the_rule_of_before_on_the_same_probabilities(
             )
 
 
-def test_sampling_a_batch_with_top_k_takes_less_than_half_the_time_of_selecting_its_rows_one_by_one() -> None:
-    # Selecting the top 50 of a whole vocabulary row by row with np.partition, as the sampler did before anything
-    # else, cost as much as a decode step of 32 rows; torch.topk selects every row in one call. Fastest of 5 runs,
-    # each alternating the two, to time the work and not the load of the machine.
+def test_sampling_a_batch_with_top_k_takes_less_than_half_the_time_of_sampling_its_rows_one_by_one() -> None:
+    # Sampling row by row, as the sampler did, selecting the top 50 of a whole vocabulary with np.partition, cost as
+    # much as a decode step of 32 rows; torch.topk selects every row in one call. Fastest of 5 runs, each alternating
+    # the two, to time the work and not the load of the machine.
     scores = (np.random.default_rng(0).standard_normal((32, 30_000)) * 3).astype(np.float32)
+    draws = np.random.default_rng(0).random(len(scores))
     row_by_row, sampling = [], []
     for _ in range(5):
         start = time.perf_counter()
-        [np.partition(row, -50) for row in scores]
+        [drawn_before(row, 1.0, 50, 1.0, draws[i : i + 1]) for i, row in enumerate(scores)]
         row_by_row.append(time.perf_counter() - start)
         start = time.perf_counter()
         _sample(scores, 1.0, 50, 1.0, np.random.default_rng(0))
         sampling.append(time.perf_counter() - start)
 
     assert min(sampling) < min(row_by_row) / 2
+
+
+@pytest.mark.parametrize('top_k', [0, 50])
+def test_sampling_takes_scores_reversed_or_read_only(top_k: int) -> None:
+    scores = (np.random.default_rng(0).standard_normal((4, 1000)) * 3).astype(np.float32)
+    expected = _sample(scores[:, ::-1].copy(), 1.0, top_k, 0.9, np.random.default_rng(0))
+    read_only = scores[:, ::-1].copy()
+    read_only.flags.writeable = False
+    for view in (scores[:, ::-1], read_only):
+        np.testing.assert_array_equal(_sample(view, 1.0, top_k, 0.9, np.random.default_rng(0)), expected)
 
 
 def test_rows_of_a_batch_draw_what_each_draws_alone() -> None:
