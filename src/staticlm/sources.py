@@ -42,6 +42,7 @@ from typing import Any, Literal
 
 import fsspec
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 from datasets import Dataset, load_from_disk
@@ -195,8 +196,8 @@ def _tokenized_unit(
     add_special_tokens: bool,
     unit_rows: int,
     exclude: frozenset[str],
-) -> tuple[np.ndarray, int]:
-    """`tokenize_rows` and the number of rows it left out by `exclude`."""
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    """`tokenize_rows` and the ids of the rows it left out by `exclude`."""
     first, last = unit * unit_rows, (unit + 1) * unit_rows
     with pq.ParquetFile(path) as parquet:
         names = parquet.schema_arrow.names
@@ -210,15 +211,21 @@ def _tokenized_unit(
                     offset = first - start
                 groups.append(group)
             start += rows
-        if exclude and 'id' not in names:
-            raise ValueError(f'{path} has no column id, so documents cannot be excluded by id')
+        if exclude and (
+            'id' not in names
+            or not pa.types.is_string(parquet.schema_arrow.field('id').type)
+            and not pa.types.is_large_string(parquet.schema_arrow.field('id').type)
+        ):
+            # Ids of another type would match none of the list's strings, and leave everything in without a word.
+            raise ValueError(f'{path} has no string column id, so documents cannot be excluded by id')
         columns = [column, 'id'] if exclude else [column]
         table = parquet.read_row_groups(groups, columns=columns).slice(offset, last - first)
     texts = table[column].to_pylist()
-    dropped = 0
+    dropped: tuple[str, ...] = ()
     if exclude:
-        kept = [text for text, doc in zip(texts, table['id'].to_pylist(), strict=True) if doc not in exclude]
-        dropped, texts = len(texts) - len(kept), kept
+        documents = table['id'].to_pylist()
+        dropped = tuple(doc for doc in documents if doc in exclude)
+        texts = [text for text, doc in zip(texts, documents, strict=True) if doc not in exclude]
     texts = [text for text in texts if text.strip()]
     encoded = tokenizer(
         texts, add_special_tokens=add_special_tokens, return_attention_mask=False, return_token_type_ids=False
@@ -259,8 +266,8 @@ def _start_worker(
     )
 
 
-def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, int]:
-    """The blocks of a unit and the documents its exclusion list left out (none from a token block directory)."""
+def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, tuple[str, ...]]:
+    """The blocks of a unit and the ids its exclusion list left out (none from a token block directory)."""
     unit_rows, unit_blocks = _WORKER['units']
     if not directory:
         tokenizer, block_size, special = _WORKER['tokenizer'], _WORKER['block_size'], _WORKER['special']
@@ -270,7 +277,7 @@ def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, int
         directories[path] = load_from_disk(path)
     table = directories[path].data.table.slice(unit * unit_blocks, unit_blocks)
     ids = table['input_ids'].combine_chunks().flatten().to_numpy()
-    return ids.astype(id_dtype(len(_WORKER['tokenizer'])), copy=False).reshape(-1, _WORKER['block_size']), 0
+    return ids.astype(id_dtype(len(_WORKER['tokenizer'])), copy=False).reshape(-1, _WORKER['block_size']), ()
 
 
 def is_block_directory(path: str) -> bool:
@@ -377,34 +384,39 @@ class Downloads:
 
 
 class UnitCounts:
-    """The blocks of each unit of a source tokenized so far, by (epoch, unit), and the units of each file, in two
-    append-only files of `record_dir` (`<name>.units.tsv`, `<name>.files.tsv`) that a resumed run reads back. A line
-    that a kill cut short is ignored."""
+    """The blocks of each unit of a source tokenized so far, by (epoch, unit), the units of each file, and the
+    listed ids found in the source, in append-only files of `record_dir` (`<name>.units.tsv`, `<name>.files.tsv`,
+    `<name>.excluded.txt`) that a resumed run reads back. A line that a kill cut short is ignored."""
 
     def __init__(self, record_dir: Path | None, name: str) -> None:
         self.units: dict[tuple[int, int], int] = {}
         self.files: dict[int, int] = {}
-        self.excluded = 0
-        """Documents the exclusion list left out of the units recorded."""
+        self.excluded: set[str] = set()
+        """The listed ids found in the units tokenized so far, each once (whatever the epochs and resumes)."""
         self._paths = (
-            None if record_dir is None else (record_dir / f'{name}.units.tsv', record_dir / f'{name}.files.tsv')
+            None
+            if record_dir is None
+            else tuple(record_dir / f'{name}.{kind}' for kind in ('units.tsv', 'files.tsv', 'excluded.txt'))
         )
         if self._paths is None:
             return
         for line in _complete_lines(self._paths[0]):
-            epoch, unit, blocks, *excluded = map(int, line.split('\t'))
+            epoch, unit, blocks = map(int, line.split('\t'))
             self.units[epoch, unit] = blocks
-            self.excluded += sum(excluded)
         for line in _complete_lines(self._paths[1]):
             file, units = map(int, line.split('\t'))
             self.files[file] = units
+        self.excluded.update(_complete_lines(self._paths[2]))
 
-    def add_unit(self, epoch: int, unit: int, blocks: int, excluded: int = 0) -> None:
+    def add_unit(self, epoch: int, unit: int, blocks: int, excluded: tuple[str, ...] = ()) -> None:
+        for document in excluded:
+            if document not in self.excluded:
+                self.excluded.add(document)
+                self._append(2, document)
         known = self.units.get((epoch, unit))
         if known is None:
             self.units[epoch, unit] = blocks
-            self.excluded += excluded
-            self._append(0, f'{epoch}\t{unit}\t{blocks}' + (f'\t{excluded}' if excluded else ''))
+            self._append(0, f'{epoch}\t{unit}\t{blocks}')
         elif known != blocks:
             raise ValueError(f'unit {unit} of epoch {epoch} gave {known} blocks before and {blocks} now')
 
@@ -509,9 +521,13 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         )
 
     def excluded_documents(self) -> dict[str, int]:
-        """Documents each source's exclusion left out of the units read so far (read-ahead included)."""
+        """The listed ids each source held in the units tokenized so far, each counted once: the units read ahead
+        and the whole last window of a budget included, so at the end of a run an upper bound of the listed documents
+        the run would otherwise have read."""
         return {
-            source.name: self._counts[source.name].excluded for source in self.sources if source.name in self._counts
+            source.name: len(self._counts[source.name].excluded)
+            for source in self.sources
+            if source.name in self._counts
         }
 
     def write_record(self) -> None:
@@ -729,7 +745,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         source = self.sources[index]
         pending: deque[_Unit] = deque(first)
         boundaries: deque[int] = deque([first[-1].number])  # the last unit of each window queued
-        futures: deque[tuple[_Unit, Future[tuple[np.ndarray, int]]]] = deque()
+        futures: deque[tuple[_Unit, Future[tuple[np.ndarray, tuple[str, ...]]]]] = deque()
         released = 0
 
         def submit() -> bool:

@@ -370,13 +370,22 @@ def test_excluded_documents_are_left_out_and_counted(tmp_path: Path, tokenizer: 
     assert stream.excluded_documents() == {'web': 4}
     assert json.loads((record / RECORD).read_text())['exclude_ids'] == 5
     np.testing.assert_array_equal(_blocks(stream, 17), got[17:])
-    with pytest.raises(ValueError, match='records other'):
-        _blocks(_stream(tokenizer, [Source('web', files)], record_dir=record, total_blocks=len(blocks)))
+    assert stream.excluded_documents() == {'web': 4}  # each found id once, also after a resume
+    assert sorted((record / 'web.excluded.txt').read_text().split()) == sorted(excluded - {'not-there'})
+    for other in (frozenset(), excluded - {'f0-3'}):
+        with pytest.raises(ValueError, match='records other'):
+            _blocks(
+                _stream(
+                    tokenizer, [Source('web', files)], record_dir=record, total_blocks=len(blocks), exclude_ids=other
+                )
+            )
 
 
-def test_exclusion_needs_an_id_column(tmp_path: Path, tokenizer: BertTokenizer) -> None:
-    stream = _stream(
-        tokenizer, [Source('web', tuple(_files(tmp_path, 1)))], total_blocks=5, exclude_ids=frozenset({'x'})
-    )
-    with pytest.raises(ValueError, match='no column id'):
-        _blocks(stream)
+def test_exclusion_needs_a_string_id_column(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    numbered = tmp_path / 'numbered.parquet'
+    texts = _texts(np.random.default_rng(1), 30, FIRST_WORD_ID, V)
+    pq.write_table(pa.table({'text': texts, 'id': list(range(30))}), numbered)
+    for files in ((_files(tmp_path, 1)[0],), (str(numbered),)):
+        stream = _stream(tokenizer, [Source('web', files)], total_blocks=5, exclude_ids=frozenset({'3'}))
+        with pytest.raises(ValueError, match='no string column id'):
+            _blocks(stream)

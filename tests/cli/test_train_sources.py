@@ -113,3 +113,9 @@ def test_excluded_documents_are_logged(source_config: dict[str, Any], parse: Par
     trainer.train()
     last = [entry for entry in trainer.state.log_history if 'loss' in entry][-1]
     assert last['source_excluded/web'] == 2 and last['source_excluded/books'] == 1
+
+
+def test_an_empty_exclusion_list_is_refused(source_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    (tmp_path / 'empty.txt').write_text('\n')
+    with pytest.raises(ValueError, match='lists no id'):
+        build_trainer(parse(source_config | {'source_exclude_ids': str(tmp_path / 'empty.txt')}))
