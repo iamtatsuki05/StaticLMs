@@ -54,6 +54,11 @@ def _grid_commands(fit: str) -> dict[str, tuple[Callable[[list[str]], None], lis
             f'scaling canary {body}': (scaling.main, ['grid', 'canary', '--families', 'static', 'twin', *body_flag]),
         }
     arch2 = (*scaling.ARCH2_FAMILIES, *scaling.ARCH2_REFERENCES, *scaling.ARCH2_PROBES)
+    commands['scaling column 0.353 cosine'] = (
+        scaling.main,
+        ['grid', 'column', '--budget', '0.353', '--lr_fit', fit, '--schedule', 'cosine:0.1'],
+    )
+    commands['scaling lr_sweep tied'] = (scaling.main, ['grid', 'lr_sweep', '--families', 'tied'])
     commands['scaling arch2'] = (scaling.main, ['grid', 'arch2', '--families', *arch2])
     commands['scaling arch3'] = (
         scaling.main,

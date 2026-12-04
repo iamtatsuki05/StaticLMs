@@ -352,7 +352,7 @@ research/staticlm_research/
 
 同梱の学習の設定は `research/config/train/` にあります。デコーダは `default.yaml` と `prelim_repro.yaml`、二段の言語モデルは `lm_span.yaml` と `lm_flow.yaml`、複数 GPU は `distributed.yaml`(既定の設定を `global_batch_size: 1024` にしたもの)です。評価の設定は、デコーダが `research/config/eval/default.yaml`、`lm_flow.yaml` の生成が `research/config/eval/lm_generation.yaml` です。
 
-条件を書き出すスクリプト(`staticlm_research.scaling`、`.encoder_grid`、`.block_grid`)が作る学習は、どれも `research/config/grid/base.yaml` から始まります。このファイルには、学習がほかにはライブラリの例の設定や既定値から受け取る値を書いています。静的な表の版、`optim`、`adam_epsilon`、`logging_nan_inf_filter` などです。`research/tests/test_grid_arguments.py` は、こうした学習のすべてについて、既定値を当てたあとの引数を記録と比べます。既定値や例の設定が変わると、このテストが失敗します。引数を意図して変えたときは、`WRITE_GRID_ARGUMENTS=1 pytest research/tests/test_grid_arguments.py` で記録を書き直します。
+条件を書き出すスクリプト(`staticlm_research.scaling`、`.encoder_grid`、`.block_grid`)が作る学習は、どれも `research/config/grid/base.yaml` から始まります。このファイルには、学習がほかにはライブラリの例の設定や既定値から受け取る値を書いています。`optim`、`adam_epsilon`、`logging_nan_inf_filter` などです。静的な表の版は、手元の表を読む学習を除いて、学習の flag で固定します(`scaling.STATIC_REVISION`)。この code で書き出した条件を流すには、このファイルを含む commit 以降の checkout が要ります。`research/tests/test_grid_arguments.py` は、こうした学習のすべてについて、既定値を当てたあとの引数を記録と比べます。既定値や例の設定が変わると、このテストが失敗します。引数を意図して変えたときは、`WRITE_GRID_ARGUMENTS=1 pytest research/tests/test_grid_arguments.py` で記録を書き直します。
 
 ### 学習の引数(`ResearchTrainingArguments`)
 

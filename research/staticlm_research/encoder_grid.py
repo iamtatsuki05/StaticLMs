@@ -37,6 +37,7 @@ from staticlm_research.scaling import (
     SIZES,
     SMALL_DIM,
     STATIC_DIM,
+    STATIC_REVISION,
     TOKENS_PER_STEP,
     TRAIN_FILES,
     VOCAB,
@@ -107,7 +108,8 @@ COMMON = (
     f'--mlm true --mlm_probability 0.15 --validation_blocks {BLOCKS.format("007")} --block_size 512 '
     f'--num_train_epochs 1 --dataloader_drop_last true --adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 '
     '--max_grad_norm 1.0 --bf16 true --torch_compile true --eval_strategy steps --max_eval_samples 4033 '
-    '--per_device_eval_batch_size 64 --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25'
+    '--per_device_eval_batch_size 64 --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 '
+    f'{STATIC_REVISION}'
 )
 TRAIN_CONFIG = 'code/research/config/grid/base.yaml'
 

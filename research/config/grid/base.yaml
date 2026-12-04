@@ -1,15 +1,16 @@
 # The training config every run of the grid generators (staticlm_research.scaling, .encoder_grid, .block_grid)
-# starts from; each run's flags add the model, the data, the schedule and the rest. It states what the runs would
-# otherwise take from examples/config/train/lm_baseline_fineweb_blocks.yaml (the base they used before) or from the
-# defaults of staticlm and transformers, so that changing an example or a default moves no run.
-# research/tests/test_grid_arguments.py holds every run's resolved arguments.
+# starts from; each run's flags add the model, the data, the schedule and the rest, and the revision of the static
+# table (a run that reads a local table takes none). It states what the runs took from
+# examples/config/train/lm_baseline_fineweb_blocks.yaml (the base they used before) and the defaults of staticlm and
+# transformers that can change what they train, so that changing an example or such a default moves no run.
+# research/tests/test_grid_arguments.py holds every argument each run resolves to, these and all the others.
 static_model_name_or_path: minishlab/potion-base-8M
-# The commit every finished run so far loaded.
-static_model_revision: bf8b056651a2c21b8d2565580b8569da283cab23
 train_blocks: [data/token_blocks/fineweb_000]
 validation_blocks: [data/token_blocks/fineweb_007]
+join_token_blocks: false
 packing: false
 
+# The runner passes the run's own.
 output_dir: outputs/lm_baseline_fineweb_blocks
 seed: 0
 num_train_epochs: 1
@@ -22,6 +23,7 @@ adam_epsilon: 1.0e-8
 weight_decay: 0.01
 decay_all_parameters: false
 max_grad_norm: 1.0
+label_smoothing_factor: 0.0
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -29,6 +31,13 @@ lr_scheduler_kwargs:
   decay_type: linear
   min_lr_ratio: 0.0
 bf16: true
+tf32: null
+torch_compile_mode: null
+activation_checkpointing: false
+full_determinism: false
+average_tokens_across_devices: true
+ddp_find_unused_parameters: null
+ignore_data_skip: false
 logging_steps: 250
 # staticlm's default, which transformers sets to true: no step waits for the GPU to check its loss.
 logging_nan_inf_filter: false
