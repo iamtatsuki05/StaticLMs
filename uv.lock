@@ -4133,6 +4133,10 @@ tracking = [
     { name = "tensorboard" },
     { name = "wandb" },
 ]
+truecase = [
+    { name = "nltk" },
+    { name = "truecase" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -4171,6 +4175,7 @@ requires-dist = [
     { name = "jinja2", specifier = ">=3.1.0" },
     { name = "lm-eval", marker = "extra == 'downstream'", specifier = ">=0.4.13" },
     { name = "model2vec", marker = "extra == 'model2vec'", specifier = ">=0.11.0" },
+    { name = "nltk", marker = "extra == 'truecase'", specifier = ">=3.10.4" },
     { name = "numpy", specifier = ">=2.2.0" },
     { name = "onnx", marker = "extra == 'onnx'", specifier = ">=1.17.0" },
     { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.20.0" },
@@ -4188,10 +4193,11 @@ requires-dist = [
     { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", specifier = ">=2.6.0", index = "https://download.pytorch.org/whl/cu128" },
     { name = "transformers", specifier = ">=5.24.1" },
     { name = "trl", marker = "extra == 'packing'", specifier = ">=1.19.0" },
+    { name = "truecase", marker = "extra == 'truecase'", specifier = ">=0.0.14" },
     { name = "uvicorn", marker = "extra == 'serve'", specifier = ">=0.30.0" },
     { name = "wandb", marker = "extra == 'tracking'", specifier = ">=0.31.2" },
 ]
-provides-extras = ["distributed", "model2vec", "tracking", "packing", "onnx", "serve", "flash-attn", "downstream"]
+provides-extras = ["distributed", "model2vec", "tracking", "packing", "onnx", "serve", "truecase", "flash-attn", "downstream"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -4601,6 +4607,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/7d/e2/98022e953bb0e718348962a7d4d897152b1c43f0f22b7d16957d7ed77155/trl-1.19.0.tar.gz", hash = "sha256:0c376053602d52ce4fb3a9e69f58071530f7926a16f4f97f6c35175be36dae6e", size = 885986, upload-time = "2026-11-25T17:02:33.881Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/88/d9/439f05ac37b7089a0a365eac1e34d4ddb952c73a1d0f512ca6444fd49871/trl-1.19.0-py3-none-any.whl", hash = "sha256:2c6c8d8c5a046a0026a8db7448f2542130bbaf5fe3d08977d082ba0c7eb318ae", size = 1209905, upload-time = "2026-11-25T17:02:32.533Z" },
+]
+
+[[package]]
+name = "truecase"
+version = "0.0.14"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nltk" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/85/06/89d0adae754d32626dcd0dcd958a1b0be295a9e084a6ecda25af6ebbcdb2/truecase-0.0.14.tar.gz", hash = "sha256:3a47b58c1724fcca7268cbeaf4056bb2c0cd041bd81f3b99a85ea263d7fc2d20", size = 28801090, upload-time = "2021-07-02T18:20:24.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6a/ec/ca9dc9ab492aebc57af351709355d74d90e2b71c2b75befd2a1bf2c5db78/truecase-0.0.14-py3-none-any.whl", hash = "sha256:80e93b9d45a430d4bce4d9fe19fe0c185976ecf244779cf92e0901531ce86ced", size = 28379904, upload-time = "2021-07-02T18:20:19.886Z" },
 ]
 
 [[package]]
