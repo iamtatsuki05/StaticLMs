@@ -22,6 +22,7 @@ only takes rows from memory. The blocks of every unit read are counted in `recor
 its block without tokenizing what it read before.
 """
 
+import concurrent.futures
 import contextlib
 import functools
 import hashlib
@@ -724,10 +725,10 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             put(error)
         finally:
             if pool is not None:
-                if stop.is_set():
-                    # A process may be retrying a read for up to an hour; the stream's caller does not wait for it.
-                    for process in list(getattr(pool, '_processes', {}).values()):
-                        process.terminate()
+                # No unit read ahead is needed once the fill ends, and a process may be retrying a read for up to an
+                # hour, which the stream's caller must not wait for.
+                for process in list(pool._processes.values()):
+                    process.terminate()
                 pool.shutdown(wait=True, cancel_futures=True)
             if downloads is not None:
                 downloads.close()
@@ -856,14 +857,11 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             while True:
                 unit, future = futures.popleft()
                 self.status = f'tokenizing unit {unit.index} of {source.files[unit.file]} (source {source.name})'
-                while True:  # in steps, so that a stop does not wait for a read the network holds up
+                # In steps, so that a stop does not wait for a read the network holds up.
+                while not concurrent.futures.wait([future], timeout=1).done:
                     if stop.is_set():
                         return
-                    try:
-                        blocks, excluded = future.result(timeout=1)
-                        break
-                    except TimeoutError:
-                        continue
+                blocks, excluded = future.result()
                 counts.add_unit(epoch, unit.number, len(blocks), excluded)
                 parts.append(blocks)
                 while released < unit.file:  # the files before this unit's are read to the end

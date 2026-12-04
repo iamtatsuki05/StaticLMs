@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> None:
             'files': sum(len(source.files) for source in built),
             'listing_seconds': listing,
             'workers': args.workers,
+            'window_units': args.window_units,
             'warmup_seconds': args.warmup,
             'seconds': seconds,
             'blocks': blocks,
