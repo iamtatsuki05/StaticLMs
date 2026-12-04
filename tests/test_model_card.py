@@ -13,15 +13,15 @@ from staticlm import (
     StaticLMModel,
 )
 from staticlm.model_card import MARKER, PLACEHOLDER, write_model_card
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.hub import FakeHub
+from tests.text_configs import SMALL_GPT2
 
 V, D = 11, 4
 COMMIT, SHA256 = 'c' * 40, 'd' * 64
 
 
 def _model(model_class: type[Any], **fields: Any) -> Any:
-    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16}
+    text_config = SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16}
     if model_class in (StaticLMForMaskedLM, StaticLMForSequenceClassification):
         text_config = {
             'model_type': 'bert',
@@ -72,7 +72,7 @@ def test_the_card_of_a_language_model_the_onnx_export_refuses_leaves_out_the_onn
         vocab_size=V,
         embedding_size=D,
         input_embedding='static',
-        text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16, 'sliding_window': 4},
+        text_config=SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16, 'sliding_window': 4},
     )
     StaticLMForCausalLM(config, torch.randn(V, D)).save_pretrained(tmp_path)
 

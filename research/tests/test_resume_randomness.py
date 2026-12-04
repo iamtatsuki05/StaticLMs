@@ -21,6 +21,7 @@ from staticlm_research.train import INCOMPLETE, train
 from staticlm_research.trainer import ResearchTrainer
 from tests.backend.models import BODIES
 from tests.cli.conftest import Parse, V
+from tests.text_configs import small_gpt2_overrides
 from tests.text_data import FIRST_WORD_ID, write_text
 
 ROOT = Path(__file__).parents[2]
@@ -71,7 +72,7 @@ def _dropout(tmp_path: Path, config: dict[str, Any]) -> dict[str, Any]:
     return config | {
         'model_type': 'static_lm',
         'config_overrides': 'input_embedding=learned',
-        'text_config_overrides': 'n_embd=32,n_layer=1,n_positions=8,resid_pdrop=0.3,embd_pdrop=0.3',
+        'text_config_overrides': small_gpt2_overrides(n_embd=32, n_positions=8, resid_pdrop=0.3, embd_pdrop=0.3),
     }
 
 

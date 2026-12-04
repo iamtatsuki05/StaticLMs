@@ -16,24 +16,9 @@ from staticlm_research.evaluate import evaluate, main
 from staticlm_research.evaluation import ResearchEvalArguments
 from staticlm_research.input_variants import INPUT_VARIANTS
 from tests.config_files import write_config
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
-TEXT_CONFIG: dict[str, Any] = {
-    'model_type': 'gpt2',
-    'n_embd': 256,
-    'n_layer': 1,
-    'n_head': 4,
-    'n_positions': 512,
-    'activation_function': 'gelu',
-    'resid_pdrop': 0.0,
-    'embd_pdrop': 0.0,
-    'attn_pdrop': 0.0,
-    'summary_first_dropout': 0.0,
-    'vocab_size': 1,
-    'bos_token_id': None,
-    'eos_token_id': None,
-}
-"""A copy of `staticlm.models.static_lm.configuration_static_lm.DEFAULT_TEXT_CONFIG`."""
 SPAN_FIELDS: dict[str, Any] = {'vocab_size': 20, 'embedding_size': 4, 'hidden_size': 16, 'planner_layers': 1}
 SPAN_FIELDS |= {'max_position_embeddings': 16, 'span_length': 4}
 
@@ -112,7 +97,7 @@ def test_span_model_blocks_must_hold_whole_spans(tmp_path: Path) -> None:
 def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16}),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'evaluator')
     SpanLM(SpanLMConfig(**SPAN_FIELDS, plan='flow'), torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
@@ -138,7 +123,7 @@ def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
 def test_flow_generation_needs_a_flow_plan_and_whole_spans(tmp_path: Path, overrides: dict[str, Any]) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16}),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'evaluator')
     config = SpanLMConfig(**SPAN_FIELDS | {'plan': 'flow'} | overrides)
@@ -158,7 +143,7 @@ def test_decoder_options_are_refused_for_a_language_model(
 ) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 16, 'n_positions': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'model')
     with pytest.raises(ValueError, match='Set noise_ratios: \\[\\] and greedy: false'):
@@ -168,7 +153,7 @@ def test_decoder_options_are_refused_for_a_language_model(
 def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
-        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}),
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 16, 'n_positions': 16}),
         torch.randn(20, 4),
     ).save_pretrained(tmp_path / 'model')
     assert set(evaluate(*_arguments(tmp_path)).metrics) == {'ce'}
@@ -179,7 +164,7 @@ def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
 ) -> None:
     monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
     torch.manual_seed(0)
-    config = StaticLMConfig(vocab_size=20, embedding_size=4, input_embedding='static_small16', text_config=TEXT_CONFIG)
+    config = StaticLMConfig(vocab_size=20, embedding_size=4, input_embedding='static_small16', text_config=SMALL_GPT2)
     StaticLMForCausalLM(config, torch.randn(20, 4)).save_pretrained(tmp_path / 'model')
     args, data = _arguments(tmp_path, noise_ratios=[], greedy=False)
     monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')

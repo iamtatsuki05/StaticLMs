@@ -13,6 +13,7 @@ from staticlm.cli.evaluate import evaluate
 from staticlm.cli.train import build_trainer
 from staticlm.trainer import StaticLMTrainer
 from tests.cli.conftest import Parse, V
+from tests.text_configs import small_gpt2_overrides
 from tests.text_data import FIRST_WORD_ID, write_text
 
 TIMES = ('_runtime', '_per_second', '_per_step', 'data_wait_share')
@@ -150,7 +151,7 @@ def blocks_of_4(train_config: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
             + ['--block_size', '4', '--output_dir', str(tmp_path / 'blocks4' / split), '--cache_dir', str(tmp_path)]
         )
     return train_config | {
-        'text_config_overrides': 'n_embd=32,n_layer=1,n_positions=16',
+        'text_config_overrides': small_gpt2_overrides(n_embd=32, n_positions=16),
         'block_size': 16,
         'max_steps': 6,
         'per_device_train_batch_size': 4,

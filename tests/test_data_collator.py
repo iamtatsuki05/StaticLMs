@@ -30,7 +30,7 @@ from staticlm.data_collator import (
     mask_tokens,
     unmasked_collator,
 )
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
 
 V = 20
@@ -270,7 +270,7 @@ def test_collators_reject_lengths_that_do_not_add_up(tokenizer: BertTokenizer) -
 
 
 H = 16
-GPT2 = DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': 16}
+GPT2 = SMALL_GPT2 | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': 16}
 BERT = {
     'model_type': 'bert',
     'hidden_size': H,

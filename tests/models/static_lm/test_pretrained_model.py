@@ -23,7 +23,7 @@ from staticlm import (
     StaticLMPreTrainedModel,
     load_static_table,
 )
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer
 
 V, D = 11, 4
@@ -34,7 +34,7 @@ MODELS: dict[str, Callable[[], StaticLMForCausalLM]] = {
             vocab_size=V,
             embedding_size=D,
             input_embedding='static',
-            text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16},
+            text_config=SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16},
         ),
         torch.randn(V, D),
     ),
@@ -113,7 +113,7 @@ def test_from_model2vec_holds_the_table_and_records_it(
     tmp_path: Path, model_class: type[StaticLMPreTrainedModel]
 ) -> None:
     source = _write_model2vec(tmp_path / 'static_model', V, D)
-    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16}
+    text_config = SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16}
 
     model = model_class.from_model2vec(source, revision=None, input_embedding='static', text_config=text_config)
 
@@ -143,7 +143,7 @@ def test_from_model2vec_records_a_separate_output_table(tmp_path: Path) -> None:
         source,
         output_model_name_or_path=output,
         output_embedding='static',
-        text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16},
+        text_config=SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16},
     )
 
     config = model.config
@@ -193,7 +193,12 @@ def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
     monkeypatch.setattr('staticlm.models.static_lm.modeling_static_lm.AutoTokenizer.from_pretrained', hub_tokenizer)
 
     model = StaticLMForCausalLM.from_model2vec(
-        'org/static', revision='v1', output_model_name_or_path='org/output', output_embedding='static', random_seed=7
+        'org/static',
+        revision='v1',
+        output_model_name_or_path='org/output',
+        output_embedding='static',
+        random_seed=7,
+        text_config=SMALL_GPT2,
     )
 
     assert calls == [('org/static', 'v1'), ('org/output', None)]
@@ -213,7 +218,9 @@ def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
 def test_a_saved_model_keeps_no_path_of_a_local_table(tmp_path: Path) -> None:
     source = _write_model2vec(tmp_path / 'static_model', V, D)
     output = _write_model2vec(tmp_path / 'output_model', V, 6)
-    model = StaticLMForCausalLM.from_model2vec(source, output_model_name_or_path=output, output_embedding='static')
+    model = StaticLMForCausalLM.from_model2vec(
+        source, output_model_name_or_path=output, output_embedding='static', text_config=SMALL_GPT2
+    )
 
     model.save_pretrained(tmp_path / 'saved')
 
@@ -272,7 +279,7 @@ def test_from_model2vec_builds_in_the_config_dtype(tmp_path: Path) -> None:
         source,
         input_embedding='static',
         dtype='bfloat16',
-        text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16},
+        text_config=SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16},
     )
     assert {t.dtype for t in model.state_dict().values()} == {torch.bfloat16}
 
@@ -294,7 +301,7 @@ def test_from_model2vec_refuses_a_base_class_or_another_config(
 
 def test_from_model2vec_leaves_the_given_config_unchanged(tmp_path: Path) -> None:
     source = _write_model2vec(tmp_path / 'static_model', V, D)
-    config = StaticLMConfig(text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8, 'n_positions': 16})
+    config = StaticLMConfig(text_config=SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16})
     before = config.to_dict()
 
     model = StaticLMForCausalLM.from_model2vec(source, config=config)

@@ -35,6 +35,7 @@ from staticlm.cli.arguments import (
     parse_serve_arguments,
     parse_tokenize_arguments,
 )
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import save_tokenizer
 
 DOCS = Path(__file__).resolve().parents[1] / 'docs'
@@ -135,7 +136,7 @@ def causal_model(static_model: Path, directory: Path) -> None:
 
     from staticlm import StaticLMForCausalLM
 
-    StaticLMForCausalLM.from_model2vec(str(static_model)).save_pretrained(directory)
+    StaticLMForCausalLM.from_model2vec(str(static_model), text_config=SMALL_GPT2).save_pretrained(directory)
     AutoTokenizer.from_pretrained(static_model).save_pretrained(directory)
 
 

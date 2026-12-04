@@ -19,7 +19,7 @@ from staticlm.evaluation import (
     evaluate_language_model,
     token_cross_entropy,
 )
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import save_tokenizer
 
 
@@ -166,7 +166,7 @@ def test_token_cross_entropy_of_uniform_logits_is_log_vocab() -> None:
 
 def _model() -> StaticLMForCausalLM:
     torch.manual_seed(0)
-    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16}
+    text_config = SMALL_GPT2 | {'n_embd': 16, 'n_positions': 16}
     return StaticLMForCausalLM(
         StaticLMConfig(vocab_size=20, embedding_size=4, text_config=text_config), torch.randn(20, 4)
     ).eval()
@@ -264,7 +264,7 @@ def test_the_result_has_a_json_schema_and_leaves_out_unset_packing_fields() -> N
 def test_a_model_in_training_mode_is_scored_in_eval_mode_and_given_back_in_its_modes() -> None:
     dropout = {'resid_pdrop': 0.5, 'embd_pdrop': 0.5, 'attn_pdrop': 0.5}
     torch.manual_seed(0)
-    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': 16} | dropout
+    text_config = SMALL_GPT2 | {'n_embd': 16, 'n_positions': 16} | dropout
     model = StaticLMForCausalLM(
         StaticLMConfig(vocab_size=20, embedding_size=4, text_config=text_config), torch.randn(20, 4)
     )

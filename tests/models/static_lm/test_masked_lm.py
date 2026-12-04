@@ -10,10 +10,10 @@ import torch.nn.functional as F
 from transformers import AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM, BertTokenizer
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm.optimization import ADAM, MUON, build_muon_optimizer
 from tests.models.static_lm.test_modeling_static_lm import frozen_tables, read_rows
+from tests.text_configs import SMALL_GPT2
 
 V, D, H, T = 23, 8, 16, 6
 S, D_OUT = 5, 4
@@ -221,7 +221,7 @@ def test_save_and_load_keep_logits_and_auto_classes_give_the_models(
         torch.testing.assert_close(body(x).last_hidden_state, model.model(x).last_hidden_state, rtol=0, atol=0)
 
 
-GPT2 = DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 1, 'n_head': 2, 'n_positions': 16}
+GPT2 = SMALL_GPT2 | {'n_embd': H, 'n_layer': 1, 'n_head': 2, 'n_positions': 16}
 OUTPUT_MODES = ['learned', 'static', 'static_small', 'static_init', 'small_only', 'static_small_2nd_table']
 
 
@@ -388,7 +388,7 @@ def test_causal_model_warns_about_a_bidirectional_transformer(caplog: pytest.Log
         StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D, text_config=text_config))
 
     with caplog.at_level(logging.WARNING, logger='staticlm'):
-        build(DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_head': 2, 'n_positions': 16})
+        build(SMALL_GPT2 | {'n_embd': H, 'n_head': 2, 'n_positions': 16})
         build(BERT | {'is_decoder': True})
         assert caplog.messages == []
         build(BERT)

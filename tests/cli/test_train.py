@@ -22,10 +22,10 @@ from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli import main
 from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_model, build_trainer, card_datasets, save_final_model, train
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.static_table import load_static_table
 from tests.cli.conftest import Parse, run_card_usage
 from tests.hub import FakeHub
+from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
 
 
 def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
@@ -189,7 +189,7 @@ def test_the_card_reports_the_evaluation_of_the_best_step_whose_weights_are_save
 
 def test_the_card_usage_runs_against_the_saved_directory(train_config: dict[str, Any], parse: Parse) -> None:
     # Room for the example's prompt and its 32 new tokens.
-    train_config.update(text_config_overrides='n_embd=32,n_layer=1,n_positions=64', max_steps=1)
+    train_config.update(text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=64), max_steps=1)
     output_dir = train(parse(train_config))
 
     # The pipeline's example, and the ONNX Runtime one when the onnx extra is installed.
@@ -252,7 +252,7 @@ def test_main_trains_from_a_config_file_and_flags(
 
 
 def _write_lm_config(path: Path, **text_config: Any) -> str:
-    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 32, 'n_positions': 8} | text_config
+    text_config = SMALL_GPT2 | {'n_embd': 32, 'n_positions': 8} | text_config
     path.write_text(json.dumps({'model_type': 'static_lm', 'text_config': text_config}))
     return str(path)
 
@@ -425,7 +425,7 @@ def test_language_model_trains_and_reloads_with_its_table_unchanged(
 ) -> None:
     train_config['model_type'] = 'static_lm'
     train_config['config_overrides'] = f'input_embedding={input_embedding},output_embedding={output_embedding}'
-    train_config['text_config_overrides'] = 'n_embd=32,n_layer=1,n_positions=8'
+    train_config['text_config_overrides'] = small_gpt2_overrides(n_embd=32, n_positions=8)
     # Fixed random rows of width 8 behind a projection learn the pattern more slowly than a learned table.
     train_config['max_steps'] = 100
     trainer = build_trainer(parse(train_config))
@@ -485,7 +485,7 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
         model_type='static_lm',
         static_model_name_or_path='org/static-model',
         static_model_revision='v1',
-        text_config_overrides='n_embd=32,n_positions=8',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=8),
         max_steps=1,
     )
 
@@ -542,7 +542,7 @@ def test_language_model_trains_and_reloads_with_a_separate_output_table(
     train_config.update(
         model_type='static_lm',
         config_overrides=f'input_embedding=static_small,{config_overrides}',
-        text_config_overrides='n_embd=32,n_layer=1,n_positions=8',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=8),
         output_static_model_name_or_path=output_model,
         max_steps=100,
     )
@@ -593,7 +593,7 @@ def test_separate_output_table_must_share_the_vocabulary(
     train_config.update(
         model_type='static_lm',
         config_overrides='output_embedding=static',
-        text_config_overrides='n_embd=32,n_positions=8',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=8),
         output_static_model_name_or_path=_write_static_model(tmp_path / 'output_model', 4, vocab),
     )
     with pytest.raises(ValueError, match=message):
@@ -674,7 +674,7 @@ def test_from_model2vec_keywords_build_what_a_staticlm_train_config_file_builds(
     if output_table:
         output_model = _write_static_model(tmp_path / 'output_model', 4, _vocabulary(static_model))
         train_config['output_static_model_name_or_path'] = output_model
-    text_config = DEFAULT_TEXT_CONFIG | {'n_embd': 32, 'n_positions': 8}
+    text_config = SMALL_GPT2 | {'n_embd': 32, 'n_positions': 8}
     del train_config['model_type'], train_config['config_overrides'], train_config['text_config_overrides']
     train_config['config_name'] = str(tmp_path / 'model.json')
     (tmp_path / 'model.json').write_text(json.dumps({'model_type': 'static_lm', 'text_config': text_config} | fields))

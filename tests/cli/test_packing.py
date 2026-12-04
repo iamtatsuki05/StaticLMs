@@ -12,6 +12,7 @@ from datasets import Dataset
 from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.train import build_trainer
 from tests.cli.conftest import LINE, Parse
+from tests.text_configs import small_gpt2_overrides
 from tests.text_data import write_text
 
 BLOCK = 16
@@ -41,7 +42,7 @@ def packed_config(train_config: dict[str, Any], tmp_path: Path) -> dict[str, Any
     del train_config['config_overrides']
     return train_config | {
         'model_type': 'static_lm',
-        'text_config_overrides': f'n_embd=32,n_layer=1,n_head=2,n_positions={BLOCK}',
+        'text_config_overrides': small_gpt2_overrides(n_embd=32, n_head=2, n_positions=BLOCK),
         'packing': True,
     }
 

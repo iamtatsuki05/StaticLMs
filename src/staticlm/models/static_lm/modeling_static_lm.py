@@ -752,9 +752,9 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             random_seed (`int`, *optional*):
                 Replace the input table with standard normal noise drawn from this seed (see `load_static_table`).
             config (`StaticLMConfig`, *optional*):
-                The model config. `None` builds `StaticLMConfig(**config_kwargs)`, which with no keywords is the
-                default one-layer GPT-2 with the `learned` input and output. The model gets a copy; this one is not
-                changed.
+                The model config. `None` builds `StaticLMConfig(**config_kwargs)`, which with no keywords is GPT-2
+                with `GPT2Config`'s defaults and the `learned` input and output. The model gets a copy; this one is
+                not changed.
             **config_kwargs (`dict[str, Any]`, *optional*):
                 `StaticLMConfig` fields, such as `input_embedding='static'` or `text_config`, when `config` is `None`.
                 Other keywords are refused: loading options such as `device_map` or `token` do not apply. Move the

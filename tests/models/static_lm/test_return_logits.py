@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from tests.text_configs import SMALL_GPT2
 
 V, D = 23, 8
 TEXT = {
@@ -23,7 +24,9 @@ def _model(masked: bool) -> StaticLMForCausalLM | StaticLMForMaskedLM:
     torch.manual_seed(0)
     if masked:
         return StaticLMForMaskedLM(StaticLMConfig(vocab_size=V, embedding_size=D, text_config=TEXT), torch.randn(V, D))
-    return StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D), torch.randn(V, D))
+    return StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=V, embedding_size=D, text_config=SMALL_GPT2), torch.randn(V, D)
+    )
 
 
 @pytest.mark.parametrize('masked', [False, True], ids=['causal', 'masked'])

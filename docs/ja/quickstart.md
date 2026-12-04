@@ -60,7 +60,7 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-モデルを新しく作る場合は、`from_model2vec` で model2vec のモデルから始めます。その埋め込み行列が static 埋め込みの表になり、`vocab_size` と `embedding_size` を決めます。ほかのキーワードは `StaticLMConfig` の項目です。`text_config` を渡さなければ、Transformer は幅 256、1 層、dropout なしの GPT-2 です。`text_config` には `inputs_embeds` を受け取る transformers のモデルならどれでも書けます。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので因果言語モデルになりません。
+モデルを新しく作る場合は、`from_model2vec` で model2vec のモデルから始めます。その埋め込み行列が static 埋め込みの表になり、`vocab_size` と `embedding_size` を決めます。ほかのキーワードは `StaticLMConfig` の項目です。`text_config` を渡さなければ、Transformer は `GPT2Config` の既定値どおりの GPT-2(幅 768 の 12 層、dropout 0.1)で、トークンの表だけを除きます。`text_config` には `inputs_embeds` を受け取る transformers のモデルならどれでも書けます。dict には `model_type` と、既定値が 0 でない dropout の率をすべて書きます。`is_decoder: True` を付けない BERT のような双方向の Transformer は、採点されるトークンを見てしまうので因果言語モデルになりません。
 
 ```python
 from transformers import AutoTokenizer

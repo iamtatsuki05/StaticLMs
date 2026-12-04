@@ -60,7 +60,7 @@ generated = model.generate(ids, max_new_tokens=20, do_sample=True, temperature=0
 print(tokenizer.decode(generated[0]))
 ```
 
-To build a new model, start from a model2vec model with `from_model2vec`: its embedding matrix becomes the static table, which sets `vocab_size` and `embedding_size`. The other keywords are `StaticLMConfig` fields. Without `text_config` the Transformer is a one-layer GPT-2 of width 256 without dropout; `text_config` takes any transformers model that accepts `inputs_embeds`, as a dict that names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a causal language model:
+To build a new model, start from a model2vec model with `from_model2vec`: its embedding matrix becomes the static table, which sets `vocab_size` and `embedding_size`. The other keywords are `StaticLMConfig` fields. Without `text_config` the Transformer is GPT-2 with `GPT2Config`'s defaults (12 layers of width 768, dropout 0.1), less its token table; `text_config` takes any transformers model that accepts `inputs_embeds`, as a dict that names its `model_type` and states every dropout rate whose default is not 0. A bidirectional Transformer, such as BERT without `is_decoder: True`, sees the tokens it is scored on and does not make a causal language model:
 
 ```python
 from transformers import AutoTokenizer

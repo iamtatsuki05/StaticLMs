@@ -8,10 +8,10 @@ import torch
 from safetensors.torch import load_file
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.tensor_parallel import tensor_parallel_plan
 from tests.cli.conftest import Parse
 from tests.cli.distributed_worker import run_workers
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, write_text
 
 BODIES = {
@@ -118,7 +118,7 @@ def test_the_vocabulary_is_split_only_for_a_learned_output() -> None:
         (BODIES['llama'] | {'num_key_value_heads': 2}, 'num_key_value_heads=2 divisible'),
         # 4 heads of 8 dimensions, but 34 convolution channels.
         (BODIES['lfm2'] | {'hidden_size': 34, 'num_key_value_heads': 4, 'head_dim': 8}, 'hidden_size=34 divisible'),
-        (DEFAULT_TEXT_CONFIG | {'n_embd': 32}, "bodies \\['lfm2', 'llama'\\], not 'gpt2'"),
+        (SMALL_GPT2 | {'n_embd': 32}, "bodies \\['lfm2', 'llama'\\], not 'gpt2'"),
     ],
     ids=['key/value heads', 'convolution channels', 'GPT-2 body'],
 )

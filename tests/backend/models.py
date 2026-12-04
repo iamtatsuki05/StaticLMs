@@ -6,12 +6,12 @@ from typing import Any
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
+from tests.text_configs import SMALL_GPT2
 
 V, D, D_OUT, H, S = 60, 8, 6, 16, 4
 MAX_POSITIONS = 160
 BODIES: dict[str, dict[str, Any]] = {
-    'gpt2': DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': MAX_POSITIONS},
+    'gpt2': SMALL_GPT2 | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': MAX_POSITIONS},
     'llama': {
         'model_type': 'llama',
         'hidden_size': H,
