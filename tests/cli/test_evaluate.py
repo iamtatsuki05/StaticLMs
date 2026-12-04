@@ -322,7 +322,7 @@ def test_a_direct_call_scores_as_the_command_does(tmp_path: Path) -> None:
 
     model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
     blocks = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
-    result = evaluate_language_model(model, blocks, batch_size=4, bootstrap_samples=50)
+    result = evaluate_language_model(model, blocks, batch_size=4, bootstrap_samples=50, seed=args.seed)
 
     assert result.model_dump(exclude=DATA_FIELDS) == written.model_dump(exclude=DATA_FIELDS)
     assert result.validation_file is None and written.validation_file == data.validation_file
@@ -338,7 +338,9 @@ def test_a_direct_call_scores_packed_rows_as_the_command_does(tmp_path: Path) ->
     model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
     rows = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
     packer = PackedCausalLMCollator(AutoTokenizer.from_pretrained(tmp_path / 'model'))
-    result = evaluate_language_model(model, rows, batch_size=4, bootstrap_samples=50, data_collator=packer)
+    result = evaluate_language_model(
+        model, rows, batch_size=4, bootstrap_samples=50, seed=args.seed, data_collator=packer
+    )
 
     assert result.model_dump(exclude=DATA_FIELDS) == written.model_dump(exclude=DATA_FIELDS)
     assert result.packing_strategy is None and written.packing_strategy == 'bfd_split'

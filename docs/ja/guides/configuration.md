@@ -109,18 +109,18 @@ logging は `run_clm.py` に揃えています。主プロセスでは StaticLM 
 - ローカルのディレクトリに `static_model_revision` や `output_static_model_revision` を付けても、引数の検査は通ります。止まるのはモデルを作る段階で、メッセージには引数名ではなくディレクトリ名が出ます。入力側と出力側で同じ文面です(`<directory> is a local directory, so revision='main' cannot apply to it`)。`output_static_model_name_or_path` なしの `output_static_model_revision` も同じ段階で止まります(`output_static_model_revision needs output_static_model_name_or_path`)。
 - `streaming` には、validation の split がある data と `max_steps` が必要です。validation の split は、Trainer が評価するとき(`eval_strategy`)だけ読みます。
 
-### transformers と torch から受け継ぐ既定値
+## transformers と torch から受け継ぐ既定値
 
-transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。次の 4 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
+transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。ただし 2 つは、意図して別の既定値にしています。`lr_scheduler_type`(`warmup_stable_decay`、[training.md](training.md) を参照)と `logging_nan_inf_filter`(false、[training.md](training.md) を参照)です。`packing_strategy` の既定は `bfd_split` です。trl の `pack_dataset` の既定 `bfd` は、長い text を切り捨てます。次の 4 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
 
 | 引数 | 以前 | 現在 | 元の引数 |
 |---|---|---|---|
 | `muon_learning_rate`(`staticlm train`) | 0.02 | 1e-3 | `torch.optim.Muon` の `lr` |
 | `per_device_eval_batch_size`(`staticlm eval`) | 256 | 8 | `TrainingArguments` |
 | `bf16`(`staticlm eval`) | true | false | `TrainingArguments` |
-| `seed`(`staticlm eval`、`evaluate_language_model`) | 0 | 42 | `TrainingArguments` |
+| `seed`(`staticlm eval`) | 0 | 42 | `TrainingArguments` |
 
-`seed` はノイズ、サンプリング、bootstrap の resample を決めます。そのため、`seed` を書いていない設定では信頼区間が変わり、生成(`evaluator_name_or_path`)を使うときはサンプリングした指標の値も変わります。`bf16` は CUDA での `ce` を変えます。同梱の評価の設定は 3 つとも明示しているので、結果は変わりません。
+`seed` はノイズ、サンプリング、bootstrap の resample を決めます。そのため、`seed` を書いていない設定では信頼区間が変わり、生成(`evaluator_name_or_path`)を使うときはサンプリングした指標の値も変わります。`bf16` は CUDA での `ce` を変えます。`per_device_eval_batch_size` は評価にかかる時間を変えます。`backend` を使うときの `decode_step_ms` と、int8 のグラフ(`quantize`)の `ce` も変わります。int8 の `ce` は batch の大きさで変わるためです([generation.md](generation.md) を参照)。同梱の評価の設定は 3 つとも明示しているので、結果は変わりません。
 
 ## 評価(`staticlm eval`)
 
