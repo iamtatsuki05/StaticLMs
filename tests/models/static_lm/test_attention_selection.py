@@ -8,7 +8,7 @@ import torch
 from transformers.utils import is_flash_attn_2_available
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA
+from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA, require_packing_support
 from staticlm.trainer import attention_record
 
 V, D = 11, 4
@@ -28,7 +28,9 @@ MAMBA = {'model_type': 'mamba', 'hidden_size': 8, 'num_hidden_layers': 1, 'state
 no_flash_attn = pytest.mark.skipif(is_flash_attn_2_available(), reason='flash-attn is installed with a CUDA GPU')
 
 
-def _model(attn_implementation: str | None = None, text_config: dict[str, Any] = LLAMA) -> StaticLMForCausalLM:
+def _model(
+    attn_implementation: str | dict[str, str] | None = None, text_config: dict[str, Any] = LLAMA
+) -> StaticLMForCausalLM:
     config = StaticLMConfig(vocab_size=V, embedding_size=D, text_config=text_config)
     if attn_implementation is not None:
         config._attn_implementation = attn_implementation
@@ -86,7 +88,8 @@ def test_flash_attention_2_refuses_packed_rows_and_4d_masks(given: str) -> None:
         else {'attention_mask': torch.zeros(2, 1, 6, 6)}
     )
 
-    with pytest.raises(ValueError, match='2D padding mask only'):
+    message = 'packing needs a 4D attention mask' if given == 'document_ids' else '2D padding mask only'
+    with pytest.raises(ValueError, match=message):
         model(ids, **inputs)
 
 
@@ -96,3 +99,33 @@ def test_a_run_on_flash_attention_2_records_full_blocks_without_a_mask() -> None
     model.model.text_model.config._attn_implementation = 'flash_attention_2'
 
     assert attention_record(model) == {'attn_implementation': 'flash_attention_2', 'full_blocks_without_mask': True}
+
+
+@pytest.mark.parametrize('name', ['flex_attention', 'kernels-community/flash-attn2'])
+def test_a_text_config_entry_is_held_to_the_same_names(name: str) -> None:
+    with pytest.raises(ValueError, match='attn_implementation must be one of'):
+        _model({'': 'sdpa', 'text_config': name})  # type: ignore[arg-type]
+
+
+@no_flash_attn
+def test_flash_attention_2_for_the_text_config_alone_needs_the_package() -> None:
+    with pytest.raises(ImportError, match='flash-attn package'):
+        _model({'': 'sdpa', 'text_config': 'flash_attention_2'})  # type: ignore[arg-type]
+
+
+@no_flash_attn
+def test_the_kernels_hub_never_stands_in_for_flash_attn(monkeypatch: pytest.MonkeyPatch) -> None:
+    import transformers.modeling_utils
+
+    monkeypatch.setattr(transformers.modeling_utils, 'is_kernels_available', lambda: True)
+
+    with pytest.raises(ImportError, match='flash-attn package'):
+        _model('flash_attention_2')
+
+
+def test_packing_with_flash_attention_2_is_refused_before_any_text_is_read() -> None:
+    model = _model()
+    model.model.text_model.config._attn_implementation = 'flash_attention_2'
+
+    with pytest.raises(ValueError, match='packing needs a 4D attention mask'):
+        require_packing_support(model, StaticLMForCausalLM)

@@ -43,11 +43,14 @@ def check_body(model: StaticLMForCausalLM) -> str:
     """The body type, if block diffusion runs on it.
 
     Raises:
-        ValueError: The body is not lfm2 or llama.
+        ValueError: The body is not lfm2 or llama, or its attention is flash_attention_2.
     """
     body = model.config.get_text_config().model_type
     if body not in BODIES:
         raise ValueError(f'block diffusion runs on the bodies {BODIES}, not {body!r}')
+    if model.model.text_model.config._attn_implementation == 'flash_attention_2':
+        # The denoiser passes its block mask to the Transformer itself, past StaticLMModel's check.
+        raise ValueError("block diffusion attends through a 4D mask; use sdpa or eager, not 'flash_attention_2'")
     return body
 
 

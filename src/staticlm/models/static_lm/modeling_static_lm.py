@@ -639,11 +639,14 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         `flash_attention_2`, the last only over a Transformer whose transformers class supports it and with the
         `flash-attn` package installed, never a silent substitute (transformers would take a Hub kernel instead).
         """
-        if attn_implementation not in (None, *ATTENTION_IMPLEMENTATIONS):
-            raise ValueError(
-                f'attn_implementation must be one of {list(ATTENTION_IMPLEMENTATIONS)}, got {attn_implementation!r}'
-            )
-        if attn_implementation == FLASH_ATTENTION_2:
+        # A dict names one per sub-config; transformers hands this method only the parent's value.
+        named = attn_implementation.values() if isinstance(attn_implementation, dict) else [attn_implementation]
+        text = self.config.get_text_config()
+        requested = {*named, text._attn_implementation} if text is not self.config else set(named)
+        for name in requested:
+            if name not in (None, FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
+                raise ValueError(f'attn_implementation must be one of {list(ATTENTION_IMPLEMENTATIONS)}, got {name!r}')
+        if FLASH_ATTENTION_2 in requested:
             _check_flash_attention_2(self.config)
         return super()._check_and_adjust_attn_implementation(attn_implementation, is_init_check, allow_all_kernels)
 
@@ -968,7 +971,15 @@ class StaticLMModel(StaticLMPreTrainedModel):
             else {}
         )
         self.text_model = AutoModel.from_config(text_config, **pooler)
-        if self.text_model.config._attn_implementation == 'sdpa' and _full_blocks_need_no_mask(text_config):
+        resolved = self.text_model.config._attn_implementation
+        # FULL_BLOCK_SDPA: a config this class built a Transformer from before (it shares the text_config).
+        if resolved not in (FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
+            # transformers takes a Hub kernel for flash_attention_2 when flash-attn is missing and `kernels` is not.
+            raise ValueError(
+                f'the Transformer would run attention {resolved!r}; StaticLM takes {list(ATTENTION_IMPLEMENTATIONS)} '
+                f'only (for flash_attention_2: {FLASH_ATTN_INSTALL})'
+            )
+        if resolved == 'sdpa' and _full_blocks_need_no_mask(text_config):
             self.text_model.config._attn_implementation = FULL_BLOCK_SDPA
         # The input embedding replaces the Transformer's token table. Kept, the table would be a trained parameter
         # that never gets a gradient, which DDP rejects.
@@ -1004,6 +1015,11 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 'global_attn_every_n_layers: 1 in text_config'
             )
         _ = self.attends_causally  # raises when it cannot tell
+        if self.text_model.config._attn_implementation == FLASH_ATTENTION_2:
+            raise ValueError(
+                "packing needs a 4D attention mask, which attn_implementation='flash_attention_2' does not take; use "
+                'sdpa or eager'
+            )
 
     @cached_property
     def attends_causally(self) -> bool:
