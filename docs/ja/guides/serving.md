@@ -52,6 +52,35 @@ chat の endpoint はありません。対象は chat template を持たない�
 
 サーバが実装していない field は、無視せず、名前を挙げて 400 で拒否します。`stream`、`logprobs`、`stop`、`echo`、`suffix`、`best_of`、`logit_bias`、`presence_penalty`、`frequency_penalty`、`stream_options`、`user` と、OpenAI にない field です。ただし、何も変えない値(`null`、`false`、`0`、`best_of` の `1`、`logit_bias` の `{}`)なら受け付けます。すべての field を送るクライアントがあるからです。エラーは OpenAI と同じ形 `{"error": {"message": ..., "type": ...}}` です。
 
+## 前処理と後処理
+
+`--preprocess` と `--postprocess` には、サーバが tokenizer の前後で呼ぶ自分の関数を指定します。Python の `StaticLMTextGenerator` と同じ処理です([CPU での速い生成](generation.md#前処理と後処理を入れた文字列の生成)を参照)。`preprocess(prompt)` はリクエストの各 prompt に対してトークン化の前に、`postprocess(prompt, completion)` は各 choice の文字列に対して decode の後に、リクエストの prompt と一緒に呼ばれます。関数はモジュールに書きます。
+
+```python
+# my_processors.py
+import re
+
+
+def as_question(prompt: str) -> str:
+    return f'question: {prompt} answer:'
+
+
+def sentence_case(prompt: str, completion: str) -> str:
+    text = re.sub(r'(^|[.!?]\s+)([a-z])', lambda match: match[1] + match[2].upper(), prompt + completion)
+    return text[len(prompt) :]
+```
+
+そして、コマンドラインか設定ファイルで、それぞれを `module:function` の形で指定します。
+
+```bash
+export PYTHONPATH=.
+staticlm serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
+```
+
+サーバは引数を読む時点で、モデルを読み込む前に、これらを import します。値が `module:function` の形でない、モジュールを import できない、指定した名前が関数でない、のいずれかなら、その引数の名前を挙げたエラーで止まります。モジュールが見つからないときは、そのディレクトリを `PYTHONPATH` に入れてください(サーバは作業ディレクトリを自分では探しません)。
+
+import したモジュールのコードは、サーバのプロセスでサーバと同じ権限で動くので、ほかのプログラムを起動するときと同じく、信頼できるコードだけを指定してください。リクエストから関数を指定したり変えたりはできません。`usage.prompt_tokens` が数えるのは前処理した prompt のトークンです。関数が例外を出すか `str` 以外を返すと、そのリクエストは 500 になり、原因はサーバのログに出ます。指定しなければ(既定)、トークン化と返す文字列は上で説明したとおりです。
+
 ## 同時のリクエスト
 
 読み込んだモデル 1 つがすべてのリクエストに答えます。`continuous_batching`(後述)を使わない場合、同時に動かすリクエストは最大 `max_running_requests` 個(既定 1)で、それぞれが自分のスレッドで共有の重みを読み、キャッシュだけを自分で持つ形です。それを超えるリクエストは到着順に待ちます。動いているものと待っているものを合わせて `max_concurrent_requests` 個(既定 512。text-embeddings-inference の名前と既定値)を超えると、503 を返します。1 つのリクエストが求められる completion は、prompt の数と `n` の積で最大 `max_client_batch_size` 個(既定 32)で、超えれば 400 です。

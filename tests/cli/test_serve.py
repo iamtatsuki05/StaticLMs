@@ -495,3 +495,42 @@ def test_the_command_serves_the_model_with_its_backend_settings(
     assert (served['host'], served['port']) == ('127.0.0.1', 8001)
     response = _client(served['app']).post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 5})
     assert response.json()['choices'][0]['text'] == _expected(model, PROMPTS[0], 5)
+
+
+PROCESSORS: dict[str, Any] = {
+    'preprocess': 'tests.text_processors:add_a_word',
+    'postprocess': 'tests.text_processors:tag',
+}
+
+
+@pytest.mark.parametrize(
+    ('backend', 'fields'),
+    [('torch', {}), ('onnx', {}), ('onnx', {'continuous_batching': True})],
+    ids=['torch', 'onnx', 'onnx with continuous batching'],
+)
+def test_text_processors_run_around_the_tokenizer_as_in_python(
+    model: Path, backend: str, fields: dict[str, Any]
+) -> None:
+    _needs(backend)
+    from staticlm import StaticLMTextGenerator
+    from tests import text_processors
+
+    client = _client(_app(model, backend, **PROCESSORS, **fields))
+
+    body = client.post('/v1/completions', json={'prompt': PROMPTS[:2], 'max_tokens': 6, 'n': 2}).json()
+
+    python = StaticLMTextGenerator.from_pretrained(
+        str(model), backend=backend, preprocess=text_processors.add_a_word, postprocess=text_processors.tag
+    )
+    expected = [text for text in python(PROMPTS[:2], max_new_tokens=6) for _ in range(2)]
+    assert [choice['text'] for choice in body['choices']] == expected
+    assert [choice['text'][: len(PROMPTS[0]) + 2] for choice in body['choices'][:2]] == [f'[{PROMPTS[0]}]'] * 2
+    # The preprocessed prompts are what the model read: one more word each.
+    assert body['usage']['prompt_tokens'] == len(PROMPTS[0].split()) + len(PROMPTS[1].split()) + 2
+
+
+def test_a_text_processor_that_returns_no_text_is_a_500(model: Path) -> None:
+    app = _app(model, preprocess='tests.text_processors:a_number')
+    client = TestClient(app, base_url='http://localhost', raise_server_exceptions=False)
+
+    assert client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 2}).status_code == 500

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from staticlm.backend.quantize import export_dynamic_quantized_onnx_model
     from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
     from staticlm.evaluation import EvaluationResult, evaluate_language_model
-    from staticlm.generator import GENERATION_BACKENDS, StaticLMGenerator
+    from staticlm.generator import GENERATION_BACKENDS, StaticLMGenerator, StaticLMTextGenerator
     from staticlm.trainer import StaticLMTrainer
     from staticlm.training_args import StaticLMTrainingArguments
 
@@ -55,6 +55,7 @@ _LAZY_IMPORTS = {
     'evaluate_language_model': 'staticlm.evaluation',
     'GENERATION_BACKENDS': 'staticlm.generator',
     'StaticLMGenerator': 'staticlm.generator',
+    'StaticLMTextGenerator': 'staticlm.generator',
     'StaticLMTrainer': 'staticlm.trainer',
     'StaticLMTrainingArguments': 'staticlm.training_args',
 }
@@ -89,6 +90,7 @@ __all__ = [
     'StaticLMGenerator',
     'StaticLMModel',
     'StaticLMPreTrainedModel',
+    'StaticLMTextGenerator',
     'StaticLMTrainer',
     'StaticLMTrainingArguments',
     'TableUse',

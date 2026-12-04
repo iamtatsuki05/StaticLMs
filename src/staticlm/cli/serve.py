@@ -29,7 +29,7 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from staticlm.backend.onnx import DecodeBatch, OnnxBackend
 from staticlm.cli.arguments import ServeArguments
-from staticlm.generator import Decoding, StaticLMGenerator
+from staticlm.generator import Decoding, StaticLMGenerator, StaticLMTextGenerator, until_end
 
 UNSUPPORTED_FIELDS: dict[str, Any] = {
     'best_of': 1,
@@ -185,8 +185,7 @@ class Engine:
         self.max_concurrent_requests = max_concurrent_requests
         self._executor = ThreadPoolExecutor(max_running_requests, thread_name_prefix='staticlm-generate')
         self._local = threading.local()
-        eos = generator.generation_config.eos_token_id
-        self._eos_ids = np.array([] if eos is None else np.atleast_1d(eos), dtype=np.int64)
+        self._eos_ids = generator.end_ids()
         self._held = 0  # changed only on the event loop's thread
 
     async def submit(self, generation: Generation) -> list[np.ndarray]:
@@ -207,29 +206,15 @@ class Engine:
             loaded = self.generator
             generator = StaticLMGenerator(copy.copy(loaded.backend), loaded.generation_config, loaded.max_positions)
             self._local.generator = generator
-        # The generator takes rows of one length, so the rows of each length go as one batch.
-        by_length: dict[int, list[int]] = {}
-        for index, row in enumerate(generation.rows):
-            by_length.setdefault(len(row), []).append(index)
-        new: list[np.ndarray] = [np.empty(0, dtype=np.int64)] * len(generation.rows)
-        for length, indices in by_length.items():
-            out = generator.generate(
-                np.array([generation.rows[i] for i in indices], dtype=np.int64),
-                max_new_tokens=generation.max_new_tokens,
-                do_sample=generation.do_sample,
-                temperature=generation.temperature,
-                top_k=generation.top_k,
-                top_p=generation.top_p,
-                seed=generation.seed,
-            )
-            for index, tokens in zip(indices, out[:, length:]):
-                new[index] = self._until_end(tokens)
-        return new
-
-    def _until_end(self, tokens: np.ndarray) -> np.ndarray:
-        """`tokens` up to and including the first end token, if any."""
-        ends = np.flatnonzero(np.isin(tokens, self._eos_ids))
-        return tokens[: ends[0] + 1] if ends.size else tokens
+        return generator.continuations(
+            generation.rows,
+            max_new_tokens=generation.max_new_tokens,
+            do_sample=generation.do_sample,
+            temperature=generation.temperature,
+            top_k=generation.top_k,
+            top_p=generation.top_p,
+            seed=generation.seed,
+        )
 
     def ends(self, tokens: np.ndarray) -> bool:
         """Whether `tokens`, as `submit` returns them, end with an end token."""
@@ -331,7 +316,7 @@ class BatchingEngine(Engine):
                 if isinstance(outcome, BaseException):
                     raise outcome
                 for index, tokens in zip(indices, outcome):
-                    new[index] = self._until_end(tokens)
+                    new[index] = until_end(tokens, self._eos_ids)
             return new
         finally:
             self._held -= 1
@@ -422,14 +407,6 @@ def _problem(detail: dict[str, Any]) -> str:
     return f'{where}: {detail.get("ctx", {}).get("error", detail["msg"])}'
 
 
-def _continuation(tokenizer: PreTrainedTokenizerBase, prompt: list[int], new: list[int]) -> str:
-    """The text that `new` adds to `prompt`, so that the prompt's text and it join into the whole."""
-    # Decoded alone, a WordPiece continuation loses the space before it and keeps the ## of a word piece.
-    before, whole, alone = tokenizer.batch_decode([prompt, prompt + new, new], skip_special_tokens=True)
-    # A tokenizer whose decoding of the prompt changes with what follows gets the new tokens decoded alone.
-    return whole[len(before) :] if whole.startswith(before) else alone
-
-
 def _listens_on_loopback(host: str) -> bool:
     """Whether every address the listen address `host` resolves to is a loopback address, as the socket binds
     them: `127.1` and `LOCALHOST` are loopback too."""
@@ -503,8 +480,9 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
             Its tokenizer.
         args (`ServeArguments`):
             The arguments of `staticlm serve`. `/v1/models` lists `model_name_or_path` as the model's id, which a
-            request's `model` must equal when it is set.
+            request's `model` must equal when it is set. `preprocess` and `postprocess` are imported here.
     """
+    text_generator = StaticLMTextGenerator(generator, tokenizer, **args.text_processors())
     model_id = args.model_name_or_path
     max_client_batch_size = args.max_client_batch_size
     engine = (
@@ -551,8 +529,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
                 f'more than max_client_batch_size={max_client_batch_size}',
             )
         # In a worker thread, so that a long prompt does not hold up the other requests.
-        encoded = await asyncio.to_thread(tokenizer, prompts, add_special_tokens=False)
-        ids: list[list[int]] = encoded['input_ids']
+        ids = await asyncio.to_thread(text_generator.encode, prompts)
         for number, row in enumerate(ids):
             if not row:
                 raise _RequestError(400, f'prompt {number} has no tokens')
@@ -565,6 +542,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
                     f'{len(row) + request.max_tokens - 1} positions, but the model has {limit}',
                 )
         rows = [row for row in ids for _ in range(request.n)]
+        row_prompts = [prompt for prompt in prompts for _ in range(request.n)]
         new = await engine.submit(
             Generation(
                 rows=rows,
@@ -577,10 +555,12 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
             )
         )
         stops = [engine.ends(tokens) for tokens in new]
-        texts = [
-            _continuation(tokenizer, row, (tokens[:-1] if stop else tokens).tolist())
-            for row, tokens, stop in zip(rows, new, stops)
-        ]
+        texts = await asyncio.to_thread(
+            lambda: [
+                text_generator.decode(prompt, row, (tokens[:-1] if stop else tokens).tolist())
+                for prompt, row, tokens, stop in zip(row_prompts, rows, new, stops)
+            ]
+        )
         choices = [
             CompletionChoice(index=index, text=text, finish_reason='stop' if stop else 'length')
             for index, (text, stop) in enumerate(zip(texts, stops))

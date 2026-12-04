@@ -66,6 +66,9 @@ SKIPPED = {
     ('guides/extending.md', "INPUT_EMBEDDINGS['mine']"): 'MyInput stands for a module of the reader',
     ('guides/extending.md', "OUTPUT_EMBEDDINGS['scaled']"): 'ScaledOutput stands for a module of the reader',
     ('guides/extending.md', "GENERATION_BACKENDS['openvino']"): 'OpenVINOBackend stands for a class of the reader',
+    ('guides/serving.md', '--preprocess my_processors:as_question'): (
+        'imports my_processors, a module of the reader that the page shows but does not write'
+    ),
 }
 """(page, a text that occurs in exactly one of its blocks or command lines) to why it does not run here."""
 

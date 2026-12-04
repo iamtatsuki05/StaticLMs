@@ -18,6 +18,44 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 [examples/generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py) exports a saved model and generates from one prompt on both backends, with their times and whether their tokens are equal.
 
+## Text in, text out, and your own text processing
+
+`StaticLMTextGenerator` takes text and returns text: it holds the generator and the tokenizer, and runs two functions of yours around them, if you give them. `preprocess(prompt)` is called on each prompt and returns the text to tokenize. `postprocess(prompt, completion)` is called on each completion, with the prompt as you gave it, and returns the text to hand back. `staticlm serve` runs its requests through the same class (see [Serving over HTTP](serving.md#process-the-text)).
+
+The models' tokenizer is an uncased WordPiece one: it lower-cases what the model reads, so the model writes in lower case. The example below puts each prompt into a template with `preprocess` and restores the capital at the start of each sentence with `postprocess`:
+
+```python
+import re
+
+from staticlm import StaticLMTextGenerator
+
+
+def as_question(prompt: str) -> str:
+    """Put the prompt into the template the model reads."""
+    return f'question: {prompt} answer:'
+
+
+def sentence_case(prompt: str, completion: str) -> str:
+    """Capitalize the first letter of each sentence of the completion, including one that starts right after the
+    prompt."""
+    text = re.sub(r'(^|[.!?]\s+)([a-z])', lambda match: match[1] + match[2].upper(), prompt + completion)
+    return text[len(prompt) :]
+
+
+text_generator = StaticLMTextGenerator.from_pretrained(
+    'path/to/model', backend='onnx', preprocess=as_question, postprocess=sentence_case
+)
+print(text_generator(['What is the capital of France?'], max_new_tokens=32))
+```
+
+In order, a prompt goes through `preprocess`, then the tokenizer without special tokens (its normalizer lower-cases it); the model continues it; the new tokens up to the end token are decoded as what they add to the decoded prompt, with `skip_special_tokens=True`, so that WordPiece's spaces and joined word pieces are in place; and that text goes through `postprocess`. The call returns one completion per prompt, without the prompt. Without `preprocess` and `postprocess`, the text is exactly what the tokenizer and `generate` calls at the top of this page give, decoded that way. Each function takes and returns one `str`; one that returns another type raises `TypeError`, which names it. The call takes the arguments of `generate` (`do_sample`, `temperature`, `top_k`, `top_p`, `eos_token_id`, `seed`); prompts of one token length are generated as one batch, as on the server.
+
+What the functions are not:
+
+- Not the tokenizer's own processing, which the model was trained with: its normalizer and decoder stay as they are, and text that `preprocess` capitalizes is still lower-cased by the tokenizer.
+- Not stop strings: a `postprocess` that cuts the text does not stop generation; the cut tokens are still generated.
+- Not saved with the model: give them each time you load it. `staticlm eval` does not take them, so a scoring run never depends on them.
+
 ## Choose a backend
 
 | `backend` | Runs the model in | Install | Use it for |

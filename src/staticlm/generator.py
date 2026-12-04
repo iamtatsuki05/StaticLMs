@@ -1,11 +1,13 @@
-"""Text generation with a selectable inference backend: `StaticLMGenerator` and the `GENERATION_BACKENDS` registry."""
+"""Text generation with a selectable inference backend: `StaticLMGenerator` and the `GENERATION_BACKENDS` registry, and
+`StaticLMTextGenerator`, text in and text out with processing of your own around the tokenizer."""
 
 import itertools
+from collections.abc import Callable
 from typing import Any, Protocol, Self
 
 import numpy as np
 import torch
-from transformers import AutoConfig, DynamicCache, GenerationConfig
+from transformers import AutoConfig, AutoTokenizer, DynamicCache, GenerationConfig, PreTrainedTokenizerBase
 
 from staticlm.backend.onnx import OnnxBackend
 from staticlm.models.static_lm import StaticLMForCausalLM
@@ -331,12 +333,159 @@ class StaticLMGenerator:
                 f'sampling needs temperature > 0, top_k >= 0 and 0 < top_p <= 1, got {temperature}, '
                 f'{top_k} and {top_p}'
             )
-        eos = self.generation_config.eos_token_id if eos_token_id is None else eos_token_id
-        eos_ids = np.array([] if eos is None else np.atleast_1d(eos), dtype=np.int64)
+        eos_ids = self.end_ids(eos_token_id)
         pad = self.generation_config.pad_token_id
         pad = int(eos_ids[0]) if pad is None and eos_ids.size else pad
         warpers = (temperature, top_k, top_p) if sample else None
         return Decoding(rows, max_new_tokens, warpers, eos_ids, pad, np.random.default_rng(seed))
+
+    def end_ids(self, eos_token_id: int | list[int] | None = None) -> np.ndarray:
+        """The end tokens as an int64 array: `eos_token_id`, else the checkpoint's generation config's."""
+        eos = self.generation_config.eos_token_id if eos_token_id is None else eos_token_id
+        return np.array([] if eos is None else np.atleast_1d(eos), dtype=np.int64)
+
+    def continuations(self, rows: list[list[int]], *, max_new_tokens: int, **generate_kwargs: Any) -> list[np.ndarray]:
+        """The new tokens of each of `rows`, up to and including its first end token if it reached one. The rows of
+        one length go through `generate` as one batch, so a seed draws for them together. `generate_kwargs` are the
+        other arguments of `generate`."""
+        ends = self.end_ids(generate_kwargs.get('eos_token_id'))
+        by_length: dict[int, list[int]] = {}
+        for index, row in enumerate(rows):
+            by_length.setdefault(len(row), []).append(index)
+        new: list[np.ndarray] = [np.empty(0, dtype=np.int64)] * len(rows)
+        for length, indices in by_length.items():
+            out = self.generate(
+                np.array([rows[i] for i in indices], dtype=np.int64), max_new_tokens=max_new_tokens, **generate_kwargs
+            )
+            for index, tokens in zip(indices, out[:, length:]):
+                new[index] = until_end(tokens, ends)
+        return new
+
+
+def until_end(tokens: np.ndarray, end_ids: np.ndarray) -> np.ndarray:
+    """`tokens` up to and including the first of `end_ids`, if any."""
+    ends = np.flatnonzero(np.isin(tokens, end_ids))
+    return tokens[: ends[0] + 1] if ends.size else tokens
+
+
+Preprocess = Callable[[str], str]
+"""Turns a prompt into the text that is tokenized."""
+
+Postprocess = Callable[[str, str], str]
+"""Turns `(prompt, completion)` into the completion returned: `prompt` as given, before any `Preprocess`, and
+`completion` the text the new tokens add to the decoded prompt."""
+
+
+class StaticLMTextGenerator:
+    """Generates text from text: a `StaticLMGenerator` with its tokenizer, and text processing of your own before
+    tokenizing and after decoding. `staticlm serve` runs its requests through it.
+
+    A prompt goes through `preprocess`, then the tokenizer without special tokens; the model continues it; the new
+    tokens up to the end token are decoded as what they add to the decoded prompt (with `skip_special_tokens`, the
+    tokenizer's decoder and its clean-up), and that text goes through `postprocess`. Without `preprocess` and
+    `postprocess`, the text is that of the generation guide's tokenizer and `generate` calls.
+
+    Args:
+        generator (`StaticLMGenerator`):
+            The loaded model.
+        tokenizer (`PreTrainedTokenizerBase`):
+            Its tokenizer.
+        preprocess (`Callable[[str], str]`, *optional*):
+            Called on each prompt; returns the text to tokenize.
+        postprocess (`Callable[[str, str], str]`, *optional*):
+            Called as `postprocess(prompt, completion)` on each completion, with the prompt as given; returns the
+            completion.
+    """
+
+    def __init__(
+        self,
+        generator: StaticLMGenerator,
+        tokenizer: PreTrainedTokenizerBase,
+        *,
+        preprocess: Preprocess | None = None,
+        postprocess: Postprocess | None = None,
+    ) -> None:
+        self.generator, self.tokenizer = generator, tokenizer
+        self.preprocess, self.postprocess = preprocess, postprocess
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        model_name_or_path: str,
+        *,
+        backend: str = 'torch',
+        model_kwargs: dict[str, Any] | None = None,
+        revision: str | None = None,
+        token: str | bool | None = None,
+        preprocess: Preprocess | None = None,
+        postprocess: Postprocess | None = None,
+    ) -> Self:
+        """Load the model with `StaticLMGenerator.from_pretrained`, which takes the arguments of the same names, and
+        its tokenizer with `AutoTokenizer.from_pretrained`."""
+        generator = StaticLMGenerator.from_pretrained(
+            model_name_or_path, backend=backend, model_kwargs=model_kwargs, revision=revision, token=token
+        )
+        tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, revision=revision, token=token)
+        return cls(generator, tokenizer, preprocess=preprocess, postprocess=postprocess)
+
+    def encode(self, prompts: list[str]) -> list[list[int]]:
+        """The token ids of each prompt after `preprocess`, without special tokens.
+
+        Raises:
+            TypeError: `preprocess` returned something other than a `str`.
+        """
+        if self.preprocess is not None:
+            prompts = [_checked(self.preprocess, 'preprocess', self.preprocess(prompt)) for prompt in prompts]
+        ids: list[list[int]] = self.tokenizer(prompts, add_special_tokens=False)['input_ids']
+        return ids
+
+    def decode(self, prompt: str, prompt_ids: list[int], new_ids: list[int]) -> str:
+        """The text that `new_ids`, without an end token, add to `prompt_ids`, after `postprocess`. `prompt` is the
+        prompt as given to `encode`.
+
+        Raises:
+            TypeError: `postprocess` returned something other than a `str`.
+        """
+        # Decoded alone, a WordPiece continuation loses the space before it and keeps the ## of a word piece.
+        before, whole, alone = self.tokenizer.batch_decode(
+            [prompt_ids, prompt_ids + new_ids, new_ids], skip_special_tokens=True
+        )
+        # A tokenizer whose decoding of the prompt changes with what follows gets the new tokens decoded alone.
+        text = whole[len(before) :] if whole.startswith(before) else alone
+        if self.postprocess is None:
+            return text
+        return _checked(self.postprocess, 'postprocess', self.postprocess(prompt, text))
+
+    def __call__(self, prompts: str | list[str], *, max_new_tokens: int, **generate_kwargs: Any) -> list[str]:
+        """The completion of each prompt, without the prompt: what `staticlm serve` returns as a choice's `text`.
+
+        Args:
+            prompts (`str` or `list[str]`):
+                The prompts, which `encode` tokenizes.
+            max_new_tokens (`int`):
+                The most tokens to add to each prompt.
+            generate_kwargs:
+                The other arguments of `StaticLMGenerator.generate`: `do_sample`, `temperature`, `top_k`, `top_p`,
+                `eos_token_id` and `seed`. The prompts of one token length are generated as one batch.
+
+        Returns:
+            `list[str]`: one completion per prompt, in order.
+        """
+        prompts = [prompts] if isinstance(prompts, str) else prompts
+        rows = self.encode(prompts)
+        ends = self.generator.end_ids(generate_kwargs.get('eos_token_id'))
+        new = self.generator.continuations(rows, max_new_tokens=max_new_tokens, **generate_kwargs)
+        return [
+            self.decode(prompt, row, (tokens[:-1] if tokens.size and np.isin(tokens[-1], ends) else tokens).tolist())
+            for prompt, row, tokens in zip(prompts, rows, new)
+        ]
+
+
+def _checked(processor: Callable[..., Any], hook: str, text: Any) -> str:
+    if not isinstance(text, str):
+        name = getattr(processor, '__qualname__', repr(processor))
+        raise TypeError(f'{hook} {name} returned {type(text).__name__}; it must return the text as a str')
+    return text
 
 
 class Decoding:

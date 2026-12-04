@@ -7,6 +7,13 @@
    :members:
 ```
 
+## StaticLMTextGenerator
+
+```{eval-rst}
+.. autoclass:: staticlm.StaticLMTextGenerator
+   :members:
+```
+
 ## GENERATION_BACKENDS
 
 ```{eval-rst}
