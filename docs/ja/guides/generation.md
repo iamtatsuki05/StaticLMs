@@ -18,6 +18,44 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 [examples/generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py) は、保存したモデルを書き出し、同じ prompt から両方の backend で生成して、それぞれの時間とトークン列が一致するかを表示します。
 
+## 前処理と後処理を入れた文字列の生成
+
+`StaticLMTextGenerator` は文字列を受け取って文字列を返すクラスで、generator と tokenizer を持ち、指定があればその前後で自分で書いた関数を 2 つ呼びます。`preprocess(prompt)` は prompt ごとに呼ばれ、トークン化する文字列を返す関数です。`postprocess(prompt, completion)` は completion ごとに、渡したままの prompt と一緒に呼ばれ、返す文字列を返します。`staticlm serve` のリクエストも同じクラスを通ります([HTTP での提供](serving.md#前処理と後処理)を参照)。
+
+このモデルの tokenizer は大文字と小文字を区別しない WordPiece なので、モデルが読む文字列は小文字になり、モデルも小文字で書きます。次の例では、`preprocess` で prompt をテンプレートに入れ、`postprocess` で各文の先頭を大文字に戻します。
+
+```python
+import re
+
+from staticlm import StaticLMTextGenerator
+
+
+def as_question(prompt: str) -> str:
+    """Put the prompt into the template the model reads."""
+    return f'question: {prompt} answer:'
+
+
+def sentence_case(prompt: str, completion: str) -> str:
+    """Capitalize the first letter of each sentence of the completion, including one that starts right after the
+    prompt."""
+    text = re.sub(r'(^|[.!?]\s+)([a-z])', lambda match: match[1] + match[2].upper(), prompt + completion)
+    return text[len(prompt) :]
+
+
+text_generator = StaticLMTextGenerator.from_pretrained(
+    'path/to/model', backend='onnx', preprocess=as_question, postprocess=sentence_case
+)
+print(text_generator(['What is the capital of France?'], max_new_tokens=32))
+```
+
+処理の順は次のとおりです。prompt は `preprocess` を通り、特殊トークンなしで tokenizer にかけられます(tokenizer の normalizer が小文字にします)。モデルがその続きを生成し、終了トークンまでの新しいトークンを、decode した prompt に加わる文字列として `skip_special_tokens=True` で decode します。こうすると WordPiece の空白や単語の断片のつながりが正しくなります。その文字列が `postprocess` を通ります。返り値は prompt ごとに 1 つの completion で、prompt は含みません。`preprocess` と `postprocess` を渡さなければ、このページの冒頭の tokenizer と `generate` の呼び出しを同じ方法で decode した文字列と完全に同じです。どちらの関数も `str` を 1 つ受け取って 1 つ返します。ほかの型を返すと、その関数の名前を挙げた `TypeError` になります。呼び出しには `generate` の引数(`do_sample`、`temperature`、`top_k`、`top_p`、`eos_token_id`、`seed`)を渡せます。トークン数が同じ prompt は、サーバと同じく 1 つの batch で生成します。
+
+この 2 つの関数は、次のものとは別です。
+
+- tokenizer 自身の処理。モデルはこれで学習しているので、normalizer と decoder はそのまま使います。`preprocess` で大文字にした文字列も、tokenizer が小文字にします。
+- 停止文字列。`postprocess` で文字列を切っても生成は止まらず、切った部分のトークンも生成されます。
+- モデルと一緒に保存されるもの。読み込むたびに渡してください。`staticlm eval` は受け取らないので、評価の結果がこの関数に左右されることはありません。
+
 ## backend の選び方
 
 | `backend` | モデルを動かすもの | install | 用途 |

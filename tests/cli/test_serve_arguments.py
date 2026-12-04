@@ -55,6 +55,42 @@ def test_a_wrong_argument_is_an_error_that_names_it(argv: list[str], problem: st
     assert any(problem in line for line in error.value.problems), error.value.problems
 
 
+@pytest.mark.parametrize(
+    ('reference', 'problem'),
+    [
+        ('tests.text_processors.tag', 'preprocess must be module:function, such as'),
+        ('no_such_module:tag', "preprocess: no module named 'no_such_module'; put the directory that holds it on "),
+        ('tests.text_processors:missing', "preprocess: tests.text_processors has nothing named 'missing', not a"),
+        ('tests.text_processors:NOT_A_FUNCTION', "preprocess: tests.text_processors has int named 'NOT_A_FUNCTION'"),
+        (
+            'tests.text_processors_broken:f',
+            (
+                'preprocess: importing tests.text_processors_broken failed: ModuleNotFoundError: No module named '
+                "'a_package_that_is_not_installed'"
+            ),
+        ),
+    ],
+)
+def test_a_text_processor_that_does_not_import_is_an_error_that_says_what_to_fix(reference: str, problem: str) -> None:
+    with pytest.raises(ArgumentsError) as error:
+        parse_serve_arguments(['model', '--preprocess', reference])
+
+    assert any(problem in line for line in error.value.problems), error.value.problems
+
+
+def test_text_processors_are_imported_by_name_from_flags_or_a_config_file(tmp_path: Path) -> None:
+    from tests import text_processors
+
+    config = write_config(
+        tmp_path / 'serve.yaml', {'model_name_or_path': 'model', 'postprocess': 'tests.text_processors:tag'}
+    )
+
+    args = parse_serve_arguments([str(config), '--preprocess', 'tests.text_processors:add_a_word'])
+
+    assert args.text_processors() == {'preprocess': text_processors.add_a_word, 'postprocess': text_processors.tag}
+    assert parse_serve_arguments(['model']).text_processors() == {}
+
+
 def test_without_the_extra_the_command_says_how_to_install_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -84,6 +84,15 @@ def test_old_flags_are_rejected(tmp_path: Path, flag: str) -> None:
         _parse(tmp_path, REQUIRED, flag)
 
 
+@pytest.mark.parametrize('name', ['preprocess', 'postprocess'])
+def test_a_text_processor_of_staticlm_serve_is_refused(tmp_path: Path, name: str) -> None:
+    """Evaluation scores token ids; a server's text processing must not reach its scores, even from a shared
+    config file."""
+    with pytest.raises(ArgumentsError) as error:
+        _parse(tmp_path, REQUIRED | EVALUATOR | {name: 'tests.text_processors:tag'})
+    assert error.value.problems == [f'{name}: unknown argument']
+
+
 def test_integer_temperatures_name_their_metrics_as_floats(tmp_path: Path) -> None:
     args = _parse(tmp_path, REQUIRED | EVALUATOR | {'temperatures': [1, 2]})[0]
     assert [f'sample_t{t}' for t in args.temperatures] == ['sample_t1.0', 'sample_t2.0']

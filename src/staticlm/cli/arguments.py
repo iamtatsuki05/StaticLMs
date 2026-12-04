@@ -10,6 +10,7 @@ Schema of a config file.
 import argparse
 import dataclasses
 import difflib
+import importlib
 import json
 import logging
 import tomllib
@@ -17,7 +18,7 @@ import typing
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import UnionType
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple, cast
 
 import yaml
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
@@ -444,6 +445,34 @@ class EvalArguments(BackendArguments):
         super().__post_init__()
 
 
+def import_function(reference: str, name: str) -> Callable[..., Any]:
+    """The function that `reference`, `module:function`, names, imported. `name` is the field, for the messages.
+
+    Raises:
+        ValueError: `reference` is not of that form, its module does not import, or it names no callable.
+    """
+    module_name, colon, attribute = reference.partition(':')
+    if not (colon and module_name and attribute):
+        raise ValueError(f'{name} must be module:function, such as my_processors.text:restore_case; got {reference!r}')
+    # Every failure is a ValueError, which pydantic reports as an error of the arguments, naming the field.
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        if error.name is not None and (module_name == error.name or module_name.startswith(error.name + '.')):
+            raise ValueError(
+                f'{name}: no module named {error.name!r}; put the directory that holds it on PYTHONPATH'
+            ) from error
+        raise ValueError(f'{name}: importing {module_name} failed: {type(error).__name__}: {error}') from error
+    except Exception as error:  # the user's module may raise anything while it is imported
+        raise ValueError(f'{name}: importing {module_name} failed: {type(error).__name__}: {error}') from error
+    missing = object()
+    function = getattr(module, attribute, missing)
+    if callable(function):
+        return cast(Callable[..., Any], function)
+    found = 'nothing' if function is missing else type(function).__name__
+    raise ValueError(f'{name}: {module_name} has {found} named {attribute!r}, not a function')
+
+
 @dataclass(config=ConfigDict(extra='forbid'))
 class ServeArguments(BackendArguments):
     """Which model `staticlm serve` serves, where, and how many requests it runs and holds at once."""
@@ -517,6 +546,22 @@ class ServeArguments(BackendArguments):
         int,
         Field(ge=1, description='Completions one request may ask for: its prompts times n. More is answered 400.'),
     ] = 32
+    preprocess: Annotated[
+        str | None,
+        Field(
+            description='A function of your own, as module:function, called on each prompt before it is tokenized; '
+            'it takes the prompt and returns the text to tokenize. The module is imported when the server starts, '
+            'so it must be on PYTHONPATH. Unset, the prompt is tokenized as given.'
+        ),
+    ] = None
+    postprocess: Annotated[
+        str | None,
+        Field(
+            description='A function of your own, as module:function, called on each completion after decoding, as '
+            "function(prompt, completion) with the request's prompt; it returns the completion's text. Imported as "
+            'preprocess is. Unset, the decoded text is returned.'
+        ),
+    ] = None
     backend: Annotated[
         BackendName,
         Field(
@@ -525,7 +570,16 @@ class ServeArguments(BackendArguments):
         ),
     ] = dataclasses.field(default='torch', kw_only=True)
 
+    def text_processors(self) -> dict[str, Callable[..., str]]:
+        """`preprocess` and `postprocess` that are set, imported, as keyword arguments of `StaticLMTextGenerator`."""
+        return {
+            name: import_function(reference, name)
+            for name in ('preprocess', 'postprocess')
+            if (reference := getattr(self, name)) is not None
+        }
+
     def __post_init__(self) -> None:
+        self.text_processors()
         batching_only = [
             name
             for name in ('max_batch_size', 'max_batch_wait_ms')
