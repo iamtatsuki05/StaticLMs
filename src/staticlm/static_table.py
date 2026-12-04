@@ -9,6 +9,12 @@ from huggingface_hub import hf_hub_download
 from safetensors.numpy import load_file
 
 
+def file_sha256(path: Path) -> str:
+    """SHA-256 of the file, the digest the Hub shows for it."""
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
 class StaticModelFile(NamedTuple):
     """The `model.safetensors` of a model2vec model, and where it came from."""
 
@@ -20,8 +26,7 @@ class StaticModelFile(NamedTuple):
 
     def sha256(self) -> str:
         """SHA-256 of the file, the digest the Hub shows for it."""
-        with self.path.open('rb') as file:
-            return hashlib.file_digest(file, 'sha256').hexdigest()
+        return file_sha256(self.path)
 
 
 def static_model_file(model_name_or_path: str | Path, revision: str | None = None) -> StaticModelFile:
