@@ -25,12 +25,13 @@ from transformers import (
     TrainingArguments,
 )
 from transformers.modelcard import extract_hyperparameters_from_trainer
-from transformers.trainer import TRAINING_ARGS_NAME
-from transformers.trainer_utils import EvalLoopOutput
+from transformers.trainer import TRAINER_STATE_NAME, TRAINING_ARGS_NAME
+from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
 from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
+from staticlm.sources import SourceStream
 from staticlm.training_args import StaticLMTrainingArguments
 
 RESULT_KEYS = ('train_loss', 'eval_loss', 'eval_perplexity', 'num_input_tokens_seen')
@@ -159,12 +160,14 @@ class StepTimer(TrainerCallback):
         self._seconds = 0.0
         self._steps = 0
         self._tokens = 0
+        self._data_seconds = 0.0
 
     def on_train_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
         self._last = None
         self._seconds, self._steps, self._tokens = 0.0, 0, state.num_input_tokens_seen
+        self._data_seconds = 0.0
 
     def on_step_begin(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
@@ -194,10 +197,17 @@ class StepTimer(TrainerCallback):
         self._steps += 1
         self._last = now
 
-    def take(self, state: TrainerState) -> tuple[float, int, int]:
-        """Return `(seconds, steps, input tokens)` since the previous call and start a new interval."""
-        interval = (self._seconds, self._steps, state.num_input_tokens_seen - self._tokens)
+    def add_data_wait(self, seconds: float) -> None:
+        """Count `seconds` that the training loop waited for a batch; only waits inside timed steps count."""
+        if self._last is not None:
+            self._data_seconds += seconds
+
+    def take(self, state: TrainerState) -> tuple[float, int, int, float]:
+        """Return `(seconds, steps, input tokens, seconds waiting for batches)` since the previous call and start a
+        new interval."""
+        interval = (self._seconds, self._steps, state.num_input_tokens_seen - self._tokens, self._data_seconds)
         self._seconds, self._steps, self._tokens = 0.0, 0, state.num_input_tokens_seen
+        self._data_seconds = 0.0
         return interval
 
 
@@ -242,6 +252,12 @@ def optimizer_state_metrics(optimizer: torch.optim.Optimizer) -> dict[str, float
     for name, values in tensors.items():
         metrics.update(_norms(f'optimizer/{name}', values))
     return metrics
+
+
+def blocks_per_step(args: TrainingArguments) -> int:
+    """Blocks a `SourceStream` gives per optimizer step: every process reads blocks of its own (the stream refuses
+    tensor, context and sequence parallelism, whose processes would share them)."""
+    return args.train_batch_size * args.gradient_accumulation_steps * args.world_size
 
 
 def perplexity(loss: float) -> float:
@@ -290,6 +306,10 @@ class StaticLMTrainer(Trainer):
                 f'StaticLMTrainer needs a StaticLMTrainingArguments, got a {type(args).__name__}; make the arguments '
                 'with StaticLMTrainingArguments, which takes every TrainingArguments argument'
             )
+        stream = kwargs.get('train_dataset', rest[1] if len(rest) > 1 else None)
+        if isinstance(stream, SourceStream):
+            # Before the Trainer, which needs max_steps for a dataset without a length.
+            self._fit_steps_to_stream(stream, args)
         super().__init__(model, args, *rest, **kwargs)
         self.card_datasets = card_datasets
         self.token_counter = InputTokenCounter()
@@ -311,7 +331,37 @@ class StaticLMTrainer(Trainer):
         """
         self._check_static_tables_match()
         self._record_pad_token()
+        if isinstance(self.train_dataset, SourceStream):
+            self._place_stream(self.train_dataset, kwargs.get('resume_from_checkpoint', args[0] if args else None))
         return super().train(*args, **kwargs)
+
+    @staticmethod
+    def _fit_steps_to_stream(stream: SourceStream, args: TrainingArguments) -> None:
+        # A stream has no length to count the steps from: they follow from its blocks, or must not outrun them.
+        per_step = blocks_per_step(args)
+        if args.max_steps <= 0:
+            if stream.total_blocks is None:
+                raise ValueError('training on train_sources needs max_train_samples or max_steps')
+            args.max_steps = stream.total_blocks // per_step
+            logger.info(f'{stream.total_blocks} blocks of the sources: max_steps {args.max_steps} of {per_step}')
+        if stream.total_blocks is not None and args.max_steps * per_step > stream.total_blocks:
+            raise ValueError(
+                f'max_steps {args.max_steps} of {per_step} blocks need {args.max_steps * per_step} blocks, '
+                f'but max_train_samples gives {stream.total_blocks}'
+            )
+
+    def _place_stream(self, stream: SourceStream, resume: str | bool | None) -> None:
+        """Start `stream` at the first block after the checkpoint a resume loads, and keep the Trainer from reading
+        the blocks before it again (`ignore_data_skip`), which for a stream would tokenize them all."""
+        if resume is True:
+            assert self.args.output_dir is not None
+            resume = get_last_checkpoint(self.args.output_dir)
+        step = 0
+        if isinstance(resume, str) and (Path(resume) / TRAINER_STATE_NAME).is_file():
+            step = TrainerState.load_from_json(str(Path(resume) / TRAINER_STATE_NAME)).global_step
+        stream.start_block = step * blocks_per_step(self.args)
+        self.args.ignore_data_skip = True
+        logger.info(f'the sources start at block {stream.start_block} (step {step})')
 
     def _record_pad_token(self) -> None:
         tokenizer, model = self.processing_class, self.model
@@ -472,6 +522,23 @@ class StaticLMTrainer(Trainer):
                 'revision (static_model_revision), in every process'
             )
 
+    def get_batch_samples(
+        self, epoch_iterator: Iterator[Any], num_batches: int, device: torch.device
+    ) -> tuple[list[Any], torch.Tensor | int | None]:
+        # Only the waits for the iterator count: the count of items that follows queues work on the device.
+        def timed() -> Iterator[Any]:
+            while True:
+                start = time.perf_counter()
+                try:
+                    batch = next(epoch_iterator)
+                except StopIteration:
+                    return
+                finally:
+                    self.step_timer.add_data_wait(time.perf_counter() - start)
+                yield batch
+
+        return super().get_batch_samples(timed(), num_batches, device)
+
     def training_step(
         self,
         model: nn.Module,
@@ -525,6 +592,10 @@ class StaticLMTrainer(Trainer):
         logs['num_input_tokens_seen'] = self.state.num_input_tokens_seen
         if 'loss' in logs:
             logs.update(self.training_metrics(logs['loss']))
+            if isinstance(self.train_dataset, SourceStream):
+                read = self.state.global_step * blocks_per_step(self.args)
+                for name, blocks in self.train_dataset.blocks_by_source(read).items():
+                    logs[f'source_tokens/{name}'] = blocks * self.train_dataset.block_size
         if 'learning_rate' in logs and self.args.use_muon and self.optimizer is not None:
             # The Trainer reports the first group's rate for the step it just took; one schedule factor scales
             # every group, so Muon's rate for that step follows from the two peak rates.
@@ -574,9 +645,10 @@ class StaticLMTrainer(Trainer):
         if self.optimizer is not None:
             with torch.no_grad():
                 metrics.update(optimizer_state_metrics(self.optimizer))
-        seconds, steps, tokens = self.step_timer.take(self.state)
+        seconds, steps, tokens, data_seconds = self.step_timer.take(self.state)
         if steps and seconds > 0:
             metrics['seconds_per_step'] = seconds / steps
+            metrics['data_wait_share'] = data_seconds / seconds
             metrics['samples_per_second'] = steps * batch_size / seconds
             if self.args.include_num_input_tokens_seen != 'no':
                 # The Trainer's count adds up every process's batch, and the tensor-parallel ranks of one

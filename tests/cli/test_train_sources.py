@@ -1,0 +1,106 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from staticlm import sources
+from staticlm.cli.train import build_trainer
+from tests.cli.conftest import Parse, V
+from tests.text_data import FIRST_WORD_ID
+
+
+@pytest.fixture
+def source_config(train_config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`train_config` on two Parquet sources of random words instead of its text file, mixed 3 to 1."""
+    monkeypatch.setattr(sources, 'UNIT_ROWS', 50)
+    monkeypatch.setattr(sources, 'WINDOW_UNITS', 2)
+    rng = np.random.default_rng(1)
+    specs = []
+    for name in ('web', 'books'):
+        (tmp_path / name).mkdir()
+        for n in range(3):
+            texts = [
+                ' '.join(f'w{i - FIRST_WORD_ID}' for i in rng.integers(FIRST_WORD_ID, V, rng.integers(2, 12)))
+                for _ in range(300)
+            ]
+            pq.write_table(pa.table({'text': texts}), tmp_path / name / f'{n}.parquet', row_group_size=64)
+        specs.append(f'{name}={tmp_path / name}/*.parquet')
+    del train_config['train_file']
+    return train_config | {
+        'train_sources': specs,
+        'train_source_weights': [3, 1],
+        'source_workers': 1,
+        'max_steps': 20,
+        'max_train_samples': 20 * 16,
+        'logging_steps': 5,
+        'save_strategy': 'steps',
+        'save_steps': 10,
+        'dataloader_num_workers': 0,
+    }
+
+
+def _losses(trainer: Any) -> dict[int, float]:
+    return {entry['step']: entry['loss'] for entry in trainer.state.log_history if 'loss' in entry}
+
+
+def test_a_resumed_run_on_sources_continues_the_uninterrupted_one(source_config: dict[str, Any], parse: Parse) -> None:
+    out = Path(source_config['output_dir'])
+    full = build_trainer(parse(source_config))
+    full.train()
+    logs = [entry for entry in full.state.log_history if 'loss' in entry]
+    assert [entry['source_tokens/web'] + entry['source_tokens/books'] for entry in logs] == [
+        entry['step'] * 16 * 8 for entry in logs
+    ]
+    assert logs[-1]['source_tokens/web'] == 3 * logs[-1]['source_tokens/books']
+    assert all(0 <= entry['data_wait_share'] <= 1 for entry in logs)
+    record = json.loads((out / 'data_sources' / sources.RECORD).read_text())
+    assert [source['weight'] for source in record['sources']] == [3, 1] and record['total_blocks'] == 320
+
+    resumed = build_trainer(parse(source_config))
+    resumed.train(resume_from_checkpoint=str(out / 'checkpoint-10'))
+    assert isinstance(resumed.train_dataset, sources.SourceStream) and resumed.train_dataset.start_block == 10 * 16
+    # On the CPU every step is deterministic: the same blocks give the same losses to the last bit.
+    after = {step: loss for step, loss in _losses(full).items() if step > 10}
+    assert after == {step: loss for step, loss in _losses(resumed).items() if step > 10} and len(after) == 2
+
+
+def test_steps_follow_from_the_budget(source_config: dict[str, Any], parse: Parse) -> None:
+    del source_config['max_steps']
+    assert build_trainer(parse(source_config)).args.max_steps == 20
+    source_config['max_steps'] = 21
+    with pytest.raises(ValueError, match='need 336 blocks'):
+        build_trainer(parse(source_config))
+
+
+def test_sources_are_read_by_the_main_process_alone(source_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='main process alone'):
+        build_trainer(parse(source_config | {'accelerator_config': {'dispatch_batches': False}}))
+
+
+def test_sources_refuse_dataloader_workers(source_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='dataloader_num_workers must be 0'):
+        build_trainer(parse(source_config | {'dataloader_num_workers': 2}))
+
+
+@pytest.mark.parametrize(
+    ('change', 'message'),
+    [
+        ({'train_file': 'x.txt'}, 'not combined with'),
+        ({'train_source_weights': [1]}, '1 weights for 2'),
+        ({'train_sources': ['no name']}, 'NAME=PATH'),
+    ],
+)
+def test_source_arguments_are_checked(
+    source_config: dict[str, Any], parse: Parse, change: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(Exception, match=message):
+        parse(source_config | change)
+
+
+def test_source_settings_need_sources(train_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(Exception, match='apply only with train_sources'):
+        parse(train_config | {'source_workers': 2})

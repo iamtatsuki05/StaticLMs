@@ -1,7 +1,9 @@
 import logging
+import os
 from functools import partial
 from pathlib import Path
 
+from datasets import Dataset, IterableDataset
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
@@ -11,8 +13,10 @@ from transformers import (
     DataCollatorForLanguageModeling,
     PreTrainedModel,
     PreTrainedTokenizerBase,
+    TrainingArguments,
     set_seed,
 )
+from transformers.trainer_pt_utils import AcceleratorConfig
 
 from staticlm.cli.arguments import (
     DataTrainingArguments,
@@ -28,9 +32,11 @@ from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMHeadModel,
     StaticLMPreTrainedModel,
 )
+from staticlm.sources import SourceStream, build_sources
 from staticlm.static_table import load_static_table
 from staticlm.tensor_parallel import shard_model
 from staticlm.trainer import StaticLMTrainer
+from staticlm.training_args import autotp_size, load_deepspeed_config
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +158,12 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     )
     blocks = partial(load_blocks, data_args, tokenizer=tokenizer, block_size=block_size)
     with args.main_process_first(desc='tokenizing and grouping the texts'):
-        train_dataset = blocks('train', count=data_args.max_train_samples)
+        if data_args.train_sources is not None:
+            train_dataset: Dataset | IterableDataset | SourceStream = build_train_stream(
+                data_args, args, tokenizer, block_size
+            )
+        else:
+            train_dataset = blocks('train', count=data_args.max_train_samples)
         eval_dataset = None
         if args.do_eval:
             eval_dataset = blocks('validation', count=data_args.max_eval_samples)
@@ -179,6 +190,48 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
             'accelerate launch'
         )
     return trainer
+
+
+def build_train_stream(
+    data_args: DataTrainingArguments, args: TrainingArguments, tokenizer: PreTrainedTokenizerBase, block_size: int
+) -> SourceStream:
+    """The `SourceStream` of `data_args.train_sources`: the first `max_train_samples` blocks (endless without it, the
+    Trainer stopping at `max_steps`), in the order of `data_seed` (else `seed`), with its record and unit counts in
+    `<output_dir>/data_sources`.
+
+    Raises:
+        ValueError: `dataloader_num_workers` is not 0 (the stream runs its own processes), or the processes of a
+            distributed run would each read the stream (`dispatch_batches` false) or share batches (DeepSpeed AutoTP,
+            `parallelism_config`): only the main process reads it, and hands each process a share of its own.
+    """
+    assert data_args.train_sources is not None
+    dispatch = (
+        args.accelerator_config.dispatch_batches if isinstance(args.accelerator_config, AcceleratorConfig) else None
+    )
+    shared = autotp_size(load_deepspeed_config(args.deepspeed)) > 1 or args.parallelism_config is not None
+    if dispatch is False or shared:
+        raise ValueError(
+            'train_sources is read by the main process alone, one share per process: not with dispatch_batches false, '
+            'AutoTP or parallelism_config'
+        )
+    if args.dataloader_num_workers:
+        raise ValueError(
+            f'train_sources tokenizes in processes of its own (source_workers), so dataloader_num_workers must be 0, '
+            f'not {args.dataloader_num_workers}'
+        )
+    usable = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 2
+    return SourceStream(
+        build_sources(data_args.train_sources, data_args.train_source_weights),
+        tokenizer,
+        block_size,
+        data_args.add_special_tokens,
+        seed=args.seed if args.data_seed is None else args.data_seed,
+        total_blocks=data_args.max_train_samples,
+        record_dir=None if args.output_dir is None else Path(args.output_dir) / 'data_sources',
+        workers=data_args.source_workers or max(1, usable - 1),
+        cache_dir=None if data_args.source_cache_dir is None else Path(data_args.source_cache_dir),
+        on_exhausted=data_args.source_exhausted,
+    )
 
 
 def card_datasets(data_args: DataTrainingArguments) -> list[str] | None:

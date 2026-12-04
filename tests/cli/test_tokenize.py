@@ -15,7 +15,7 @@ from staticlm.trainer import StaticLMTrainer
 from tests.cli.conftest import Parse, V
 from tests.text_data import FIRST_WORD_ID, write_text
 
-TIMES = ('_runtime', '_per_second', '_per_step')
+TIMES = ('_runtime', '_per_second', '_per_step', 'data_wait_share')
 """Endings of the logged values that time the run."""
 
 
