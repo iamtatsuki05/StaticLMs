@@ -3,7 +3,6 @@ import math
 import sys
 import threading
 import time
-import types
 from collections.abc import Callable
 from itertools import accumulate
 from pathlib import Path
@@ -438,31 +437,28 @@ def test_pushes_from_two_threads_leave_the_trainers_hub_api_as_it_was() -> None:
     assert transformers.trainer.hf_api is original
 
 
-class _FakeWandbRun:
-    def __init__(self) -> None:
-        self.config: dict[str, Any] = {}
-
-    def update_config(self, values: dict[str, Any], allow_val_change: bool = False) -> None:
-        self.config |= values
-
-
 def test_a_run_records_its_attention_in_the_log_and_in_wandb(
-    train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    train_config: dict[str, Any],
+    parse: Parse,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    run = _FakeWandbRun()
-    fake = types.ModuleType('wandb')
-    monkeypatch.setattr(
-        fake, 'run', types.SimpleNamespace(config=types.SimpleNamespace(update=run.update_config)), raising=False
-    )
-    monkeypatch.setitem(sys.modules, 'wandb', fake)
-    train_config.update(max_steps=1)
+    import wandb
+
+    monkeypatch.setenv('WANDB_MODE', 'offline')
+    monkeypatch.setenv('WANDB_DIR', str(tmp_path))
+    monkeypatch.setenv('WANDB_SILENT', 'true')
+    train_config.update(max_steps=1, report_to='wandb', run_name='attention')
     trainer = build_trainer(parse(train_config))
 
     with caplog.at_level('INFO', logger='staticlm.trainer'):
         trainer.train()
+    recorded = dict(wandb.run.config).get('staticlm_attention') if wandb.run is not None else None
+    wandb.finish()
 
     expected = {'attn_implementation': 'staticlm_sdpa', 'full_blocks_without_mask': True}
-    assert run.config == {'staticlm_attention': expected}
+    assert recorded == expected
     assert f'attention: {expected}' in caplog.text
 
 

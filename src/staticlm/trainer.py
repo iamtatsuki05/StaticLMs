@@ -155,13 +155,28 @@ class InputTokenCounter(TrainerCallback):
         self._done.zero_()
 
 
-def attention_record(model: nn.Module) -> dict[str, str | bool]:
+def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     """The attention a training run takes: the Transformer's attention implementation, and whether a batch of full
-    blocks reaches it without a mask (`staticlm_sdpa`, which lets SDPA take its flash kernel on a GPU)."""
+    blocks reaches it without a mask (`staticlm_sdpa`, which lets SDPA take its flash kernel on a GPU).
+
+    Both are `None` unless the model is a `StaticLMModel` (or holds one as `model`) over a transformers Transformer
+    whose attention goes through transformers' attention functions. A body of another library, such as the research
+    bodies that call SDPA themselves or recur, sets its config's implementation without running it.
+    """
     body = getattr(model, 'model', model)
-    config = body.text_model.config if isinstance(body, StaticLMModel) else getattr(model, 'config', None)
-    implementation = str(getattr(config, '_attn_implementation', None))
+    if not isinstance(body, StaticLMModel) or not _uses_attention_functions(body.text_model):
+        return {'attn_implementation': None, 'full_blocks_without_mask': None}
+    implementation = body.text_model.config._attn_implementation
     return {'attn_implementation': implementation, 'full_blocks_without_mask': implementation == FULL_BLOCK_SDPA}
+
+
+def _uses_attention_functions(text_model: nn.Module) -> bool:
+    # The transformers class the Transformer is or derives from (a research body may subclass one, as the position
+    # variants of Llama and LFM2 do), judged by transformers' own reading of its module.
+    for cls in type(text_model).__mro__:
+        if cls.__module__.startswith('transformers.models.') and issubclass(cls, PreTrainedModel):
+            return bool(cls._can_set_attn_implementation())
+    return False
 
 
 class AttentionRecord(TrainerCallback):
