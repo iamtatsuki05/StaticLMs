@@ -739,7 +739,8 @@ class OnnxBackend:
         Raises:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
             ValueError: `num_threads` is negative; `num_threads` and `session_options` are both given; `quantize` is
-                not `'output'` or `'linear'`, or is given with a `file_name` other than `model.onnx`.
+                not `'output'` or `'linear'`; or `quantize` or `export` is given with a `file_name` other than
+                `model.onnx`.
             ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
                 `export_config.json` is missing or names another graph format (`ONNX_FORMAT`) or opset, it was
                 exported from other weights than the model's `model.safetensors` (checked on a Hub repository only
@@ -759,6 +760,9 @@ class OnnxBackend:
         if session_options is None:
             session_options = ort.SessionOptions()
             session_options.intra_op_num_threads = _intra_op_threads(num_threads)
+        if export and file_name != ONNX_FILE_NAME:
+            # Exporting would return the float graph it exports in place of the file named.
+            raise ValueError(f'pass file_name or export, not both: export exports {ONNX_FILE_NAME!r}')
         if quantize is not None:
             if quantize not in get_args(QuantizedLayers):
                 raise ValueError(f"quantize must be 'output' or 'linear', not {quantize!r}")
