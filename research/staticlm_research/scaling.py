@@ -818,6 +818,8 @@ def canary_grid(
 
 
 ARCH2_RATES = {
+    'x0.354': 0.5 * 2**-0.5,
+    'x0.5': LR_MULTIPLIERS['x0.5'],
     'x0.71': LR_MULTIPLIERS['x0.71'],
     'x1': 1.0,
     'x1.41': LR_MULTIPLIERS['x1.41'],
@@ -827,7 +829,8 @@ ARCH2_RATES = {
     'x5.66': 4.0 * 2**0.5,
 }
 """The rates of the round-2 pilots, as multiples of the sweep's centre; the labels and values of the sweep's own runs
-(`LR_MULTIPLIERS`, `extension_steps`), so that a pilot's rate is one of the references'."""
+(`LR_MULTIPLIERS`, `extension_steps`), so that a pilot's rate is one of the references'. The steps below x0.71 are
+for bodies whose best rate sits at the low end of their three (the Llama body's StaticLM)."""
 ARCH2_DEFAULT_RATES = {'static': ('x1', 'x2', 'x4'), 'twin': ('x0.71', 'x1.41', 'x2.83')}
 """Three rates a factor of 2 apart, spanning the best rate of the lfm2 sweep at S2 (StaticLM x2.83, between x2 and
 x4, where the sweep's loss is within 0.008; twin x1.41, at the middle), on rates the sweep ran so that its runs
