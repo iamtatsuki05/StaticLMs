@@ -21,6 +21,7 @@ from datasets import load_from_disk
 
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.block_diffusion import block_bound, draw_bound_masks, weighted_loss
+from staticlm_research.block_sampler import TorchDenoiser, max_probability
 
 
 def recorded(model: StaticLMForCausalLM) -> tuple[int, int]:
@@ -63,13 +64,37 @@ def continuation_nll(
     return (weighted_loss(model, ids, masked, weight, size, mask) * ids.numel() / draws).item()
 
 
+@torch.no_grad()
+def is_greedy(model: StaticLMForCausalLM, context: list[int], continuation: list[int]) -> bool:
+    """Whether greedy block decoding continues `context` with `continuation`: `block_sampler.block_generate`'s
+    decoding with one position committed per call, the most confident first (its largest probability, as
+    `Commit(by='max')`), its most probable token in place of a draw, never the mask token. At one token per block
+    this is next-token greedy decoding."""
+    size, mask = recorded(model)
+    denoiser = TorchDenoiser(model, size)
+    tokens = np.array([context + [mask] * len(continuation)])
+    masked = np.arange(tokens.shape[1]) >= len(context)
+    for start in range(len(context) // size * size, tokens.shape[1], size):
+        end = min(start + size, tokens.shape[1])
+        while (where := np.flatnonzero(masked[start:end])).size:
+            scores = denoiser(tokens, start, end, where[None])[0]
+            scores[:, mask] = -np.inf
+            pick = int(np.argmax(max_probability(scores)))
+            position, token = start + where[pick], int(scores[pick].argmax())
+            if token != continuation[position - len(context)]:
+                return False
+            tokens[0, position], masked[position] = token, False
+    return True
+
+
 def harness_class() -> type:
     """`BlockHarnessModel`, defined on first use: lm_eval is the downstream extra."""
     from staticlm_research.downstream import StaticLMHarnessModel
 
     class BlockHarnessModel(StaticLMHarnessModel):
         """`StaticLMHarnessModel` whose log-likelihood of a continuation is minus `continuation_nll`, with
-        `draws` mask draws per request from a generator seeded once; never greedy. No rolling log-likelihood."""
+        `draws` mask draws per request from a generator seeded once, and whose greedy flag is `is_greedy`. No
+        rolling log-likelihood."""
 
         def __init__(self, model: StaticLMForCausalLM, tokenizer: Any, draws: int = 128, seed: int = 0) -> None:
             super().__init__(model, tokenizer, batch_size=1)
@@ -89,7 +114,7 @@ def harness_class() -> type:
                     )
                 context = context[max(len(context) - keep, 0) :]
                 nll = continuation_nll(self._model, context, continuation, self.draws, self.generator)
-                out.append((-nll, False))
+                out.append((-nll, is_greedy(self._model, context, continuation)))
             return out
 
         def loglikelihood_rolling(self, requests: list[Any], disable_tqdm: bool = False) -> list[float]:

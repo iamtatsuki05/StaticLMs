@@ -14,7 +14,7 @@ from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm_research.block_diffusion import weighted_loss
 from staticlm_research.block_likelihood import blocks_bound, continuation_nll, harness_class, recorded
 from tests.backend.models import save_model
-from tests.text_data import save_tokenizer
+from tests.text_data import FIRST_WORD_ID, save_tokenizer
 
 MASK = 4
 
@@ -91,6 +91,33 @@ def test_the_harness_returns_minus_the_continuation_bound(tmp_path: Path) -> Non
     # [CLS] opens the context; words w2... are ids 7...
     expected = sum(next_token_nll(model, [2, 7, 8, 9, 10])[3:])
     assert loglikelihood == pytest.approx(-expected, abs=1e-4) and greedy is False
+
+
+def greedy_tokens(model: StaticLMForCausalLM, context: list[int], count: int) -> list[int]:
+    """`count` tokens of next-token greedy decoding by the one-token block decoder, never the mask token."""
+    tokens = list(context)
+    for _ in range(count):
+        with torch.no_grad():
+            logits = model(torch.tensor([tokens + [MASK]])).logits[0, -1]
+        logits[MASK] = -torch.inf
+        tokens.append(int(logits.argmax()))
+    return tokens[len(context) :]
+
+
+def test_the_harness_says_whether_the_continuation_is_the_greedy_one(tmp_path: Path) -> None:
+    pytest.importorskip('lm_eval')
+    model = block_model(tmp_path, 1)
+    harness = harness_class()(model, save_tokenizer(tmp_path, 60), draws=2)
+    greedy = greedy_tokens(model, [2, 7, 8], 3)
+    assert min(greedy) >= FIRST_WORD_ID  # words, which a text gives
+    other = [*greedy[:2], FIRST_WORD_ID + (greedy[2] - FIRST_WORD_ID + 1) % 50]
+
+    def text(tokens: list[int]) -> str:
+        return ''.join(f' w{token - FIRST_WORD_ID}' for token in tokens)
+
+    results = harness.loglikelihood([SimpleNamespace(args=('w2 w3', text(t))) for t in (greedy, other)])
+
+    assert [is_greedy for _, is_greedy in results] == [True, False]
 
 
 def test_the_harness_keeps_no_context_when_the_continuation_fills_the_trained_length(tmp_path: Path) -> None:
