@@ -29,6 +29,7 @@ from staticlm.cli.arguments import parse_arguments as staticlm_parse
 from staticlm.cli.arguments import parse_eval_arguments
 from staticlm_research import block_grid, encoder_grid, scaling
 from staticlm_research.evaluate import parse_arguments as research_eval_parse
+from staticlm_research.scaling import STATIC_REVISION
 from staticlm_research.sweep import expand
 from staticlm_research.train import parse_arguments as research_parse
 
@@ -153,6 +154,22 @@ def load(text: str) -> dict[str, dict[str, Any]]:
     return runs
 
 
+@pytest.fixture
+def on_a_gpu_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runs train on GPUs with bf16, which TrainingArguments refuses on a machine without one."""
+    monkeypatch.setattr('transformers.training_args.is_torch_bf16_gpu_available', lambda: True)
+
+
+@pytest.mark.usefixtures('on_a_gpu_node')
+def test_a_run_that_reads_a_local_table_pins_no_revision(tmp_path: Path) -> None:
+    """staticlm refuses a revision with a local directory, so such a run would stop when it loads the table."""
+    models = [groups['model'] for groups in resolved_arguments(tmp_path).values() if 'model' in groups]
+    hub = {m['static_model_revision'] for m in models if m['static_model_name_or_path'] == 'minishlab/potion-base-8M'}
+    local = {m['static_model_revision'] for m in models if m['static_model_name_or_path'].startswith('data/')}
+    assert local == {None} and hub >= {STATIC_REVISION.split()[-1]}
+
+
+@pytest.mark.usefixtures('on_a_gpu_node')
 def test_every_grid_run_resolves_to_the_recorded_arguments(tmp_path: Path) -> None:
     current = resolved_arguments(tmp_path)
     if os.environ.get('WRITE_GRID_ARGUMENTS'):

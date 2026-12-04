@@ -257,7 +257,7 @@ class Layer:
 
 
 NORMPERM_TABLE = 'data/static_tables/potion-base-8M-normperm20-s0'
-"""The norm-stratified permuted table (run-root relative): potion-base-8M at the runner's revision, its rows permuted
+"""The norm-stratified permuted table (run-root relative): potion-base-8M at `STATIC_REVISION`, its rows permuted
 within 20 strata of row length with seed 0, written by `python -m staticlm_research.stratified_table`."""
 STATIC_REVISION = '--static_model_revision bf8b056651a2c21b8d2565580b8569da283cab23'
 """The revision of minishlab/potion-base-8M (the table of research/config/grid/base.yaml) that every finished run
@@ -342,8 +342,9 @@ class Family:
     def flags(self) -> str:
         layers = INPUTS[self.input], OUTPUTS[self.output]
         extra = ' '.join(layer.flags for layer in layers if layer.flags)
-        own_table = '--static_model_name_or_path' in extra
-        extra = ' '.join(part for part in ('' if own_table else STATIC_REVISION, extra, self.objective) if part)
+        extra = ' '.join(part for part in (extra, self.objective) if part)
+        if '--static_model_name_or_path' not in extra:
+            extra = f'{STATIC_REVISION} {extra}'.strip()
         return f'--config_overrides {layers[0].overrides},{layers[1].overrides}' + (f' {extra}' if extra else '')
 
 

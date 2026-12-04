@@ -5,6 +5,7 @@
 # transformers that can change what they train, so that changing an example or such a default moves no run.
 # research/tests/test_grid_arguments.py holds every argument each run resolves to, these and all the others.
 static_model_name_or_path: minishlab/potion-base-8M
+static_table_random_seed: null
 train_blocks: [data/token_blocks/fineweb_000]
 validation_blocks: [data/token_blocks/fineweb_007]
 join_token_blocks: false
@@ -22,6 +23,8 @@ adam_beta2: 0.95
 adam_epsilon: 1.0e-8
 weight_decay: 0.01
 decay_all_parameters: false
+learning_rate_multipliers: null
+input_lr_multiplier: null
 max_grad_norm: 1.0
 label_smoothing_factor: 0.0
 lr_scheduler_type: warmup_stable_decay
