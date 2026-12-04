@@ -32,10 +32,18 @@ def test_accumulating_quarter_batches_matches_one_full_batch(train_config: dict[
         torch.testing.assert_close(accumulated[1][name], value, rtol=0, atol=1e-7)
 
 
-def test_activation_checkpointing_keeps_the_training_run(train_config: dict[str, Any], parse: Parse) -> None:
-    train_config['text_config_overrides'] = 'n_embd=32,n_layer=2,n_positions=8'
+@pytest.mark.parametrize('every_n_layers', [1, 2])
+def test_activation_checkpointing_keeps_the_training_run(
+    train_config: dict[str, Any], parse: Parse, every_n_layers: int
+) -> None:
+    train_config['text_config_overrides'] = 'n_embd=32,n_layer=4,n_positions=8'
     losses, weights = _train(train_config, parse)
-    ckpt_losses, ckpt_weights = _train(train_config, parse, activation_checkpointing=True)
+    ckpt_losses, ckpt_weights = _train(
+        train_config,
+        parse,
+        activation_checkpointing=True,
+        activation_checkpointing_kwargs={'every_n_layers': every_n_layers},
+    )
 
     assert ckpt_losses == pytest.approx(losses, abs=1e-6)
     for name, value in weights.items():
