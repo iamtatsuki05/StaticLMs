@@ -431,7 +431,10 @@ def train(arguments: ParsedArguments) -> Path:
                 check_same_run(recorded, identity)
         elif args.should_save:  # the main process writes the run's files, under DDP too
             output_dir.mkdir(parents=True, exist_ok=True)
-            (output_dir / IDENTITY).write_text(json.dumps(identity, indent=2) + '\n')
+            # Renamed into place: another process of a DDP run that finds the file reads all of it, not an empty one.
+            partial = output_dir / f'{IDENTITY}.partial'
+            partial.write_text(json.dumps(identity, indent=2) + '\n')
+            partial.replace(output_dir / IDENTITY)
         # Written before training, so that a job killed before it stops on its own still leaves a resumable run; a
         # later chunk keeps the step of the last complete checkpoint there.
         if args.should_save and not (output_dir / INCOMPLETE).exists():
@@ -453,6 +456,15 @@ def train(arguments: ParsedArguments) -> Path:
     return saved
 
 
+def end_distributed() -> None:
+    """Wait for every process of a distributed run, then end its process group. A process that left without this
+    aborted while exiting (SIGABRT, "terminate called without an active exception") in about 1 of 20 two-process
+    gloo runs, after its work was done, which failed the job."""
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        torch.distributed.barrier()
+        torch.distributed.destroy_process_group()
+
+
 def main(argv: list[str] | None = None) -> None:
     """Train from a flat YAML, JSON or TOML file plus flags, as `staticlm train` does."""
     input_variants.register()
@@ -466,6 +478,7 @@ def main(argv: list[str] | None = None) -> None:
         transformers.utils.logging.set_verbosity_info()
     set_up_logging(training_args.get_process_log_level(), ('staticlm', 'staticlm_research'))
     train(arguments)
+    end_distributed()
 
 
 if __name__ == '__main__':

@@ -13,8 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import torch
-
 import staticlm_research.train as module
 from staticlm_research.trainer import ResearchTrainer
 from tests.cli.distributed_worker import run_workers
@@ -53,8 +51,7 @@ def main(config_path: str, out_dir: str, clock_mode: str) -> None:
     ResearchTrainer._save_checkpoint = recording_save  # type: ignore[method-assign]
     module.train(module.parse_arguments([config_path]))
     (Path(out_dir) / f'rank{rank}.json').write_text(json.dumps({'logs': logged, 'saves': saves}))
-    if torch.distributed.is_initialized():
-        torch.distributed.destroy_process_group()
+    module.end_distributed()  # as main does
 
 
 if __name__ == '__main__':
