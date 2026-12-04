@@ -328,10 +328,11 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
     (float32, chunks of 16), from the same weights. Under bf16 autocast a change as small as rounding the
     recurrence's inputs to bf16 moves the logits by about 1% and some gradients by 4-7% (measured on an A100), so
     the bound is that change itself: the plain kernel fed the same bf16-rounded inputs. FLA may differ from the plain
-    kernel by at most 2x that in the logits and in the median gradient. A kernel that only rounds stays at 1.0-1.4x
-    (the plain kernel standing in for FLA on a CPU, six seeds; FLA with chunks of 64 on an A100: 1.1x and 1.0x);
-    a sign error or swapped a and b reach 2.7-15x. Errors at chunk edges stay near 1.4-1.9x here and are the
-    float32 test's to catch."""
+    kernel by at most 2x that in the logits and in the median gradient. FLA measured on an A100 at seeds 0-3:
+    1.04-1.54x (logits) and 0.93-1.94x (median gradient; seed 0, this test's: 1.04-1.08x and 0.93-0.95x); a sign
+    error or swapped a and b reach 2.7-15x (defects put into the plain kernel on a CPU). This test checks that FLA
+    stays at the size of bf16 rounding and catches those; errors at chunk edges (1.4-1.9x here) are the float32
+    test's to catch."""
     models = {}
     for kernel in RWKV7_KERNELS:
         torch.manual_seed(0)
