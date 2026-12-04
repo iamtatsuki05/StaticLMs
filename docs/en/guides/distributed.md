@@ -81,7 +81,9 @@ Constraints (each an error otherwise):
 - `vocab_size` large enough that every process holds rows of a `learned` output layer.
 - Training only: the split model returns each process's slice of the logits, so generate and score with the saved model.
 
-accelerate takes a `parallelism_config` only on GPUs; on CPU processes it is an error from accelerate. The speed on GPUs has not been measured yet.
+accelerate takes a `parallelism_config` only on GPUs; on CPU processes it is an error from accelerate.
+
+On GPUs it has been measured at 2 processes only, on one node of two NVIDIA RTX PRO 6000 Blackwell GPUs with the P1 `lfm2` body at size S4 (width 384, 6 layers). With a global batch of 128 blocks of 512 tokens, bf16, 120 steps and two rounds, tensor parallelism trained 0.25M tokens per second, 0.77 times one GPU. DDP trained 0.65M (2.0 times) and 1.12M with `torch_compile` (3.5 times). At this size DDP is the faster choice. The comparison at 4 processes and at the largest sizes waits for free GPUs. In float32 (TF32 off, global batch 64, 200 steps), the loss followed the one-GPU run. For `lfm2` S4 it stayed within a relative 1.3e-5 at every step, with a dev loss of 5.68111 against 5.68119. For the Llama body of the same size it agreed within 3e-7 for 30 steps. After that the two runs drifted apart by up to 2.4e-3 at steps where the gradient norm jumped, with a dev loss of 6.21822 against 6.22266.
 
 ## DeepSpeed
 

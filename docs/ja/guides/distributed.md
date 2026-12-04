@@ -81,7 +81,9 @@ torchrun --standalone --nproc_per_node=2 --no-python staticlm train path/to/tens
 - `learned` の出力層では、全プロセスが行を持てるだけの `vocab_size` が必要です。
 - 学習専用です。分けたモデルは各プロセスの分の logits を返すので、生成と評価は保存したモデルで行います。
 
-accelerate が `parallelism_config` を受け付けるのは GPU のときだけで、CPU のプロセスでは accelerate のエラーになります。GPU での速度はまだ測っていません。
+accelerate が `parallelism_config` を受け付けるのは GPU のときだけで、CPU のプロセスでは accelerate のエラーになります。
+
+GPU では 2 プロセスでしか測っていません。条件は、NVIDIA RTX PRO 6000 Blackwell 2 枚の 1 ノードで、P1 の `lfm2` 本体のサイズ S4(幅 384、6 層)です。全体 batch 128(512 トークンのブロック)、bf16、120 step を 2 回測りました。Tensor Parallel は毎秒 0.25M トークンで、GPU 1 枚の 0.77 倍でした。DDP は 0.65M(2.0 倍)、`torch_compile` つきでは 1.12M(3.5 倍)です。このサイズでは DDP のほうが速く、4 プロセスと最大のサイズでの比較は GPU が空くまで待ちます。float32(TF32 なし、全体 batch 64、200 step)では、loss は GPU 1 枚の run に沿いました。`lfm2` S4 は全 step で相対 1.3e-5 以内で、dev loss は 5.68111 対 5.68119 でした。同じサイズの Llama 本体は 30 step まで 3e-7 以内で一致しました。その後、勾配の norm が跳ねた step で最大 2.4e-3 まで離れ、dev loss は 6.21822 対 6.22266 でした。
 
 ## DeepSpeed
 
