@@ -319,3 +319,36 @@ def test_an_unknown_name_lists_the_names_of_the_model() -> None:
         "'body.conv', 'body.full_attention', 'output'",
     ):
         parameter_components(_lfm2(), {'body.attention': 2.0})
+
+
+@pytest.mark.parametrize(
+    ('use_muon', 'multipliers'),
+    [(True, {'body': 2.0}), (False, {'input': 2.0, 'body': 2.0, 'output': 2.0})],
+)
+def test_the_logged_rates_stay_unscaled_when_every_first_group_is_scaled(
+    train_config: dict[str, Any], parse: Parse, use_muon: bool, multipliers: dict[str, float]
+) -> None:
+    # A learned input and output leave Muon only the body's matrices, all scaled; scaling every part leaves no
+    # unscaled group at all.
+    train_config.update(
+        config_overrides='input_embedding=learned', text_config_overrides='n_embd=32,n_layer=1,n_head=2,n_positions=8'
+    )
+    training = {'max_steps': 4, 'logging_steps': 1, 'use_muon': use_muon, 'muon_learning_rate': 0.01}
+    logs = []
+    for given in (multipliers, None):
+        trainer = build_trainer(parse(train_config | training | {'learning_rate_multipliers': given}))
+        trainer.train()
+        logs.append([e for e in trainer.state.log_history if 'loss' in e])
+    for scaled, plain in zip(*logs, strict=True):
+        assert scaled['learning_rate'] == pytest.approx(plain['learning_rate'])
+        if use_muon:
+            assert scaled['muon_learning_rate'] == pytest.approx(plain['muon_learning_rate'])
+
+
+def test_multipliers_refuse_an_optimizer_given_to_the_trainer(train_config: dict[str, Any], parse: Parse) -> None:
+    arguments = parse(train_config | {'learning_rate_multipliers': {'input': 2.0}})
+    plain = build_trainer(parse(train_config))
+    assert plain.model is not None
+    optimizer = torch.optim.AdamW(plain.model.parameters())
+    with pytest.raises(ValueError, match='cannot apply to one given'):
+        StaticLMTrainer(model=plain.model, args=arguments.training_args, optimizers=(optimizer, None))
