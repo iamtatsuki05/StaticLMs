@@ -79,6 +79,7 @@ from typing import Any
 import numpy as np
 import pyarrow.compute as pc
 import torch
+from datasets import Dataset
 from safetensors.torch import load_file, save_file
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -134,6 +135,7 @@ def dev_blocks(validation_file: str, tokenizer: PreTrainedTokenizerBase, count: 
     """`(N, BLOCK)` ids of the first `count` blocks of the file, cut as `staticlm eval` cuts them."""
     args = DataArguments(validation_file=validation_file, block_size=BLOCK)
     blocks = load_blocks(args, 'validation', tokenizer, BLOCK, count)
+    assert isinstance(blocks, Dataset)  # cut from text
     return torch.tensor(list(blocks['input_ids']), dtype=torch.long)
 
 

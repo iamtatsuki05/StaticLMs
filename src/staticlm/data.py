@@ -7,18 +7,20 @@ batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF
 `streaming`.
 
 `save_token_blocks` stores such blocks in a token block directory, with each id in the smallest unsigned integer that
-holds the vocabulary, and `read_token_blocks` reads one or several of them, memory-mapped, in place of the text.
-`load_blocks` takes the blocks of a split from whichever of the two the arguments name.
+holds the vocabulary, and `read_token_blocks` reads one or several of them, memory-mapped, in place of the text;
+`read_joined_token_blocks` reads every few consecutive stored blocks as one longer block (`JoinedBlocks`).
+`load_blocks` takes the blocks of a split from whichever the arguments name.
 """
 
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from datasets import (
@@ -33,6 +35,7 @@ from datasets import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.dataclasses import dataclass
+from torch.utils.data import Dataset as TorchDataset
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
@@ -164,6 +167,17 @@ class DataArguments:
             'validation_file, streaming, packing and the others of TEXT_ARGUMENTS).',
         ),
     ] = None
+    join_token_blocks: Annotated[
+        bool,
+        Field(
+            description='Read each block of block_size tokens as consecutive blocks of the token block directories '
+            'joined, block_size being a multiple of their block size (2048 from blocks of 512). A directory of n '
+            'blocks gives n // k blocks of k = block_size / its block size; nothing is copied. A joined block equals '
+            'the block that cutting the text at block_size gives, shifted, except where it spans the end of a batch '
+            'of 1,000 texts: the tokens after the last full stored block of the batch (fewer than one stored block) '
+            'were dropped, so a text is cut short there and the next one starts without the end token between them.'
+        ),
+    ] = False
 
     TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (
         'dataset_name',
@@ -183,6 +197,8 @@ class DataArguments:
             given = [name for name in self.TEXT_ARGUMENTS if getattr(self, name) != getattr(type(self), name)]
             if given:
                 raise ValueError(f'{given} read or cut text, so are not combined with token block directories')
+        elif self.join_token_blocks:
+            raise ValueError('join_token_blocks joins the blocks of token block directories; name some to read')
         files = self.data_files()
         if self.dataset_name is not None and files:
             raise ValueError(f'set dataset_name or data files, not both: got {self.dataset_name!r} and {files}')
@@ -408,6 +424,56 @@ def save_token_blocks(blocks: Dataset, info: TokenBlocksInfo, output_dir: Path) 
     incomplete.rename(output_dir / TOKEN_BLOCKS_INFO)
 
 
+def _token_block_parts(
+    directories: Sequence[str],
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    join: bool,
+) -> list[Dataset]:
+    """The blocks of each token block directory, memory-mapped, after the checks of `read_token_blocks` (with `join`,
+    of `read_joined_token_blocks`)."""
+    expected = {
+        'vocab_size': len(tokenizer),
+        'vocab_sha256': vocabulary_sha256(tokenizer),
+        'add_special_tokens': add_special_tokens,
+    }
+    parts = []
+    for directory in directories:
+        info_file = Path(directory) / TOKEN_BLOCKS_INFO
+        if not info_file.is_file():
+            raise FileNotFoundError(
+                f'{directory} has no {TOKEN_BLOCKS_INFO}: not a token block directory written to the end'
+            )
+        info = TokenBlocksInfo.model_validate_json(info_file.read_text())
+        if join and block_size % info.block_size:
+            raise ValueError(
+                f'{directory} holds blocks of {info.block_size} tokens, so cannot be joined into blocks of '
+                f'{block_size}: block_size must be a multiple of {info.block_size}'
+            )
+        wrong = [
+            f'{name} {getattr(info, name)!r} where the run has {value!r}'
+            for name, value in (expected if join else expected | {'block_size': block_size}).items()
+            if getattr(info, name) != value
+        ]
+        if wrong:
+            hint = ''
+            if not join and info.block_size != block_size and block_size % info.block_size == 0:
+                hint = f'; join_token_blocks true reads {block_size // info.block_size} of its blocks as one'
+            raise ValueError(f'{directory} was made for another run: {"; ".join(wrong)}{hint}')
+        part = load_from_disk(directory)
+        if len(part) != info.blocks:
+            raise ValueError(f'{directory} holds {len(part)} blocks, but its {TOKEN_BLOCKS_INFO} says {info.blocks}')
+        parts.append(part)
+    return parts
+
+
+def _check_ids(blocks: Dataset, tokenizer: PreTrainedTokenizerBase) -> None:
+    largest = pc.max(pc.list_flatten(blocks.with_format('arrow')['input_ids'])).as_py()
+    if largest is not None and largest >= len(tokenizer):
+        raise ValueError(f'the token blocks hold id {largest}, outside the vocabulary of {len(tokenizer)} tokens')
+
+
 def read_token_blocks(
     directories: Sequence[str],
     tokenizer: PreTrainedTokenizerBase,
@@ -424,36 +490,77 @@ def read_token_blocks(
         ValueError: A directory was made with another vocabulary, block size or `add_special_tokens`, or holds
             another number of blocks than its info says, or a block read holds an id outside the vocabulary.
     """
-    expected = {
-        'vocab_size': len(tokenizer),
-        'vocab_sha256': vocabulary_sha256(tokenizer),
-        'block_size': block_size,
-        'add_special_tokens': add_special_tokens,
-    }
-    parts = []
-    for directory in directories:
-        info_file = Path(directory) / TOKEN_BLOCKS_INFO
-        if not info_file.is_file():
-            raise FileNotFoundError(
-                f'{directory} has no {TOKEN_BLOCKS_INFO}: not a token block directory written to the end'
-            )
-        info = TokenBlocksInfo.model_validate_json(info_file.read_text())
-        wrong = [
-            f'{name} {getattr(info, name)!r} where the run has {value!r}'
-            for name, value in expected.items()
-            if getattr(info, name) != value
-        ]
-        if wrong:
-            raise ValueError(f'{directory} was made for another run: {"; ".join(wrong)}')
-        part = load_from_disk(directory)
-        if len(part) != info.blocks:
-            raise ValueError(f'{directory} holds {len(part)} blocks, but its {TOKEN_BLOCKS_INFO} says {info.blocks}')
-        parts.append(part)
+    parts = _token_block_parts(directories, tokenizer, block_size, add_special_tokens, join=False)
     blocks = first_blocks(concatenate_datasets(parts), count)
     assert isinstance(blocks, Dataset)
-    largest = pc.max(pc.list_flatten(blocks.with_format('arrow')['input_ids'])).as_py()
-    if largest is not None and largest >= len(tokenizer):
-        raise ValueError(f'the token blocks hold id {largest}, outside the vocabulary of {len(tokenizer)} tokens')
+    _check_ids(blocks, tokenizer)
+    return blocks
+
+
+class JoinedBlocks(TorchDataset[dict[str, list[int]]]):
+    """Blocks of `per` consecutive stored blocks each, read from `stored` (the blocks of one or more token block
+    directories, concatenated) when asked for, without a copy of the data.
+
+    No block spans two directories: a directory of `n` stored blocks gives the first `n // per` blocks, and its last
+    `n % per` stored blocks are not read. Pickled for a dataloader worker, it carries the memory-mapped `stored` and
+    one number per directory.
+    """
+
+    def __init__(self, stored: Dataset, sizes: Sequence[int], per: int, count: int | None = None) -> None:
+        self.stored, self.per = stored, per
+        # The row of `stored` that holds each directory's first block, and the joined blocks of each directory and
+        # the ones before it.
+        self.firsts = np.cumsum([0, *sizes[:-1]])
+        ends = np.cumsum(np.asarray(sizes) // per)
+        self.ends = ends if count is None else np.minimum(ends, count)
+
+    def __len__(self) -> int:
+        return int(self.ends[-1]) if len(self.ends) else 0
+
+    def first_row(self, index: int) -> int:
+        """The row of `stored` that holds the first stored block of block `index`."""
+        directory = int(np.searchsorted(self.ends, index, side='right'))
+        before = int(self.ends[directory - 1]) if directory else 0
+        return int(self.firsts[directory]) + (index - before) * self.per
+
+    def __getitem__(self, index: int) -> dict[str, list[int]]:
+        if not -len(self) <= index < len(self):
+            raise IndexError(f'block {index} of {len(self)}')
+        start = self.first_row(index % len(self))
+        return {
+            'input_ids': [token for block in self.stored[start : start + self.per]['input_ids'] for token in block]
+        }
+
+    def __iter__(self) -> Iterator[dict[str, list[int]]]:
+        return (self[index] for index in range(len(self)))
+
+
+def read_joined_token_blocks(
+    directories: Sequence[str],
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    count: int | None,
+) -> JoinedBlocks:
+    """The first `count` blocks of `block_size` tokens that joining consecutive blocks of the token block directories
+    gives (`JoinedBlocks`), read in the order given.
+
+    Raises:
+        FileNotFoundError: As `read_token_blocks`.
+        ValueError: As `read_token_blocks`, or the directories hold blocks of a size that `block_size` is not a
+            multiple of, or of different sizes.
+    """
+    parts = _token_block_parts(directories, tokenizer, block_size, add_special_tokens, join=True)
+    sizes = {part.features['input_ids'].length for part in parts}
+    if len(sizes) > 1:
+        raise ValueError(f'the token block directories hold blocks of different sizes {sorted(sizes)}; join one size')
+    stored = concatenate_datasets(parts)
+    blocks = JoinedBlocks(stored, [len(part) for part in parts], block_size // sizes.pop(), count)
+    if len(blocks):
+        last = len(blocks) - 1
+        used = first_blocks(stored, blocks.first_row(last) + blocks.per)
+        assert isinstance(used, Dataset)
+        _check_ids(used, tokenizer)
     return blocks
 
 
@@ -463,9 +570,10 @@ def load_blocks(
     tokenizer: PreTrainedTokenizerBase,
     block_size: int,
     count: int | None,
-) -> TextDataset:
-    """The first `count` blocks of `split`: read from its token block directories (`read_token_blocks`) when `args`
-    name any, else tokenized and cut from the text (`tokenize_into_blocks`).
+) -> TextDataset | JoinedBlocks:
+    """The first `count` blocks of `split`: read from its token block directories (`read_token_blocks`, or with
+    `join_token_blocks` `read_joined_token_blocks`) when `args` name any, else tokenized and cut from the text
+    (`tokenize_into_blocks`).
 
     Raises:
         ValueError: `args` name token block directories, but none for `split`.
@@ -475,4 +583,5 @@ def load_blocks(
         return first_blocks(tokenize_into_blocks(load_raw_dataset(args, split), tokenizer, block_size, args), count)
     if split not in directories:
         raise ValueError(f'the run reads token blocks, so needs {split}_blocks for its {split} blocks')
-    return read_token_blocks(directories[split], tokenizer, block_size, args.add_special_tokens, count)
+    read = read_joined_token_blocks if args.join_token_blocks else read_token_blocks
+    return read(directories[split], tokenizer, block_size, args.add_special_tokens, count)

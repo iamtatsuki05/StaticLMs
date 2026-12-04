@@ -43,7 +43,7 @@ from staticlm.cli.train import (
     log_model,
     save_final_model,
 )
-from staticlm.data import TextDataset
+from staticlm.data import JoinedBlocks, TextDataset
 from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForMaskedLM,
     StaticLMHeadModel,
@@ -301,14 +301,16 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         check_whole_spans(data_args.block_size, model.config.span_length)
         if data_args.train_sources is not None:
             raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not train_sources')
+        if data_args.join_token_blocks:
+            raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not joined ones')
     inputs = build_training_inputs(model, model_args, data_args, args)
     train_dataset = inputs.train_dataset
     count = data_args.max_train_samples
-    if count is not None and isinstance(train_dataset, Dataset) and len(train_dataset) < count:
+    if count is not None and isinstance(train_dataset, Dataset | JoinedBlocks) and len(train_dataset) < count:
         # first_blocks takes what there is; a budget must not shrink without a word.
         raise ValueError(f'max_train_samples is {count} blocks, but the training data hold {len(train_dataset)}')
     if isinstance(model, SpanLM):
-        assert not isinstance(train_dataset, SourceStream)
+        assert not isinstance(train_dataset, SourceStream | JoinedBlocks)
         model.fit_to_data(fit_sample(train_dataset, args.seed))
     trainer = ResearchTrainer(
         model=model,

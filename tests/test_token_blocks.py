@@ -1,4 +1,5 @@
 import json
+import pickle
 import shutil
 import sys
 from pathlib import Path
@@ -17,6 +18,7 @@ from staticlm.data import (
     TokenBlocksInfo,
     load_blocks,
     load_raw_dataset,
+    read_joined_token_blocks,
     read_token_blocks,
     save_token_blocks,
     token_id_type,
@@ -194,7 +196,9 @@ def test_blocks_of_another_vocabulary_block_size_or_special_tokens_are_refused(
         read_token_blocks([directory], larger, 8, True, None)
     with pytest.raises(ValueError, match=r"made for another run: vocab_sha256 '[0-9a-f]{64}' where the run has"):
         read_token_blocks([directory], swapped, 8, True, None)
-    with pytest.raises(ValueError, match='made for another run: block_size 8 where the run has 16$'):
+    with pytest.raises(ValueError, match='made for another run: block_size 8 where the run has 12$'):
+        read_token_blocks([directory], tokenizer, 12, True, None)
+    with pytest.raises(ValueError, match='block_size 8 where the run has 16; join_token_blocks true reads 2 of its'):
         read_token_blocks([directory], tokenizer, 16, True, None)
     with pytest.raises(ValueError, match='made for another run: add_special_tokens True where the run has False$'):
         read_token_blocks([directory], tokenizer, 8, False, None)
@@ -271,3 +275,109 @@ def test_a_split_without_token_blocks_is_refused_when_the_other_has_some(tokeniz
     args = DataTrainingArguments(train_blocks=['blocks'])
     with pytest.raises(ValueError, match='the run reads token blocks, so needs validation_blocks for its validation'):
         load_blocks(args, 'validation', tokenizer, 8, None)
+
+
+def _joined(blocks: list[list[int]]) -> list[int]:
+    return [token for block in blocks for token in block]
+
+
+def _batch_tokens(text: Path, tokenizer: BertTokenizer) -> list[list[int]]:
+    """The tokens of each batch of 1,000 texts of `text`, special tokens included, as `group_texts` concatenates them."""
+    lines = text.read_text().splitlines()
+    ids = tokenizer(lines, return_attention_mask=False, return_token_type_ids=False)['input_ids']
+    return [[token for row in ids[start : start + 1000] for token in row] for start in range(0, len(ids), 1000)]
+
+
+def test_joined_blocks_are_the_text_cut_at_the_larger_size_except_at_the_seams(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    text = _write_lines(tmp_path / 'train.txt', 4500, seed=3)
+    stored = _text_blocks(text, tokenizer, block_size=4)
+    joined = list(
+        read_joined_token_blocks([str(_tokenize(tmp_path, text, 'a', block_size=4))], tokenizer, 16, True, None)
+    )
+
+    assert len(joined) == len(stored) // 4
+    assert [row['input_ids'] for row in joined] == [_joined(stored[4 * i : 4 * i + 4]) for i in range(len(joined))]
+    assert all(type(token) is int for token in joined[0]['input_ids'])
+
+    # Within the first batch of 1,000 texts, the blocks are those of the text cut at 16.
+    batches = _batch_tokens(text, tokenizer)
+    cut_at_16 = _text_blocks(text, tokenizer, block_size=16)
+    first = len(batches[0]) // 16
+    assert [row['input_ids'] for row in joined[:first]] == cut_at_16[:first]
+
+    # Everywhere, a block is a run of the texts' tokens, except where it spans the end of a batch whose last
+    # len % 4 tokens (fewer than a stored block, the last text's [SEP] among them) were dropped.
+    stream = [token for batch in batches for token in batch]
+    kept: list[int] = []  # the position in `stream` of each token of the stored blocks
+    ends: list[tuple[int, int]] = []  # each batch end inside a joined block: its position in the kept tokens, dropped
+    for batch, tokens in enumerate(batches):
+        start = sum(map(len, batches[:batch]))
+        whole = len(tokens) // 4 * 4
+        kept += range(start, start + whole)
+        if len(tokens) % 4 and len(kept) % 16:
+            ends.append((len(kept), len(tokens) % 4))
+    seams = []
+    for i, row in enumerate(joined):
+        positions = kept[16 * i : 16 * i + 16]
+        assert row['input_ids'] == [stream[p] for p in positions]
+        gaps = [j for j in range(1, 16) if positions[j] != positions[j - 1] + 1]
+        if gaps:
+            (gap,) = gaps
+            dropped = positions[gap] - positions[gap - 1] - 1
+            assert 1 <= dropped < 4 and stream[positions[gap] - 1] == tokenizer.sep_token_id
+            assert row['input_ids'][gap] == tokenizer.cls_token_id
+            seams.append((16 * i + gap, dropped))
+    assert seams == [end for end in ends if end[0] < 16 * len(joined)]
+    assert len(seams) >= 2
+
+
+def test_each_directory_gives_the_floor_of_its_blocks_over_k_and_no_block_spans_two(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    texts = [_write_lines(tmp_path / f'{name}.txt', lines, seed=4) for lines, name in ((300, 'a'), (310, 'b'))]
+    directories = [str(_tokenize(tmp_path, text, text.stem, block_size=4)) for text in texts]
+    stored = [_text_blocks(text, tokenizer, block_size=4) for text in texts]
+    assert all(len(blocks) % 4 for blocks in stored)  # each directory leaves blocks out
+
+    def read(count: int | None) -> list[list[int]]:
+        return [row['input_ids'] for row in read_joined_token_blocks(directories, tokenizer, 16, True, count)]
+
+    expected = [_joined(blocks[4 * i : 4 * i + 4]) for blocks in stored for i in range(len(blocks) // 4)]
+    assert len(expected) == len(stored[0]) // 4 + len(stored[1]) // 4
+    assert read(None) == expected
+    assert read(len(stored[0]) // 4 + 2) == expected[: len(stored[0]) // 4 + 2]
+    assert read(3) == expected[:3]
+    assert read(10**6) == expected
+
+
+def test_joined_blocks_pickle_without_their_data(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    directory = str(_tokenize(tmp_path, _write_lines(tmp_path / 'a.txt', 3000, seed=0), 'a', block_size=4))
+    blocks = read_joined_token_blocks([directory], tokenizer, 16, True, None)
+    data = pickle.dumps(blocks)
+    assert len(data) < 16 * len(blocks) / 4  # a dataloader worker gets the memory map, not a copy
+    copy = pickle.loads(data)
+    assert len(copy) == len(blocks) and copy[len(blocks) - 1] == blocks[-1]
+    with pytest.raises(IndexError):
+        blocks[len(blocks)]
+
+
+def test_a_block_size_that_is_not_a_multiple_of_the_stored_one_is_refused(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    directory = str(_tokenize(tmp_path, _write_lines(tmp_path / 'a.txt', 30, seed=1), 'a', block_size=4))
+    for block_size in (10, 2):
+        with pytest.raises(ValueError, match=f'blocks of 4 tokens, so cannot be joined into blocks of {block_size}'):
+            read_joined_token_blocks([directory], tokenizer, block_size, True, None)
+    eight = str(_tokenize(tmp_path, _write_lines(tmp_path / 'b.txt', 30, seed=1), 'b'))
+    with pytest.raises(ValueError, match=r'blocks of different sizes \[4, 8\]'):
+        read_joined_token_blocks([directory, eight], tokenizer, 16, True, None)
+    with pytest.raises(ValueError, match='made for another run: add_special_tokens True where the run has False$'):
+        read_joined_token_blocks([directory], tokenizer, 16, False, None)
+
+
+def test_join_token_blocks_needs_token_block_directories() -> None:
+    with pytest.raises(ValueError, match='join_token_blocks joins the blocks of token block directories'):
+        DataArguments(validation_file='valid.txt', join_token_blocks=True)
+    assert DataTrainingArguments(train_blocks=['a'], validation_blocks=['b'], join_token_blocks=True)
