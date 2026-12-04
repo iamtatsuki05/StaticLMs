@@ -191,7 +191,7 @@ def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Te
         from fla.ops.rwkv7 import chunk_rwkv7
     except ImportError as error:
         raise ImportError(
-            "rwkv7_kernel='fla' needs flash-linear-attention's kernels: pip install 'fla-core>=0.6.0' (or the "
+            "rwkv7_kernel='fla' needs flash-linear-attention's kernels: pip install 'fla-core>=0.6.0,<0.7' (or the "
             "staticlm extra 'fla'), on a machine with CUDA and Triton"
         ) from error
     k, v, a, b = (t.to(q.dtype) for t in (k, v, a, b))

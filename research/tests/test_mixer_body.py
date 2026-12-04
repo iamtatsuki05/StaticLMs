@@ -266,7 +266,7 @@ def test_an_unknown_rwkv7_kernel_is_refused() -> None:
 def test_the_fla_kernel_without_fla_says_what_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, 'fla.ops.rwkv7', None)
     x = torch.randn(1, 4, 2, 16)
-    with pytest.raises(ImportError, match=r"pip install 'fla-core>=0.6.0'"):
+    with pytest.raises(ImportError, match=r"pip install 'fla-core>=0.6.0,<0.7'"):
         fla_rwkv7(x, x, x, -x.abs(), x, x)
 
 
@@ -313,12 +313,13 @@ FLA_TEST = pytest.mark.skipif(
     not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core"
 )
 FLA_TIMEOUT = pytest.mark.timeout(900)  # Triton compiles and tunes the kernels for each new shape
+FLA_LENGTHS = pytest.mark.parametrize('length', [10, 133], ids=['shorter-than-a-chunk', 'across-8-chunk-edges'])
 
 
 @FLA_TEST
 @FLA_TIMEOUT
 @pytest.mark.parametrize('compiled', [False, True], ids=['eager', 'compiled'])
-@pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
+@FLA_LENGTHS
 def test_the_fla_kernel_trains_as_the_plain_kernel(
     length: int, compiled: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,8 +328,10 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
     (float32, chunks of 16), from the same weights. Under bf16 autocast a change as small as rounding the
     recurrence's inputs to bf16 moves the logits by about 1% and some gradients by 4-7% (measured on an A100), so
     the bound is that change itself: the plain kernel fed the same bf16-rounded inputs. FLA may differ from the plain
-    kernel by at most 1.5x that in the logits and in the median gradient, and 3x in the largest gradient error
-    (measured on an A100: 1.1x, 1.0x and 1.1-1.9x); a wrong recurrence differs by orders of magnitude."""
+    kernel by at most 2x that in the logits and in the median gradient. A kernel that only rounds stays at 1.0-1.4x
+    (the plain kernel standing in for FLA on a CPU, six seeds; FLA with chunks of 64 on an A100: 1.1x and 1.0x);
+    a sign error or swapped a and b reach 2.7-15x. Errors at chunk edges stay near 1.4-1.9x here and are the
+    float32 test's to catch."""
     models = {}
     for kernel in RWKV7_KERNELS:
         torch.manual_seed(0)
@@ -341,25 +344,26 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
     models['dplr_chunked'].zero_grad()
 
     def rounded(*inputs: torch.Tensor) -> torch.Tensor:
-        q, k, v, log_w, a, b = (t if t is inputs[3] else t.to(torch.bfloat16) for t in inputs)
-        return dplr_chunked(q, k, v, log_w, a, b)
+        q, k, v, a, b = (inputs[i].to(torch.bfloat16) for i in (0, 1, 2, 4, 5))
+        return dplr_chunked(q, k, v, inputs[3], a, b)
 
     monkeypatch.setattr('staticlm_research.mixer_body.dplr_chunked', rounded)
     rounded_logits, rounded_grads = _train_step(models['dplr_chunked'], x)
     assert fla_grads.keys() == grads.keys()
-    assert _relative(fla_logits, logits) < 1.5 * _relative(rounded_logits, logits)
+    assert _relative(fla_logits, logits) < 2 * _relative(rounded_logits, logits)
     fla_errors = sorted(_relative(fla_grads[n], grads[n]) for n in grads)
     rounded_errors = sorted(_relative(rounded_grads[n], grads[n]) for n in grads)
-    assert fla_errors[len(grads) // 2] < 1.5 * rounded_errors[len(grads) // 2]
-    assert fla_errors[-1] < 3 * rounded_errors[-1]
+    assert fla_errors[len(grads) // 2] < 2 * rounded_errors[len(grads) // 2]
 
 
 @FLA_TEST
 @FLA_TIMEOUT
-@pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
+@FLA_LENGTHS
 def test_the_fla_kernel_in_float32_is_the_chunked_recurrence(length: int) -> None:
     """The recurrence alone in float32, outputs and the gradients of all six inputs; tolerance 2e-3 relative (the
-    kernel's tensor-core products round to TF32, 2^-11 = 4.9e-4)."""
+    kernel's tensor-core products round to TF32, 2^-11 = 4.9e-4). This test catches a wrong chunk edge (a state
+    carried one position off, or a chunk's first position dropped: 0.29-0.39 at 133 positions) and a wrong sign
+    (about 2), measured with defects put into the plain kernel."""
     generator = torch.Generator(device='cuda').manual_seed(0)
     shape = (2, 3, length, 64)
 
