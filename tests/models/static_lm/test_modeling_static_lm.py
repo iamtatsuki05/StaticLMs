@@ -553,6 +553,37 @@ def test_activation_checkpointing_keeps_loss_and_gradients(output_embedding: str
         torch.testing.assert_close(grads[1][name], grad, msg=name)
 
 
+def _saved_for_backward(model: StaticLMForCausalLM, x: torch.Tensor) -> int:
+    """Bytes of the tensors the forward pass keeps for backward, each storage counted once."""
+    storages: dict[int, int] = {}
+
+    def keep(tensor: torch.Tensor) -> torch.Tensor:
+        storages[tensor.untyped_storage().data_ptr()] = tensor.untyped_storage().nbytes()
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(keep, lambda tensor: tensor):
+        model.model(x).last_hidden_state.sum().backward()
+    return sum(storages.values())
+
+
+def test_checkpointing_every_other_block_keeps_about_half_the_bodys_activations() -> None:
+    x = torch.randint(0, V, (2, 16))
+    saved = {}
+    for every in (None, 2, 1):
+        model = make_model('static_small', num_hidden_layers=4).train()
+        if every is not None:
+            model.activation_checkpointing_enable(every_n_layers=every)
+            assert [block.gradient_checkpointing for block in model.model.text_model.h] == [
+                i % every == 0 for i in range(4)
+            ]
+        saved[every] = _saved_for_backward(model, x)
+    # A checkpointed block keeps only its input, which the block before it keeps anyway when it is not
+    # checkpointed, so every other block saves a little over half of what every block saves (0.55 at 4 x 256 and
+    # 8 x 512 with blocks of 512 tokens).
+    assert saved[None] > saved[2] > saved[1]
+    assert 0.45 < (saved[None] - saved[2]) / (saved[None] - saved[1]) < 0.6
+
+
 def test_bert_body_ignores_padding_and_attends_both_ways() -> None:
     torch.manual_seed(0)
     model = StaticLMModel(make_config('static', text_config=BERT), torch.randn(V, D)).eval()

@@ -153,3 +153,38 @@ def test_settings_tensor_parallelism_cannot_run_are_refused(
     train_config.update({'parallelism_config': {'tp_size': 2}} | settings)
     with pytest.raises(ValueError, match=match):
         parse(train_config)
+
+
+def test_tensor_parallel_training_with_learning_rate_multipliers_equals_one_process(
+    train_config: dict[str, Any], tmp_path: Path
+) -> None:
+    write_text(Path(train_config['train_file']), np.random.default_rng(1).integers(FIRST_WORD_ID, 40, (200, 100)))
+    del train_config['model_type'], train_config['config_overrides'], train_config['text_config_overrides']
+    train_config.update(
+        config_name=_model_config(tmp_path, 'lfm2', 'learned'),
+        max_steps=4,
+        logging_steps=1,
+        per_device_train_batch_size=8,
+        weight_decay=0.01,
+        learning_rate_multipliers={'input': 3.0, 'body.conv': 2.0, 'output': 0.5},
+    )
+    single = run_workers(train_config | {'output_dir': str(tmp_path / 'one')}, tmp_path / 'one', 1, num_batches=0)
+    split = run_workers(
+        train_config | {'output_dir': str(tmp_path / 'two'), 'parallelism_config': {'tp_size': 2}},
+        tmp_path / 'two',
+        2,
+        num_batches=0,
+        worker=str(Path(__file__).with_name('tensor_parallel_worker.py')),
+        pythonpath=(Path(__file__).parents[2],),
+    )
+    unscaled = run_workers(
+        {k: v for k, v in train_config.items() if k != 'learning_rate_multipliers'}
+        | {'output_dir': str(tmp_path / 'plain')},
+        tmp_path / 'plain',
+        1,
+        num_batches=0,
+    )
+    expected = _losses(single[0], 'loss')
+    assert _losses(unscaled[0], 'loss')[1:] != pytest.approx(expected[1:], rel=1e-4)  # the multipliers took effect
+    for rank in split:
+        np.testing.assert_allclose(_losses(rank, 'loss'), expected, rtol=2e-5)

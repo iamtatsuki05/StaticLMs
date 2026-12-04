@@ -322,6 +322,11 @@ OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
 scores against the rows its input namesake reads; `tied` scores against the `learned` input's table. Adding a mode is
 one entry."""
 
+BODY_LAYER_KINDS: dict[str, str] = {}
+"""For a Transformer (by `model_type`) whose config lists the kind of each of its `layers` under another name than
+transformers' `layer_types`, that name. Adding a body is one entry; `StaticLMPreTrainedModel.component_modules`
+reads it."""
+
 
 def _holds_static_table(config: StaticLMConfig) -> bool:
     """Whether the body holds `static_table`: its input reads it, or the output reads it for want of a table of its
@@ -454,11 +459,36 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     _supports_sdpa = True
     card_pipeline_tag: ClassVar[str]
     """The Hub task of the model, which its card (`staticlm.model_card`) states."""
+    components: ClassVar[dict[str, tuple[str, ...]]]
+    """The parts of the model a training setting can name (`learning_rate_multipliers`), each the modules that hold
+    its parameters. Every trained parameter lies in exactly one; a tied output table lies in `input`, which holds
+    it. `component_modules` adds the kinds of blocks inside `body`."""
 
     def __init__(self, config: StaticLMConfig, *args: Any, **kwargs: Any) -> None:
         super().__init__(config, *args, **kwargs)
         # The tags transformers adds to a card when it pushes; a list per model, since push_to_hub appends to it.
         self.model_tags = ['staticlm']
+
+    def component_modules(self) -> dict[str, tuple[str, ...]]:
+        """`components`, with `body.<kind>` after `body` for each kind of block of a Transformer whose config lists
+        the kind of each of its `layers` (`layer_types`, or the field `BODY_LAYER_KINDS` names): for lfm2
+        `body.conv` and `body.full_attention`. Each kind holds its whole blocks, norms and feed-forward included;
+        what lies outside the blocks (the final norm) is only in `body`.
+        """
+        modules: dict[str, tuple[str, ...]] = {}
+        for name, paths in self.components.items():
+            modules[name] = paths
+            if name == 'body':
+                [body] = paths
+                text_config = self.config.get_text_config()
+                kinds = getattr(text_config, BODY_LAYER_KINDS.get(text_config.model_type, 'layer_types'), None)
+                layers = getattr(self.get_submodule(body), 'layers', None)
+                if isinstance(kinds, list) and isinstance(layers, nn.ModuleList) and len(kinds) == len(layers):
+                    for kind in dict.fromkeys(kinds):
+                        modules[f'body.{kind}'] = tuple(
+                            f'{body}.layers.{i}' for i, other in enumerate(kinds) if other == kind
+                        )
+        return modules
 
     def save_pretrained(
         self,
@@ -750,6 +780,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
     # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('static_table',)
     card_pipeline_tag = 'feature-extraction'
+    components: ClassVar[dict[str, tuple[str, ...]]] = {'input': ('input_embedding',), 'body': ('text_model',)}
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
@@ -933,6 +964,11 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         'output_static_table',
         'output_unit_table',
     )
+    components: ClassVar[dict[str, tuple[str, ...]]] = {
+        'input': ('model.input_embedding',),
+        'body': ('model.text_model',),
+        'output': ('lm_head',),
+    }
 
     @property
     def static_table(self) -> torch.Tensor | None:
@@ -1175,6 +1211,12 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
     # See StaticLMForCausalLM: the loss is a plain mean over the masked tokens of the batch.
     accepts_loss_kwargs = False
     card_pipeline_tag = 'fill-mask'
+    # The transform belongs to the masked head, which sentence-transformers leaves out with the output layer.
+    components: ClassVar[dict[str, tuple[str, ...]]] = {
+        'input': ('model.input_embedding',),
+        'body': ('model.text_model',),
+        'output': ('transform', 'lm_head'),
+    }
     masked_head_modules: ClassVar[tuple[str, ...]] = ('transform',)
     """The modules this head holds beside `model` and `lm_head`, which `StaticLMForCausalLM` lacks. `from_pretrained`
     tells the two heads' checkpoints apart by their weights."""
@@ -1252,6 +1294,11 @@ class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
     model: StaticLMModel
     accepts_loss_kwargs = False
     card_pipeline_tag = 'text-classification'
+    components: ClassVar[dict[str, tuple[str, ...]]] = {
+        'input': ('model.input_embedding',),
+        'body': ('model.text_model',),
+        'classifier': ('classifier',),
+    }
     # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('model.static_table',)
 

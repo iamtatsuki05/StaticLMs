@@ -6,6 +6,7 @@ DeepSpeed ZeRO through `TrainingArguments.deepspeed`. This module only turns a g
 size and rejects DeepSpeed settings that would silently change the run.
 """
 
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -91,7 +92,7 @@ def wsd_kwargs(lr_scheduler_kwargs: dict[str, Any], num_training_steps: int) -> 
 
 
 MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adafactor', 'sgd'})
-"""Values of `optim` that `use_muon` can pair with Muon."""
+"""Values of `optim` that `use_muon` can pair with Muon, and that `learning_rate_multipliers` can split into groups."""
 
 
 @dataclass
@@ -123,6 +124,12 @@ class StaticLMTrainingArguments(TrainingArguments):
             Peak learning rate of Muon; the schedule scales it like `learning_rate`.
         muon_momentum (`float`, *optional*, defaults to `0.95`):
             Momentum of Muon.
+        learning_rate_multipliers (`dict[str, float]`, *optional*):
+            Train the parameters of each named component of the model (`input`, `body`, `output`; `classifier` in
+            place of `output` for sequence classification; kinds of the body's layers such as lfm2's `body.conv`)
+            at `learning_rate` times its multiplier, and under `use_muon` its matrices at `muon_learning_rate` times
+            it. The most specific name wins; the schedule scales every rate alike. A parameter no name covers keeps
+            the rate; an unknown name is an error.
 
     The other arguments are those of `transformers.TrainingArguments`.
     """
@@ -168,6 +175,19 @@ class StaticLMTrainingArguments(TrainingArguments):
         default=0.02, metadata={'help': 'Peak learning rate of Muon; the schedule scales it like learning_rate.'}
     )
     muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
+    learning_rate_multipliers: dict[str, float] | str | None = field(
+        default=None,
+        metadata={
+            'help': 'Train the parameters of each named component of the model (input, body, output; classifier in '
+            "place of output for sequence classification; kinds of the body's layers such as lfm2's body.conv) at "
+            'learning_rate times its multiplier, and under use_muon its matrices at muon_learning_rate times it, for '
+            'example {"input": 3}. The most specific name wins; the schedule scales every rate alike. A parameter no '
+            'name covers keeps the rate; an unknown name is an error.'
+        },
+    )
+
+    # transformers reads a JSON object given for these as a string (a flag) into a dict.
+    _VALID_DICT_FIELDS = TrainingArguments._VALID_DICT_FIELDS + ['learning_rate_multipliers']
 
     def __post_init__(self) -> None:
         if self.use_muon and self.deepspeed is not None:
@@ -205,12 +225,32 @@ class StaticLMTrainingArguments(TrainingArguments):
                 'the logged batch_size, consumed_samples and samples_per_second take per_device_train_batch_size as '
                 'the blocks that each process reads; leave split_batches off'
             )
+        self._check_learning_rate_multipliers()
         if self.use_muon and OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
             # The others take the model or build their own parameter groups, which the split would bypass.
             raise ValueError(
                 f'use_muon supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
                 f'{OptimizerNames(self.optim).value!r}'
             )
+
+    def _check_learning_rate_multipliers(self) -> None:
+        multipliers = self.learning_rate_multipliers
+        if multipliers is None:
+            return
+        if not isinstance(multipliers, dict) or not all(
+            isinstance(value, (int, float)) and not isinstance(value, bool) for value in multipliers.values()
+        ):
+            raise ValueError(f'learning_rate_multipliers must map component names to numbers, got {multipliers!r}')
+        bad = {name: value for name, value in multipliers.items() if not (math.isfinite(value) and value > 0)}
+        if bad:
+            raise ValueError(f'learning_rate_multipliers must be positive and finite, got {bad}')
+        if OptimizerNames(self.optim).value not in MUON_COMPANION_OPTIMIZERS:
+            # The others take the model or build their own parameter groups, which the split would bypass.
+            raise ValueError(
+                f'learning_rate_multipliers supports optim in {sorted(MUON_COMPANION_OPTIMIZERS)}, got '
+                f'{OptimizerNames(self.optim).value!r}'
+            )
+        self.learning_rate_multipliers = {name: float(value) for name, value in multipliers.items()}
 
     def tensor_parallel_size(self) -> int:
         """Processes that read one batch together, by which the world size is divided to get the data-parallel

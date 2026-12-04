@@ -9,6 +9,7 @@ import torch
 from transformers import AutoModelForCausalLM
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.optimization import parameter_components
 from staticlm_research import MixerBody
 from staticlm_research.front_conv import LlamaFrontConvModel
 from staticlm_research.mixer_body import (
@@ -396,3 +397,22 @@ def test_the_front_convolution_reaches_the_logits_and_keeps_them_causal() -> Non
         convolved, later = model(x).logits, model(changed).logits
     assert not torch.allclose(plain, convolved)
     torch.testing.assert_close(convolved[:, :5], later[:, :5], rtol=0, atol=0)
+
+
+def test_learning_rate_multipliers_address_each_kind_of_mixer() -> None:
+    model = _model('cd')
+    modules = model.component_modules()
+    assert list(modules) == ['input', 'body', 'body.conv', 'body.delta', 'output']
+    assert modules['body.delta'] == ('model.text_model.layers.1', 'model.text_model.layers.3')
+    components = parameter_components(model, {'body': 0.5, 'body.delta': 2.0})
+    by_name = {name: c for name, c in components.items() if name.startswith('model.text_model.')}
+    assert {
+        c
+        for name, c in by_name.items()
+        if name.startswith(('model.text_model.layers.1.', 'model.text_model.layers.3.'))
+    } == {'body.delta'}
+    assert {
+        c
+        for name, c in by_name.items()
+        if not name.startswith(('model.text_model.layers.1.', 'model.text_model.layers.3.'))
+    } == {'body'}

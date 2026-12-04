@@ -1,4 +1,4 @@
-from collections.abc import Callable, MutableMapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any
 
 import torch
@@ -154,3 +154,79 @@ def build_muon_optimizer(
         weight_decay=weight_decay,
     )
     return ChainedOptimizer({ADAM: other_cls([g for g in groups if g['params']], **other_kwargs), MUON: muon})
+
+
+def _component_modules(model: nn.Module) -> dict[str, tuple[str, ...]]:
+    component_modules: Callable[[], dict[str, tuple[str, ...]]] | None = getattr(model, 'component_modules', None)
+    if component_modules is None:
+        raise ValueError(
+            f'learning_rate_multipliers needs a model that declares its components (a static_lm model), not '
+            f'{type(model).__name__}'
+        )
+    return component_modules()
+
+
+def parameter_components(model: nn.Module, multipliers: Mapping[str, float]) -> dict[str, str | None]:
+    """The name of `multipliers` that sets the rate of each trained parameter of `model`, by parameter name: the
+    most specific of those whose modules (`component_modules` of the model) hold it, `body.conv` before `body`;
+    `None` for a parameter none of them holds.
+
+    Raises:
+        ValueError: The model declares no components (it is not a `static_lm` model), `multipliers` names one it
+            does not have or one without trained parameters, or a trained parameter lies in no top-level component
+            (a wrapper such as FSDP renamed it).
+    """
+    modules = _component_modules(model)
+    unknown = sorted(multipliers.keys() - modules.keys())
+    if unknown:
+        raise ValueError(
+            f'learning_rate_multipliers: {type(model).__name__} has no component {", ".join(map(repr, unknown))}; '
+            f'its components are {", ".join(map(repr, modules))}'
+        )
+    held = {
+        name: {f'{path}.{p}' for path in paths for p, _ in model.get_submodule(path).named_parameters()}
+        for name, paths in modules.items()
+    }
+    trained = [name for name, p in model.named_parameters() if p.requires_grad]
+    outside = [p for p in trained if not any(p in held[name] for name in modules if '.' not in name)]
+    if outside:
+        raise ValueError(f'learning_rate_multipliers: the parameters {outside} lie in no component of the model')
+    empty = [name for name in multipliers if not held[name] & set(trained)]
+    if empty:
+        raise ValueError(f'learning_rate_multipliers: the components {sorted(empty)} have no trained parameter')
+    return {
+        p: max((name for name in multipliers if p in held[name]), key=lambda name: name.count('.'), default=None)
+        for p in trained
+    }
+
+
+def scale_component_rates(
+    optimizer: torch.optim.Optimizer, model: nn.Module, multipliers: Mapping[str, float]
+) -> None:
+    """Train the parameters of each component in `multipliers` at that multiple of the rate of their group; a
+    parameter in several (`body` and `body.conv`) takes the most specific one's (`parameter_components`).
+
+    Each group of each member optimizer keeps the parameters at the unscaled rate; after all of them come, for each
+    group in order and each named component in the model's order (`component_modules`), a copy of the group with
+    that component's parameters and its rate times the multiplier. Empty groups are dropped. A schedule, made after
+    this, scales every group from its own starting rate, so the multipliers hold at every step, and the groups and
+    their order depend only on the model and `multipliers`, which a resumed run must repeat. Call it before any
+    step, when the optimizer holds no state.
+
+    Raises:
+        ValueError: See `parameter_components`.
+    """
+    owner = parameter_components(model, multipliers)
+    names = {id(p): name for name, p in model.named_parameters()}
+    scaled = [name for name in _component_modules(model) if name in multipliers]
+    members = list(optimizer.optimizers.values()) if isinstance(optimizer, ChainedOptimizer) else [optimizer]
+    for member in members:
+        for group in list(member.param_groups):
+            parts = {c: [p for p in group['params'] if owner[names[id(p)]] == c] for c in scaled}
+            group['params'] = [p for p in group['params'] if owner[names[id(p)]] is None]
+            for component, params in parts.items():
+                if params:
+                    member.add_param_group({**group, 'params': params, 'lr': group['lr'] * multipliers[component]})
+        member.param_groups[:] = [group for group in member.param_groups if group['params']]
+    if isinstance(optimizer, ChainedOptimizer):
+        optimizer.param_groups = optimizer._member_groups()
