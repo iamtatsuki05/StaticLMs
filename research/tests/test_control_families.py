@@ -93,6 +93,12 @@ FROZEN = {
     # The round-2 bodies and probes, and the Llama body's twin.
     'llama-twin': set(),
     **{name: set() if name.endswith('-twin') else {'model.static_table'} for name in ARCH2_FAMILIES + ARCH2_PROBES},
+    # The round-3 pilots: the frozen N-gram table is a static table too.
+    'ngram-learned': {'model.static_table'},
+    'ngram-frozen': {'model.static_table', 'model.input_embedding.ngram_static_table'},
+    'llama-loop2': {'model.static_table'},
+    'llama-loop2-twin': set(),
+    'llama-deep2': {'model.static_table'},
 }
 """The frozen tables each family holds, from its definition in the review's experiments."""
 TRAINED_INPUT = {

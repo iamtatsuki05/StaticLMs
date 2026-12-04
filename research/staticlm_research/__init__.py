@@ -6,6 +6,7 @@ from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, PreTrained
 from staticlm.models.static_lm.modeling_static_lm import BODY_LAYER_KINDS
 from staticlm_research.backbones import Backbone
 from staticlm_research.front_conv import LlamaFrontConvConfig, LlamaFrontConvModel
+from staticlm_research.loop_body import LlamaLoopConfig, LlamaLoopModel
 from staticlm_research.mixer_body import MixerBody, MixerBodyConfig
 from staticlm_research.position_bodies import POSITION_BODIES
 from staticlm_research.recurrent_body import RecurrentBody, RecurrentBodyConfig
@@ -22,6 +23,7 @@ _bodies: list[tuple[type[PreTrainedConfig], type[PreTrainedModel]]] = [
     (RecurrentBodyConfig, RecurrentBody),
     (MixerBodyConfig, MixerBody),
     (LlamaFrontConvConfig, LlamaFrontConvModel),
+    (LlamaLoopConfig, LlamaLoopModel),
 ]
 for _body_config, _body in _bodies:
     AutoConfig.register(_body_config.model_type, _body_config)

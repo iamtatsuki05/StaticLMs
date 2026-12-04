@@ -78,8 +78,10 @@ def _input(model: StaticLMForCausalLM) -> PartlyLearnedInput:
 
 
 CONTROLS = ('static_small_trained', 'small_only_norm', 'static_norm')
-"""The inputs of the scaling paper's controls; the others are `PartlyLearnedInput`s."""
-PARTLY_LEARNED = sorted(set(INPUT_VARIANTS) - set(CONTROLS))
+"""The inputs of the scaling paper's controls."""
+NGRAM = ('static_small_ngram', 'static_small_ngram_frozen')
+"""The N-gram inputs of the round-3 pilot, tested in test_arch3.py; the others are `PartlyLearnedInput`s."""
+PARTLY_LEARNED = sorted(set(INPUT_VARIANTS) - set(CONTROLS) - set(NGRAM))
 
 
 @pytest.mark.usefixtures('registered')
