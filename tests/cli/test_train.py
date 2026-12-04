@@ -789,3 +789,31 @@ def test_training_data_is_required(train_config: dict[str, Any], parse: Parse) -
     del train_config['train_file'], train_config['validation_file']
     with pytest.raises(ValueError, match='set dataset_name, train_file, train_blocks or train_sources'):
         parse(train_config)
+
+
+def test_staticlm_train_waits_for_every_process_and_ends_the_process_group(
+    train_config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A process that left with its group open could abort while exiting (staticlm.cli.train.end_distributed).
+    import staticlm.cli.train as module
+    from tests.config_files import write_config
+
+    calls: list[str] = []
+    destroy = torch.distributed.destroy_process_group
+
+    def destroying() -> None:
+        calls.append('destroy')
+        destroy()
+
+    monkeypatch.setattr(module, 'train', lambda arguments: calls.append('train'))
+    monkeypatch.setattr(torch.distributed, 'barrier', lambda: calls.append('barrier'))
+    monkeypatch.setattr(torch.distributed, 'destroy_process_group', destroying)
+    torch.distributed.init_process_group('gloo', init_method=f'file://{tmp_path / "group"}', rank=0, world_size=1)
+    try:
+        main(['train', str(write_config(tmp_path / 'train.yaml', train_config))])
+    finally:
+        left_open = torch.distributed.is_initialized()
+        if left_open:
+            destroy()
+    assert not left_open
+    assert calls == ['train', 'barrier', 'destroy']
