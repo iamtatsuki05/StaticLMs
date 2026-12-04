@@ -326,7 +326,7 @@ def evaluate_language_model(
     *,
     batch_size: int = 16,
     bootstrap_samples: int = 1000,
-    seed: int = 0,
+    seed: int = 42,
     data_collator: Callable[[list[Any]], dict[str, torch.Tensor]] | None = None,
     metrics: Callable[[torch.Tensor], PerBlockMetrics] | None = None,
 ) -> EvaluationResult:
@@ -347,8 +347,9 @@ def evaluate_language_model(
             Blocks per forward pass.
         bootstrap_samples (`int`, *optional*, defaults to `1000`):
             Resamples for the intervals.
-        seed (`int`, *optional*, defaults to `0`):
-            Seed of `torch` during the run (sampling in `metrics`) and of the resampling.
+        seed (`int`, *optional*, defaults to `42`):
+            Seed of `torch` during the run (sampling in `metrics`) and of the resampling; the default is `staticlm
+            eval`'s, which is `TrainingArguments.seed`'s.
         data_collator (`Callable`, *optional*):
             Batches the rows; `transformers.default_data_collator` when unset. A `PackedCausalLMCollator` scores the
             packed rows of a `static_lm` model, each token within its own text.

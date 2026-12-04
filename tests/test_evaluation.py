@@ -206,9 +206,9 @@ def test_the_cross_entropy_is_that_of_each_position_against_the_next_token_to_th
 
     assert torch.equal(next(causal_lm_metrics(model, blocks))[1], ce)
     result = evaluate_language_model(model, rows, batch_size=len(rows), bootstrap_samples=50)
-    assert result.metrics['ce'] == bootstrap_interval(ce.numpy(), 50)
+    assert result.metrics['ce'] == bootstrap_interval(ce.numpy(), 50, seed=42)
     result = evaluate_language_model(model, packed, batch_size=len(rows), bootstrap_samples=50, data_collator=packer)
-    assert result.metrics['ce'] == bootstrap_interval(packed_ce.numpy(), 50)
+    assert result.metrics['ce'] == bootstrap_interval(packed_ce.numpy(), 50, seed=42)
 
 
 def test_metrics_replace_the_cross_entropy_or_add_to_it() -> None:

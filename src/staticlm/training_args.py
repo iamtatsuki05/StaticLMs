@@ -120,8 +120,9 @@ class StaticLMTrainingArguments(TrainingArguments):
         use_muon (`bool`, *optional*, defaults to `False`):
             Update the `nn.Linear` and GPT-2 `Conv1D` weight matrices (all but the vocabulary projection) with
             `torch.optim.Muon` and every other parameter with `optim`.
-        muon_learning_rate (`float`, *optional*, defaults to `0.02`):
-            Peak learning rate of Muon; the schedule scales it like `learning_rate`.
+        muon_learning_rate (`float`, *optional*, defaults to `1e-3`):
+            Peak learning rate of Muon (`lr` of `torch.optim.Muon`, whose default it takes); the schedule scales it like
+            `learning_rate`.
         muon_momentum (`float`, *optional*, defaults to `0.95`):
             Momentum of Muon.
         learning_rate_multipliers (`dict[str, float]`, *optional*):
@@ -172,7 +173,11 @@ class StaticLMTrainingArguments(TrainingArguments):
         },
     )
     muon_learning_rate: float = field(
-        default=0.02, metadata={'help': 'Peak learning rate of Muon; the schedule scales it like learning_rate.'}
+        default=1e-3,
+        metadata={
+            'help': "Peak learning rate of Muon (torch.optim.Muon's lr, whose default it takes); the schedule scales it "
+            'like learning_rate.'
+        },
     )
     muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
     learning_rate_multipliers: dict[str, float] | str | None = field(

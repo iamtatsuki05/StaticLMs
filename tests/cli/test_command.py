@@ -40,8 +40,7 @@ def test_the_help_of_train_and_eval_has_a_short_usage_and_a_heading_per_group(
 
     assert out.startswith(f'Usage: staticlm {command} [CONFIG] [--flag value ...]\n')
     assert [line for line in out.splitlines() if line in headings] == headings
-    seed = {'train': 42, 'eval': 0}[command]
-    assert re.search(rf'^  --seed SEED +\S.*\(default: {seed}\)$', out, re.MULTILINE)
+    assert re.search(r'^  --seed SEED +\S.*\(default: 42\)$', out, re.MULTILINE)
 
 
 def test_the_help_of_schema_and_of_the_command_name_their_choices(capsys: pytest.CaptureFixture[str]) -> None:
@@ -169,11 +168,10 @@ def test_the_help_shows_no_default_for_a_required_argument_or_a_no_flag(capsys: 
         (train, '--static_model_name_or_path'),
         (evaluate, '--model_name_or_path'),
         (evaluate, '--output_file'),
-        (evaluate, '--no_bf16'),
         (train, '--no_remove_unused_columns'),
     ]:
         assert '(default:' not in _entry(help_text, flag), flag
-    assert _entry(evaluate, '--bf16').endswith('(default: True)')
+    assert _entry(evaluate, '--bf16').endswith('(default: False)')
     assert _entry(train, '--max_steps').endswith('(default: -1)')
     assert _entry(train, '--remove_unused_columns').endswith('(default: True)')
 

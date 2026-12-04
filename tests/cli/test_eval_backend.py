@@ -122,7 +122,7 @@ def test_arguments_that_do_not_apply_to_the_backend_are_errors(flags: list[str],
         parse_eval_arguments([*REQUIRED, *flags])
 
 
-@pytest.mark.parametrize('bf16', [[], ['--bf16=true'], ['--no_bf16']])
+@pytest.mark.parametrize('bf16', [[], ['--bf16=true'], ['--bf16=false']])
 def test_bf16_is_ignored_with_a_backend_as_on_a_cpu(bf16: list[str]) -> None:
     args, _ = parse_eval_arguments([*REQUIRED, '--backend=onnx', '--quantize=linear', *bf16])
     assert (args.backend, args.backend_settings()) == ('onnx', {'quantize': 'linear'})
