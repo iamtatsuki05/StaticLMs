@@ -6,6 +6,7 @@ import json
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -162,9 +163,13 @@ def _fake_hub(
     from the cache's `snapshots/COMMIT/` whatever the revision. Returns the calls as `(repo_id, revision)`."""
     calls: list[tuple[str, str | None]] = []
 
-    def hub_download(repo_id: str, filename: str, revision: str | None = None) -> str:
-        calls.append((repo_id, revision))
+    def hub_download(
+        repo_id: str, filename: str, revision: str | None = None, dry_run: bool = False, **kw: Any
+    ) -> Any:
         snapshot = cache / repo_id.replace('/', '--') / 'snapshots' / COMMIT
+        if dry_run:  # what the cache holds after the download
+            return SimpleNamespace(commit_hash=COMMIT, local_path=str(snapshot / filename))
+        calls.append((repo_id, revision))
         snapshot.mkdir(parents=True, exist_ok=True)
         shutil.copy(repositories[repo_id] / filename, snapshot / filename)
         return str(snapshot / filename)
@@ -203,17 +208,6 @@ def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
     assert (config.output_static_model_id, config.output_static_model_revision) == ('org/output', COMMIT)
     assert config.static_model_sha256 == hashlib.sha256((source / 'model.safetensors').read_bytes()).hexdigest()
     assert config.output_static_model_sha256 == hashlib.sha256((output / 'model.safetensors').read_bytes()).hexdigest()
-
-
-def test_from_model2vec_refuses_a_hub_file_outside_a_commit_snapshot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = _write_model2vec(tmp_path / 'static_model', V, D)
-    monkeypatch.setattr(
-        'staticlm.static_table.hf_hub_download', lambda *args, **kwargs: str(source / 'model.safetensors')
-    )
-    with pytest.raises(ValueError, match='cannot tell the commit of org/static'):
-        StaticLMForCausalLM.from_model2vec('org/static')
 
 
 def test_a_saved_model_keeps_no_path_of_a_local_table(tmp_path: Path) -> None:

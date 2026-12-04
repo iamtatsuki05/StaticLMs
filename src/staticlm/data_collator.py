@@ -22,14 +22,8 @@ from typing import Any
 import torch
 from transformers import DataCollatorForLanguageModeling, PreTrainedTokenizerBase, default_data_collator
 
-TRL_REQUIREMENT = 'trl>=1.19.0'
-"""The trl of the `packing` extra in pyproject.toml."""
 SEQ_LENGTHS = 'seq_lengths'
 """Column of the packed rows that holds the lengths of their documents."""
-PACKING_STRATEGIES = ('bfd_split', 'bfd')
-"""`trl.data_utils.pack_dataset` strategies that keep the documents apart: `bfd_split` packs the rest of a document
-longer than a row as further documents, `bfd` cuts it off. trl's third, `wrapped`, cuts the concatenation as
-`group_texts` does without packing."""
 
 
 def causal_lm_collator(features: list[Any]) -> dict[str, Any]:

@@ -17,7 +17,7 @@ from transformers import PreTrainedModel, default_data_collator
 
 from staticlm import __version__
 from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
 
 PerBlockMetrics = Iterator[tuple[str, torch.Tensor]]
 """What a metric function yields: `(name, (B,) values)`, one value per block."""
@@ -261,7 +261,7 @@ class NoBlocksError(ValueError):
 type Rows = Sequence[Mapping[str, Any]] | datasets.Dataset | datasets.IterableDataset
 
 
-def _checked_rows(
+def _checking_collator(
     data_collator: Callable[[list[Any]], dict[str, torch.Tensor]], packed: bool
 ) -> Callable[[list[Any]], dict[str, torch.Tensor]]:
     """`data_collator` behind checks of the rows: mappings with `input_ids`, and, unless packed, every row as long as
@@ -292,17 +292,18 @@ def _evaluation_state(model: PreTrainedModel, seed: int) -> Iterator[None]:
     """`model` in eval mode and `torch` seeded with `seed`, both put back afterwards: the mode of every module, and
     the CPU, CUDA and MPS generators."""
     modes = [(module, module.training) for module in model.modules()]
-    mps_state = torch.mps.get_rng_state() if torch.backends.mps.is_available() else None
     try:
-        with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
+        # The CPU generator and those of the current accelerator (CUDA, MPS, ...); named, since torch before 2.13
+        # forks CUDA's when no device_type is given.
+        accelerator = torch.accelerator.current_accelerator()
+        device_type = 'cuda' if accelerator is None else accelerator.type
+        with torch.random.fork_rng(devices=range(torch.accelerator.device_count()), device_type=device_type):
             torch.manual_seed(seed)
             model.eval()
             yield
     finally:
         for module, training in modes:
             module.training = training
-        if mps_state is not None:
-            torch.mps.set_rng_state(mps_state)
 
 
 @torch.no_grad()
@@ -355,9 +356,7 @@ def evaluate_language_model(
     packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
     score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics]
     if packer is not None:
-        if not isinstance(model, StaticLMForCausalLM):
-            raise ValueError(f'packing supports static_lm models, not {type(model).__name__}')
-        model.model.check_packing()
+        model = require_packing_support(model, StaticLMForCausalLM)
         if metrics is not None:
             raise ValueError('packed rows are scored on their ce alone; unset metrics')
         score = partial(_packed_causal_lm_metrics, model)
@@ -370,7 +369,7 @@ def evaluate_language_model(
             return block_metrics(batch['input_ids'])
 
     with _evaluation_state(model, seed):
-        return _score_blocks(
+        return score_blocks(
             dataset,
             score,
             model_name_or_path=model.name_or_path or None,
@@ -383,7 +382,7 @@ def evaluate_language_model(
 
 
 @torch.no_grad()
-def _score_blocks(
+def score_blocks(
     dataset: Rows,
     score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics],
     *,
@@ -395,10 +394,21 @@ def _score_blocks(
     data_collator: Callable[[list[Any]], dict[str, torch.Tensor]] | None = None,
 ) -> EvaluationResult:
     """The result of the metrics that `score` yields for each batch of `dataset`, moved to `device`: the part of
-    `evaluate_language_model` that needs no model, which `staticlm eval` also runs to score through a generation
-    backend."""
+    `evaluate_language_model` that needs no model, for scores that come from elsewhere, such as a generation backend
+    (`staticlm eval --backend`).
+
+    Args:
+        dataset: Rows with `input_ids`, as `evaluate_language_model` takes them.
+        score: The metrics of a batch, a dict of `(B, T)` tensors, each yielded as a name and `(B,)` values.
+        model_name_or_path: Recorded in the result.
+        device: Where the batches go, recorded in the result.
+        batch_size, bootstrap_samples, seed, data_collator: As in `evaluate_language_model`.
+
+    Raises:
+        NoBlocksError: `dataset` holds no block to score.
+    """
     packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
-    collate = _checked_rows(data_collator or default_data_collator, packed=packer is not None)
+    collate = _checking_collator(data_collator or default_data_collator, packed=packer is not None)
     # DataLoader reads any sequence or iterable of rows, but its annotation names torch's Dataset alone.
     loader = DataLoader(cast('TorchDataset[Any]', dataset), batch_size=batch_size, collate_fn=collate)
     num_blocks, block_size = 0, 0

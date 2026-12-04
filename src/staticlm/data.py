@@ -36,8 +36,14 @@ from pydantic.dataclasses import dataclass
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
-from staticlm.data_collator import PACKING_STRATEGIES, TRL_REQUIREMENT
 from staticlm.parquet import SynchronousParquet
+
+TRL_REQUIREMENT = 'trl>=1.19.0'
+"""The trl of the `packing` extra in pyproject.toml."""
+PACKING_STRATEGIES = ('bfd_split', 'bfd')
+"""`trl.data_utils.pack_dataset` strategies that keep the documents apart: `bfd_split` packs the rest of a document
+longer than a row as further documents, `bfd` cuts it off. trl's third, `wrapped`, cuts the concatenation as
+`group_texts` does without packing."""
 
 logger = logging.getLogger(__name__)
 

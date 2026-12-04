@@ -244,7 +244,9 @@ def test_packed_rows_refuse_other_metrics(tmp_path: Path) -> None:
 def test_packed_rows_need_a_static_lm_model(tmp_path: Path) -> None:
     gpt2 = GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16))
     packer = PackedCausalLMCollator(save_tokenizer(tmp_path, 20))
-    with pytest.raises(ValueError, match='packing supports static_lm models, not GPT2LMHeadModel'):
+    with pytest.raises(
+        ValueError, match=r'packing supports static_lm models \(StaticLMForCausalLM\), not GPT2LMHeadModel'
+    ):
         evaluate_language_model(gpt2, _rows(), data_collator=packer)
 
 

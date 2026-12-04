@@ -48,7 +48,7 @@ files; and the pickled training
 arguments, which hold `output_dir` as given and `hub_token` when it is set. All stay on disk."""
 
 
-class _HubApiWithout:
+class _FilteringHfApi:
     """The Trainer's `HfApi`, whose `upload_folder` also leaves out `NOT_PUSHED`, and `README.md` of `output_dir` when
     `keeps_hub_card` says so. The other calls go to the `HfApi` itself, whose one upload thread keeps the pushes of a
     run in order."""
@@ -80,7 +80,7 @@ def _leaving_out_unpushed(keeps_hub_card: Callable[[str, str | None], bool]) -> 
     # module-level function; replacing it during the call is the one place that reaches all three uploads.
     with _PUSH_LOCK:
         hf_api = transformers.trainer.hf_api
-        transformers.trainer.hf_api = lambda: cast(HfApi, _HubApiWithout(hf_api(), keeps_hub_card))
+        transformers.trainer.hf_api = lambda: cast(HfApi, _FilteringHfApi(hf_api(), keeps_hub_card))
         try:
             yield
         finally:
@@ -568,8 +568,12 @@ class StaticLMTrainer(Trainer):
         return tensor[: state.remainder] if state.end_of_dataloader and state.remainder > 0 else tensor
 
     def _read_token_count(self) -> None:
-        readers_per_batch = self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
-        self.token_counter.read(self.state, self.accelerator, readers_per_batch)
+        self.token_counter.read(self.state, self.accelerator, self._readers_per_batch())
+
+    def _readers_per_batch(self) -> int:
+        """Processes that read one batch together: the tensor-, context- and sequence-parallel ranks of one
+        data-parallel group."""
+        return self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
 
     def create_scheduler(
         self, num_training_steps: int, optimizer: torch.optim.Optimizer | None = None
@@ -663,7 +667,7 @@ class StaticLMTrainer(Trainer):
             if self.args.include_num_input_tokens_seen != 'no':
                 # The Trainer's count adds up every process's batch, and the tensor-parallel ranks of one
                 # data-parallel group read the same batch.
-                tokens //= self.get_tp_size() * self.get_cp_size() * self.get_sp_size()
+                tokens //= self._readers_per_batch()
             metrics['tokens_per_second'] = tokens / seconds
         if self.args.device.type == 'cuda':
             metrics['max_memory_allocated_gib'] = torch.cuda.max_memory_allocated(self.args.device) / 2**30

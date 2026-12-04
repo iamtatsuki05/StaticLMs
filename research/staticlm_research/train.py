@@ -40,7 +40,11 @@ from staticlm.cli.arguments import (
 from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
 from staticlm.cli.train import build_collator, build_model, build_train_stream, log_output_cost, save_final_model
 from staticlm.data import TextDataset, load_blocks, resolve_block_size
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForMaskedLM, StaticLMHeadModel
+from staticlm.models.static_lm.modeling_static_lm import (
+    StaticLMForMaskedLM,
+    StaticLMHeadModel,
+    require_packing_support,
+)
 from staticlm.sources import SourceStream
 from staticlm.training_args import autotp_size, load_deepspeed_config
 from staticlm_research import input_variants
@@ -286,9 +290,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         if args.next_chunk_loss_weight is not None:
             # A packed row holds several documents and padding, which a chunk would read across.
             raise ValueError('next_chunk_loss_weight reads chunks of whole blocks; set packing: false')
-        if not isinstance(model, StaticLMHeadModel):
-            raise ValueError(f'packing supports static_lm models, not model_type={model.config.model_type!r}')
-        model.model.check_packing()  # before tokenizing, not at the first step
+        require_packing_support(model, StaticLMHeadModel)
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info(f'{model.config.model_type}: {num_parameters} trainable parameters')

@@ -5,7 +5,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Self, cast
 
@@ -368,7 +368,37 @@ def _check_same_token_ids(models: tuple[tuple[str | Path, str | None], tuple[str
         )
 
 
-def _start_rows(module: nn.Module, table: torch.Tensor) -> None:
+def _read_output_table(
+    config: StaticLMConfig,
+    vocab_size: int,
+    input_model: tuple[str | Path, str | None],
+    output_model_name_or_path: str | Path,
+    output_revision: str | None,
+) -> torch.Tensor:
+    """The separate output table of `from_model2vec`, checked against the input's vocabulary (`vocab_size` rows read
+    from `input_model`, its path and resolved revision) and recorded in `config`."""
+    output_source = static_model_file(output_model_name_or_path, output_revision)
+    output_table = read_static_table(output_source.path)
+    if len(output_table) != vocab_size:
+        raise ValueError(
+            f'{output_model_name_or_path} has {len(output_table)} rows, but {input_model[0]} has {vocab_size}; the two '
+            'tables must share one vocabulary'
+        )
+    _check_same_token_ids((input_model, (output_model_name_or_path, output_source.revision)))
+    width = output_table.shape[1]
+    if config.output_embedding_size not in (None, width):
+        raise ValueError(
+            f'{output_model_name_or_path} has width {width}, but the model config states '
+            f'output_embedding_size={config.output_embedding_size}'
+        )
+    config.output_embedding_size = width
+    config.output_static_model_id = output_source.model_id
+    config.output_static_model_revision = output_source.revision
+    config.output_static_model_sha256 = output_source.sha256()
+    return output_table
+
+
+def _fill_trained_rows(module: nn.Module, table: torch.Tensor) -> None:
     """Fill the trained copy of the rows, `module.rows_table`, of a `TableUse.INIT` mode from `table`."""
     with torch.no_grad():
         module.get_parameter('rows_table').copy_(table)
@@ -555,27 +585,9 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         config.static_model_sha256, config.static_table_random_seed = source.sha256(), random_seed
         tables = {'static_table': table}
         if output_model_name_or_path is not None:
-            output_source = static_model_file(output_model_name_or_path, output_revision)
-            output_table = read_static_table(output_source.path)
-            if len(output_table) != len(table):
-                raise ValueError(
-                    f'{output_model_name_or_path} has {len(output_table)} rows, but {model_name_or_path} has '
-                    f'{len(table)}; the two tables must share one vocabulary'
-                )
-            _check_same_token_ids(
-                ((model_name_or_path, source.revision), (output_model_name_or_path, output_source.revision))
+            tables['output_static_table'] = _read_output_table(
+                config, len(table), (model_name_or_path, source.revision), output_model_name_or_path, output_revision
             )
-            width = output_table.shape[1]
-            if config.output_embedding_size not in (None, width):
-                raise ValueError(
-                    f'{output_model_name_or_path} has width {width}, but the model config states '
-                    f'output_embedding_size={config.output_embedding_size}'
-                )
-            config.output_embedding_size = width
-            config.output_static_model_id = output_source.model_id
-            config.output_static_model_revision = output_source.revision
-            config.output_static_model_sha256 = output_source.sha256()
-            tables['output_static_table'] = output_table
         elif config.output_embedding_size is not None:
             raise ValueError(
                 f'the model config states output_embedding_size={config.output_embedding_size}, a separate output '
@@ -750,7 +762,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
         self.input_table_use = spec.table
         self.input_embedding = spec.build(config.vocab_size, config.embedding_size, text_config.hidden_size)
         if spec.table is TableUse.INIT:
-            _start_rows(self.input_embedding, _checked_static_table(config, static_table))
+            _fill_trained_rows(self.input_embedding, _checked_static_table(config, static_table))
         # BERT and RoBERTa build a pooler over the first position unless told not to. Only the hidden states are
         # returned, so the pooler would be a trained parameter that never gets a gradient, which DDP rejects.
         # The class AutoModel.from_config builds, picked among several (Funnel) by `architectures` as it does.
@@ -774,12 +786,13 @@ class StaticLMModel(StaticLMPreTrainedModel):
             return self.static_table
         return None
 
-    def check_packing(self) -> bool:
-        """Whether the Transformer attends causally, for the mask of packed rows (`document_ids`).
+    def check_packing(self) -> None:
+        """Refuse a Transformer whose attention the mask of packed rows (`document_ids`) cannot describe.
 
         Raises:
             ValueError: A layer attends within a window (ModernBERT's `local_attention`, a `sliding_window`), which
-                a full mask per document would widen; or no attention module declares `is_causal`.
+                a full mask per document would widen; or no attention module declares `is_causal`
+                (`attends_causally`).
         """
         text_config = self.config.get_text_config()
         layer_types = getattr(text_config, 'layer_types', None)
@@ -793,6 +806,16 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 f'{", ".join(map(repr, windowed))}; set packing: false, or for ModernBERT '
                 'global_attn_every_n_layers: 1 in text_config'
             )
+        _ = self.attends_causally  # raises when it cannot tell
+
+    @cached_property
+    def attends_causally(self) -> bool:
+        """Whether the Transformer attends causally, read once from its config and its attention modules.
+
+        Raises:
+            ValueError: The config does not set `is_causal` false and no module declares `is_causal`.
+        """
+        text_config = self.config.get_text_config()
         # transformers' create_causal_mask builds a bidirectional mask for a config with is_causal false, whatever
         # its attention modules declare.
         if getattr(text_config, 'is_causal', True) is False:
@@ -801,7 +824,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
         declared = {m.is_causal for m in self.text_model.modules() if isinstance(getattr(m, 'is_causal', None), bool)}
         if not declared:
             raise ValueError(
-                f'packing cannot tell whether {text_config.model_type} attends causally: no module declares is_causal'
+                f'cannot tell whether {text_config.model_type} attends causally: no module declares is_causal'
             )
         return True in declared
 
@@ -869,7 +892,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
             for name, given in (('attention_mask', attention_mask), ('position_ids', position_ids)):
                 if given is not None:
                     raise ValueError(f'document_ids make the attention mask and the positions; got {name} too')
-            attention_mask, position_ids = _packed_attention(document_ids, self.check_packing(), inputs_embeds.dtype)
+            self.check_packing()
+            attention_mask, position_ids = _packed_attention(document_ids, self.attends_causally, inputs_embeds.dtype)
         out = self.text_model(
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
@@ -952,7 +976,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         self.output_tied = spec.tied
         self.lm_head = spec.build(config.vocab_size, width, hidden_size, config.output_small_size)
         if spec.table is TableUse.INIT:
-            _start_rows(self.lm_head, _checked_static_table(config, table, prefix))
+            _fill_trained_rows(self.lm_head, _checked_static_table(config, table, prefix))
 
     def _init_weights(self, module: nn.Module) -> None:
         super()._init_weights(module)
@@ -995,6 +1019,18 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         if cost is None:
             raise NotImplementedError(f'{type(self.lm_head).__name__} has no cost()')
         return cost()
+
+
+def require_packing_support[M: StaticLMHeadModel](model: PreTrainedModel, head: type[M]) -> M:
+    """`model`, if it is a `head` (a `static_lm` model with an output layer) whose Transformer
+    `StaticLMModel.check_packing` accepts, so that packed rows are refused before any text is tokenized for them."""
+    if not isinstance(model, head):
+        # The packing setting is what is wrong for this model, as with the other packing checks.
+        raise ValueError(  # noqa: TRY004
+            f'packing supports static_lm models ({head.__name__}), not {type(model).__name__}'
+        )
+    model.model.check_packing()
+    return model
 
 
 def _scale_output_rows(model: nn.Module, incompatible_keys: object = None) -> None:
