@@ -118,3 +118,13 @@ def test_the_next_token_controls_keep_p1s_micro_batch() -> None:
     assert '--per_device_train_batch_size 32 --gradient_accumulation_steps 4' in flags_of(
         grid('g4', FIT, RECIPE), 'bd4', 'S5'
     )
+
+
+def test_a_refit_of_the_rates_a_preset_reads_renames_its_runs() -> None:
+    refit = FIT | {'static': {'slope': -0.36, 'intercept': -0.9}}
+    unread = FIT | {'tied': {'slope': -0.3, 'intercept': -1.0}}
+
+    names = {run.name for run in expand(grid('q1', FIT, RECIPE))}
+
+    assert not names & {run.name for run in expand(grid('q1', refit, RECIPE))}
+    assert names == {run.name for run in expand(grid('q1', unread, RECIPE))}

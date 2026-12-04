@@ -40,6 +40,7 @@ from staticlm_research.scaling import (
     Recipe,
     _cell_grid,
     _fitted_rate,
+    fit_tag,
 )
 
 BLOCK_SIZES = {'bd2': 2, 'bd4': 4, 'bd8': 8, 'bd16': 16, 'mdlm': 512}
@@ -179,7 +180,7 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
         if len(preset.sizes) > 1 and '{size}' not in init_from:
             raise ValueError(f'{name} spans sizes, so init_from must name the model of each by {{size}}')
     out = _cell_grid(
-        f'p3{name}_d{preset.budget}_{recipe.tag}',
+        f'p3{name}_d{preset.budget}_{recipe.tag}_{fit_tag(fit, preset.families, registry)}',
         preset.group,
         preset.budget,
         preset.families,
