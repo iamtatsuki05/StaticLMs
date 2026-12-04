@@ -469,10 +469,77 @@ def _token_block_parts(
     return parts
 
 
-def _check_ids(blocks: Dataset, tokenizer: PreTrainedTokenizerBase) -> None:
-    largest = pc.max(pc.list_flatten(blocks.with_format('arrow')['input_ids'])).as_py()
-    if largest is not None and largest >= len(tokenizer):
-        raise ValueError(f'the token blocks hold id {largest}, outside the vocabulary of {len(tokenizer)} tokens')
+TOKEN_BLOCKS_VERIFIED = 'token_blocks_verified.json'
+"""The file of a token block directory, written by `verify_token_blocks`, that holds its `VerifiedTokenBlocks`."""
+
+
+class VerifiedTokenBlocks(BaseModel):
+    """The largest id in all the blocks of a token block directory, found by reading every one of them, and the size
+    and modification time (ns) of each of its Arrow files then. A reader takes the largest id from here instead of
+    reading the blocks again, as long as the files are unchanged."""
+
+    model_config = ConfigDict(extra='forbid', frozen=True)
+
+    largest_id: int = Field(description='The largest token id in the blocks.')
+    files: dict[str, tuple[int, int]] = Field(description='Each Arrow file: its size and modification time in ns.')
+
+
+def _arrow_files(directory: str) -> dict[str, tuple[int, int]]:
+    return {
+        path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in sorted(Path(directory).glob('*.arrow'))
+    }
+
+
+def _largest_id(blocks: Dataset) -> int:
+    return int(pc.max(pc.list_flatten(blocks.with_format('arrow')['input_ids'])).as_py() or 0)
+
+
+def verify_token_blocks(directory: str) -> VerifiedTokenBlocks:
+    """Read every block of the token block directory once and write its largest id with the state of its files to
+    `TOKEN_BLOCKS_VERIFIED`, so that a run reading it later does not read all its blocks again at start.
+
+    Raises:
+        RuntimeError: The files changed while they were read.
+    """
+    files = _arrow_files(directory)
+    record = VerifiedTokenBlocks(largest_id=_largest_id(load_from_disk(directory)), files=files)
+    if _arrow_files(directory) != files:
+        raise RuntimeError(f'the files of {directory} changed while they were read')
+    partial = Path(directory) / f'{TOKEN_BLOCKS_VERIFIED}.partial'
+    partial.write_text(record.model_dump_json(indent=2) + '\n')
+    partial.replace(Path(directory) / TOKEN_BLOCKS_VERIFIED)
+    return record
+
+
+def _check_ids(
+    directories: Sequence[str], parts: Sequence[Dataset], rows: Sequence[int], tokenizer: PreTrainedTokenizerBase
+) -> None:
+    """Raise if the first `rows` blocks of a directory hold an id outside the vocabulary: from its
+    `TOKEN_BLOCKS_VERIFIED`, or by reading them where it has none.
+
+    Raises:
+        ValueError: An id is outside the vocabulary, or a directory's files changed since it was verified.
+    """
+    for directory, part, used in zip(directories, parts, rows, strict=True):
+        if not used:
+            continue
+        record_file = Path(directory) / TOKEN_BLOCKS_VERIFIED
+        if record_file.is_file():
+            record = VerifiedTokenBlocks.model_validate_json(record_file.read_text())
+            if record.files != _arrow_files(directory):
+                raise ValueError(
+                    f'the files of {directory} changed since its {TOKEN_BLOCKS_VERIFIED} was written: verify it again '
+                    '(staticlm.data.verify_token_blocks) or write the directory again'
+                )
+            largest = record.largest_id
+        else:
+            selected = first_blocks(part, used)
+            assert isinstance(selected, Dataset)
+            largest = _largest_id(selected)
+        if largest >= len(tokenizer):
+            raise ValueError(
+                f'the token blocks of {directory} hold id {largest}, outside the vocabulary of {len(tokenizer)} tokens'
+            )
 
 
 def read_token_blocks(
@@ -494,7 +561,8 @@ def read_token_blocks(
     parts = _token_block_parts(directories, tokenizer, block_size, add_special_tokens, join=False)
     blocks = first_blocks(concatenate_datasets(parts), count)
     assert isinstance(blocks, Dataset)
-    _check_ids(blocks, tokenizer)
+    starts = np.cumsum([0, *(len(part) for part in parts)])
+    _check_ids(directories, parts, np.clip(len(blocks) - starts[:-1], 0, np.diff(starts)).tolist(), tokenizer)
     return blocks
 
 
@@ -558,11 +626,7 @@ def read_joined_token_blocks(
     stored = concatenate_datasets(parts)
     blocks = JoinedBlocks(stored, [len(part) for part in parts], block_size // sizes.pop(), count)
     # Only the stored blocks that joined blocks read, directory by directory.
-    for part, joined in zip(parts, np.diff(blocks.ends, prepend=0), strict=True):
-        if joined:
-            used = first_blocks(part, int(joined) * blocks.per)
-            assert isinstance(used, Dataset)
-            _check_ids(used, tokenizer)
+    _check_ids(directories, parts, (np.diff(blocks.ends, prepend=0) * blocks.per).tolist(), tokenizer)
     return blocks
 
 

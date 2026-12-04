@@ -16,6 +16,7 @@ from staticlm.data import (
     save_token_blocks,
     token_id_type,
     tokenize_into_blocks,
+    verify_token_blocks,
     vocabulary_sha256,
 )
 
@@ -75,6 +76,8 @@ def tokenize(args: TokenizeArguments) -> TokenBlocksInfo:
         blocks=len(blocks),
     )
     save_token_blocks(blocks, info, output_dir)
+    # A run that reads the directory then takes its largest id from the record instead of reading every block.
+    verify_token_blocks(str(output_dir))
     logger.info(
         f'wrote {info.blocks} blocks of {info.block_size} tokens as {token_id_type(info.vocab_size)} to {output_dir}'
     )
