@@ -50,7 +50,13 @@ def build(config_path: str, overrides: str, input_embedding: str) -> StaticLMFor
 
 
 def time_steps(
-    model: StaticLMForCausalLM, warmup: int, steps: int, device: str = 'cuda', compile: bool = True
+    model: StaticLMForCausalLM,
+    warmup: int,
+    steps: int,
+    batch: int = BATCH,
+    block: int = BLOCK,
+    device: str = 'cuda',
+    compiled: bool = True,
 ) -> tuple[list[float], float, float]:
     """The times of the `steps` steps after `warmup`, the peak memory of those steps alone (torch.compile's work in
     the first steps is not a training step's), and the time of the first step."""
@@ -58,8 +64,8 @@ def time_steps(
     module.to(device)
     model.train()
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-3, fused=True)
-    compiled = torch.compile(model) if compile else model
-    ids = torch.randint(0, VOCAB, (BATCH, BLOCK), device=device)
+    run = torch.compile(model) if compiled else model
+    ids = torch.randint(0, VOCAB, (batch, block), device=device)
     times, first = [], 0.0
     for step in range(warmup + steps):
         torch.cuda.synchronize()
@@ -67,7 +73,7 @@ def time_steps(
             torch.cuda.reset_peak_memory_stats()
         start = time.perf_counter()
         with torch.autocast(device, dtype=torch.bfloat16):
-            loss = compiled(ids, labels=ids, return_logits=False).loss
+            loss = run(ids, labels=ids, return_logits=False).loss
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
@@ -81,7 +87,6 @@ def time_steps(
 
 
 def main() -> None:
-    global BATCH, BLOCK
     parser = argparse.ArgumentParser()
     parser.add_argument('models', nargs='+', help='NAME=CONFIG[:OVERRIDES]')
     parser.add_argument('--inputs', nargs='+', default=['static_small', 'learned'])
@@ -92,7 +97,6 @@ def main() -> None:
     parser.add_argument('--no_compile', action='store_true')
     parser.add_argument('--output')
     args = parser.parse_args()
-    BATCH, BLOCK = args.batch, args.block
     device = torch.cuda.get_device_name()
     rows = []
     for spec in args.models:
@@ -105,13 +109,15 @@ def main() -> None:
                 'model': name,
                 'input': input_embedding,
                 'device': device,
-                'batch': BATCH,
-                'block': BLOCK,
+                'batch': args.batch,
+                'block': args.block,
                 'compiled': not args.no_compile,
                 'trainable': sum(p.numel() for p in model.parameters() if p.requires_grad),
             }
             try:
-                times, peak, first = time_steps(model, args.warmup, args.steps, compile=not args.no_compile)
+                times, peak, first = time_steps(
+                    model, args.warmup, args.steps, args.batch, args.block, compiled=not args.no_compile
+                )
                 row |= {
                     'step_ms_median': 1000 * statistics.median(times),
                     'step_ms_range': [1000 * min(times), 1000 * max(times)],

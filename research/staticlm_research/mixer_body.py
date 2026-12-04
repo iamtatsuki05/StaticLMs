@@ -70,10 +70,11 @@ class MixerBodyConfig(PreTrainedConfig):
         lora_rank: Rank of the low-rank projections of RWKV-7's decay, in-context rate and value residual and of
             `delta`'s decay; RWKV-7's gate takes twice this rank.
         max_position_embeddings: Longest sequence accepted; it sets the block size of `staticlm train`.
-        rwkv7_kernel: How the `rwkv7` mixers compute their recurrence over a block on a CUDA device: `dplr_chunked`
-            (plain PyTorch, float32) or `fla` (flash-linear-attention's chunked Triton kernel `chunk_rwkv7`, in the
-            inputs' dtype: bfloat16 under autocast). Elsewhere, and in the decode step, the mixers use the plain
-            PyTorch forms, which compute the same recurrence.
+        rwkv7_kernel: How the `rwkv7` mixers compute their recurrence over a block on a CUDA device, in training and
+            in evaluation alike: `dplr_chunked` (plain PyTorch, float32) or `fla` (flash-linear-attention's chunked
+            Triton kernel `chunk_rwkv7`, in the inputs' dtype: bfloat16 under autocast). Off CUDA, and in the
+            decode step, the mixers use the plain PyTorch forms, which compute the same recurrence, so a model
+            trained with `fla` scores on a CPU within the kernels' rounding of its CUDA scores.
     """
 
     model_type = 'mixer_body'
@@ -100,7 +101,7 @@ class MixerBodyConfig(PreTrainedConfig):
         if self.ffn not in FFNS:
             raise ValueError(f'ffn must be one of {sorted(FFNS)}, got {self.ffn!r}')
         if self.rwkv7_kernel not in RWKV7_KERNELS:
-            raise ValueError(f'rwkv7_kernel must be one of {RWKV7_KERNELS}, got {self.rwkv7_kernel!r}')
+            raise ValueError(f'rwkv7_kernel must be one of {sorted(RWKV7_KERNELS)}, got {self.rwkv7_kernel!r}')
         if self.hidden_size % self.head_dim:
             raise ValueError(f'hidden_size {self.hidden_size} is not a multiple of head_dim {self.head_dim}')
         for name in ('hidden_size', 'intermediate_size', 'head_dim', 'conv_kernel', 'lora_rank'):
@@ -179,8 +180,8 @@ def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Te
     """`dplr_chunked`'s outputs by flash-linear-attention's `chunk_rwkv7` (CUDA and Triton only), with every tensor
     `(B, T, heads, d)` instead of `(B, heads, T, d)`.
 
-    `log_w` stays in float32; the rest go in `q`'s dtype. The bound `log_w >= -exp(-0.5)`, which `log_decay`
-    guarantees, lets the kernel take chunks of 64 positions on tensor cores, as FLA's own RWKV-7 layer does.
+    `log_w` stays in float32; the rest go in `q`'s dtype (bf16 under autocast; in float32, FLA's products round
+    to TF32 and it warns). The bound `log_w >= LOG_DECAY_MIN`, which `log_decay` guarantees, lets the kernel take chunks of 64 positions on tensor cores, as FLA's own RWKV-7 layer does.
 
     Raises:
         ImportError: Without flash-linear-attention's kernels.
@@ -193,8 +194,9 @@ def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Te
             "staticlm extra 'fla'), on a machine with CUDA and Triton"
         ) from error
     k, v, a, b = (t.to(q.dtype) for t in (k, v, a, b))
-    bound = -math.exp(-0.5)
-    out, _ = chunk_rwkv7(q, log_w.float(), k, v, a, b, scale=1.0, safe_gate=True, lower_bound=bound, chunk_size=64)
+    out, _ = chunk_rwkv7(
+        q, log_w.float(), k, v, a, b, scale=1.0, safe_gate=True, lower_bound=LOG_DECAY_MIN, chunk_size=64
+    )
     return out
 
 
@@ -216,6 +218,10 @@ def decay_init(width: int, head_dim: int, depth: float) -> torch.Tensor:
     zigzag = ((n % head_dim) - (head_dim - 1) / 2) / ((head_dim - 1) / 2)
     zigzag = zigzag * zigzag.abs()
     return -6 + 6 * (n / (width - 1)) ** (1 + depth**0.3) + 0.5 + zigzag * 2.5
+
+
+LOG_DECAY_MIN = -math.exp(-0.5)
+"""The lower end of `log_decay`'s range."""
 
 
 def log_decay(w: torch.Tensor) -> torch.Tensor:

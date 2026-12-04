@@ -270,9 +270,9 @@ def test_the_fla_kernel_without_fla_says_what_to_install(monkeypatch: pytest.Mon
         fla_rwkv7(x, x, x, -x.abs(), x, x)
 
 
-def test_a_body_trained_with_fla_saves_its_kernel_and_scores_on_a_cpu_as_the_plain_body(tmp_path: Path) -> None:
-    """The kernel is recorded in the saved config; off CUDA the body computes the same recurrence in plain PyTorch,
-    so a model trained with FLA scores and decodes on a CPU without FLA."""
+def test_a_body_set_to_fla_saves_its_kernel_and_scores_on_a_cpu_as_the_plain_body(tmp_path: Path) -> None:
+    """The kernel is recorded in the saved config; off CUDA the body runs the plain kernel, so a model trained with
+    FLA scores and decodes on a CPU without FLA."""
     model = _model('rwkv7', rwkv7_kernel='fla')
     model.save_pretrained(tmp_path)
     assert json.loads((tmp_path / 'config.json').read_text())['text_config']['rwkv7_kernel'] == 'fla'
@@ -299,10 +299,12 @@ def _relative(got: torch.Tensor, expected: torch.Tensor) -> float:
 
 
 @pytest.mark.skipif(not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core")
+@pytest.mark.parametrize('compiled', [False, True], ids=['eager', 'compiled'])
 @pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
-def test_the_fla_kernel_trains_as_the_plain_kernel(length: int) -> None:
+def test_the_fla_kernel_trains_as_the_plain_kernel(length: int, compiled: bool) -> None:
     """Logits and every gradient of a 3-layer RWKV-7 body under bf16 autocast, as the grid trains it: FLA's kernel
-    (bf16 inputs, chunks of 64) against `dplr_chunked` (float32, chunks of 16), from the same weights. Tolerance:
+    (bf16 inputs, chunks of 64; eager and under torch.compile, which stops at FLA's call) against `dplr_chunked`
+    (float32, chunks of 16, eager), from the same weights. Tolerance:
     relative error of the whole tensor, 1e-2 for the logits and 3e-2 for each gradient, a few times bf16's rounding
     of the recurrence's inputs (2^-8 = 3.9e-3)."""
     models = {}
@@ -314,8 +316,9 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(length: int) -> None:
     x = torch.randint(0, V, (4, length), device='cuda')
     logits = {}
     for kernel, model in models.items():
+        run = torch.compile(model) if compiled and kernel == 'fla' else model
         with torch.autocast('cuda', dtype=torch.bfloat16):
-            out = model(x, labels=x)
+            out = run(x, labels=x)
         out.loss.backward()
         logits[kernel] = out.logits
     assert _relative(logits['fla'], logits['dplr_chunked']) < 1e-2

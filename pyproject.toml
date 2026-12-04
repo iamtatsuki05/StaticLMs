@@ -99,7 +99,7 @@ downstream = [
 # flash-linear-attention's kernels, for the RWKV-7 body's rwkv7_kernel='fla' (research/, not the library). They are
 # Triton kernels: they run on CUDA, with the Triton that Linux CUDA builds of torch bring along.
 fla = [
-    "fla-core>=0.6.0",
+    "fla-core>=0.6.0,<0.7",
 ]
 
 [tool.hatch.build.targets.wheel]

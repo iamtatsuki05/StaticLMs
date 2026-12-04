@@ -4184,7 +4184,7 @@ requires-dist = [
     { name = "datasets", specifier = ">=4.0.0" },
     { name = "deepspeed", marker = "extra == 'distributed'", specifier = ">=0.20.1" },
     { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.115.0" },
-    { name = "fla-core", marker = "extra == 'fla'", specifier = ">=0.6.0" },
+    { name = "fla-core", marker = "extra == 'fla'", specifier = ">=0.6.0,<0.7" },
     { name = "flash-attn", marker = "extra == 'flash-attn'", specifier = ">=2.8.3" },
     { name = "fsspec", specifier = ">=2023.1.0" },
     { name = "httpx2", specifier = ">=2.0.0" },

@@ -33,11 +33,9 @@ def test_the_peak_memory_counts_the_timed_steps_alone(monkeypatch: pytest.Monkey
     monkeypatch.setattr(torch.cuda, 'synchronize', lambda: None)
     monkeypatch.setattr(torch.cuda, 'reset_peak_memory_stats', lambda: events.append('reset'))
     monkeypatch.setattr(torch.cuda, 'max_memory_allocated', lambda: 0)
-    monkeypatch.setattr(train_step_time, 'BATCH', 2)
-    monkeypatch.setattr(train_step_time, 'BLOCK', 4)
     model: Any = Model(events)
 
-    times, _, first = train_step_time.time_steps(model, warmup=3, steps=2, device='cpu')
+    times, _, first = train_step_time.time_steps(model, warmup=3, steps=2, batch=2, block=4, device='cpu')
 
     assert len(times) == 2 and first > 0
     assert events == ['step'] * 3 + ['reset'] + ['step'] * 2
