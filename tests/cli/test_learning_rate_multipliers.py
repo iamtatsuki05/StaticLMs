@@ -9,7 +9,6 @@ from transformers import SchedulerType, Trainer
 from staticlm import StaticLMConfig
 from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_trainer
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
@@ -24,6 +23,7 @@ from staticlm.optimization import (
 )
 from staticlm.trainer import StaticLMTrainer
 from tests.cli.conftest import Parse
+from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
 
 SCHEDULES: dict[str, dict[str, Any]] = {
     'linear': {},
@@ -38,7 +38,7 @@ SCHEDULES: dict[str, dict[str, Any]] = {
 def _trainer(train_config: dict[str, Any], parse: Parse, **training: Any) -> StaticLMTrainer:
     train_config.update(
         config_overrides='input_embedding=static_small',
-        text_config_overrides='n_embd=32,n_layer=2,n_head=2,n_positions=8',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_layer=2, n_head=2, n_positions=8),
     )
     return build_trainer(parse(train_config | training))
 
@@ -233,7 +233,7 @@ def test_a_component_without_trained_parameters_is_refused() -> None:
         vocab_size=8,
         embedding_size=4,
         input_embedding='static',
-        text_config={**DEFAULT_TEXT_CONFIG, 'n_embd': 8, 'n_layer': 1, 'n_head': 2, 'n_positions': 8},
+        text_config={**SMALL_GPT2, 'n_embd': 8, 'n_layer': 1, 'n_head': 2, 'n_positions': 8},
     )
     model = StaticLMModel(config, torch.randn(8, 4))
     model.input_embedding.requires_grad_(False)
@@ -331,7 +331,8 @@ def test_the_logged_rates_stay_unscaled_when_every_first_group_is_scaled(
     # A learned input and output leave Muon only the body's matrices, all scaled; scaling every part leaves no
     # unscaled group at all.
     train_config.update(
-        config_overrides='input_embedding=learned', text_config_overrides='n_embd=32,n_layer=1,n_head=2,n_positions=8'
+        config_overrides='input_embedding=learned',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_head=2, n_positions=8),
     )
     training = {'max_steps': 4, 'logging_steps': 1, 'use_muon': use_muon, 'muon_learning_rate': 0.01}
     logs = []

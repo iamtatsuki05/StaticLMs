@@ -37,7 +37,24 @@ parser.add_argument('--use_cpu', action='store_true', help='train on the CPU eve
 parser.add_argument('--prompt', default='The history of')
 args = parser.parse_args()
 
-model = StaticLMForCausalLM.from_model2vec(args.model_name_or_path, input_embedding='static_small')
+gpt2 = {
+    'model_type': 'gpt2',
+    'n_embd': 256,
+    'n_layer': 1,
+    'n_head': 4,
+    'n_positions': 512,
+    'activation_function': 'gelu',
+    # GPT-2's default dropout is 0.1; staticlm asks for every rate to be stated.
+    'resid_pdrop': 0.0,
+    'embd_pdrop': 0.0,
+    'attn_pdrop': 0.0,
+    'summary_first_dropout': 0.0,
+    'vocab_size': 1,  # staticlm removes GPT-2's token table
+    # GPT-2's token 50,256 is not a token of this tokenizer.
+    'bos_token_id': None,
+    'eos_token_id': None,
+}
+model = StaticLMForCausalLM.from_model2vec(args.model_name_or_path, input_embedding='static_small', text_config=gpt2)
 tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
 
 if args.train_file:

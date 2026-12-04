@@ -10,8 +10,8 @@ import torch.nn.functional as F
 from transformers import PreTrainedModel
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA
+from tests.text_configs import SMALL_GPT2
 
 V, D, H, T = 23, 8, 16, 12
 LLAMA = {
@@ -29,7 +29,7 @@ LLAMA = {
 BODIES: dict[str, tuple[type[PreTrainedModel], dict[str, Any], bool]] = {
     'gpt2': (
         StaticLMForCausalLM,
-        DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': 16},
+        SMALL_GPT2 | {'n_embd': H, 'n_layer': 2, 'n_head': 2, 'n_positions': 16},
         True,
     ),
     'llama': (StaticLMForCausalLM, LLAMA, True),

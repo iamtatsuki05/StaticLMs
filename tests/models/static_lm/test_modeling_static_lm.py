@@ -10,7 +10,6 @@ from safetensors.torch import load_file, save_file
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GPT2Config
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMModel
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.models.static_lm.modeling_static_lm import (
     INPUT_EMBEDDINGS,
     OUTPUT_EMBEDDINGS,
@@ -18,6 +17,7 @@ from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMHeadModel,
     TableUse,
 )
+from tests.text_configs import SMALL_GPT2
 
 V, D, H, T = 23, 8, 16, 6
 S, D_OUT = 5, 4
@@ -58,7 +58,7 @@ BERT = {
 
 
 def gpt2(num_hidden_layers: int = 1) -> dict[str, Any]:
-    return DEFAULT_TEXT_CONFIG | {'n_embd': H, 'n_layer': num_hidden_layers, 'n_head': 2, 'n_positions': 16}
+    return SMALL_GPT2 | {'n_embd': H, 'n_layer': num_hidden_layers, 'n_head': 2, 'n_positions': 16}
 
 
 def make_config(
@@ -239,9 +239,14 @@ def test_a_model_trains_with_its_parameters_alone_in_bf16(
 def test_num_parameters_counts_the_trained_parameters_and_not_the_static_tables(
     input_embedding: str, output_embedding: str, expected: int
 ) -> None:
-    # The default Transformer and the 29,528 x 256 table of potion-base-8M, as in docs/en/conceptual/architecture.md.
+    # The Transformer of examples/config/model/lm_*.json and the 29,528 x 256 table of potion-base-8M, as in
+    # docs/en/conceptual/architecture.md.
     config = StaticLMConfig(
-        vocab_size=29_528, embedding_size=256, input_embedding=input_embedding, output_embedding=output_embedding
+        vocab_size=29_528,
+        embedding_size=256,
+        input_embedding=input_embedding,
+        output_embedding=output_embedding,
+        text_config=SMALL_GPT2,
     )
     model = StaticLMForCausalLM(config)
     assert model.num_parameters() == model.num_parameters(only_trainable=True) == expected
@@ -291,15 +296,10 @@ def test_trained_copies_start_from_their_table_and_training_leaves_the_read_tabl
     assert all(torch.equal(t, held[name]) for name, t in frozen_tables(model).items())
 
 
-def test_default_config_is_a_one_layer_gpt2_without_dropout() -> None:
-    config = StaticLMConfig()
-    text = config.text_config
+def test_default_transformer_is_gpt2s_own_without_its_token_table() -> None:
+    text = StaticLMConfig().get_text_config()
     assert isinstance(text, GPT2Config)
-    assert (text.n_embd, text.n_layer, text.n_head, text.n_positions) == (256, 1, 4, 512)
-    model = StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D), torch.randn(V, D)).train()
-    x = torch.randint(0, V, (2, T))
-    # Dropout would make two training-mode passes differ.
-    torch.testing.assert_close(model(x).logits, model(x).logits, rtol=0, atol=0)
+    assert text.to_dict() == GPT2Config(vocab_size=1, bos_token_id=None, eos_token_id=None).to_dict()
 
 
 @pytest.mark.parametrize('input_embedding', sorted(INPUT_EMBEDDINGS))

@@ -26,6 +26,7 @@ from staticlm_research.stratified_table import strata, stratified_permutation, w
 from staticlm_research.sweep import expand
 from staticlm_research.train import build_trainer
 from tests.cli.conftest import Parse
+from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
 from tests.text_data import save_tokenizer
 
 REPOSITORY = Path(__file__).parents[2]
@@ -257,7 +258,9 @@ def test_the_written_table_is_a_static_model_of_the_permuted_rows(tmp_path: Path
     written = load_file(str(tmp_path / 'table' / 'model.safetensors'))['embeddings']
     assert written.shape == rows.shape  # token and row counts unchanged
     np.testing.assert_array_equal(written, table.numpy()[permutation])
-    model = StaticLMForCausalLM.from_model2vec(str(tmp_path / 'table'), input_embedding='static_small')
+    model = StaticLMForCausalLM.from_model2vec(
+        str(tmp_path / 'table'), input_embedding='static_small', text_config=SMALL_GPT2
+    )
     assert model.static_table is not None
     # The model holds the permuted table (scaled to median length 1 again, which the permutation keeps).
     torch.testing.assert_close(model.static_table, read_static_table(tmp_path / 'table' / 'model.safetensors'))
@@ -270,7 +273,7 @@ def _static_lm_run(train_config: dict[str, Any], **training: Any) -> dict[str, A
     return train_config | {
         'model_type': 'static_lm',
         'config_overrides': 'input_embedding=learned,output_embedding=learned',
-        'text_config_overrides': 'n_embd=32,n_layer=1,n_positions=8',
+        'text_config_overrides': small_gpt2_overrides(n_embd=32, n_positions=8),
         **training,
     }
 

@@ -18,6 +18,7 @@ from staticlm_research.train import build_trainer, check_whole_spans, fit_sample
 from staticlm_research.trainer import ResearchTrainer
 from staticlm_research.training_args import ResearchTrainingArguments
 from tests.cli.conftest import Parse
+from tests.text_configs import small_gpt2_overrides
 
 
 def _losses(trainer: Any) -> list[float]:
@@ -309,7 +310,7 @@ def test_both_entry_points_train_an_output_layer_without_cost(
     train_config.update(
         model_type='static_lm',
         config_overrides='input_embedding=static,output_embedding=scaled',
-        text_config_overrides='n_embd=32,n_layer=1,n_positions=8',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=8),
         max_steps=2,
     )
     with caplog.at_level(logging.INFO):

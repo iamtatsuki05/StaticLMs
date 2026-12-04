@@ -25,7 +25,6 @@ from transformers import (
 import staticlm.trainer
 from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.cli.train import build_trainer
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from staticlm.trainer import (
     InputTokenCounter,
     StaticLMTrainer,
@@ -35,6 +34,7 @@ from staticlm.trainer import (
 )
 from staticlm.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
+from tests.text_configs import SMALL_GPT2
 
 
 def test_optimizer_state_metrics_match_adam_state() -> None:
@@ -463,7 +463,7 @@ def test_a_run_records_its_attention_in_the_log_and_in_wandb(
 
 
 def test_an_eager_run_records_that_full_blocks_keep_the_mask() -> None:
-    config = StaticLMConfig(vocab_size=11, embedding_size=4, text_config=DEFAULT_TEXT_CONFIG | {'n_embd': 8})
+    config = StaticLMConfig(vocab_size=11, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 8})
     config._attn_implementation = 'eager'
     model = StaticLMForCausalLM(config, torch.randn(11, 4))
 

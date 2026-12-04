@@ -16,15 +16,15 @@ from staticlm.cli.evaluate import _lm_generation, evaluate
 from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
 from staticlm.data_collator import PackedCausalLMCollator
 from staticlm.evaluation import EvaluationResult, continuation_metrics, evaluate_language_model
-from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.slow_parquet import REPO_ROOT, write_parquet
+from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 Arguments = tuple[EvalArguments, DataArguments]
 
 
 def _text_config(max_position_embeddings: int = 16) -> dict[str, Any]:
-    return DEFAULT_TEXT_CONFIG | {'n_embd': 16, 'n_positions': max_position_embeddings}
+    return SMALL_GPT2 | {'n_embd': 16, 'n_positions': max_position_embeddings}
 
 
 def _save_lm(path: Path, max_position_embeddings: int = 16) -> None:

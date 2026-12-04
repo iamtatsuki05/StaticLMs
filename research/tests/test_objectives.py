@@ -15,6 +15,7 @@ from staticlm_research.scaling import ABLATION_FAMILIES, FAMILIES, OBJECTIVE_FAM
 from staticlm_research.train import build_trainer
 from staticlm_research.trainer import ResearchTrainer
 from tests.cli.conftest import Parse
+from tests.text_configs import small_gpt2_overrides
 
 MASK_ID = 4  # [MASK] of tests.text_data.SPECIAL_TOKENS
 
@@ -65,7 +66,7 @@ def static_config(train_config: dict[str, Any]) -> dict[str, Any]:
     train_config.update(
         model_type='static_lm',
         config_overrides='input_embedding=static_small,output_embedding=learned',
-        text_config_overrides='n_embd=32,n_layer=1,n_positions=16',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=16),
         max_steps=6,
         eval_strategy='steps',
         eval_steps=3,

@@ -12,8 +12,9 @@ from staticlm.cli.train import build_trainer
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer, muon_parameter_names
 from staticlm.trainer import optimizer_state_metrics
 from tests.cli.conftest import Parse
+from tests.text_configs import small_gpt2_overrides
 
-LM_TEXT_CONFIG = 'n_embd=32,n_layer=1,n_head=2,n_positions=8'
+LM_TEXT_CONFIG = small_gpt2_overrides(n_embd=32, n_head=2, n_positions=8)
 
 
 def _lm_config(train_config: dict[str, Any], parse: Parse, **training: Any) -> ParsedArguments:

@@ -13,6 +13,7 @@ from safetensors.numpy import save_file
 
 from staticlm.cli.arguments import ParsedArguments, parse_arguments
 from tests.config_files import write_config
+from tests.text_configs import small_gpt2_overrides
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 V, D = 40, 8
@@ -45,7 +46,7 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
     return {
         'model_type': 'static_lm',
         'config_overrides': 'input_embedding=learned',
-        'text_config_overrides': 'n_embd=32,n_layer=1,n_positions=8',
+        'text_config_overrides': small_gpt2_overrides(n_embd=32, n_positions=8),
         'static_model_name_or_path': str(static_model),
         'train_file': str(tmp_path / 'train.txt'),
         'validation_file': str(tmp_path / 'valid.txt'),

@@ -8,24 +8,15 @@ from transformers.configuration_utils import SubConfigSpec
 
 DEFAULT_TEXT_CONFIG: dict[str, Any] = {
     'model_type': 'gpt2',
-    'n_embd': 256,
-    'n_layer': 1,
-    'n_head': 4,
-    'n_positions': 512,
-    'activation_function': 'gelu',
-    'resid_pdrop': 0.0,
-    'embd_pdrop': 0.0,
-    'attn_pdrop': 0.0,
-    # Read only by GPT-2's classification heads, but stated so that the dict passes the rule on dropout fields.
-    'summary_first_dropout': 0.0,
     # `StaticLMModel` removes the Transformer's token table after building it: one row keeps the build small.
     'vocab_size': 1,
     'bos_token_id': None,
     'eos_token_id': None,
 }
-"""`GPT2Config` fields of the default Transformer: one pre-LayerNorm layer of width 256 with 4 heads and exact GELU,
-without dropout, over 512 positions. These replace GPT-2's defaults (dropout 0.1, `gelu_new`, a 50,257-row token
-table and token id 50,256 as BOS and EOS)."""
+"""`GPT2Config` fields of the default Transformer that differ from GPT-2's defaults; the others are GPT-2's own (12
+layers of width 768 with 12 heads, `gelu_new`, dropout 0.1, 1,024 positions). The static table takes the place of
+GPT-2's token table, so the default keeps one row of it and names no BOS or EOS id, which GPT-2 sets to 50,256, a
+token the static model's tokenizer need not have."""
 
 CLASSIFIER_POOLING = ('mean', 'cls')
 """The values of `StaticLMConfig.classifier_pooling`."""

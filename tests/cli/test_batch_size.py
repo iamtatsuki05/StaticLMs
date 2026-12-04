@@ -7,6 +7,7 @@ from torch import nn
 
 from staticlm.cli.train import build_trainer
 from tests.cli.conftest import Parse
+from tests.text_configs import small_gpt2_overrides
 
 
 def _train(
@@ -39,7 +40,7 @@ def test_accumulating_quarter_batches_matches_one_full_batch(train_config: dict[
 def test_activation_checkpointing_keeps_the_training_run(
     train_config: dict[str, Any], parse: Parse, every_n_layers: int
 ) -> None:
-    train_config['text_config_overrides'] = 'n_embd=32,n_layer=4,n_positions=8'
+    train_config['text_config_overrides'] = small_gpt2_overrides(n_embd=32, n_layer=4, n_positions=8)
     losses, weights, _ = _train(train_config, parse)
     ckpt_losses, ckpt_weights, model = _train(
         train_config,

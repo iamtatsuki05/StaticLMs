@@ -18,6 +18,7 @@ from staticlm_research.export import parameters_by_part
 from staticlm_research.input_variants import INPUT_VARIANTS, PartlyLearnedInput
 from staticlm_research.train import main
 from tests.cli.conftest import Parse
+from tests.text_configs import small_gpt2_overrides
 
 V, D, H = 40, 8, 16
 SUBSETS = {'row_lt_0.5': [2, 3, 9], 'row_lt_0.9': [2, 3, 9, 20, 31], 'top_1000': [0, 2, 5, 6, 7]}
@@ -208,7 +209,7 @@ def _train_variant(
     train_config.update(
         model_type='static_lm',
         config_overrides='input_embedding=static_small_row_lt_0.5,output_embedding=learned',
-        text_config_overrides='n_embd=32,n_layer=1,n_positions=8',
+        text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=8),
         max_steps=2,
     )
     parse(train_config)  # writes tmp_path / 'train.yaml'
