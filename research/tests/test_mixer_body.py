@@ -298,15 +298,37 @@ def _relative(got: torch.Tensor, expected: torch.Tensor) -> float:
     return float((got.float() - expected.float()).norm() / expected.float().norm())
 
 
-@pytest.mark.skipif(not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core")
+def _train_step(
+    model: StaticLMForCausalLM, x: torch.Tensor, compiled: bool = False
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """The logits and the parameters' gradients of one step under bf16 autocast, as the grid trains."""
+    run: Any = torch.compile(model) if compiled else model
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        out = run(x, labels=x)
+    out.loss.backward()
+    return out.logits, {n: p.grad for n, p in model.named_parameters() if p.grad is not None and p.grad.any()}
+
+
+FLA_TEST = pytest.mark.skipif(
+    not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core"
+)
+FLA_TIMEOUT = pytest.mark.timeout(900)  # Triton compiles and tunes the kernels for each new shape
+
+
+@FLA_TEST
+@FLA_TIMEOUT
 @pytest.mark.parametrize('compiled', [False, True], ids=['eager', 'compiled'])
 @pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
-def test_the_fla_kernel_trains_as_the_plain_kernel(length: int, compiled: bool) -> None:
+def test_the_fla_kernel_trains_as_the_plain_kernel(
+    length: int, compiled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Logits and every gradient of a 3-layer RWKV-7 body under bf16 autocast, as the grid trains it: FLA's kernel
     (bf16 inputs, chunks of 64; eager and under torch.compile, which stops at FLA's call) against `dplr_chunked`
-    (float32, chunks of 16, eager), from the same weights. Tolerance:
-    relative error of the whole tensor, 1e-2 for the logits and 3e-2 for each gradient, a few times bf16's rounding
-    of the recurrence's inputs (2^-8 = 3.9e-3)."""
+    (float32, chunks of 16), from the same weights. Under bf16 autocast a change as small as rounding the
+    recurrence's inputs to bf16 moves the logits by about 1% and some gradients by 4-7% (measured on an A100), so
+    the bound is that change itself: the plain kernel fed the same bf16-rounded inputs. FLA may differ from the plain
+    kernel by at most 1.5x that in the logits and in the median gradient, and 3x in the largest gradient error
+    (measured on an A100: 1.1x, 1.0x and 1.1-1.9x); a wrong recurrence differs by orders of magnitude."""
     models = {}
     for kernel in RWKV7_KERNELS:
         torch.manual_seed(0)
@@ -314,25 +336,28 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(length: int, compiled: bool) 
         torch.nn.Module.cuda(models[kernel])
     models['fla'].load_state_dict(models['dplr_chunked'].state_dict())
     x = torch.randint(0, V, (4, length), device='cuda')
-    logits = {}
-    for kernel, model in models.items():
-        run = torch.compile(model) if compiled and kernel == 'fla' else model
-        with torch.autocast('cuda', dtype=torch.bfloat16):
-            out = run(x, labels=x)
-        out.loss.backward()
-        logits[kernel] = out.logits
-    assert _relative(logits['fla'], logits['dplr_chunked']) < 1e-2
-    plain = dict(models['dplr_chunked'].named_parameters())
-    for name, p in models['fla'].named_parameters():
-        reference = plain[name].grad
-        if reference is None or not reference.any():
-            assert p.grad is None or not p.grad.any(), name
-            continue
-        assert p.grad is not None, name
-        assert _relative(p.grad, reference) < 3e-2, name
+    logits, grads = _train_step(models['dplr_chunked'], x)
+    fla_logits, fla_grads = _train_step(models['fla'], x, compiled)
+    models['dplr_chunked'].zero_grad()
+
+    def rounded(*inputs: torch.Tensor) -> torch.Tensor:
+        q, k, v, log_w, a, b = inputs
+        return dplr_chunked(
+            *(t.to(torch.bfloat16) for t in (q, k, v)), log_w, a.to(torch.bfloat16), b.to(torch.bfloat16)
+        )
+
+    monkeypatch.setattr('staticlm_research.mixer_body.dplr_chunked', rounded)
+    rounded_logits, rounded_grads = _train_step(models['dplr_chunked'], x)
+    assert fla_grads.keys() == grads.keys()
+    assert _relative(fla_logits, logits) < 1.5 * _relative(rounded_logits, logits)
+    fla_errors = sorted(_relative(fla_grads[n], grads[n]) for n in grads)
+    rounded_errors = sorted(_relative(rounded_grads[n], grads[n]) for n in grads)
+    assert fla_errors[len(grads) // 2] < 1.5 * rounded_errors[len(grads) // 2]
+    assert fla_errors[-1] < 3 * rounded_errors[-1]
 
 
-@pytest.mark.skipif(not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core")
+@FLA_TEST
+@FLA_TIMEOUT
 @pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
 def test_the_fla_kernel_in_float32_is_the_chunked_recurrence(length: int) -> None:
     """The recurrence alone in float32, outputs and the gradients of all six inputs; tolerance 2e-3 relative (the
