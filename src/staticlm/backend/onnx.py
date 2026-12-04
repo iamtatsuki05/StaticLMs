@@ -1021,7 +1021,7 @@ class DecodeBatch:
         keep = np.setdiff1d(np.arange(len(self)), rows)
         lengths = self.lengths[keep]
         capacity = -(-int(lengths.max(initial=0)) // _CACHE_CHUNK) * _CACHE_CHUNK
-        self._past = [p[keep] if conv else p[keep][:, :, :capacity] for p, conv in zip(self._past, self.backend._conv)]
+        self._past = [p[keep] if conv else p[keep, :, :capacity] for p, conv in zip(self._past, self.backend._conv)]
         self._bias, self.lengths = self._bias[keep, :capacity], lengths
 
     def step(self, tokens: np.ndarray) -> np.ndarray:
