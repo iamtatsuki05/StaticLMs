@@ -8,6 +8,7 @@ pip install 'staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm.
 pip install 'staticlm[packing] @ git+https://github.com/iamtatsuki05/staticlm.git'   # with trl, for packing
 pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'      # with ONNX Runtime, for StaticLMGenerator(backend='onnx')
 pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'     # with FastAPI and Uvicorn, for staticlm serve
+pip install 'staticlm[truecase] @ git+https://github.com/iamtatsuki05/staticlm.git'  # with truecase and NLTK, for staticlm.truecasing.restore_case
 pip install --no-build-isolation 'staticlm[flash-attn] @ git+https://github.com/iamtatsuki05/staticlm.git'   # flash-attn, compiled for attn_implementation='flash_attention_2' (needs nvcc)
 ```
 

@@ -1,7 +1,7 @@
 """`restore_case`, a `postprocess` that puts back the capital letters a lower-casing tokenizer takes away.
 
 It needs the `truecase` extra (`pip install 'staticlm[truecase]'`). Importing this module loads the truecaser's model
-(about a second and about 500 MB of memory), so that `staticlm serve --postprocess staticlm.truecasing:restore_case`
+(about 0.9 s and about 520 MB of memory), so that `staticlm serve --postprocess staticlm.truecasing:restore_case`
 loads it when it reads its arguments, and a missing package or model stops the start with the argument's name.
 """
 
@@ -46,7 +46,14 @@ def restore_case(prompt: str, completion: str) -> str:
     tokens = [match.group() for match in matches]
     cased: list[str] = []
     start = 0
-    for end in [i + 1 for i, token in enumerate(tokens) if token in _SENTENCE_ENDS] + [len(tokens)]:
+    ends = [
+        i + 1
+        for i, token in enumerate(tokens)
+        # WordPiece decodes 2.0 as '2. 0': a full stop between numbers does not end a sentence.
+        if token in _SENTENCE_ENDS
+        and not (token == '.' and 0 < i < len(tokens) - 1 and tokens[i - 1].isdigit() and tokens[i + 1].isdigit())
+    ]
+    for end in [*ends, len(tokens)]:
         if start == end:
             continue
         sentence = context + tokens[start:end]

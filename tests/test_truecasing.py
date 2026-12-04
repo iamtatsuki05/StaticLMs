@@ -23,6 +23,13 @@ def _truecasing() -> ModuleType:
         # A prompt that ends a sentence, or none: the completion starts one.
         ('It rained.', ' the city of new york was quiet.', ' The city of New York was quiet.'),
         ('', 'the usa is large.', 'The USA is large.'),
+        # An acronym that starts a sentence keeps its capitals.
+        ('', 'usa is large.', 'USA is large.'),
+        # A prompt that runs on: its first word stays lower; each later sentence starts on its own.
+        ('It was', ' raining hard. the city was quiet.', ' raining hard. The city was quiet.'),
+        ('', 'the cat sat. the usa is large.', 'The cat sat. The USA is large.'),
+        # A full stop between numbers, as WordPiece decodes 2.0, does not end a sentence.
+        ('', 'version 2. 0 of the code is out.', 'Version 2. 0 of the code is out.'),
         # A prompt that runs on: the first word is not a sentence start, but a later one is.
         ('The history of', ' new york is long. i think so.', ' New York is long. I think so.'),
         ('We went to', ' paris and london', ' Paris and London'),

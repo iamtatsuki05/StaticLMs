@@ -72,18 +72,20 @@ Measured on 300 documents of the FineWeb validation file (file 007, about 120,00
 |---|---|---|---|---|---|---|---|
 | none | 82.9% | 9.2% | 0% | 0% | 0% | 100% | 0 |
 | rules: sentence starts and `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
-| `restore_case` | 90.8% | 88.6% | 33.9% | 27.2% | 100% | 98.9% | 14.7 |
+| `restore_case` | 90.9% | 89.6% | 34.0% | 27.1% | 100% | 98.9% | 16.8 |
 
-At a decode step of about 1 ms per token, `restore_case` adds about 1.5%. It capitalizes the first word of each sentence, and the first word of the completion only when the prompt ends a sentence (with `.`, `!` or `?`) or is blank; otherwise the prompt's last word is the context of the completion's first words. Only the case of letters changes. The server calls it from several threads at once; that is safe, since a call only reads the model (`TrueCaser.get_true_case_from_tokens` looks up counts and writes nothing), which a test checks with concurrent calls.
+`restore_case` takes 16.8 ms per 1,000 words; a word is about 1.2 to 1.4 tokens, so against a decode step of 1 ms per token it adds about 1.2 to 1.7% to generation. It capitalizes the first word of each sentence, and the first word of the completion only when the prompt ends a sentence (with `.`, `!` or `?`) or is blank; otherwise the prompt's last word is the context of the completion's first words. Only the case of letters changes. The server calls it from several threads at once; that is safe, since a call only reads the model (`TrueCaser.get_true_case_from_tokens` looks up counts and writes nothing), which a test checks with concurrent calls.
 
 What it cannot do:
 
-- Words it has not seen in its training text stay lower case, as do names that are also common words in the context it sees.
+- Words it has not seen in its training text come out lower case, also if they had capitals in the text it got, as do names that are also common words in the context it sees.
 - Accents the tokenizer removed stay removed (`zurich`, not `Zürich`).
+- A full stop that does not end a sentence, as in an abbreviation (`e. g.`), starts a new one; between two numbers (`2. 0`) it does not.
+- It sees the prompt as given, before any `preprocess`.
 - It is for English. Text in another language gets English casing statistics, or none.
 - Line breaks and headings are gone from the text it gets, so the start of a heading or list item without a full stop is not a sentence start.
 
-Where the model comes from: the truecase package ships it, `truecase/data/english.dist`, and pip installs it with the package; StaticLM does not redistribute it, and nothing is downloaded at run time. The code is under the MIT licence. The package says "A model trained on NLTK English corpus comes with the package by default", and its `Trainer.py` builds it from `nltk.corpus.brown`, `reuters`, `semcor`, `conll2000` and `state_union`. Those corpora have terms of their own, which NLTK's data index states: Brown, "May be used for non-commercial purposes."; Reuters-21578, "Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."; SemCor, permission "for any purpose" provided the Princeton copyright notice is kept; State of the Union, "public domain"; CoNLL 2000, no licence stated. Check them before you use the model outside research.
+Where the model comes from: the truecase package ships it, `truecase/data/english.dist`, and pip installs it with the package; StaticLM does not redistribute it, and nothing is downloaded at run time. The package's metadata gives the MIT licence for the code, while the `LICENSE` file in its wheel is the Apache License 2.0 template, its copyright line not filled in; both permit use. The package says "A model trained on NLTK English corpus comes with the package by default", and its `Trainer.py` builds it from `nltk.corpus.brown`, `reuters`, `semcor`, `conll2000` and `state_union`. Those corpora have terms of their own, which NLTK's data index states: Brown, "May be used for non-commercial purposes."; Reuters-21578, "Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."; SemCor, permission "for any purpose" provided the Princeton copyright notice is kept; State of the Union, "public domain"; CoNLL 2000, no licence stated. Check them before you use the model outside research.
 
 ## Choose a backend
 

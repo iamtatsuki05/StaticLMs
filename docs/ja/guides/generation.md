@@ -72,18 +72,20 @@ text_generator = StaticLMTextGenerator.from_pretrained('path/to/model', backend=
 |---|---|---|---|---|---|---|---|
 | なし | 82.9% | 9.2% | 0% | 0% | 0% | 100% | 0 |
 | 規則: 文頭と `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
-| `restore_case` | 90.8% | 88.6% | 33.9% | 27.2% | 100% | 98.9% | 14.7 |
+| `restore_case` | 90.9% | 89.6% | 34.0% | 27.1% | 100% | 98.9% | 16.8 |
 
-1 トークンの decode が約 1 ms なので、`restore_case` による増加は約 1.5% です。各文の最初の語は大文字にしますが、completion の最初の語を大文字にするのは、prompt が文を終えている(`.`、`!`、`?` で終わる)か空のときだけです。そうでなければ、prompt の最後の語を completion の最初の語の文脈に使います。変えるのは文字の大文字・小文字だけです。サーバはこの関数を複数のスレッドから同時に呼びますが、呼び出しはモデルを読むだけで何も書き込まない(`TrueCaser.get_true_case_from_tokens` は頻度を引くだけ)ので安全です。同時に呼ぶテストでも確かめています。
+`restore_case` は 1,000 語あたり 16.8 ms かかります。1 語は約 1.2〜1.4 トークンなので、1 トークンの decode を 1 ms とすると、生成時間は約 1.2〜1.7% 増えます。各文の最初の語は大文字にしますが、completion の最初の語を大文字にするのは、prompt が文を終えている(`.`、`!`、`?` で終わる)か空のときだけです。そうでなければ、prompt の最後の語を completion の最初の語の文脈に使います。変えるのは文字の大文字・小文字だけです。サーバはこの関数を複数のスレッドから同時に呼びますが、呼び出しはモデルを読むだけで何も書き込まない(`TrueCaser.get_true_case_from_tokens` は頻度を引くだけ)ので安全です。同時に呼ぶテストでも確かめています。
 
 できないこと:
 
-- 学習用の文章に出てこなかった語は小文字のままです。見えている文脈では普通の語にも読める名前も、小文字のままになります。
+- 学習用の文章に出てこなかった語は、受け取った文字列で大文字が含まれていても、小文字で返します。見えている文脈では普通の語にも読める名前も、小文字のままになります。
 - tokenizer が消したアクセントは戻りません(`Zürich` ではなく `zurich` のまま)。
+- 略語の中の `.`(`e. g.` など)でも新しい文が始まったと扱います。数字に挟まれた `.`(`2. 0`)は文の終わりとして扱いません。
+- 受け取る prompt は、`preprocess` を通す前のものです。
 - 英語用です。ほかの言語の文には英語の統計が当てはめられるか、何も変わりません。
 - 受け取る文字列には改行も見出しも残っていないので、句点のない見出しや箇条書きの先頭は文頭として扱われません。
 
-モデルの出どころ: モデルは truecase パッケージが `truecase/data/english.dist` として同梱しているもので、パッケージと一緒に pip で入ります。StaticLM は再配布しておらず、実行時に何もダウンロードしません。コードのライセンスは MIT です。パッケージの説明には "A model trained on NLTK English corpus comes with the package by default" とあり、`Trainer.py` は `nltk.corpus.brown`、`reuters`、`semcor`、`conll2000`、`state_union` からモデルを作ります。これらのコーパスには、NLTK のデータ一覧に書かれた独自の条件があります。Brown は "May be used for non-commercial purposes."、Reuters-21578 は "Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."、SemCor は Princeton の著作権表示を残すことを条件に "for any purpose" で利用でき、State of the Union は "public domain"、CoNLL 2000 は条件の記載がありません。研究以外で使う前に確認してください。
+モデルの出どころ: モデルは truecase パッケージが `truecase/data/english.dist` として同梱しているもので、パッケージと一緒に pip で入ります。StaticLM は再配布しておらず、実行時に何もダウンロードしません。コードのライセンスは、パッケージのメタデータでは MIT ですが、wheel に入っている `LICENSE` ファイルは Apache License 2.0 のひな形で、著作権者の行が埋まっていません。どちらも利用を認めるライセンスです。パッケージの説明には "A model trained on NLTK English corpus comes with the package by default" とあり、`Trainer.py` は `nltk.corpus.brown`、`reuters`、`semcor`、`conll2000`、`state_union` からモデルを作ります。これらのコーパスには、NLTK のデータ一覧に書かれた独自の条件があります。Brown は "May be used for non-commercial purposes."、Reuters-21578 は "Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."、SemCor は Princeton の著作権表示を残すことを条件に "for any purpose" で利用でき、State of the Union は "public domain"、CoNLL 2000 は条件の記載がありません。研究以外で使う前に確認してください。
 
 ## backend の選び方
 
