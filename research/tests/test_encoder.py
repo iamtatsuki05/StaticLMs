@@ -84,7 +84,7 @@ def test_pp1_reads_each_bodys_rate_and_the_canary_times_both_scorings() -> None:
 def test_a_grid_can_read_its_configs_from_another_checkout_link() -> None:
     runs = expand(encoder_grid.in_checkout(pp2_grid(), 'code-p2'))
 
-    assert all(run.train_config.startswith('code-p2/examples/') for run in runs)
+    assert all(run.train_config.startswith('code-p2/research/') for run in runs)
     assert all(_flag(run.flags, '--config_name')[0].startswith('code-p2/research/config/model/') for run in runs)
     assert 'code/' not in ' '.join(run.flags.replace('code-p2/', '') for run in runs)
     with pytest.raises(ValueError, match='code must be the name of a link'):
