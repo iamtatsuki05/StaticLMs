@@ -42,6 +42,11 @@ dependencies = [
     # huggingface_hub.ModelCard.from_template renders the model card with it.
     "jinja2>=3.1.0",
     "rich-argparse>=1.7.0",
+    # Imported by staticlm itself, besides coming with a dependency above.
+    "fsspec>=2023.1.0",
+    "httpx2>=2.0.0",
+    "pyarrow>=15.0.0",
+    "pydantic-core>=2.41.0",
 ]
 
 [project.scripts]
@@ -74,6 +79,7 @@ onnx = [
 ]
 serve = [
     "fastapi>=0.115.0",
+    "starlette>=0.37.2",
     "uvicorn>=0.30.0",
 ]
 # FlashAttention 2 for attn_implementation='flash_attention_2'. It builds against the installed torch and CUDA
