@@ -11,12 +11,23 @@ import pytest
 import torch
 import torch.nn.functional as F
 from datasets import Dataset
-from transformers import BertTokenizer, DynamicCache, PreTrainedModel, default_data_collator
+from transformers import (
+    BertTokenizer,
+    DataCollatorForLanguageModeling,
+    DynamicCache,
+    PreTrainedModel,
+    default_data_collator,
+)
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm.cli.arguments import DataTrainingArguments
 from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
-from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, causal_lm_collator
+from staticlm.data_collator import (
+    BlockMaskedLMCollator,
+    PackedCausalLMCollator,
+    PackedMaskedLMCollator,
+    causal_lm_collator,
+)
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
 
@@ -64,6 +75,24 @@ def test_the_causal_batch_of_blocks_is_that_of_blocks_with_a_labels_column(
     assert batch.keys() == expected.keys() == {'input_ids', 'labels'}
     assert all(torch.equal(batch[key], expected[key]) and batch[key].dtype == expected[key].dtype for key in batch)
     assert batch['labels'].data_ptr() != batch['input_ids'].data_ptr()
+
+
+def test_the_masked_batch_of_blocks_is_the_transformers_batch_without_its_all_ones_mask(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    _documents(tmp_path / 'valid.txt')
+    blocks = list(_rows(DataArguments(validation_file=str(tmp_path / 'valid.txt')), tokenizer, 8))[:4]
+
+    torch.manual_seed(0)
+    batch = BlockMaskedLMCollator(tokenizer, mlm=True)(blocks)
+    torch.manual_seed(0)
+    expected = DataCollatorForLanguageModeling(tokenizer, mlm=True)(blocks)
+
+    assert expected['attention_mask'].all()
+    assert batch.keys() == expected.keys() - {'attention_mask'}
+    assert all(torch.equal(batch[key], expected[key]) for key in batch)
+    padded = BlockMaskedLMCollator(tokenizer, mlm=True)([{'input_ids': A}, {'input_ids': B}])
+    assert not padded['attention_mask'].all()
 
 
 def test_bfd_puts_each_document_whole_in_one_row(tmp_path: Path, tokenizer: BertTokenizer) -> None:

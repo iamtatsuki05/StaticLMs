@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from huggingface_hub import HfApi
 from torch import nn
 from transformers import (
+    AttentionInterface,
     AutoModel,
     AutoTokenizer,
     GenerationMixin,
@@ -23,6 +24,8 @@ from transformers import (
 )
 from transformers import initialization as init
 from transformers.cache_utils import Cache
+from transformers.integrations.sdpa_attention import sdpa_attention_forward
+from transformers.masking_utils import AttentionMaskInterface, sdpa_mask
 from transformers.modeling_outputs import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
@@ -508,6 +511,40 @@ def _fill_trained_rows(module: nn.Module, table: torch.Tensor) -> None:
         module.get_parameter('rows_table').copy_(table)
 
 
+FULL_BLOCK_SDPA = 'staticlm_sdpa'
+"""The attention implementation `StaticLMModel` gives a Transformer that asks for `sdpa`: transformers' SDPA attention
+and SDPA mask, except that a forward over full blocks passes no mask, so that SDPA's `is_causal` reaches its flash
+kernel. Under `torch.compile`, transformers builds a causal mask even for a batch without padding: it cannot read the
+positions it makes itself to rule out packed sequences. With a mask, SDPA runs its memory-efficient kernel instead."""
+
+FULL_BLOCK_LAYER_TYPES = frozenset({'full_attention', 'conv'})
+"""Layer types for which a full block needs no mask: full attention, and LFM2's convolutions, which call no attention.
+A Transformer with other `layer_types`, or with a `sliding_window`, keeps the mask."""
+
+
+def _full_block_sdpa(
+    module: nn.Module,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    full_block: bool = False,
+    **kwargs: Any,
+) -> tuple[torch.Tensor, None]:
+    return sdpa_attention_forward(module, query, key, value, None if full_block else attention_mask, **kwargs)
+
+
+AttentionInterface.register(FULL_BLOCK_SDPA, _full_block_sdpa)
+AttentionMaskInterface.register(FULL_BLOCK_SDPA, sdpa_mask)
+
+
+def _full_blocks_need_no_mask(text_config: Any) -> bool:
+    layer_types = getattr(text_config, 'layer_types', None)
+    if layer_types is not None and not set(layer_types) <= FULL_BLOCK_LAYER_TYPES:
+        return False
+    return getattr(text_config, 'sliding_window', None) is None
+
+
 def _packed_attention(
     document_ids: torch.Tensor, causal: bool, dtype: torch.dtype
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -884,6 +921,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
             else {}
         )
         self.text_model = AutoModel.from_config(text_config, **pooler)
+        if self.text_model.config._attn_implementation == 'sdpa' and _full_blocks_need_no_mask(text_config):
+            self.text_model.config._attn_implementation = FULL_BLOCK_SDPA
         # The input embedding replaces the Transformer's token table. Kept, the table would be a trained parameter
         # that never gets a gradient, which DDP rejects.
         self.text_model.set_input_embeddings(None)
@@ -1005,6 +1044,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
                     raise ValueError(f'document_ids make the attention mask and the positions; got {name} too')
             self.check_packing()
             attention_mask, position_ids = _packed_attention(document_ids, self.attends_causally, inputs_embeds.dtype)
+        if self.text_model.config._attn_implementation == FULL_BLOCK_SDPA:
+            kwargs['full_block'] = attention_mask is None and position_ids is None and cache is None
         out = self.text_model(
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,

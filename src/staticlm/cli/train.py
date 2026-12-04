@@ -11,7 +11,6 @@ from transformers import (
     AutoModelForMaskedLM,
     AutoTokenizer,
     DataCollator,
-    DataCollatorForLanguageModeling,
     PreTrainedModel,
     PreTrainedTokenizerBase,
     TrainingArguments,
@@ -25,7 +24,12 @@ from staticlm.cli.arguments import (
     ParsedArguments,
 )
 from staticlm.data import load_blocks, resolve_block_size
-from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator, causal_lm_collator
+from staticlm.data_collator import (
+    BlockMaskedLMCollator,
+    PackedCausalLMCollator,
+    PackedMaskedLMCollator,
+    causal_lm_collator,
+)
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
 from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForCausalLM,
@@ -102,7 +106,7 @@ def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
         # The blocks hold no special_tokens_mask, so the collator finds [CLS], [SEP], [UNK] and the other special
         # tokens through the tokenizer and never masks them. run_mlm.py keeps the tokenizer's special_tokens_mask,
         # which marks only the [CLS] and [SEP] it adds, so [UNK] and a [MASK] written in the text could be masked.
-        return DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
+        return BlockMaskedLMCollator(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
     return causal_lm_collator
 
 

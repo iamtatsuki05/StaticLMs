@@ -262,6 +262,10 @@ optimizer の 1 step あたりのトークン数 = `per_device_train_batch_size 
 
 `bf16: true` のとき、forward は bf16 の autocast の中で計算します。重みと optimizer の状態は float32 のままで、loss は float32 の logits から計算します。同梱の `ds_config` の設定を `deepspeed` で使う場合は、代わりに DeepSpeed 自身の bf16 が働き、モデル全体を bfloat16 にします([distributed.md](distributed.md#deepspeed) を参照)。
 
+## attention の kernel
+
+attention は PyTorch の `scaled_dot_product_attention`(SDPA)で計算します。GPU 上の bf16 で SDPA が flash kernel を使うのは、mask を渡されなかったときだけです。学習の block には padding も cache も packing もないので、decoder に要るのは因果性(`is_causal=True`)だけで、encoder には何も要りません。そこで StaticLM は、`sdpa`(既定値)を指定した Transformer に attention `staticlm_sdpa` を使わせます。transformers の SDPA attention と同じもので、このような batch では mask を渡しません。`torch_compile: true` のとき、素の `sdpa` は SDPA に因果 mask を渡します。transformers は自分で作った位置を読めず、packing された系列でないと判断できないからです。このとき SDPA は memory-efficient kernel を使います。同じ理由で、masked language model の block 用 collator(`staticlm.data_collator.BlockMaskedLMCollator`)は、padding が付ける全要素 1 の `attention_mask` を外します。padding や packing した行、cache がある batch と、窓のある attention を持つ Transformer(`sliding_window`、または `full_attention` と `conv` 以外の `layer_types`)では mask を残します。logits と勾配は mask を渡す経路と同じです(テストで両方を確かめています)。MEASURED_JA どの kernel を使っているかは、数 step を `torch.profiler` で CUDA activities を付けて profile すれば分かります。flash kernel なら `aten::_scaled_dot_product_flash_attention`、memory-efficient kernel なら `aten::_scaled_dot_product_efficient_attention` が呼ばれます。
+
 ## log する指標
 
 `logging_steps` ごとに、`StaticLMTrainer.log` が Trainer の `loss`、`grad_norm`、`learning_rate` に次の値を足します。Trainer が値を `log_history` に写し、`report_to` の integration に渡す前に足すので、どの記録先にも同じ名前で載ります。

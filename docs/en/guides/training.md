@@ -262,6 +262,10 @@ Tokens per optimizer step = `per_device_train_batch_size x data-parallel process
 
 With `bf16: true` the forward pass runs under bf16 autocast; weights and optimizer state stay float32, and the loss is computed from float32 logits. Under `deepspeed` with the shipped `ds_config` files, DeepSpeed's own bf16 mode applies instead and casts the whole model to bfloat16; see [distributed.md](distributed.md#deepspeed).
 
+## Attention kernel
+
+Attention runs through PyTorch's `scaled_dot_product_attention` (SDPA), which on a GPU in bf16 takes its flash kernel only when it gets no mask. Training blocks need none: they have no padding, no cache and no packing, so a decoder needs only causality (`is_causal=True`) and an encoder nothing. StaticLM therefore gives a Transformer that asks for `sdpa`, the default, the attention `staticlm_sdpa`: transformers' SDPA attention that leaves the mask out for such a batch. Plain `sdpa` hands SDPA a causal mask under `torch_compile: true`, because transformers cannot read the positions it makes to rule out packed sequences, and SDPA then runs its memory-efficient kernel. For the same reason the masked language model's collator of blocks (`staticlm.data_collator.BlockMaskedLMCollator`) drops the all-ones `attention_mask` that padding adds. A batch with padding, packed rows, a cache, or a Transformer with windowed attention (`sliding_window`, or `layer_types` other than `full_attention` and `conv`) keeps its mask. The logits and gradients are those of the masked path (a test checks both). MEASURED_EN To see which kernel a run takes, profile a few steps with `torch.profiler` and CUDA activities: the step calls `aten::_scaled_dot_product_flash_attention` on the flash kernel and `aten::_scaled_dot_product_efficient_attention` on the memory-efficient one.
+
 ## Logged metrics
 
 At every `logging_steps`, `StaticLMTrainer.log` adds these to the Trainer's `loss`, `grad_norm` and `learning_rate`. They are added before the Trainer copies the values into `log_history` and passes them to the `report_to` integrations, so every destination gets the same names.
