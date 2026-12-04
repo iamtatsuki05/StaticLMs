@@ -192,10 +192,14 @@ def weighted_loss(
     block_size: int,
     mask_token_id: int,
 ) -> torch.Tensor:
-    """Sum over masked tokens of weight x cross-entropy, divided by all tokens of the batch (nats per token)."""
+    """Sum over masked tokens of weight x cross-entropy, divided by all tokens of the batch (nats per token).
+
+    The mask token's logit is minus infinity, MDLM's and BD3-LM's SUBS parameterisation: the denoiser never predicts
+    it, as the decoder never commits it. A mask token in the text itself is therefore not scored."""
     noisy = torch.where(masked, torch.full_like(input_ids, mask_token_id), input_ids)
-    logits = masked_logits(model, noisy, input_ids, masked, block_size)
-    losses = F.cross_entropy(logits.float(), input_ids[masked], reduction='none')
+    logits = masked_logits(model, noisy, input_ids, masked, block_size).float()
+    logits[:, mask_token_id] = -torch.inf  # in place: the float copy above is this function's own
+    losses = F.cross_entropy(logits, input_ids[masked], reduction='none', ignore_index=mask_token_id)
     return (losses * weight[masked]).sum() / input_ids.numel()
 
 

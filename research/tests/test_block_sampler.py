@@ -1,7 +1,7 @@
 """The sampler and the block decoder of `staticlm_research.block_sampler`, on PyTorch and on ONNX."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -116,13 +116,15 @@ def test_one_token_per_block_and_call_is_next_token_sampling_of_the_denoiser(tmp
         TorchDenoiser(model, 1), prompts, 6, 1, MASK, Commit(tau=1.0), np.random.default_rng(3)
     )
 
-    # By hand: at each position, a causal forward over the tokens so far and a mask token, scored there.
+    # By hand: at each position, a causal forward over the tokens so far and a mask token, scored there over every
+    # token but the mask token.
     rng = np.random.default_rng(3)
     expected = prompts.copy()
     for _ in range(6):
         ids = torch.from_numpy(np.concatenate([expected, np.full((3, 1), MASK)], 1))
         with torch.no_grad():
             logits = model(ids).logits[:, -1].numpy()
+        logits[:, MASK] = -np.inf
         drawn, _ = sample_rows(logits, rng.random(3))
         expected = np.concatenate([expected, drawn[:, None]], 1)
     np.testing.assert_array_equal(tokens, expected)
@@ -140,7 +142,8 @@ def test_the_tokens_of_one_call_follow_the_denoiser_distribution(tmp_path: Path)
     blocks = torch.arange(6) // 2
     mask = torch.zeros(6, 6).masked_fill_(blocks[None] > blocks[:, None], torch.finfo(torch.float32).min)
     with torch.no_grad():
-        p = model(ids, attention_mask=mask[None, None]).logits[0, 4:].softmax(-1).numpy()
+        logits = model(ids, attention_mask=mask[None, None]).logits[0, 4:]
+    p = logits.index_fill(1, torch.tensor([MASK]), -torch.inf).softmax(-1).numpy()
     for position in range(2):
         frequency = np.bincount(tokens[:, 4 + position], minlength=V) / draws
         sigma = np.sqrt(p[position] * (1 - p[position]) / draws)
@@ -181,36 +184,82 @@ def test_the_largest_probability_is_that_of_the_sampled_distribution(top_p: floa
     assert sample_rows(logits, np.zeros(1), top_p=top_p)[1][0] == pytest.approx(p.max())
 
 
+class Fixed:
+    """Four masked positions, one confident (0.9 after softmax) and three flat: one committed per call at tau 0.5."""
+
+    scores = np.zeros((4, 6), dtype=np.float32)
+    scores[2, 1] = 10.0
+
+    def reset(self) -> None:
+        pass
+
+    def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
+        return self.scores[None, wanted[0]]
+
+
 def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
     import staticlm_research.block_sampler as sampler
 
     sampled: list[int] = []
-    real = sampler.sample_rows
+    real = sampler.draw_rows
 
-    def counting(logits: np.ndarray, *args: Any) -> tuple[np.ndarray, np.ndarray]:
-        sampled.append(len(logits))
-        return real(logits, *args)
+    def counting(weights: np.ndarray, *args: Any) -> tuple[np.ndarray, np.ndarray]:
+        sampled.append(len(weights))
+        return real(weights, *args)
 
-    monkeypatch.setattr(sampler, 'sample_rows', counting)
-    # Four masked positions, one confident (0.9 after softmax) and three flat: one committed per call at tau 0.5.
-    scores = np.tile(np.array([[0.0] * 6]), (4, 1)).astype(np.float32)
-    scores[2, 1] = 10.0
+    monkeypatch.setattr(sampler, 'draw_rows', counting)
 
-    class Fixed:
+    tokens, calls = block_generate(
+        Fixed(), np.zeros((1, 4), dtype=np.int64), 4, 4, 5, Commit(tau=0.5, by='max'), np.random.default_rng(0)
+    )
+
+    assert tokens[0, 6] == 1 and calls.tolist() == [4] and sampled == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize('by', ['sample', 'max'])
+def test_each_masked_position_s_distribution_is_computed_once_per_call(
+    monkeypatch: pytest.MonkeyPatch, by: Literal['sample', 'max']
+) -> None:
+    import staticlm_research.block_sampler as sampler
+
+    exponentiated: list[int] = []
+
+    class CountingNumpy:
+        """numpy, counting the rows of each exp of a 2-d array: the rows whose distribution is computed."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(np, name)
+
+        def exp(self, x: np.ndarray) -> np.ndarray:
+            if x.ndim == 2:
+                exponentiated.append(len(x))
+            return np.exp(x)
+
+    monkeypatch.setattr(sampler, 'np', CountingNumpy())
+
+    block_generate(
+        Fixed(), np.zeros((1, 4), dtype=np.int64), 4, 4, 5, Commit(tau=0.5, by=by), np.random.default_rng(0)
+    )
+
+    # One committed per call: 4, 3, 2 and 1 masked positions.
+    assert exponentiated == [4, 3, 2, 1]
+
+
+@pytest.mark.parametrize('by', ['sample', 'max'])
+def test_the_decoder_never_commits_the_mask_token(by: Literal['sample', 'max']) -> None:
+    class MaskFirst:
+        """Scores the mask token far above every other token: 0.997 of the mass."""
+
         def reset(self) -> None:
             pass
 
         def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
-            return scores[None, wanted[0]]
+            scores = np.zeros((*wanted.shape, V), dtype=np.float32)
+            scores[..., MASK] = 10.0
+            return scores
 
-    tokens, calls = block_generate(
-        Fixed(),
-        np.zeros((1, 4), dtype=np.int64),
-        4,
-        4,
-        5,
-        Commit(tau=0.5, by='max'),
-        np.random.default_rng(0),
+    tokens, _ = block_generate(
+        MaskFirst(), np.full((2, 2), 7), 8, 4, MASK, Commit(calls=1, by=by), np.random.default_rng(0)
     )
 
-    assert tokens[0, 6] == 1 and calls.tolist() == [4] and sampled == [1, 1, 1, 1]
+    assert (tokens[:, 2:] != MASK).all()

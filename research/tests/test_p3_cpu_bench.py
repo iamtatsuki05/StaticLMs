@@ -8,7 +8,8 @@ from types import ModuleType
 
 import pytest
 
-from staticlm_research.scaling import SIZE
+from staticlm import StaticLMConfig
+from staticlm_research.scaling import SIZE, Size
 from tests.backend.models import save_model
 
 for module in ('onnx', 'onnxruntime', 'onnxscript'):
@@ -43,6 +44,18 @@ def test_a_tiny_run_writes_one_row_per_value_and_round(tmp_path: Path) -> None:
     expected |= {(what, size, calls): 2 for what in ('gen_bd', 'gen_bdmax') for size in '24' for calls in '12'}
     assert cells == expected
     assert all(0 < float(r['ms']) < 1e4 for r in rows)
+    assert {r['body'] for r in rows} == {'lfm2'}
+
+
+def test_a_ladder_model_is_saved_again_for_another_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(tool.SIZE, 'T', Size('T', 64, 2))
+    monkeypatch.setattr(tool, 'export_onnx_model', lambda *args, **kwargs: None)
+
+    # A second run on the same work directory, with each body again.
+    saved = [tool.save_model('T', 'T', body, tmp_path / 'work') for body in ('llama', 'lfm2', 'llama', 'lfm2')]
+
+    bodies = [StaticLMConfig.from_pretrained(str(directory)).get_text_config().model_type for directory in saved]
+    assert bodies == ['llama', 'lfm2', 'llama', 'lfm2'] and saved[:2] == saved[2:]
 
 
 def test_the_llama_ladder_config_is_p1s_llama_body() -> None:

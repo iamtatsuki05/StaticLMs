@@ -230,21 +230,22 @@ def evaluate_harness(
 
 
 def flat_scores(scores: Mapping[str, Mapping[str, float]]) -> dict[str, float]:
-    """`{'<spec name>/<metric>': value}` of `evaluate`'s scores, without the standard errors, timings and truncation
-    shares."""
+    """`{'<spec name>/<metric>': value}` of `evaluate`'s scores, `truncated_share` included, without the standard
+    errors and timings."""
     return {
         f'{name}/{metric}': value
         for name, metrics in scores.items()
         for metric, value in metrics.items()
-        if metric not in ('seconds', 'truncated_share') and not metric.endswith('_stderr')
+        if metric != 'seconds' and not metric.endswith('_stderr')
     }
 
 
 class DownstreamEvalCallback(TrainerCallback):
     """Score the model on `specs` after the dev-loss evaluation of every `every_steps`-th step and of the last step,
     or, with `first_step`, at `doubling_steps(first_step, max_steps)` (with a dev-loss evaluation there too), and log
-    the scores as `eval_<spec name>/<metric>` (W&B: `eval/...`), with `eval_downstream_seconds`, the wall time they
-    took. The steps depend on the step alone, so a resumed run scores the steps an unbroken run scores.
+    the scores and the truncated shares as `eval_<spec name>/<metric>` (W&B: `eval/...`), with
+    `eval_downstream_seconds`, the wall time they took. The steps depend on the step alone, so a resumed run scores
+    the steps an unbroken run scores.
 
     Only the main process scores; the others wait for it in the log that follows.
     """

@@ -4,8 +4,9 @@ decoder with its commit rule, and the autoregressive loop with the same sampler,
 
 Block decoding. Blocks of `block_size` positions in order, from position 0, as in training; the prompt's positions
 are known tokens, every other position of a block starts as the mask token. Each call scores the masked positions of
-the current block given the committed blocks before it, samples a token at each from the full softmax at
-`temperature` (nucleus `top_p`), and commits some of them (`Commit`); the block is done when no position is masked.
+the current block given the committed blocks before it, samples a token at each from the softmax over every token but
+the mask token (MDLM's SUBS parameterisation) at `temperature` (nucleus `top_p`), and commits some of them
+(`Commit`); the block is done when no position is masked.
 Committed blocks attend among themselves both ways, as the clean copy did in training. On ONNX the first call of a
 block also writes the blocks finished since the last write into the cache (the fused call of the design), and the
 other calls keep nothing.
@@ -49,6 +50,12 @@ def sample_rows(
     Returns:
         `(R,)` int64 tokens and `(R,)` float64 probabilities of them under the distribution sampled from.
     """
+    return draw_rows(nucleus_weights(logits, temperature, top_p), uniforms)
+
+
+def nucleus_weights(logits: np.ndarray, temperature: float = 1.0, top_p: float = 1.0) -> np.ndarray:
+    """`(R, V)` float64 weights of the distribution `sample_rows` samples: `exp((logit - max) / temperature)`, 0
+    outside the nucleus. The most probable token's weight is 1."""
     scores = logits.astype(np.float64) / temperature
     weights = np.exp(scores - scores.max(axis=1, keepdims=True))
     if top_p < 1:
@@ -59,6 +66,11 @@ def sample_rows(
         # Keep a token if the mass before it is below top_p: the smallest set reaching top_p.
         keep = (cumulative - sorted_weights) < top_p * total
         np.put_along_axis(weights, order, np.where(keep, sorted_weights, 0.0), axis=1)
+    return weights
+
+
+def draw_rows(weights: np.ndarray, uniforms: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`sample_rows` from the `(R, V)` weights of `nucleus_weights`."""
     rows, vocab = weights.shape
     padded = np.pad(weights, ((0, 0), (0, -vocab % CHUNK)))
     chunks = padded.reshape(rows, -1, CHUNK)
@@ -82,14 +94,7 @@ def sample_rows(
 
 def max_probability(logits: np.ndarray, temperature: float = 1.0, top_p: float = 1.0) -> np.ndarray:
     """`(R,)` the largest probability of each row's distribution as `sample_rows` samples it, in float64."""
-    scores = logits.astype(np.float64) / temperature
-    weights = np.exp(scores - scores.max(axis=1, keepdims=True))
-    if top_p < 1:
-        ordered = -np.sort(-weights, axis=1)
-        cumulative = np.cumsum(ordered, axis=1)
-        keep = (cumulative - ordered) < top_p * cumulative[:, -1:]
-        return 1 / np.where(keep, ordered, 0.0).sum(axis=1)
-    return 1 / weights.sum(axis=1)
+    return 1 / nucleus_weights(logits, temperature, top_p).sum(axis=1)
 
 
 def reference_sample_rows(logits: np.ndarray, uniforms: np.ndarray) -> np.ndarray:
@@ -110,8 +115,9 @@ class Commit:
 
     The confidence (`by`): `'sample'`, the probability of the token sampled at the position, every masked position
     sampled (the design's rule, section 4.3); `'max'`, the largest probability of the position's distribution, and
-    only the committed positions are sampled (LLaDA's and EB-Sampler's rule, review item X3), which saves the
-    sampling of the positions that stay masked."""
+    only the committed positions are sampled (LLaDA's and EB-Sampler's rule, review item X3). Both compute every
+    masked position's distribution once; `'max'` saves the inverse-CDF draws of the positions that stay masked,
+    a small part of a call's sampling cost."""
 
     tau: float | None = None
     calls: int | None = None
@@ -245,6 +251,7 @@ def block_generate(
             # Each row's masked positions, padded with its first one so that the rows stack.
             wanted = np.stack([np.resize(np.flatnonzero(row) if row.any() else [0], count) for row in open_])
             scores = denoiser(tokens, start, end, wanted)
+            scores[..., mask_token_id] = -np.inf
             calls += open_.any(axis=1)
             uniforms = rng.random((batch, end - start))
             for row in range(batch):
@@ -253,8 +260,9 @@ def block_generate(
                     continue
                 rows = scores[row, : len(where)]
                 if commit.by == 'max':
-                    chosen = commit.choose(max_probability(rows, temperature, top_p), call)
-                    drawn, _ = sample_rows(rows[chosen], uniforms[row, where[chosen]], temperature, top_p)
+                    weights = nucleus_weights(rows, temperature, top_p)
+                    chosen = commit.choose(1 / weights.sum(axis=1), call)
+                    drawn, _ = draw_rows(weights[chosen], uniforms[row, where[chosen]])
                 else:
                     drawn, probs = sample_rows(rows, uniforms[row, where], temperature, top_p)
                     chosen = commit.choose(probs, call)

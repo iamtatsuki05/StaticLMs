@@ -189,7 +189,9 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         default=None,
         metadata={
             'help': 'Start from the weights of this saved model (save_pretrained), which must have the parameters and '
-            'buffers of the model the run builds; the optimiser, schedule and data start afresh.'
+            'buffers of the model the run builds; the optimiser, schedule and data start afresh. The model must '
+            'have been saved by a run of this package (its run_identity.json), and this run must read none of the '
+            'training data that run read.'
         },
     )
 

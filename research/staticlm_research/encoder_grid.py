@@ -109,6 +109,7 @@ COMMON = (
     f'--num_train_epochs 1 --dataloader_drop_last true --adam_beta1 0.9 --adam_beta2 0.95 --weight_decay 0.01 '
     '--max_grad_norm 1.0 --bf16 true --torch_compile true --eval_strategy steps --max_eval_samples 4033 '
     '--per_device_eval_batch_size 64 --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 '
+    '--checkpoint_hours 1 '
     f'{STATIC_REVISION}'
 )
 TRAIN_CONFIG = 'code/research/config/grid/base.yaml'
@@ -207,7 +208,7 @@ def canary_grid(budget: str = '0.706') -> dict[str, Any]:
     ]
     axes = {'score': {'dense': '', 'masked': ''}, 'seed': {'s0': '--seed 0'}}
     # The probes and the dev CE are left out: the canary times the training step.
-    return _grid('p2canary', axes, rules, '--max_steps 300 --eval_strategy no')
+    return _grid(f'p2canary_d{budget}', axes, rules, '--max_steps 300 --eval_strategy no')
 
 
 def pp2_grid(budget: str = '0.353') -> dict[str, Any]:
@@ -279,9 +280,10 @@ def lr_sweep_grid(
     return _grid(f'p2lr_d{budget}{schedule_tag(schedule)}', axes, rules)
 
 
-def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
+def fit_lr(rows: list[dict[str, str]], budget: str = '0.353', schedule: str = 'cosine') -> dict[str, Any]:
     """Per family, each size's best rate (`scaling.best_lr`) and the line `log LR* = intercept + slope log N` through
-    them, from the export rows (`run`, `learning_rate`, `dev_ce`, `params_trainable`) of `lr_sweep_grid(budget)`.
+    them, from the export rows (`run`, `learning_rate`, `dev_ce`, `params_trainable`) of
+    `lr_sweep_grid(budget, schedule=schedule)`.
     Sizes whose sweep lacks a rate are left out and named; fewer than three complete sizes is an error."""
     import numpy as np
 
@@ -290,8 +292,9 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
         points: dict[str, list[tuple[float, float]]] = {}
         params: dict[str, int] = {}
         for row in rows:
-            if row['run'].startswith(f'p2lr_d{budget}_{family}_'):
-                size = row['run'].split('_')[3]
+            prefix = f'p2lr_d{budget}{schedule_tag(schedule)}_{family}_'
+            if row['run'].startswith(prefix):
+                size = row['run'].removeprefix(prefix).split('_')[0]
                 points.setdefault(size, []).append((float(row['learning_rate']), float(row['dev_ce'])))
                 params[size] = int(row['params_trainable'])
         if not points:
@@ -356,6 +359,7 @@ def main(argv: list[str] | None = None) -> None:
     fit = commands.add_parser('fit', help='Fit the learning rate to size from an exported table of the LR sweep.')
     fit.add_argument('table')
     fit.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
+    fit.add_argument('--schedule', default='cosine', help='The schedule the sweep ran: cosine or wsd:<share>.')
     args = parser.parse_args(argv)
     if args.command == 'table':
         print('size\td_model\tn_layer\tN_body\ttrainable_static\ttrainable_twin\tlr_centre\twarmup_0.706')
@@ -370,7 +374,7 @@ def main(argv: list[str] | None = None) -> None:
         import json
 
         with open(args.table) as table:
-            json.dump(fit_lr(list(csv.DictReader(table)), args.budget), sys.stdout, indent=2)
+            json.dump(fit_lr(list(csv.DictReader(table)), args.budget, args.schedule), sys.stdout, indent=2)
         print()
         return
     if args.kind == 'canary':

@@ -22,10 +22,11 @@ setting and thread count:
   probability (`gen_bdmax`: only committed positions sampled).
 
 Every round measures each value once in a fresh random order; a value is the median of `--repeats` runs after one
-untimed. Writes OUT/p3cpu.csv (`model,quantize,threads,what,context,positions,calls,round,ms`; for a call `positions`
-is its new positions and `calls` 1; for a generation `positions` is L and `calls` the calls per block T, `context` the
-prompt, `ms` per generated token) and OUT/run.json. The tau rule is not timed here: its calls depend on the model's
-confidence, so its time is composed from these calls and the calls per sample `gen_eval sample` records.
+untimed. Writes OUT/p3cpu.csv (`model,body,quantize,threads,what,context,positions,calls,round,ms`; `body` the
+model's body type; for a call `positions` is its new positions and `calls` 1; for a generation `positions` is L and
+`calls` the calls per block T, `context` the prompt, `ms` per generated token) and OUT/run.json. The tau rule is not
+timed here: its calls depend on the model's confidence, so its time is composed from these calls and the calls per
+sample `gen_eval sample` records.
 """
 
 import argparse
@@ -51,7 +52,7 @@ from staticlm.backend.onnx import OnnxBackend
 from staticlm_research.block_sampler import Commit, OnnxDenoiser, ar_generate, block_generate, sample_rows
 from staticlm_research.scaling import SIZE, Size
 
-FIELDS = ['model', 'quantize', 'threads', 'what', 'context', 'positions', 'calls', 'round', 'ms']
+FIELDS = ['model', 'body', 'quantize', 'threads', 'what', 'context', 'positions', 'calls', 'round', 'ms']
 MASK = 4
 """[MASK] of the potion tokenizer's vocabulary, for a model whose config records no `mask_token_id`."""
 
@@ -67,7 +68,9 @@ def llama_config(size: Size) -> dict[str, Any]:
 
 
 def save_model(name: str, source: str, body: str, work: Path) -> Path:
-    directory = work / name
+    """`work/<name>` of a saved model, `work/<name>-<body>` of a size of the ladder, saved and exported unless the
+    work directory already holds it."""
+    directory = work / (f'{name}-{body}' if source in SIZE else name)
     if (directory / 'model.safetensors').exists():
         return directory
     directory.mkdir(parents=True)
@@ -164,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         rows = []
         for name, source in sources.items():
             directory = save_model(name, source, args.body, work)
+            body = StaticLMConfig.from_pretrained(str(directory)).get_text_config().model_type
             for quantize in args.quantize:
                 export_dynamic_quantized_onnx_model(str(directory), layers=quantize)
                 for threads in args.threads:
@@ -177,14 +181,16 @@ def main(argv: list[str] | None = None) -> int:
                         random.Random(round_).shuffle(jobs)
                         for (what, positions), fn in jobs:
                             ms = median_ms(fn, args.repeats)
-                            rows.append([name, quantize, threads, what, args.context, positions, 1, round_, ms])
+                            rows.append([name, body, quantize, threads, what, args.context, positions, 1, round_, ms])
                         ms = median_ms(functools.partial(sample_rows, logits, np.array([0.5])), args.repeats)
-                        rows.append([name, quantize, threads, 'sample', 0, 1, 0, round_, ms])
+                        rows.append([name, body, quantize, threads, 'sample', 0, 1, 0, round_, ms])
                         gens = list(generations(backend, args, vocab, mask).items())
                         random.Random(round_).shuffle(gens)
                         for (what, positions, per_block), fn in gens:
                             ms = median_ms(fn, args.repeats) / args.new
-                            rows.append([name, quantize, threads, what, args.prompt, positions, per_block, round_, ms])
+                            rows.append(
+                                [name, body, quantize, threads, what, args.prompt, positions, per_block, round_, ms]
+                            )
     with (args.out / 'p3cpu.csv').open('w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(FIELDS)

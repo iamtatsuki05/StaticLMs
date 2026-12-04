@@ -365,7 +365,7 @@ research/staticlm_research/
 | `weight_snapshot_fractions` | `null` | run のこれらの割合の step(記録の step に切り下げ)で重みを `output_dir/snapshot-<step>` に保存する。checkpoint の整理では消さない |
 | `kept_checkpoint_fractions` | `null` | run のこれらの割合の step(記録の step に切り下げ)で checkpoint を保存し、その複製を `output_dir/kept-checkpoint-<step>` に残す。後の run は新しい `output_dir` で `--resume_from_checkpoint` にこれを指定して再開し、元の run と同じように続く |
 | `ddp_bf16_gradients` | `false` | DDP で勾配の all-reduce を bf16 で行う |
-| `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`、`training_wide`)。dev loss の評価の後に採点し、`eval_<task>_<shots>shot/<metric>`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
+| `downstream_eval_suite` | `null` | `staticlm_research.downstream.SUITES` の suite(`training`、`training_wide`)。dev loss の評価の後に採点し、スコアを `eval_<task>_<shots>shot/<metric>`、モデルの長さに合わせて切った文脈の割合を `eval_<task>_<shots>shot/truncated_share`(W&B では `eval/...`)として `eval_downstream_seconds` と一緒に記録する。extra `downstream` が要る |
 | `downstream_eval_steps` | `null` | step がこの値の倍数になる評価のときだけ suite を採点する。未指定なら毎回の評価で採点する |
 | `downstream_eval_first_step` | `null` | `downstream_eval_steps` の代わりに、この step、その約 1.41 倍ずつの step(そこでは dev loss も評価する)、最後の step で採点する。点は log token の軸で等間隔になり、同じ step から始める run では同じ step に並ぶ |
 | `input_lr_multiplier` | `null` | 入力層のパラメータ(`model.input_embedding.*`)を `learning_rate` のこの倍で学習する。専用のパラメータ group に分け、schedule はほかの group と同じ割合で掛ける。対象は twin の表、`static_small` の入力では射影と学習する行も、`tied` では出力行列を兼ねる表なので両方の層。`use_muon` とは併用できず、パラメータ名が変わる FSDP では例外にする。ライブラリの `learning_rate_multipliers: {input: m}` を設定し、parameter group は以前と同じになる。そのため `optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のどれかにする。新しい run ではこの引数を直接使える |

@@ -49,7 +49,7 @@ def test_every_family_trains_p1s_count() -> None:
 @pytest.mark.parametrize('label', sorted(PRESETS))
 def test_every_preset_expands(label: str) -> None:
     preset = PRESETS[label]
-    out = grid(label, FIT, RECIPE, 'outputs/p1_{size}' if preset.init else None)
+    out = grid(label, FIT, RECIPE, 'outputs/p1_{size}' if preset.init_budget else None)
     runs = expand(out)
 
     cells = len(preset.families) * len(preset.sizes) * len(preset.seeds) * max(1, len(preset.lr_multipliers))
@@ -94,9 +94,37 @@ def test_each_size_of_an_initialised_ladder_starts_from_its_own_model() -> None:
         grid('g1init', FIT, RECIPE, 'outputs/p1run')
 
 
+@pytest.mark.parametrize(
+    ('preset', 'start', 'start_budget', 'reads'),
+    [('q1init', 'outputs/p1run', '0.353', ['fineweb_001']), ('g1init', 'outputs/p1_{size}', '1.41', ['fineweb_002'])],
+)
+def test_an_initialised_run_reads_data_its_start_did_not(
+    preset: str, start: str, start_budget: str, reads: list[str]
+) -> None:
+    started = run_flags(SIZE['S2'], start_budget, 1e-3, RECIPE).split('--train_blocks ')[1].split(' --')[0].split()
+    control = run_flags(SIZE['S2'], PRESETS[preset].budget, 1e-3, RECIPE)
+
+    for run in expand(grid(preset, FIT, RECIPE, start)):
+        blocks = run.flags.split('--train_blocks ')[1].split(' --')[0].split()
+        assert [b.rsplit('/', 1)[1] for b in blocks] == reads
+        assert not set(blocks) & set(started)
+        # As many blocks as the budget's run from scratch reads, from the next file.
+        assert '--max_train_samples ' + control.split('--max_train_samples ')[1].split()[0] in run.flags
+
+
 def test_the_next_token_controls_keep_p1s_micro_batch() -> None:
     out = grid('g4ar', FIT, RECIPE)
     assert '--per_device_train_batch_size 64 --gradient_accumulation_steps 2' in flags_of(out, 'twin', 'S5')
     assert '--per_device_train_batch_size 32 --gradient_accumulation_steps 4' in flags_of(
         grid('g4', FIT, RECIPE), 'bd4', 'S5'
     )
+
+
+def test_a_refit_of_the_rates_a_preset_reads_renames_its_runs() -> None:
+    refit = FIT | {'static': {'slope': -0.36, 'intercept': -0.9}}
+    unread = FIT | {'tied': {'slope': -0.3, 'intercept': -1.0}}
+
+    names = {run.name for run in expand(grid('q1', FIT, RECIPE))}
+
+    assert not names & {run.name for run in expand(grid('q1', refit, RECIPE))}
+    assert names == {run.name for run in expand(grid('q1', unread, RECIPE))}
