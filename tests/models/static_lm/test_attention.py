@@ -130,8 +130,26 @@ def test_a_padded_batch_keeps_its_mask(sdpa_calls: list[tuple[torch.Tensor | Non
     assert all(mask is not None and not is_causal for mask, is_causal in sdpa_calls)
 
 
-def test_a_windowed_transformer_keeps_its_mask(sdpa_calls: list[tuple[torch.Tensor | None, bool]]) -> None:
-    model = _model('llama', LLAMA | {'model_type': 'mistral', 'sliding_window': 4})
+WINDOWED = {
+    'sliding_window': LLAMA | {'model_type': 'mistral', 'sliding_window': 4},
+    # A window stated by layer_types alone: Llama 4's chunked attention, which has no sliding_window.
+    'layer_types': LLAMA
+    | {
+        'model_type': 'llama4_text',
+        'attention_chunk_size': 4,
+        'head_dim': 8,
+        'num_local_experts': 1,
+        'intermediate_size_mlp': 32,
+        'no_rope_layers': [1, 1],
+    },
+}
+
+
+@pytest.mark.parametrize('window', sorted(WINDOWED))
+def test_a_windowed_transformer_keeps_its_mask(
+    sdpa_calls: list[tuple[torch.Tensor | None, bool]], window: str
+) -> None:
+    model = _model('llama', WINDOWED[window])
     ids = _block()
     _step(model, True, input_ids=ids, labels=ids)
 
@@ -195,3 +213,27 @@ def test_an_explicit_4d_mask_reaches_sdpa(sdpa_calls: list[tuple[torch.Tensor | 
 
     assert sdpa_calls
     assert all(given is not None and torch.equal(given, mask) for given, _ in sdpa_calls)
+
+
+@pytest.mark.parametrize('body', ['gpt2', 'llama', 'lfm2'])
+def test_a_continuation_from_a_cache_without_a_mask_scores_as_the_whole_sequence(body: str) -> None:
+    model = _model(body).eval()
+    ids = _block()
+    with torch.no_grad():
+        whole = model(input_ids=ids).logits
+        prefix = model(input_ids=ids[:, :5], use_cache=True)
+        rest = model(input_ids=ids[:, 5:], cache=prefix.cache).logits
+
+    torch.testing.assert_close(rest, whole[:, 5:], rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize('body', ['gpt2', 'llama', 'lfm2'])
+def test_packed_positions_without_a_mask_score_as_on_the_plain_sdpa_path(body: str) -> None:
+    ids = _block()
+    positions = torch.arange(6).repeat(2)[None].expand(ids.shape[0], -1)
+    logits = []
+    for model in (_model(body).eval(), _plain_sdpa(_model(body).eval())):
+        with torch.no_grad():
+            logits.append(model(input_ids=ids, position_ids=positions, use_cache=False).logits)
+
+    torch.testing.assert_close(logits[0], logits[1], rtol=0, atol=0)

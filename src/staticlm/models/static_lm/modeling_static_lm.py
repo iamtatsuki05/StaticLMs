@@ -528,6 +528,7 @@ def _full_block_sdpa(
     key: torch.Tensor,
     value: torch.Tensor,
     attention_mask: torch.Tensor | None,
+    *,
     full_block: bool = False,
     **kwargs: Any,
 ) -> tuple[torch.Tensor, None]:
