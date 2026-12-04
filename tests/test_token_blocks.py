@@ -1,21 +1,28 @@
 import json
+import os
 import pickle
+import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pytest
 from datasets import Dataset, List, Value, load_from_disk
 from transformers import BertTokenizer
 
+import staticlm.data
 from staticlm.cli.arguments import DataTrainingArguments, TokenizeArguments
 from staticlm.cli.tokenize import tokenize
 from staticlm.data import (
     TOKEN_BLOCKS_INFO,
+    TOKEN_BLOCKS_VERIFIED,
     DataArguments,
     TokenBlocksInfo,
+    compact_token_blocks,
     load_blocks,
     load_raw_dataset,
     read_joined_token_blocks,
@@ -23,6 +30,7 @@ from staticlm.data import (
     save_token_blocks,
     token_id_type,
     tokenize_into_blocks,
+    verify_token_blocks,
 )
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
@@ -104,7 +112,12 @@ def test_tokenize_writes_the_result_alone_and_its_intermediates_to_cache_dir(
     directory = _tokenize(tmp_path, text, 'train', preprocessing_num_workers=processes)
 
     assert {path.suffix for path in directory.iterdir()} == {'.arrow', '.json'}
-    assert {path.name for path in directory.glob('*.json')} == {TOKEN_BLOCKS_INFO, 'dataset_info.json', 'state.json'}
+    assert {path.name for path in directory.glob('*.json')} == {
+        TOKEN_BLOCKS_INFO,
+        TOKEN_BLOCKS_VERIFIED,
+        'dataset_info.json',
+        'state.json',
+    }
     assert any((tmp_path / 'cache' / 'train').rglob('cache-*.arrow'))
     assert not any(datasets_cache.rglob('*.arrow'))
     info = json.loads((directory / TOKEN_BLOCKS_INFO).read_text())
@@ -225,7 +238,7 @@ def test_an_id_outside_the_vocabulary_is_refused_in_the_blocks_read(tmp_path: Pa
     rows = Dataset.from_dict({'input_ids': [[2, 5, 6, 3], [2, 7, V, 3]]})
     save_token_blocks(rows, _info(tokenizer, 2), tmp_path / 'bad')
 
-    with pytest.raises(ValueError, match=f'the token blocks hold id {V}, outside the vocabulary of {V} tokens'):
+    with pytest.raises(ValueError, match=f'hold id {V}, outside the vocabulary of {V} tokens'):
         read_token_blocks([str(tmp_path / 'bad')], tokenizer, 4, True, None)
     assert read_token_blocks([str(tmp_path / 'bad')], tokenizer, 4, True, 1)['input_ids'] == [[2, 5, 6, 3]]
 
@@ -390,9 +403,122 @@ def test_an_id_outside_the_vocabulary_is_refused_in_the_joined_blocks_read(
     for name, rows in (('last', [good, good, good, bad, good]), ('unread', [good, good, good, good, bad])):
         save_token_blocks(Dataset.from_dict({'input_ids': rows}), _info(tokenizer, 5), tmp_path / name)
 
-    with pytest.raises(ValueError, match=f'the token blocks hold id {V}, outside the vocabulary of {V} tokens'):
+    with pytest.raises(ValueError, match=f'hold id {V}, outside the vocabulary of {V} tokens'):
         read_joined_token_blocks([str(tmp_path / 'last')], tokenizer, 16, True, None)
     # The fifth block joins no block of 16, so it is not read, also when another directory follows it.
     unread = str(tmp_path / 'unread')
     assert len(read_joined_token_blocks([unread], tokenizer, 16, True, None)) == 1
     assert len(read_joined_token_blocks([unread, unread], tokenizer, 16, True, None)) == 2
+
+
+def test_a_verified_directory_is_not_read_again_until_its_files_change(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    rows = Dataset.from_dict({'input_ids': [[2, 5, 6, 3], [2, 7, 8, 3]]})
+    save_token_blocks(rows, _info(tokenizer, 2), tmp_path / 'a')
+    directory = str(tmp_path / 'a')
+    assert verify_token_blocks(directory).largest_id == 8
+    assert read_token_blocks([directory], tokenizer, 4, True, None)['input_ids'] == [[2, 5, 6, 3], [2, 7, 8, 3]]
+
+    # The reader takes the largest id from the record, not from the blocks.
+    record_file = tmp_path / 'a' / TOKEN_BLOCKS_VERIFIED
+    record = json.loads(record_file.read_text())
+    record_file.write_text(json.dumps(record | {'largest_id': V}))
+    with pytest.raises(ValueError, match=f'hold id {V}, outside the vocabulary of {V} tokens'):
+        read_token_blocks([directory], tokenizer, 4, True, None)
+    with pytest.raises(ValueError, match=f'hold id {V}, outside the vocabulary'):
+        read_joined_token_blocks([directory], tokenizer, 8, True, None)
+
+    # A file written again after the record stops the run instead of being trusted or read silently.
+    record_file.write_text(json.dumps(record))
+    arrow = next((tmp_path / 'a').glob('*.arrow'))
+    os.utime(arrow, ns=(arrow.stat().st_atime_ns, arrow.stat().st_mtime_ns + 1))
+    with pytest.raises(ValueError, match=f'from its {TOKEN_BLOCKS_VERIFIED}: read all its blocks again'):
+        read_token_blocks([directory], tokenizer, 4, True, None)
+
+    # A cache file that datasets adds beside the data files does not count; an unreadable record stops the run.
+    os.utime(arrow, ns=(arrow.stat().st_atime_ns, record['files'][arrow.name][1]))
+    (tmp_path / 'a' / 'cache-0123456789abcdef.arrow').write_bytes(b'')
+    assert len(read_token_blocks([directory], tokenizer, 4, True, None)) == 2
+    record_file.write_text('')
+    with pytest.raises(ValueError, match=f'{TOKEN_BLOCKS_VERIFIED} cannot be read'):
+        read_token_blocks([directory], tokenizer, 4, True, None)
+
+
+def test_staticlm_tokenize_verifies_what_it_writes(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    directory = _tokenize(tmp_path, _write_lines(tmp_path / 'a.txt', 30, seed=1), 'a')
+    record = json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())
+    assert record['largest_id'] == max(max(block) for block in _text_blocks(tmp_path / 'a.txt', tokenizer))
+    assert set(record['files']) == {path.name for path in directory.glob('*.arrow')}
+
+
+def test_the_command_to_verify_again_runs_for_any_directory_name(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    rows = Dataset.from_dict({'input_ids': [[2, 5, 6, 3]]})
+    directory = tmp_path / 'it\'s "a" $HOME'
+    save_token_blocks(rows, _info(tokenizer, 1), directory)
+    (directory / TOKEN_BLOCKS_VERIFIED).write_text('')
+    with pytest.raises(ValueError, match='python -c') as error:
+        read_token_blocks([str(directory)], tokenizer, 4, True, None)
+    command = (
+        str(error.value).split('read all its blocks again with ', 1)[1].removesuffix(', or write the directory again')
+    )
+    subprocess.run(f'{shlex.quote(sys.executable)} {command.removeprefix("python ")}', shell=True, check=True)
+    assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == 6
+
+
+def _batch_rows(directory: Path) -> list[list[int]]:
+    """The rows of each record batch of each data file of `directory`."""
+    files = [entry['filename'] for entry in json.loads((directory / 'state.json').read_text())['_data_files']]
+    return [
+        [batch.num_rows for batch in pa.ipc.open_stream(pa.memory_map(str(directory / name))).read_all().to_batches()]
+        for name in files
+    ]
+
+
+def test_token_blocks_are_written_in_large_record_batches(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    text = _write_lines(tmp_path / 'train.txt', 2500, seed=0)
+    directory = _tokenize(tmp_path, text, 'train', block_size=4)
+    assert _batch_rows(directory) == [[len(_text_blocks(text, tokenizer, block_size=4))]]  # 1,000 rows each before
+
+
+def _write_in_batches(directory: Path, rows: int) -> None:
+    """Write the data files of `directory` again in batches of `rows` rows, as an earlier version wrote them."""
+    for entry in json.loads((directory / 'state.json').read_text())['_data_files']:
+        path = directory / entry['filename']
+        table = pa.ipc.open_stream(pa.memory_map(str(path))).read_all().combine_chunks()
+        other = path.with_name('rewrite.arrow')
+        with pa.OSFile(str(other), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            for batch in table.to_batches(max_chunksize=rows):
+                writer.write_batch(batch)
+        other.replace(path)
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_compacting_a_directory_keeps_its_rows_and_its_record(
+    tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch, verified: bool
+) -> None:
+    monkeypatch.setattr(staticlm.data, 'BATCH_ROWS', 1000)
+    rows = np.random.default_rng(0).integers(2, V, (2500, 4)).tolist()
+    directory = tmp_path / 'old'
+    Dataset.from_dict({'input_ids': rows}).save_to_disk(directory, num_shards=2)
+    (directory / TOKEN_BLOCKS_INFO).write_text(_info(tokenizer, 2500).model_dump_json())
+    _write_in_batches(directory, 100)
+    if verified:
+        verify_token_blocks(str(directory))
+    assert _batch_rows(directory) == [[100] * 12 + [50], [100] * 12 + [50]]
+
+    with monkeypatch.context() as patch:
+        if verified:
+            # A valid record is carried over file by file: the blocks are not read again.
+            patch.setattr(staticlm.data, '_largest_id', lambda blocks: pytest.fail('read the blocks again'))
+        kept = compact_token_blocks(str(directory))
+    assert _batch_rows(directory) == [[1000, 250], [1000, 250]]
+    assert read_token_blocks([str(directory)], tokenizer, 4, True, None)['input_ids'] == rows
+    assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == max(map(max, rows))
+    # The old files stay beside the new ones, for a run that still reads them, until they are deleted.
+    assert sorted(Path(path).name for path in kept) == [
+        'data-00000-of-00002.arrow.uncompacted',
+        'data-00001-of-00002.arrow.uncompacted',
+    ]
+    assert all(Path(path).stat().st_size > 0 for path in kept)
+    assert compact_token_blocks(str(directory)) == []  # nothing left to do
