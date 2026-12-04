@@ -43,13 +43,14 @@ The prototype is taken from the tag into a directory outside the checkout:
 
 ```bash
 mkdir -p /tmp/prelim
+git fetch origin tag archive/prelim-2026-12-04  # only in a clone without tags, such as a shallow one
 git archive archive/prelim-2026-12-04 research/prelim | tar -x -C /tmp/prelim
 PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path /tmp/prelim/research/prelim/sd.py \
     --output research/tests/data/prelim_rescan_parity.npz \
     --span_output research/tests/data/prelim_span_parity.npz
 ```
 
-All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `research/tests/test_prelim_parity.py` repeats the comparison in CI without `sd.py`. The flow cases are not stored (the flow head would add about 30 MB per case), so only this command checks them.
+All 15 decoder cases agree within 4.8e-7, all 22 two-stage cases agree within 3.6e-7, and the 4 flow cases agree exactly (tolerance 1e-5). The `.npz` files store the inputs, weights and `sd.py` outputs, and `research/tests/test_prelim_parity.py` repeats the comparison in CI without `sd.py`.
 
 The language model (`StaticLMForCausalLM`) is no longer checked against `Direct`. Its Transformer is now a transformers model (GPT-2 by default), and it follows transformers in its initialization, in how the labels are shifted and in having no BOS position, so the same weights no longer give `Direct`'s logits. Its numbers are to be measured again (section 3).
 

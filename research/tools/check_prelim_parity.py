@@ -21,6 +21,7 @@ which the stored references were generated. Take it out of the tag into a direct
 this tool from the repository root (regenerating from the tag gives the stored arrays exactly):
 
     mkdir -p /tmp/prelim
+    git fetch origin tag archive/prelim-2026-12-04  # only in a clone without tags
     git archive archive/prelim-2026-12-04 research/prelim | tar -x -C /tmp/prelim
     PYTHONPATH=research uv run python research/tools/check_prelim_parity.py \
         --sd_path /tmp/prelim/research/prelim/sd.py \

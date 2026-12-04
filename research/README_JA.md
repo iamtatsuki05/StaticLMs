@@ -43,13 +43,14 @@ StaticLM は、1 ファイルの試作コード `sd.py` から切り出したも
 
 ```bash
 mkdir -p /tmp/prelim
+git fetch origin tag archive/prelim-2026-12-04  # only in a clone without tags, such as a shallow one
 git archive archive/prelim-2026-12-04 research/prelim | tar -x -C /tmp/prelim
 PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_path /tmp/prelim/research/prelim/sd.py \
     --output research/tests/data/prelim_rescan_parity.npz \
     --span_output research/tests/data/prelim_span_parity.npz
 ```
 
-デコーダの 15 通りはすべて差が 4.8e-7 以内、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`research/tests/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。flow の 4 通りは保存していない(flow の head で 1 通りあたり約 30 MB 増える)ため、確かめられるのはこのコマンドだけです。
+デコーダの 15 通りはすべて差が 4.8e-7 以内、二段の 22 通りはすべて 3.6e-7 以内、flow の 4 通りはすべて完全に一致しました(許容 1e-5)。`.npz` には入力、重み、`sd.py` の出力を保存してあり、`research/tests/test_prelim_parity.py` が `sd.py` なしで CI の中で同じ比較をします。
 
 言語モデル(`StaticLMForCausalLM`)は、もう `Direct` と照合しません。Transformer が transformers のモデル(既定は GPT-2)になり、初期化、ラベルのずらし方、BOS の位置がないことも transformers に合わせたので、同じ重みでも `Direct` の logits にはならないからです。数値は測り直します(3 節)。
 
