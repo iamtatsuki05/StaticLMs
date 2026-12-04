@@ -717,6 +717,12 @@ def test_num_threads_and_session_options_together_are_refused(exported: Path) ->
         OnnxBackend.from_pretrained(str(exported), num_threads=2, session_options=onnxruntime.SessionOptions())
 
 
+def test_export_and_a_file_name_together_are_refused(exported: Path) -> None:
+    # Exporting would return the float graph it exports in place of the file named.
+    with pytest.raises(ValueError, match="pass file_name or export, not both: export exports 'model.onnx'"):
+        OnnxBackend.from_pretrained(str(exported), file_name='my_own_graph.onnx', export=True)
+
+
 def test_the_model_exported_in_memory_gets_the_same_default_thread_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
