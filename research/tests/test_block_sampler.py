@@ -184,39 +184,65 @@ def test_the_largest_probability_is_that_of_the_sampled_distribution(top_p: floa
     assert sample_rows(logits, np.zeros(1), top_p=top_p)[1][0] == pytest.approx(p.max())
 
 
+class Fixed:
+    """Four masked positions, one confident (0.9 after softmax) and three flat: one committed per call at tau 0.5."""
+
+    scores = np.zeros((4, 6), dtype=np.float32)
+    scores[2, 1] = 10.0
+
+    def reset(self) -> None:
+        pass
+
+    def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
+        return self.scores[None, wanted[0]]
+
+
 def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
     import staticlm_research.block_sampler as sampler
 
     sampled: list[int] = []
-    real = sampler.sample_rows
+    real = sampler.draw_rows
 
-    def counting(logits: np.ndarray, *args: Any) -> tuple[np.ndarray, np.ndarray]:
-        sampled.append(len(logits))
-        return real(logits, *args)
+    def counting(weights: np.ndarray, *args: Any) -> tuple[np.ndarray, np.ndarray]:
+        sampled.append(len(weights))
+        return real(weights, *args)
 
-    monkeypatch.setattr(sampler, 'sample_rows', counting)
-    # Four masked positions, one confident (0.9 after softmax) and three flat: one committed per call at tau 0.5.
-    scores = np.tile(np.array([[0.0] * 6]), (4, 1)).astype(np.float32)
-    scores[2, 1] = 10.0
-
-    class Fixed:
-        def reset(self) -> None:
-            pass
-
-        def __call__(self, tokens: np.ndarray, start: int, end: int, wanted: np.ndarray) -> np.ndarray:
-            return scores[None, wanted[0]]
+    monkeypatch.setattr(sampler, 'draw_rows', counting)
 
     tokens, calls = block_generate(
-        Fixed(),
-        np.zeros((1, 4), dtype=np.int64),
-        4,
-        4,
-        5,
-        Commit(tau=0.5, by='max'),
-        np.random.default_rng(0),
+        Fixed(), np.zeros((1, 4), dtype=np.int64), 4, 4, 5, Commit(tau=0.5, by='max'), np.random.default_rng(0)
     )
 
     assert tokens[0, 6] == 1 and calls.tolist() == [4] and sampled == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize('by', ['sample', 'max'])
+def test_each_masked_position_s_distribution_is_computed_once_per_call(
+    monkeypatch: pytest.MonkeyPatch, by: Literal['sample', 'max']
+) -> None:
+    import staticlm_research.block_sampler as sampler
+
+    exponentiated: list[int] = []
+
+    class CountingNumpy:
+        """numpy, counting the rows of each exp of a 2-d array: the rows whose distribution is computed."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(np, name)
+
+        def exp(self, x: np.ndarray) -> np.ndarray:
+            if x.ndim == 2:
+                exponentiated.append(len(x))
+            return np.exp(x)
+
+    monkeypatch.setattr(sampler, 'np', CountingNumpy())
+
+    block_generate(
+        Fixed(), np.zeros((1, 4), dtype=np.int64), 4, 4, 5, Commit(tau=0.5, by=by), np.random.default_rng(0)
+    )
+
+    # One committed per call: 4, 3, 2 and 1 masked positions.
+    assert exponentiated == [4, 3, 2, 1]
 
 
 @pytest.mark.parametrize('by', ['sample', 'max'])
