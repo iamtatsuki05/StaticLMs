@@ -15,7 +15,8 @@ boundaries are therefore given explicitly, so that they do not depend on the cac
 that reads them: a transformers Transformer would drop an unknown `document_ids` keyword without a word.
 """
 
-from collections.abc import Mapping, Sequence
+import dataclasses
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -131,6 +132,9 @@ class PackedMaskedLMCollator:
             The tokenizer the rows were made with, for its pad token and its special tokens.
         mlm_probability (`float`, *optional*, defaults to `0.15`):
             The share of tokens to mask, passed to `DataCollatorForLanguageModeling`.
+        mlm (`bool`, *optional*, defaults to `True`):
+            Mask the rows; without it, the rows unmasked and without labels, which `StaticLMTrainer` masks in
+            training (`unmasked_collator`, `mask_tokens`).
 
     Raises:
         ValueError: The tokenizer has no pad token.
@@ -138,13 +142,67 @@ class PackedMaskedLMCollator:
 
     tokenizer: PreTrainedTokenizerBase
     mlm_probability: float = 0.15
-    _masker: DataCollatorForLanguageModeling = field(init=False)
+    mlm: bool = True
+    masker: DataCollatorForLanguageModeling = field(init=False)
 
     def __post_init__(self) -> None:
         self._pad_token_id = _pad_token_id(self.tokenizer)
-        self._masker = DataCollatorForLanguageModeling(self.tokenizer, mlm=True, mlm_probability=self.mlm_probability)
+        self.masker = DataCollatorForLanguageModeling(self.tokenizer, mlm=True, mlm_probability=self.mlm_probability)
 
     def __call__(self, examples: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
         batch = _packed_batch(examples, self._pad_token_id)
-        batch['input_ids'], batch['labels'] = self._masker.torch_mask_tokens(batch['input_ids'])
+        if self.mlm:
+            batch['input_ids'], batch['labels'] = self.masker.torch_mask_tokens(batch['input_ids'])
         return batch
+
+
+def unmasked_collator(
+    collator: Callable[..., Any],
+) -> tuple[Callable[..., Any], DataCollatorForLanguageModeling] | None:
+    """For StaticLM's collators of a masked language model (`BlockMaskedLMCollator`, `PackedMaskedLMCollator`), the
+    same collator without masking and the `DataCollatorForLanguageModeling` whose rates `mask_tokens` draws with; None
+    for any other collator, which keeps masking as it does.
+
+    `StaticLMTrainer` masks training batches itself, from a generator seeded by the step, so that a resumed run draws
+    the masks of an unbroken one: a collator draws them ahead of the step, from generators that a checkpoint does
+    not hold (the global ones, or those of data-loader workers).
+    """
+    if type(collator) is PackedMaskedLMCollator and collator.mlm:
+        return dataclasses.replace(collator, mlm=False), collator.masker
+    if type(collator) is BlockMaskedLMCollator and collator.mlm:
+        if collator.whole_word_mask or collator.return_tensors != 'pt':
+            raise ValueError("StaticLMTrainer masks token by token in torch: no whole_word_mask, return_tensors 'pt'")
+        return dataclasses.replace(collator, mlm=False), collator
+    return None
+
+
+def mask_tokens(
+    batch: dict[str, Any], masker: DataCollatorForLanguageModeling, generator: torch.Generator
+) -> dict[str, Any]:
+    """`batch` with `input_ids` masked and `labels` set as `masker.torch_mask_tokens` does, on the device of the
+    batch and drawn from `generator`: of the tokens that are not special, a share `mlm_probability` is chosen, of
+    those a share `mask_replace_prob` becomes the mask token and a share `random_replace_prob` a random token, and the
+    rest is left; `labels` are the chosen tokens, -100 elsewhere.
+
+    The special tokens are the tokenizer's (`all_special_ids`, padding among them), which `torch_mask_tokens` finds
+    through the tokenizer when the batch has no `special_tokens_mask`.
+    """
+    batch = dict(batch)
+    input_ids: torch.Tensor = batch['input_ids']
+    tokenizer = masker.tokenizer
+    special = torch.isin(input_ids, torch.tensor(tokenizer.all_special_ids, device=input_ids.device))
+
+    def drawn(probability: float) -> torch.Tensor:
+        return torch.rand(input_ids.shape, generator=generator, device=input_ids.device) < probability
+
+    assert masker.mlm_probability is not None  # a float once mlm is true
+    chosen = drawn(masker.mlm_probability) & ~special
+    labels = input_ids.masked_fill(~chosen, -100)
+    replaced = drawn(masker.mask_replace_prob) & chosen
+    masked = input_ids.masked_fill(replaced, tokenizer.mask_token_id)
+    if masker.mask_replace_prob < 1 and masker.random_replace_prob > 0:
+        randomised = drawn(masker.random_replace_prob / (1 - masker.mask_replace_prob)) & chosen & ~replaced
+        words = torch.randint(len(tokenizer), input_ids.shape, generator=generator, device=input_ids.device)
+        masked = torch.where(randomised, words, masked)
+    batch['input_ids'], batch['labels'] = masked, labels
+    return batch

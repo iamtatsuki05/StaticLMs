@@ -117,8 +117,6 @@ class ResearchTrainer(StaticLMTrainer):
             self.mask_token_id = getattr(self.processing_class, 'mask_token_id', None)
             if self.mask_token_id is None:
                 raise ValueError('input_mask_rate needs a tokenizer with a mask token')
-            # A generator of its own, so the masks do not draw from the random state of the rest of training.
-            self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
         if self.args.block_diffusion_size is not None:
             model = self.model
             if not isinstance(model, StaticLMForCausalLM):
@@ -133,7 +131,6 @@ class ResearchTrainer(StaticLMTrainer):
             model.config.block_diffusion_size = self.args.block_diffusion_size
             model.config.mask_token_id = mask_token_id
             self.mask_token_id = mask_token_id
-            self.mask_generator = torch.Generator(device=self.args.device).manual_seed(self.args.seed)
             self.bound_generator = torch.Generator(device=self.args.device)
             self._micro, self._micro_step = 0, -1
 
@@ -143,6 +140,10 @@ class ResearchTrainer(StaticLMTrainer):
             [handler] = args['kwargs_handlers']
             args['kwargs_handlers'] = [dataclasses.replace(handler, comm_hook=DDPCommunicationHookType.BF16)]
         return args
+
+    def masks_by_step(self) -> bool:
+        # Block diffusion seeds the generator itself, as it did before the step seeded it (resumed exactly then too).
+        return super().masks_by_step() or self.args.input_mask_rate is not None
 
     def _keep_last_hidden(self, module: nn.Module, args: tuple[Any, ...]) -> None:
         self._last_hidden = args[0]

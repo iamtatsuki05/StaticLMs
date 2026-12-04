@@ -27,6 +27,8 @@ from staticlm.data_collator import (
     PackedCausalLMCollator,
     PackedMaskedLMCollator,
     causal_lm_collator,
+    mask_tokens,
+    unmasked_collator,
 )
 from staticlm.models.static_lm.configuration_static_lm import DEFAULT_TEXT_CONFIG
 from tests.text_data import FIRST_WORD_ID, SPECIAL_TOKENS, save_tokenizer, write_text
@@ -225,6 +227,41 @@ def test_masked_lm_collator_never_masks_special_tokens_or_padding(tokenizer: Ber
     assert torch.equal(batch['input_ids'][special], original[special])
     assert torch.equal(batch['labels'][~special], original[~special])
     assert batch['document_ids'].tolist() == [[0, 0, 0, 0, 1, 1, 1], [0, 0, 0, 0, 0, -1, -1]]
+
+
+def test_mask_tokens_draws_the_shares_of_the_transformers_collator(tokenizer: BertTokenizer) -> None:
+    masker = DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=0.3)
+    words = torch.randint(FIRST_WORD_ID, V, (200, 100), generator=torch.Generator().manual_seed(0))
+    words[:, 0], words[:, -1], words[:, 50] = CLS, SEP, PAD
+
+    batch = mask_tokens({'input_ids': words}, masker, torch.Generator().manual_seed(1))
+
+    chosen = batch['labels'] != -100
+    assert not chosen[:, [0, 50, -1]].any()
+    assert torch.equal(batch['labels'][chosen], words[chosen])
+    assert torch.equal(batch['input_ids'][~chosen], words[~chosen])
+    share = chosen.float().mean() / (97 / 100)
+    masked = (batch['input_ids'][chosen] == MASK).float().mean()
+    changed = (batch['input_ids'][chosen] != words[chosen]).float().mean()
+    # 19,400 words, 5,820 chosen: three standard errors at most. A random word is one of the 20 tokens: [MASK] in
+    # 1 of 20 (counted as masked), the word itself in 1 of 20 (unchanged).
+    assert abs(share - 0.3) < 0.01 and abs(masked - 0.805) < 0.017 and abs(changed - masked - 0.09) < 0.012
+    again = mask_tokens({'input_ids': words}, masker, torch.Generator().manual_seed(1))
+    assert torch.equal(again['input_ids'], batch['input_ids'])
+
+
+def test_the_unmasked_collator_of_a_masked_lm_collator_masks_nothing(tokenizer: BertTokenizer) -> None:
+    for collator, rows in (
+        (PackedMaskedLMCollator(tokenizer, mlm_probability=1.0), ROWS),
+        (BlockMaskedLMCollator(tokenizer, mlm=True, mlm_probability=1.0), [{'input_ids': ROWS[0]['input_ids']}]),
+    ):
+        found = unmasked_collator(collator)
+        assert found is not None
+        unmasked, masker = found
+        assert masker.mlm_probability == 1.0
+        assert unmasked(rows)['input_ids'].tolist()[0] == ROWS[0]['input_ids']
+    assert unmasked_collator(PackedCausalLMCollator(tokenizer)) is None
+    assert unmasked_collator(causal_lm_collator) is None
 
 
 def test_collators_reject_lengths_that_do_not_add_up(tokenizer: BertTokenizer) -> None:
