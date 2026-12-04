@@ -76,8 +76,8 @@ def test_pp1_reads_each_bodys_rate_and_the_canary_times_both_scorings() -> None:
     assert _flag(runs[f'{name}_bert-static_s0'].flags, '--learning_rate') == ['1.000e-03']
     assert _flag(runs[f'{name}_eurobert-twin_s0'].flags, '--learning_rate') == ['4.000e-03']
     assert _flag(runs[f'{name}_eurobert-static_s0'].flags, '--max_train_samples') == [str(10766 * 128)]
-    assert 'score_masked_only' not in canary['p2canary_dense_s0'].flags
-    assert 'score_masked_only=true' in canary['p2canary_masked_s0'].flags
+    assert 'score_masked_only' not in canary['p2canary_d0.706_dense_s0'].flags
+    assert 'score_masked_only=true' in canary['p2canary_d0.706_masked_s0'].flags
     assert all(_flag(run.flags, '--max_steps') == ['300'] for run in canary.values())
 
 
@@ -242,3 +242,34 @@ def test_the_schedule_check_is_pp2s_eurobert_cell_under_wsd() -> None:
     assert pp1_grid({'eurobert': 3e-3, 'modernbert': 2e-3, 'bert': 1e-3, 'twin': 4e-3}, schedule='wsd:0.3')[
         'name'
     ].endswith('_wsd0.3')
+
+
+@pytest.mark.parametrize('schedule', ['cosine', 'wsd:0.3'])
+def test_the_fit_reads_the_sweep_of_its_schedule(schedule: str) -> None:
+    sizes = {size.name: size for size in SIZES}
+    rows = []
+    for run in expand(encoder_grid.lr_sweep_grid(schedule=schedule)):
+        if '_static_' not in run.name:
+            continue
+        size = sizes[run.name.split('_static_')[1].split('_')[0]]
+        lr = float(_flag(run.flags, '--learning_rate')[0])
+        # The dev CE is lowest at each size's centre.
+        ce = abs(lr / lr_centre(size) - 1)
+        rows.append(
+            {
+                'run': run.name,
+                'learning_rate': str(lr),
+                'dev_ce': str(ce),
+                'params_trainable': str(trainable(size, 'static')),
+            }
+        )
+
+    fit = encoder_grid.fit_lr(rows, schedule=schedule)
+
+    assert set(fit) == {'static'} and len(fit['static']['best']) == len(SIZES)
+
+
+def test_the_encoder_grids_save_a_checkpoint_every_hour_and_name_the_canarys_budget() -> None:
+    for grid in (pp2_grid(), canary_grid(), canary_grid('0.353')):
+        assert _flag(grid['flags'], '--checkpoint_hours') == ['1']
+    assert {run.name for run in expand(canary_grid())}.isdisjoint(run.name for run in expand(canary_grid('0.353')))
