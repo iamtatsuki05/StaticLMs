@@ -198,18 +198,18 @@ The Transformer adds the position embeddings (GPT-2) or the position and token-t
 
 ## Learning-rate schedules
 
-Set `lr_scheduler_type`. The shipped default is WSD (warmup, stable, decay):
+Set `lr_scheduler_type`. The default is WSD (warmup, stable, decay), unlike the Trainer's `linear`. With no `lr_scheduler_kwargs`, it decays linearly to 0 over the last 30% of the steps after a warmup of `warmup_steps` (0 by default). The shipped configs state the whole schedule:
 
 ```yaml
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03            # a value below 1 is a fraction of max_steps
 lr_scheduler_kwargs:
-  num_decay_steps: 3000       # 30% of 10,000 steps; the stable phase is the remainder
+  num_decay_steps: 3000       # 30% of 10,000 steps (0.3 says the same); the stable phase is the remainder
   decay_type: linear
   min_lr_ratio: 0.0
 ```
 
-The decay is linear: the rate falls in a straight line from the peak to `min_lr_ratio` times the peak at the last step. Every shipped config that uses WSD sets `decay_type: linear`. For a cosine decay, set `decay_type: cosine` (or pass `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`); `1-sqrt` is the third shape transformers offers. Do not leave `decay_type` out: transformers then decays with a cosine.
+`num_decay_steps` is a number of steps, or, as a float below 1, a share of the training steps. The decay is linear: the rate falls in a straight line from the peak to `min_lr_ratio` times the peak at the last step. staticlm fills in `num_decay_steps: 0.3` and `decay_type: linear` when `lr_scheduler_kwargs` leaves them out (transformers would decay with a cosine and needs `num_decay_steps`). For a cosine decay, set `decay_type: cosine` (or pass `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`); `1-sqrt` is the third shape transformers offers.
 
 Earlier versions of the shipped configs decayed with a cosine (see the [changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)). Models trained with those configs, and the measured WSD results in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md), used the cosine decay.
 

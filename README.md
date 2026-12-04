@@ -183,7 +183,7 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 | `model_type` | `static_lm` (language model; trained with `mlm: true`, the masked language model) |
 | `input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
 | `output_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_init`, `small_only` |
-| `lr_scheduler_type` | `warmup_stable_decay` (default config) or any other transformers schedule |
+| `lr_scheduler_type` | `warmup_stable_decay` (the default; without `lr_scheduler_kwargs` it decays linearly over the last 30% of the steps) or any other transformers schedule. A run that names no schedule trains with WSD, not the Trainer's `linear`; set `lr_scheduler_type: linear` for that |
 
 ## Documentation
 

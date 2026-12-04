@@ -183,7 +183,7 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 | `model_type` | `static_lm`(言語モデル。`mlm: true` で学習すると masked language model) |
 | `input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
 | `output_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_init`、`small_only` |
-| `lr_scheduler_type` | `warmup_stable_decay`(既定の設定)、transformers の他の scheduler |
+| `lr_scheduler_type` | `warmup_stable_decay`(既定。`lr_scheduler_kwargs` がなければ最後の 30% の step で線形に下げる)、transformers の他の scheduler。schedule を指定しない run は Trainer の `linear` ではなく WSD で学習する。`linear` にするには `lr_scheduler_type: linear` を指定する |
 
 ## 文書
 
