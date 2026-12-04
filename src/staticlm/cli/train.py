@@ -231,6 +231,11 @@ def build_train_stream(
         workers=data_args.source_workers or max(1, usable - 1),
         cache_dir=None if data_args.source_cache_dir is None else Path(data_args.source_cache_dir),
         on_exhausted=data_args.source_exhausted,
+        exclude_ids=frozenset(
+            line.strip() for line in Path(data_args.source_exclude_ids).read_text().splitlines() if line.strip()
+        )
+        if data_args.source_exclude_ids is not None
+        else frozenset(),
     )
 
 

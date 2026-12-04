@@ -27,7 +27,8 @@ def source_config(train_config: dict[str, Any], tmp_path: Path, monkeypatch: pyt
                 ' '.join(f'w{i - FIRST_WORD_ID}' for i in rng.integers(FIRST_WORD_ID, V, rng.integers(2, 12)))
                 for _ in range(300)
             ]
-            pq.write_table(pa.table({'text': texts}), tmp_path / name / f'{n}.parquet', row_group_size=64)
+            ids = [f'{name}-{n}-{i}' for i in range(len(texts))]
+            pq.write_table(pa.table({'text': texts, 'id': ids}), tmp_path / name / f'{n}.parquet', row_group_size=64)
         specs.append(f'{name}={tmp_path / name}/*.parquet')
     del train_config['train_file']
     return train_config | {
@@ -104,3 +105,11 @@ def test_source_arguments_are_checked(
 def test_source_settings_need_sources(train_config: dict[str, Any], parse: Parse) -> None:
     with pytest.raises(Exception, match='apply only with train_sources'):
         parse(train_config | {'source_workers': 2})
+
+
+def test_excluded_documents_are_logged(source_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    (tmp_path / 'held_out.txt').write_text('web-0-1\nweb-0-7\nbooks-0-2\n')
+    trainer = build_trainer(parse(source_config | {'source_exclude_ids': str(tmp_path / 'held_out.txt')}))
+    trainer.train()
+    last = [entry for entry in trainer.state.log_history if 'loss' in entry][-1]
+    assert last['source_excluded/web'] == 2 and last['source_excluded/books'] == 1
