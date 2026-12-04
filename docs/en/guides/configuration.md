@@ -111,7 +111,26 @@ The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_st
 
 ## Defaults taken from transformers and torch
 
-An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. One keeps another default on purpose: `lr_scheduler_type` (`warmup_stable_decay`, see [training.md](training.md#learning-rate-schedules)); `packing_strategy` defaults to `bfd_split`, where trl's `pack_dataset` takes `bfd`, which cuts long texts off. These five took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
+An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. These defaults differ from the original on purpose:
+
+| Setting | StaticLM | Original | Why |
+|---|---|---|---|
+| `lr_scheduler_type` | `warmup_stable_decay` | `linear` (`TrainingArguments`) | The author's choice for training from scratch ([training.md](training.md#learning-rate-schedules)) |
+| WSD `decay_type` | `linear` | `cosine` (`get_wsd_schedule`) | The author's choice |
+| WSD `num_decay_steps` | 0.3 of the training steps | none, it must be given (`get_wsd_schedule`) | Chosen with the default schedule |
+| Attention | full blocks without a mask run SDPA's flash path (`staticlm_sdpa`) | `sdpa` | Faster training, the same results |
+| `num_threads` (ONNX) | the smaller of 4 and the CPUs the process may use | 0: ONNX Runtime decides (one thread per physical core, each pinned) | Under a restricted CPU set, ONNX Runtime's default took 1.6 to 9.7 times as long to decode |
+| `packing_strategy` | `bfd_split` | `bfd` (trl's `pack_dataset`) | `bfd` drops 48% of the tokens of FineWeb at a block of 512 |
+| `block_size` left unset | the model's `max_position_embeddings` | capped at 1024 (`run_clm.py`) | A model of 2,048 positions would train at 1,024 without a word |
+| `model_type` | `static_lm` | none (`run_clm.py`) | The library trains `static_lm` models |
+| `max_new_tokens` (`staticlm eval`) | 64 | `generate`'s `max_length`, 20 | A prompt of 256 tokens would leave nothing to generate |
+| `classifier_pooling` | `mean` | `cls` (`ModernBertConfig`) | The default Transformer is causal, so its first token has seen only itself; on bidirectional bodies `mean` also scored higher in a GLUE pilot (GLUE-L4 81.5 against 80.8, one seed) |
+| `provider` (ONNX) | `CPUExecutionProvider` | the first available one (sentence-transformers' ONNX backend) | A CPU library: the decode step is checked on CPU only |
+| `temperature`, `top_p` (`staticlm serve`) | unset: the model's generation config (greedy by default) | 1 and 1 (OpenAI's completions API) | As transformers' `generate` |
+| Muon's weight decay | the Trainer's `weight_decay` (0.0) | 0.1 (`torch.optim.Muon`) | One setting for both optimizers |
+| `vocab_size`, `bos_token_id`, `eos_token_id` of the default `text_config` | 1, none, none | 50257, 50256, 50256 (`GPT2Config`) | The static table replaces GPT-2's token table |
+
+The five below took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
 
 | Argument | Before | Now | Taken from |
 |---|---|---|---|

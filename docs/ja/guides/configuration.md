@@ -111,7 +111,26 @@ logging は `run_clm.py` に揃えています。主プロセスでは StaticLM 
 
 ## transformers と torch から受け継ぐ既定値
 
-transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。ただし `lr_scheduler_type` は、意図して別の既定値(`warmup_stable_decay`、[training.md](training.md#学習率の-scheduler) を参照)にしています。`packing_strategy` の既定は `bfd_split` です。trl の `pack_dataset` の既定 `bfd` は、長い text を切り捨てます。次の 5 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
+transformers や torch の引数と同じ名前の引数は、その既定値を使います。元の引数を知っている人が戸惑わないようにするためです。次の既定値は、意図して元と変えています。
+
+| 設定 | StaticLM | 元の既定値 | 理由 |
+|---|---|---|---|
+| `lr_scheduler_type` | `warmup_stable_decay` | `linear`(`TrainingArguments`) | 一から学習するときの既定として作者が選んだ([training.md](training.md#学習率の-scheduler) を参照) |
+| WSD の `decay_type` | `linear` | `cosine`(`get_wsd_schedule`) | 作者が選んだ |
+| WSD の `num_decay_steps` | 学習 step の 0.3 | なし。必ず指定する(`get_wsd_schedule`) | 既定の schedule に合わせて決めた |
+| attention | mask のない full block では SDPA の flash の経路(`staticlm_sdpa`) | `sdpa` | 結果は同じで、学習が速い |
+| `num_threads`(ONNX) | 4 と、プロセスが使える CPU 数の小さいほう | 0。ONNX Runtime が決める(物理コアごとに 1 スレッドを固定) | CPU を制限した環境では、ONNX Runtime の既定だと decode に 1.6〜9.7 倍の時間がかかった |
+| `packing_strategy` | `bfd_split` | `bfd`(trl の `pack_dataset`) | `bfd` では、block 512 で FineWeb のトークンの 48% が捨てられる |
+| `block_size` を指定しないとき | モデルの `max_position_embeddings` | 1024 が上限(`run_clm.py`) | 2,048 位置のモデルが、知らないうちに 1,024 で学習されてしまう |
+| `model_type` | `static_lm` | なし(`run_clm.py`) | このライブラリが学習するのは `static_lm` のモデル |
+| `max_new_tokens`(`staticlm eval`) | 64 | `generate` の `max_length` の 20 | 256 トークンの prompt では、生成する分が残らない |
+| `classifier_pooling` | `mean` | `cls`(`ModernBertConfig`) | 既定の Transformer は因果なので、先頭のトークンは自分しか見ていない。双方向の本体でも、GLUE の予備実験では `mean` のほうが高かった(GLUE-L4 で 81.5 と 80.8、seed は 1 つ) |
+| `provider`(ONNX) | `CPUExecutionProvider` | 使えるもののうち最初のもの(sentence-transformers の ONNX backend) | CPU 向けのライブラリで、decode の step は CPU でしか確かめていない |
+| `temperature`、`top_p`(`staticlm serve`) | 指定しなければモデルの generation config に従う(既定は greedy) | 1 と 1(OpenAI の completions API) | transformers の `generate` と同じ |
+| Muon の weight decay | Trainer の `weight_decay`(0.0) | 0.1(`torch.optim.Muon`) | 2 つの optimizer を 1 つの設定で扱う |
+| 既定の `text_config` の `vocab_size`、`bos_token_id`、`eos_token_id` | 1、なし、なし | 50257、50256、50256(`GPT2Config`) | GPT-2 のトークンの表は static の表に置き換わる |
+
+次の 5 つは以前は別の既定値でした。以前の動作が必要なら、以前の値を明示してください。`staticlm eval` の `--no_bf16` は既定値の変更でなくなったので、`--bf16 false` と書きます。
 
 | 引数 | 以前 | 現在 | 元の引数 |
 |---|---|---|---|

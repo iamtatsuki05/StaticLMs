@@ -114,7 +114,9 @@ class StaticLMConfig(PreTrainedConfig):
             scored, so evaluation and `Trainer.predict` see the usual `(B, T, V)` logits. The other models ignore it.
         classifier_pooling (`str`, *optional*, defaults to `'mean'`):
             How `StaticLMForSequenceClassification` reads a text from the hidden states: `mean` over the tokens that
-            are not padding, or `cls`, the first token's (`[CLS]` in a BERT tokenizer's output).
+            are not padding, or `cls`, the first token's (`[CLS]` in a BERT tokenizer's output). `mean` rather than
+            ModernBERT's `cls`, because in the default Transformer, which is causal, the first token has seen only
+            itself.
         classifier_dropout (`float`, *optional*, defaults to `0.0`):
             Dropout on the pooled state before the classifier of `StaticLMForSequenceClassification`.
     """
