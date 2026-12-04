@@ -1,0 +1,523 @@
+{
+ "manifest_sha256": "273511e6a453dc65148ff2210c272c65ccdbf32b4c9b47d197c4ada36e76b5ec",
+ "directories": [
+  {
+   "name": "000",
+   "source": "sample/10BT/000_00000.parquet",
+   "excluded": false,
+   "blocks": 1378143,
+   "blocks_2048": 344535
+  },
+  {
+   "name": "001",
+   "source": "sample/10BT/001_00000.parquet",
+   "excluded": false,
+   "blocks": 1378782,
+   "blocks_2048": 344695
+  },
+  {
+   "name": "002",
+   "source": "sample/10BT/002_00000.parquet",
+   "excluded": false,
+   "blocks": 1379518,
+   "blocks_2048": 344879
+  },
+  {
+   "name": "003",
+   "source": "sample/10BT/003_00000.parquet",
+   "excluded": false,
+   "blocks": 1378777,
+   "blocks_2048": 344694
+  },
+  {
+   "name": "004",
+   "source": "sample/10BT/004_00000.parquet",
+   "excluded": false,
+   "blocks": 1379681,
+   "blocks_2048": 344920
+  },
+  {
+   "name": "005",
+   "source": "sample/10BT/005_00000.parquet",
+   "excluded": false,
+   "blocks": 1378509,
+   "blocks_2048": 344627
+  },
+  {
+   "name": "006",
+   "source": "sample/10BT/006_00000.parquet",
+   "excluded": false,
+   "blocks": 1380614,
+   "blocks_2048": 345153
+  },
+  {
+   "name": "008",
+   "source": "sample/10BT/008_00000.parquet",
+   "excluded": false,
+   "blocks": 1381727,
+   "blocks_2048": 345431
+  },
+  {
+   "name": "100bt_000",
+   "source": "sample/100BT/009_00000.parquet",
+   "excluded": false,
+   "blocks": 1389279,
+   "blocks_2048": 347319
+  },
+  {
+   "name": "100bt_001",
+   "source": "sample/100BT/009_00001.parquet",
+   "excluded": false,
+   "blocks": 1388601,
+   "blocks_2048": 347150
+  },
+  {
+   "name": "100bt_002",
+   "source": "sample/100BT/009_00002.parquet",
+   "excluded": false,
+   "blocks": 1389956,
+   "blocks_2048": 347489
+  },
+  {
+   "name": "100bt_003",
+   "source": "sample/100BT/009_00003.parquet",
+   "excluded": false,
+   "blocks": 1389221,
+   "blocks_2048": 347305
+  },
+  {
+   "name": "100bt_004",
+   "source": "sample/100BT/009_00004.parquet",
+   "excluded": false,
+   "blocks": 1390001,
+   "blocks_2048": 347500
+  },
+  {
+   "name": "100bt_005",
+   "source": "sample/100BT/009_00005.parquet",
+   "excluded": false,
+   "blocks": 1387371,
+   "blocks_2048": 346842
+  },
+  {
+   "name": "100bt_006",
+   "source": "sample/100BT/009_00006.parquet",
+   "excluded": false,
+   "blocks": 1390417,
+   "blocks_2048": 347604
+  },
+  {
+   "name": "100bt_007",
+   "source": "sample/100BT/009_00007.parquet",
+   "excluded": false,
+   "blocks": 1389040,
+   "blocks_2048": 347260
+  },
+  {
+   "name": "100bt_008",
+   "source": "sample/100BT/009_00008.parquet",
+   "excluded": false,
+   "blocks": 1388699,
+   "blocks_2048": 347174
+  },
+  {
+   "name": "100bt_009",
+   "source": "sample/100BT/009_00009.parquet",
+   "excluded": false,
+   "blocks": 1388659,
+   "blocks_2048": 347164
+  },
+  {
+   "name": "100bt_010",
+   "source": "sample/100BT/010_00000.parquet",
+   "excluded": false,
+   "blocks": 1389122,
+   "blocks_2048": 347280
+  },
+  {
+   "name": "100bt_011",
+   "source": "sample/100BT/010_00001.parquet",
+   "excluded": false,
+   "blocks": 1388547,
+   "blocks_2048": 347136
+  },
+  {
+   "name": "100bt_012",
+   "source": "sample/100BT/010_00002.parquet",
+   "excluded": false,
+   "blocks": 1389482,
+   "blocks_2048": 347370
+  },
+  {
+   "name": "100bt_013",
+   "source": "sample/100BT/010_00003.parquet",
+   "excluded": false,
+   "blocks": 1388919,
+   "blocks_2048": 347229
+  },
+  {
+   "name": "100bt_014",
+   "source": "sample/100BT/010_00004.parquet",
+   "excluded": false,
+   "blocks": 1389354,
+   "blocks_2048": 347338
+  },
+  {
+   "name": "100bt_015",
+   "source": "sample/100BT/010_00005.parquet",
+   "excluded": false,
+   "blocks": 1388785,
+   "blocks_2048": 347196
+  },
+  {
+   "name": "100bt_016",
+   "source": "sample/100BT/010_00006.parquet",
+   "excluded": false,
+   "blocks": 1388074,
+   "blocks_2048": 347018
+  },
+  {
+   "name": "100bt_017",
+   "source": "sample/100BT/010_00007.parquet",
+   "excluded": false,
+   "blocks": 1388963,
+   "blocks_2048": 347240
+  },
+  {
+   "name": "100bt_018",
+   "source": "sample/100BT/010_00008.parquet",
+   "excluded": false,
+   "blocks": 1389614,
+   "blocks_2048": 347403
+  },
+  {
+   "name": "100bt_019",
+   "source": "sample/100BT/010_00009.parquet",
+   "excluded": false,
+   "blocks": 1389171,
+   "blocks_2048": 347292
+  },
+  {
+   "name": "100bt_020",
+   "source": "sample/100BT/011_00000.parquet",
+   "excluded": false,
+   "blocks": 1387784,
+   "blocks_2048": 346946
+  },
+  {
+   "name": "100bt_021",
+   "source": "sample/100BT/011_00001.parquet",
+   "excluded": false,
+   "blocks": 1387698,
+   "blocks_2048": 346924
+  },
+  {
+   "name": "100bt_022",
+   "source": "sample/100BT/011_00002.parquet",
+   "excluded": false,
+   "blocks": 1389388,
+   "blocks_2048": 347347
+  },
+  {
+   "name": "100bt_023",
+   "source": "sample/100BT/011_00003.parquet",
+   "excluded": false,
+   "blocks": 1388507,
+   "blocks_2048": 347126
+  },
+  {
+   "name": "100bt_024",
+   "source": "sample/100BT/011_00004.parquet",
+   "excluded": false,
+   "blocks": 1388295,
+   "blocks_2048": 347073
+  },
+  {
+   "name": "100bt_025",
+   "source": "sample/100BT/011_00005.parquet",
+   "excluded": false,
+   "blocks": 1388138,
+   "blocks_2048": 347034
+  },
+  {
+   "name": "100bt_026",
+   "source": "sample/100BT/011_00006.parquet",
+   "excluded": false,
+   "blocks": 1388431,
+   "blocks_2048": 347107
+  },
+  {
+   "name": "100bt_027",
+   "source": "sample/100BT/011_00007.parquet",
+   "excluded": false,
+   "blocks": 1388449,
+   "blocks_2048": 347112
+  },
+  {
+   "name": "100bt_028",
+   "source": "sample/100BT/011_00008.parquet",
+   "excluded": false,
+   "blocks": 1388104,
+   "blocks_2048": 347026
+  },
+  {
+   "name": "100bt_029",
+   "source": "sample/100BT/011_00009.parquet",
+   "excluded": false,
+   "blocks": 1388245,
+   "blocks_2048": 347061
+  },
+  {
+   "name": "100bt_030",
+   "source": "sample/100BT/012_00000.parquet",
+   "excluded": false,
+   "blocks": 1386521,
+   "blocks_2048": 346630
+  },
+  {
+   "name": "100bt_031",
+   "source": "sample/100BT/012_00001.parquet",
+   "excluded": false,
+   "blocks": 1385900,
+   "blocks_2048": 346475
+  },
+  {
+   "name": "100bt_032",
+   "source": "sample/100BT/012_00002.parquet",
+   "excluded": false,
+   "blocks": 1386894,
+   "blocks_2048": 346723
+  },
+  {
+   "name": "100bt_033",
+   "source": "sample/100BT/012_00003.parquet",
+   "excluded": false,
+   "blocks": 1385235,
+   "blocks_2048": 346308
+  },
+  {
+   "name": "100bt_034",
+   "source": "sample/100BT/012_00004.parquet",
+   "excluded": false,
+   "blocks": 1385389,
+   "blocks_2048": 346347
+  },
+  {
+   "name": "100bt_035",
+   "source": "sample/100BT/012_00005.parquet",
+   "excluded": false,
+   "blocks": 1385837,
+   "blocks_2048": 346459
+  },
+  {
+   "name": "100bt_036",
+   "source": "sample/100BT/012_00006.parquet",
+   "excluded": false,
+   "blocks": 1384461,
+   "blocks_2048": 346115
+  },
+  {
+   "name": "100bt_037",
+   "source": "sample/100BT/012_00007.parquet",
+   "excluded": false,
+   "blocks": 1385992,
+   "blocks_2048": 346498
+  },
+  {
+   "name": "100bt_038",
+   "source": "sample/100BT/012_00008.parquet",
+   "excluded": false,
+   "blocks": 1384009,
+   "blocks_2048": 346002
+  },
+  {
+   "name": "100bt_039",
+   "source": "sample/100BT/012_00009.parquet",
+   "excluded": false,
+   "blocks": 1384534,
+   "blocks_2048": 346133
+  },
+  {
+   "name": "100bt_040",
+   "source": "sample/100BT/013_00000.parquet",
+   "excluded": false,
+   "blocks": 1385138,
+   "blocks_2048": 346284
+  },
+  {
+   "name": "100bt_041",
+   "source": "sample/100BT/013_00001.parquet",
+   "excluded": false,
+   "blocks": 1385753,
+   "blocks_2048": 346438
+  },
+  {
+   "name": "100bt_042",
+   "source": "sample/100BT/013_00002.parquet",
+   "excluded": false,
+   "blocks": 1385558,
+   "blocks_2048": 346389
+  },
+  {
+   "name": "100bt_043",
+   "source": "sample/100BT/013_00003.parquet",
+   "excluded": false,
+   "blocks": 1387195,
+   "blocks_2048": 346798
+  },
+  {
+   "name": "100bt_044",
+   "source": "sample/100BT/013_00004.parquet",
+   "excluded": false,
+   "blocks": 1385743,
+   "blocks_2048": 346435
+  },
+  {
+   "name": "100bt_045",
+   "source": "sample/100BT/013_00005.parquet",
+   "excluded": false,
+   "blocks": 1386607,
+   "blocks_2048": 346651
+  },
+  {
+   "name": "100bt_046",
+   "source": "sample/100BT/013_00006.parquet",
+   "excluded": false,
+   "blocks": 1385273,
+   "blocks_2048": 346318
+  },
+  {
+   "name": "100bt_047",
+   "source": "sample/100BT/013_00007.parquet",
+   "excluded": false,
+   "blocks": 1385786,
+   "blocks_2048": 346446
+  },
+  {
+   "name": "100bt_048",
+   "source": "sample/100BT/013_00008.parquet",
+   "excluded": false,
+   "blocks": 1386006,
+   "blocks_2048": 346501
+  },
+  {
+   "name": "100bt_049",
+   "source": "sample/100BT/013_00009.parquet",
+   "excluded": false,
+   "blocks": 1386054,
+   "blocks_2048": 346513
+  },
+  {
+   "name": "100bt_050",
+   "source": "sample/100BT/014_00000.parquet",
+   "excluded": false,
+   "blocks": 195730,
+   "blocks_2048": 48932
+  },
+  {
+   "name": "100bt_051",
+   "source": "sample/100BT/014_00001.parquet",
+   "excluded": false,
+   "blocks": 165085,
+   "blocks_2048": 41271
+  },
+  {
+   "name": "100bt_052",
+   "source": "sample/100BT/014_00002.parquet",
+   "excluded": false,
+   "blocks": 154203,
+   "blocks_2048": 38550
+  },
+  {
+   "name": "100bt_053",
+   "source": "sample/100BT/014_00003.parquet",
+   "excluded": false,
+   "blocks": 145756,
+   "blocks_2048": 36439
+  },
+  {
+   "name": "100bt_054",
+   "source": "sample/100BT/014_00004.parquet",
+   "excluded": false,
+   "blocks": 108625,
+   "blocks_2048": 27156
+  },
+  {
+   "name": "100bt_055",
+   "source": "sample/100BT/014_00005.parquet",
+   "excluded": false,
+   "blocks": 114734,
+   "blocks_2048": 28683
+  },
+  {
+   "name": "100bt_056",
+   "source": "sample/100BT/014_00006.parquet",
+   "excluded": false,
+   "blocks": 104662,
+   "blocks_2048": 26165
+  },
+  {
+   "name": "100bt_057",
+   "source": "sample/100BT/014_00007.parquet",
+   "excluded": false,
+   "blocks": 97063,
+   "blocks_2048": 24265
+  },
+  {
+   "name": "100bt_058",
+   "source": "sample/100BT/014_00008.parquet",
+   "excluded": false,
+   "blocks": 62744,
+   "blocks_2048": 15686
+  },
+  {
+   "name": "100bt_059",
+   "source": "sample/100BT/014_00009.parquet",
+   "excluded": false,
+   "blocks": 62167,
+   "blocks_2048": 15541
+  },
+  {
+   "name": "100bt_060",
+   "source": "sample/100BT/000_00000.parquet",
+   "excluded": true,
+   "blocks": 1245910,
+   "blocks_2048": 311477
+  },
+  {
+   "name": "100bt_061",
+   "source": "sample/100BT/000_00001.parquet",
+   "excluded": true,
+   "blocks": 1246047,
+   "blocks_2048": 311511
+  },
+  {
+   "name": "100bt_062",
+   "source": "sample/100BT/000_00002.parquet",
+   "excluded": true,
+   "blocks": 1247500,
+   "blocks_2048": 311875
+  },
+  {
+   "name": "100bt_063",
+   "source": "sample/100BT/000_00003.parquet",
+   "excluded": true,
+   "blocks": 1247677,
+   "blocks_2048": 311919
+  },
+  {
+   "name": "100bt_064",
+   "source": "sample/100BT/000_00004.parquet",
+   "excluded": true,
+   "blocks": 1247308,
+   "blocks_2048": 311827
+  },
+  {
+   "name": "100bt_065",
+   "source": "sample/100BT/000_00005.parquet",
+   "excluded": true,
+   "blocks": 1247343,
+   "blocks_2048": 311835
+  }
+ ]
+}

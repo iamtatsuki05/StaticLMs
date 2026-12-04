@@ -51,15 +51,35 @@ BUDGETS = {
     '22.6': 32,
     '45.2': 64,
 }
-"""Budget label (billions of tokens) -> FineWeb files. A budget names the first ceil(files) of `TRAIN_FILES`, so every
-file it names must hold FILE_STEPS x 128 blocks (1,378,048); the sample/10BT files hold 1,378,143 to 1,381,727, and
-the trainer refuses a budget past the blocks it is given."""
+"""Budget label (billions of tokens) -> FineWeb files of FILE_STEPS x 128 blocks of 512 (1,378,048) each: the budget's
+tokens. Which directories a run reads follows from their block counts (`train_files`), not from this number."""
 LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
 BLOCKS = 'data/token_blocks/fineweb_{}'
 """Token block directories (`staticlm tokenize`) of the sample/10BT files, relative to the run root."""
-TRAIN_FILES = ('000', '001', '002', '003', '004', '005', '006', '008', *(f'100bt_{i:03d}' for i in range(56)))
-"""The training files in the order a run reads their blocks, so that a larger budget reads a smaller one's data and
-more: sample/10BT's files (007 is held out; its first blocks are the dev set), then sample/100BT's."""
+TOKEN_BLOCKS = json.loads((Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks.json').read_text())
+"""The training directories in the order a run reads them, with their blocks of 512, from the token check's manifest
+(its SHA-256 recorded beside them): sample/10BT's files (007 is held out; its first blocks are the dev set), then 60
+files of sample/100BT that hold none of sample/10BT's documents, then 6 with those documents removed, which are smaller.
+A larger budget reads a smaller one's data and more."""
+TRAIN_FILES = tuple(entry['name'] for entry in TOKEN_BLOCKS['directories'])
+
+
+def train_files(sequences: int, context: int = CONTEXT) -> tuple[str, ...]:
+    """The first directories of `TRAIN_FILES` that hold `sequences` sequences of `context` tokens, counted as the reader
+    counts them: a directory of n stored blocks gives n // (context / 512) sequences, none spanning two directories.
+
+    Raises:
+        ValueError: the directories hold fewer sequences: a budget never reads data twice.
+    """
+    per = context // CONTEXT
+    held = 0
+    for count, entry in enumerate(TOKEN_BLOCKS['directories'], start=1):
+        held += entry['blocks'] // per
+        if held >= sequences:
+            return TRAIN_FILES[:count]
+    raise ValueError(f'{sequences} sequences of {context} tokens exceed the {held} the training directories hold')
+
+
 MICRO_BATCH = {'S4': 64, 'S5': 64, 'S6': 64, 'S7': 64}
 """Sizes whose 128 x 512 step does not fit a 24 GB GPU: half batches, two accumulated, so the step is the same.
 300-step pilots of the lfm2 body, StaticLM, on a 3090: S3 at 128 x 1 peaks at 18.4 GiB, S4 at 64 x 2 at 10.3, S7
@@ -652,7 +672,7 @@ def run_flags(
     total = samples // recipe.batch
     text = recipe.overrides(size, family)
     overrides = f'--text_config_overrides {text} ' if text else ''
-    files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
+    files = train_files(samples, recipe.context)
     eval_steps = max(1, math.ceil(total / 20))
     if recipe.context == CONTEXT:
         micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch)
