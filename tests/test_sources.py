@@ -402,6 +402,27 @@ def test_reading_remote_files_by_row_groups_gives_the_downloaded_blocks(
     assert not list((tmp_path / 'c').iterdir())  # nothing downloaded
 
 
+def test_a_tokenizing_process_keeps_the_footers_of_as_many_files_as_it_is_told(
+    tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b, c = (f'simplecache::file://{path}' for path in _files(tmp_path, 3))
+    reads: list[str] = []
+    read = sources._read_footer
+
+    def counted(path: str) -> pq.FileMetaData:
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(sources, '_read_footer', counted)
+    monkeypatch.setattr(sources, '_WORKER', {})
+    monkeypatch.setenv('TOKENIZERS_PARALLELISM', 'false')
+    sources._start_worker(tokenizer, 8, True, (10, 1024), frozenset(), footers=2)
+    for path in (a, b, a, c, b, a):
+        with sources._parquet(path):
+            pass
+    assert reads == [a, b, c, b, a]  # the least recently read file's footer goes first
+
+
 def test_reads_are_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources.time, 'sleep', lambda seconds: None)
     failures = iter([ConnectionError('reset'), TimeoutError('slow')])
