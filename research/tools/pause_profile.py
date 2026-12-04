@@ -8,6 +8,7 @@ share of step time spent waiting for a batch, and the GPU utilisation over the s
 """
 
 import json
+import statistics
 import subprocess
 import sys
 import threading
@@ -96,7 +97,7 @@ def main() -> None:
     stop.set()
     steady = [seconds for step, _, seconds in clock.steps if step > WARMUP_STEPS]
     warm = [seconds for step, _, seconds in clock.steps if step <= WARMUP_STEPS]
-    per_step = sorted(steady)[len(steady) // 2] if steady else float('nan')
+    per_step = statistics.median(steady) if steady else float('nan')
     first_steady = next((end - seconds for step, end, seconds in clock.steps if step > WARMUP_STEPS), None)
     utilisation = [value for at, value in samples if first_steady is not None and at >= first_steady]
     # Samples taken inside the steady steps alone, without the evaluations, saves and logs between them.
@@ -121,7 +122,7 @@ def main() -> None:
             sum(e['data_wait_share'] * e['seconds_per_step'] for e in steady_logs)
             / max(sum(e['seconds_per_step'] for e in steady_logs), 1e-9)
         ),
-        'tokens_per_second_steady_median': sorted(e['tokens_per_second'] for e in steady_logs)[len(steady_logs) // 2]
+        'tokens_per_second_steady_median': statistics.median(e['tokens_per_second'] for e in steady_logs)
         if steady_logs
         else None,
         'gpu_utilisation_mean_steady': sum(utilisation) / len(utilisation) if utilisation else None,
