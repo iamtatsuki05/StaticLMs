@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 import torch
 from torch import nn
-from transformers import Trainer
+from transformers import SchedulerType, Trainer
 
 from staticlm import StaticLMConfig
 from staticlm.cli.arguments import ArgumentsError
@@ -16,7 +16,12 @@ from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForSequenceClassification,
     StaticLMModel,
 )
-from staticlm.optimization import ChainedOptimizer, parameter_components, scale_component_rates
+from staticlm.optimization import (
+    ChainedOptimizer,
+    build_muon_optimizer,
+    parameter_components,
+    scale_component_rates,
+)
 from staticlm.trainer import StaticLMTrainer
 from tests.cli.conftest import Parse
 
@@ -49,12 +54,35 @@ def _rates(trainer: StaticLMTrainer) -> dict[str, float]:
     return {name: g['lr'] for g in _groups(trainer) for name in g['params']}
 
 
-def test_without_multipliers_the_optimizer_is_the_trainers(train_config: dict[str, Any], parse: Parse) -> None:
-    trainer = _trainer(train_config, parse, weight_decay=0.01)
-    trainer.create_optimizer()
-    reference = _trainer(train_config, parse, weight_decay=0.01)
-    Trainer.create_optimizer(reference)
-    assert _groups(trainer) == _groups(reference)
+@pytest.mark.parametrize('use_muon', [False, True])
+def test_without_multipliers_the_optimizer_and_its_schedule_are_unchanged(
+    train_config: dict[str, Any], parse: Parse, use_muon: bool
+) -> None:
+    trainer = _trainer(train_config, parse, weight_decay=0.01, use_muon=use_muon)
+    assert trainer.args.lr_scheduler_type == SchedulerType.WARMUP_STABLE_DECAY  # the default schedule
+    trainer.create_optimizer_and_scheduler(num_training_steps=40)
+    reference = _trainer(train_config, parse, weight_decay=0.01, use_muon=use_muon)
+    if use_muon:
+        assert reference.model is not None
+        other_cls, other_kwargs = reference.get_optimizer_cls_and_kwargs(reference.args)
+        reference.optimizer = build_muon_optimizer(
+            reference.model,
+            other_cls,
+            other_kwargs,
+            reference.get_decay_parameter_names(reference.model),
+            0.01,
+            reference.args.muon_learning_rate,
+            reference.args.muon_momentum,
+        )
+    else:
+        Trainer.create_optimizer(reference)
+    reference.create_scheduler(num_training_steps=40)
+    for _ in range(40):
+        assert _groups(trainer) == _groups(reference)
+        for t in (trainer, reference):
+            assert t.optimizer is not None and t.lr_scheduler is not None
+            t.optimizer.step()
+            t.lr_scheduler.step()
 
 
 @pytest.mark.parametrize('schedule', sorted(SCHEDULES))
