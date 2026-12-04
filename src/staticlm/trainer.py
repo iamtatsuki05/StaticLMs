@@ -15,7 +15,6 @@ from accelerate import Accelerator
 from huggingface_hub import CommitInfo, HfApi
 from huggingface_hub.errors import RemoteEntryNotFoundError
 from torch import nn
-from torch.nn.utils import get_total_norm
 from transformers import (
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -218,9 +217,9 @@ def _norms(prefix: str, values: list[torch.Tensor]) -> dict[str, float]:
     if not values:
         return {}
     return {
-        f'{prefix}_l2': get_total_norm(values, 2).item(),
-        f'{prefix}_l1': get_total_norm(values, 1).item(),
-        f'{prefix}_abs_max': get_total_norm(values, math.inf).item(),
+        f'{prefix}_l2': torch.stack([v.square().sum() for v in values]).sum().sqrt().item(),
+        f'{prefix}_l1': torch.stack([v.abs().sum() for v in values]).sum().item(),
+        f'{prefix}_abs_max': torch.stack([v.abs().max() for v in values]).max().item(),
     }
 
 
@@ -649,11 +648,11 @@ class StaticLMTrainer(Trainer):
         """
         assert self.model is not None
         with torch.no_grad():
-            param_norm = get_total_norm([p.detach().float() for p in self.model.parameters() if p.requires_grad])
+            norms = torch.stack([p.detach().float().norm() for p in self.model.parameters() if p.requires_grad])
         batch_size = self.get_total_train_batch_size(self.args)
         metrics = {
             'perplexity': perplexity(loss),
-            'param_norm': param_norm.item(),
+            'param_norm': torch.linalg.vector_norm(norms).item(),
             'batch_size': batch_size,
             'consumed_samples': self.state.global_step * batch_size,
         }
