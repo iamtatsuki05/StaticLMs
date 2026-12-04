@@ -65,13 +65,15 @@ class TorchBackend:
         if self._cache is None:
             self._cache = DynamicCache(config=self.model.config)
         with torch.inference_mode():
-            out = self.model(
+            hidden = self.model.model(
                 torch.from_numpy(input_ids).to(self.model.device),
                 position_ids=torch.from_numpy(position_ids).to(self.model.device),
                 cache=self._cache,
                 use_cache=True,
-            )
-        return out.logits[:, -1].float().cpu().numpy()
+            ).last_hidden_state
+            # Only the last position is read; the output layer over a whole prompt is a large share of the call.
+            logits = self.model.lm_head(hidden[:, -1:], self.model.output_table)
+        return logits[:, -1].float().cpu().numpy()
 
     def reset(self) -> None:
         self._cache = None
