@@ -198,7 +198,7 @@ def weighted_loss(
     it, as the decoder never commits it. A mask token in the text itself is therefore not scored."""
     noisy = torch.where(masked, torch.full_like(input_ids, mask_token_id), input_ids)
     logits = masked_logits(model, noisy, input_ids, masked, block_size).float()
-    logits = logits.index_fill(1, torch.tensor([mask_token_id], device=logits.device), -torch.inf)
+    logits[:, mask_token_id] = -torch.inf  # in place: the float copy above is this function's own
     losses = F.cross_entropy(logits, input_ids[masked], reduction='none', ignore_index=mask_token_id)
     return (losses * weight[masked]).sum() / input_ids.numel()
 

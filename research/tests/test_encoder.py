@@ -244,29 +244,35 @@ def test_the_schedule_check_is_pp2s_eurobert_cell_under_wsd() -> None:
     ].endswith('_wsd0.3')
 
 
-@pytest.mark.parametrize('schedule', ['cosine', 'wsd:0.3'])
-def test_the_fit_reads_the_sweep_of_its_schedule(schedule: str) -> None:
+def sweep_rows(schedule: str, best: float) -> list[dict[str, str]]:
+    """Export rows of StaticLM's LR sweep under `schedule`, each size's dev CE lowest at `best` times its centre."""
     sizes = {size.name: size for size in SIZES}
     rows = []
     for run in expand(encoder_grid.lr_sweep_grid(schedule=schedule)):
-        if '_static_' not in run.name:
-            continue
-        size = sizes[run.name.split('_static_')[1].split('_')[0]]
-        lr = float(_flag(run.flags, '--learning_rate')[0])
-        # The dev CE is lowest at each size's centre.
-        ce = abs(lr / lr_centre(size) - 1)
-        rows.append(
-            {
-                'run': run.name,
-                'learning_rate': str(lr),
-                'dev_ce': str(ce),
-                'params_trainable': str(trainable(size, 'static')),
-            }
-        )
+        if '_static_' in run.name:
+            size = sizes[run.name.split('_static_')[1].split('_')[0]]
+            lr = float(_flag(run.flags, '--learning_rate')[0])
+            ce = abs(lr / (best * lr_centre(size)) - 1)
+            rows.append(
+                {
+                    'run': run.name,
+                    'learning_rate': str(lr),
+                    'dev_ce': str(ce),
+                    'params_trainable': str(trainable(size, 'static')),
+                }
+            )
+    return rows
+
+
+@pytest.mark.parametrize(('schedule', 'other'), [('cosine', 'wsd:0.3'), ('wsd:0.3', 'cosine')])
+def test_the_fit_reads_the_sweep_of_its_schedule(schedule: str, other: str) -> None:
+    # The other schedule's sweep, best at the top of its range, shares the table.
+    rows = sweep_rows(schedule, 1.0) + sweep_rows(other, 2.0)
 
     fit = encoder_grid.fit_lr(rows, schedule=schedule)
 
     assert set(fit) == {'static'} and len(fit['static']['best']) == len(SIZES)
+    assert not any(best['at_edge'] for best in fit['static']['best'].values())
 
 
 def test_the_encoder_grids_save_a_checkpoint_every_hour_and_name_the_canarys_budget() -> None:

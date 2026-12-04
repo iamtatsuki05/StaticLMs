@@ -244,7 +244,8 @@ class DownstreamEvalCallback(TrainerCallback):
     """Score the model on `specs` after the dev-loss evaluation of every `every_steps`-th step and of the last step,
     or, with `first_step`, at `doubling_steps(first_step, max_steps)` (with a dev-loss evaluation there too), and log
     the scores and the truncated shares as `eval_<spec name>/<metric>` (W&B: `eval/...`), with
-    `eval_downstream_seconds`, the wall time they took. The steps depend on the step alone, so a resumed run scores the steps an unbroken run scores.
+    `eval_downstream_seconds`, the wall time they took. The steps depend on the step alone, so a resumed run scores
+    the steps an unbroken run scores.
 
     Only the main process scores; the others wait for it in the log that follows.
     """
