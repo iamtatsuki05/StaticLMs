@@ -31,7 +31,13 @@ from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
 from staticlm.model_card import MARKER, write_model_card
 from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
-from staticlm.optimization import ChainedOptimizer, build_muon_optimizer
+from staticlm.optimization import (
+    MUON,
+    ChainedOptimizer,
+    build_muon_optimizer,
+    parameter_components,
+    scale_component_rates,
+)
 from staticlm.sources import SourceStream
 from staticlm.training_args import StaticLMTrainingArguments, wsd_kwargs
 
@@ -287,7 +293,7 @@ class StaticLMTrainer(Trainer):
 
     Raises:
         ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
-            defaults.
+            defaults. `learning_rate_multipliers` names a component the model lacks (`parameter_components`).
     """
 
     args: StaticLMTrainingArguments
@@ -318,6 +324,11 @@ class StaticLMTrainer(Trainer):
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
         self._hub_card_kept_logged = False
+        multipliers = self.args.learning_rate_multipliers
+        assert not isinstance(multipliers, str)  # read into a dict by StaticLMTrainingArguments
+        if multipliers and self.model is not None:
+            # Before any data is read, rather than when training builds the optimizer.
+            parameter_components(self.model, multipliers)
 
     def train(self, *args: Any, **kwargs: Any) -> Any:
         """`Trainer.train`, after checking that every process holds the same static tables and recording the
@@ -429,6 +440,8 @@ class StaticLMTrainer(Trainer):
             hyperparameters['lr_scheduler_kwargs'] = self.args.lr_scheduler_kwargs
         if self.args.use_muon:
             hyperparameters |= {'use_muon': True, 'muon_learning_rate': self.args.muon_learning_rate}
+        if self.args.learning_rate_multipliers:
+            hyperparameters['learning_rate_multipliers'] = self.args.learning_rate_multipliers
         # With load_best_model_at_end the saved weights are the best step's, so the evaluation is that step's.
         best = self.state.best_global_step if self.args.load_best_model_at_end else None
         results: dict[str, tuple[float, int]] = {}
@@ -585,20 +598,28 @@ class StaticLMTrainer(Trainer):
         return super().create_scheduler(num_training_steps, optimizer)
 
     def create_optimizer(self, model: PreTrainedModel | None = None) -> torch.optim.Optimizer:
-        if not self.args.use_muon or self.optimizer is not None:
+        if self.optimizer is not None:
             return super().create_optimizer(model)
         opt_model = self.model if model is None else model
         assert opt_model is not None
-        other_cls, other_kwargs = self.get_optimizer_cls_and_kwargs(self.args)
-        self.optimizer = build_muon_optimizer(
-            opt_model,
-            other_cls,
-            other_kwargs,
-            self.get_decay_parameter_names(opt_model),
-            self.args.weight_decay,
-            self.args.muon_learning_rate,
-            self.args.muon_momentum,
-        )
+        if self.args.use_muon:
+            other_cls, other_kwargs = self.get_optimizer_cls_and_kwargs(self.args)
+            self.optimizer = build_muon_optimizer(
+                opt_model,
+                other_cls,
+                other_kwargs,
+                self.get_decay_parameter_names(opt_model),
+                self.args.weight_decay,
+                self.args.muon_learning_rate,
+                self.args.muon_momentum,
+            )
+        else:
+            super().create_optimizer(model)
+        assert self.optimizer is not None
+        multipliers = self.args.learning_rate_multipliers
+        assert not isinstance(multipliers, str)  # read into a dict by StaticLMTrainingArguments
+        if multipliers:
+            scale_component_rates(self.optimizer, opt_model, multipliers)
         return self.optimizer
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
@@ -616,7 +637,10 @@ class StaticLMTrainer(Trainer):
         if 'learning_rate' in logs and self.args.use_muon and self.optimizer is not None:
             # The Trainer reports the first group's rate for the step it just took; one schedule factor scales
             # every group, so Muon's rate for that step follows from the two peak rates.
-            first, muon = self.optimizer.param_groups[0], self.optimizer.param_groups[-1]
+            # Muon's first group, not its last: scale_component_rates appends the scaled ones.
+            chained = getattr(self.optimizer, 'optimizer', self.optimizer)
+            assert isinstance(chained, ChainedOptimizer)
+            first, muon = self.optimizer.param_groups[0], chained.optimizers[MUON].param_groups[0]
             # reduce_lr_on_plateau keeps no initial_lr; the metric is then left out.
             if first.get('initial_lr') and 'initial_lr' in muon:
                 logs['muon_learning_rate'] = logs['learning_rate'] * muon['initial_lr'] / first['initial_lr']
