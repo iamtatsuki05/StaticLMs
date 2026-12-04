@@ -223,7 +223,22 @@ def build_train_stream(
         workers=data_args.source_workers or max(1, usable - 1),
         cache_dir=None if data_args.source_cache_dir is None else Path(data_args.source_cache_dir),
         on_exhausted=data_args.source_exhausted,
+        exclude_ids=read_exclude_ids(data_args.source_exclude_ids),
     )
+
+
+def read_exclude_ids(path: str | None) -> frozenset[str]:
+    """The ids of `source_exclude_ids`, one a line; none without a file.
+
+    Raises:
+        ValueError: The file lists no id, which would exclude nothing.
+    """
+    if path is None:
+        return frozenset()
+    ids = frozenset(line.strip() for line in Path(path).read_text().splitlines() if line.strip())
+    if not ids:
+        raise ValueError(f'source_exclude_ids {path} lists no id')
+    return ids
 
 
 def card_datasets(data_args: DataTrainingArguments) -> list[str] | None:

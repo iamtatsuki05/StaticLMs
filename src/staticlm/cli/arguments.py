@@ -216,8 +216,19 @@ class DataTrainingArguments(DataArguments):
         ),
     ] = None
 
+    source_exclude_ids: Annotated[
+        str | None,
+        Field(
+            description='Text file of document ids, one a line: rows of the Parquet files of train_sources whose '
+            'column id is listed are left out (for example the documents of a held-out set). The run records the '
+            "list's hash, refuses a resume with another list, and logs the documents it left out as "
+            'source_excluded/<name>.'
+        ),
+    ] = None
+
     TEXT_ARGUMENTS: ClassVar[tuple[str, ...]] = (*DataArguments.TEXT_ARGUMENTS, 'train_file')
     SOURCE_SETTINGS: ClassVar[tuple[str, ...]] = (
+        'source_exclude_ids',
         'train_source_weights',
         'source_exhausted',
         'source_workers',

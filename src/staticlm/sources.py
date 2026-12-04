@@ -42,6 +42,7 @@ from typing import Any, Literal
 
 import fsspec
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 from datasets import Dataset, load_from_disk
@@ -178,10 +179,25 @@ def tokenize_rows(
     block_size: int,
     add_special_tokens: bool,
     unit_rows: int = UNIT_ROWS,
+    exclude: frozenset[str] = frozenset(),
 ) -> np.ndarray:
     """The blocks of unit `unit` of the local Parquet file `path`: its rows `unit * unit_rows` to `(unit + 1) *
     unit_rows`, every non-blank text of the column `text` (else the first column) tokenized, concatenated, and cut
-    into blocks, the tokens after the last full block dropped."""
+    into blocks, the tokens after the last full block dropped. Rows whose column `id` is in `exclude` are left out
+    first."""
+    return _tokenized_unit(path, unit, tokenizer, block_size, add_special_tokens, unit_rows, exclude)[0]
+
+
+def _tokenized_unit(
+    path: str,
+    unit: int,
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    unit_rows: int,
+    exclude: frozenset[str],
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    """`tokenize_rows` and the ids of the rows it left out by `exclude`."""
     first, last = unit * unit_rows, (unit + 1) * unit_rows
     with pq.ParquetFile(path) as parquet:
         names = parquet.schema_arrow.names
@@ -195,13 +211,31 @@ def tokenize_rows(
                     offset = first - start
                 groups.append(group)
             start += rows
-        table = parquet.read_row_groups(groups, columns=[column]).slice(offset, last - first)
-    texts = [text for text in table[column].to_pylist() if text.strip()]
+        if exclude and (
+            'id' not in names
+            or not pa.types.is_string(parquet.schema_arrow.field('id').type)
+            and not pa.types.is_large_string(parquet.schema_arrow.field('id').type)
+        ):
+            # Ids of another type would match none of the list's strings, and leave everything in without a word.
+            raise ValueError(f'{path} has no string column id, so documents cannot be excluded by id')
+        columns = [column, 'id'] if exclude else [column]
+        table = parquet.read_row_groups(groups, columns=columns).slice(offset, last - first)
+    texts = table[column].to_pylist()
+    dropped: tuple[str, ...] = ()
+    if exclude:
+        documents = table['id'].to_pylist()
+        dropped = tuple(doc for doc in documents if doc in exclude)
+        texts = [text for text, doc in zip(texts, documents, strict=True) if doc not in exclude]
+    texts = [text for text in texts if text.strip()]
     encoded = tokenizer(
         texts, add_special_tokens=add_special_tokens, return_attention_mask=False, return_token_type_ids=False
     )['input_ids']
     ids = np.fromiter((token for text in encoded for token in text), dtype=id_dtype(len(tokenizer)))
-    return ids[: len(ids) // block_size * block_size].reshape(-1, block_size)
+    return ids[: len(ids) // block_size * block_size].reshape(-1, block_size), dropped
+
+
+def _ids_sha256(ids: frozenset[str]) -> str:
+    return hashlib.sha256('\n'.join(sorted(ids)).encode()).hexdigest()
 
 
 def _worker_context() -> multiprocessing.context.BaseContext:
@@ -218,22 +252,32 @@ def _worker_context() -> multiprocessing.context.BaseContext:
 _WORKER: dict[str, Any] = {}
 
 
-def _start_worker(tokenizer: PreTrainedTokenizerBase, block_size: int, special: bool, units: tuple[int, int]) -> None:
+def _start_worker(
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    special: bool,
+    units: tuple[int, int],
+    exclude: frozenset[str],
+) -> None:
     # One thread a process: the processes are the parallelism.
     os.environ['TOKENIZERS_PARALLELISM'] = 'false'
-    _WORKER.update(tokenizer=tokenizer, block_size=block_size, special=special, units=units, directories={})
+    _WORKER.update(
+        tokenizer=tokenizer, block_size=block_size, special=special, units=units, exclude=exclude, directories={}
+    )
 
 
-def _unit_blocks(path: str, directory: bool, unit: int) -> np.ndarray:
+def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, tuple[str, ...]]:
+    """The blocks of a unit and the ids its exclusion list left out (none from a token block directory)."""
     unit_rows, unit_blocks = _WORKER['units']
     if not directory:
-        return tokenize_rows(path, unit, _WORKER['tokenizer'], _WORKER['block_size'], _WORKER['special'], unit_rows)
+        tokenizer, block_size, special = _WORKER['tokenizer'], _WORKER['block_size'], _WORKER['special']
+        return _tokenized_unit(path, unit, tokenizer, block_size, special, unit_rows, _WORKER['exclude'])
     directories: dict[str, Dataset] = _WORKER['directories']
     if path not in directories:
         directories[path] = load_from_disk(path)
     table = directories[path].data.table.slice(unit * unit_blocks, unit_blocks)
     ids = table['input_ids'].combine_chunks().flatten().to_numpy()
-    return ids.astype(id_dtype(len(_WORKER['tokenizer'])), copy=False).reshape(-1, _WORKER['block_size'])
+    return ids.astype(id_dtype(len(_WORKER['tokenizer'])), copy=False).reshape(-1, _WORKER['block_size']), ()
 
 
 def is_block_directory(path: str) -> bool:
@@ -340,15 +384,19 @@ class Downloads:
 
 
 class UnitCounts:
-    """The blocks of each unit of a source tokenized so far, by (epoch, unit), and the units of each file, in two
-    append-only files of `record_dir` (`<name>.units.tsv`, `<name>.files.tsv`) that a resumed run reads back. A line
-    that a kill cut short is ignored."""
+    """The blocks of each unit of a source tokenized so far, by (epoch, unit), the units of each file, and the
+    listed ids found in the source, in append-only files of `record_dir` (`<name>.units.tsv`, `<name>.files.tsv`,
+    `<name>.excluded.txt`) that a resumed run reads back. A line that a kill cut short is ignored."""
 
     def __init__(self, record_dir: Path | None, name: str) -> None:
         self.units: dict[tuple[int, int], int] = {}
         self.files: dict[int, int] = {}
+        self.excluded: set[str] = set()
+        """The listed ids found in the units tokenized so far, each once (whatever the epochs and resumes)."""
         self._paths = (
-            None if record_dir is None else (record_dir / f'{name}.units.tsv', record_dir / f'{name}.files.tsv')
+            None
+            if record_dir is None
+            else tuple(record_dir / f'{name}.{kind}' for kind in ('units.tsv', 'files.tsv', 'excluded.txt'))
         )
         if self._paths is None:
             return
@@ -358,8 +406,13 @@ class UnitCounts:
         for line in _complete_lines(self._paths[1]):
             file, units = map(int, line.split('\t'))
             self.files[file] = units
+        self.excluded.update(_complete_lines(self._paths[2]))
 
-    def add_unit(self, epoch: int, unit: int, blocks: int) -> None:
+    def add_unit(self, epoch: int, unit: int, blocks: int, excluded: tuple[str, ...] = ()) -> None:
+        for document in excluded:
+            if document not in self.excluded:
+                self.excluded.add(document)
+                self._append(2, document)
         known = self.units.get((epoch, unit))
         if known is None:
             self.units[epoch, unit] = blocks
@@ -420,6 +473,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         workers: int = 1,
         cache_dir: Path | None = None,
         on_exhausted: OnExhausted = 'error',
+        exclude_ids: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__()
         if not sources:
@@ -431,6 +485,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         self.seed, self.total_blocks, self.record_dir = seed, total_blocks, record_dir
         self.workers, self.on_exhausted = workers, on_exhausted
         self.cache_dir = cache_dir
+        self.exclude_ids = frozenset(exclude_ids)
+        self._counts: dict[str, UnitCounts] = {}
         self.pattern = mixture_pattern([source.weight for source in self.sources])
         self.start_block = 0
         self.directories: dict[str, int] = {}
@@ -457,6 +513,21 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             'unit_blocks': UNIT_BLOCKS,
             'window_units': WINDOW_UNITS,
             'numpy': np.__version__,
+        } | (
+            # Only when given, so that the records of runs without one stay valid.
+            {'exclude_ids': len(self.exclude_ids), 'exclude_ids_sha256': _ids_sha256(self.exclude_ids)}
+            if self.exclude_ids
+            else {}
+        )
+
+    def excluded_documents(self) -> dict[str, int]:
+        """The listed ids each source held in the units tokenized so far, each counted once: the units read ahead
+        and the whole last window of a budget included, so at the end of a run an upper bound of the listed documents
+        the run would otherwise have read."""
+        return {
+            source.name: len(self._counts[source.name].excluded)
+            for source in self.sources
+            if source.name in self._counts
         }
 
     def write_record(self) -> None:
@@ -532,7 +603,13 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                 self.workers,
                 mp_context=_worker_context(),
                 initializer=_start_worker,
-                initargs=(self.tokenizer, self.block_size, self.add_special_tokens, (UNIT_ROWS, UNIT_BLOCKS)),
+                initargs=(
+                    self.tokenizer,
+                    self.block_size,
+                    self.add_special_tokens,
+                    (UNIT_ROWS, UNIT_BLOCKS),
+                    self.exclude_ids,
+                ),
             )
             self.write_record()
             starts = blocks_by_source(self.pattern, len(self.sources), self.start_block)
@@ -614,7 +691,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         window or the rest of one at a time; past the last, `repeat` starts the next epoch, `error` raises. Ends when
         `stop` is set."""
         source = self.sources[index]
-        counts = UnitCounts(self.record_dir, source.name)
+        counts = self._counts[source.name] = UnitCounts(self.record_dir, source.name)
         progress = _Progress(skip=start, read=0)
         epoch = 0
         while not stop.is_set():
@@ -668,7 +745,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         source = self.sources[index]
         pending: deque[_Unit] = deque(first)
         boundaries: deque[int] = deque([first[-1].number])  # the last unit of each window queued
-        futures: deque[tuple[_Unit, Future[np.ndarray]]] = deque()
+        futures: deque[tuple[_Unit, Future[tuple[np.ndarray, tuple[str, ...]]]]] = deque()
         released = 0
 
         def submit() -> bool:
@@ -700,8 +777,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             while True:
                 unit, future = futures.popleft()
                 self.status = f'tokenizing unit {unit.index} of {source.files[unit.file]} (source {source.name})'
-                blocks = future.result()
-                counts.add_unit(epoch, unit.number, len(blocks))
+                blocks, excluded = future.result()
+                counts.add_unit(epoch, unit.number, len(blocks), excluded)
                 parts.append(blocks)
                 while released < unit.file:  # the files before this unit's are read to the end
                     downloads.release(source.files[released])

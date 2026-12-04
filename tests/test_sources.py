@@ -337,3 +337,55 @@ def test_remote_files_are_downloaded_with_retries(
     np.testing.assert_array_equal(got, _blocks(_stream(tokenizer, [Source('web', tuple(local))], total_blocks=30)))
     assert sum('trying again' in record.message for record in caplog.records) == 2
     assert not list(cache.iterdir())  # the copies are removed at the end
+
+
+def _parquet_with_ids(path: Path, texts: list[str], prefix: str) -> str:
+    ids = [f'{prefix}-{n}' for n in range(len(texts))]
+    pq.write_table(pa.table({'text': texts, 'id': ids}), path, row_group_size=ROWS)
+    return str(path)
+
+
+def test_excluded_documents_are_left_out_and_counted(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    rng = np.random.default_rng(9)
+    texts = [_texts(rng, 40, FIRST_WORD_ID, V) for _ in range(3)]
+    files = tuple(_parquet_with_ids(tmp_path / f'{n}.parquet', texts[n], f'f{n}') for n in range(3))
+    excluded = frozenset({'f0-3', 'f1-0', 'f1-17', 'f2-39', 'not-there'})
+    record = tmp_path / 'record'
+    stream = _stream(tokenizer, [Source('web', files)], record_dir=record, exclude_ids=excluded)
+    # The units are cut from the rows that remain: the same blocks as files without those rows, unit by unit.
+    expected = []
+    for n in range(3):
+        for unit in range(4):
+            rows = [
+                t
+                for i, t in enumerate(texts[n][unit * 10 : (unit + 1) * 10])
+                if f'f{n}-{unit * 10 + i}' not in excluded
+            ]
+            path = _parquet(tmp_path / f'u{n}{unit}.parquet', rows)
+            expected.append(tokenize_rows(path, 0, tokenizer, BLOCK, True, 10))
+    blocks = np.concatenate(expected).astype(np.int64)
+    stream.total_blocks = len(blocks)
+    got = _blocks(stream)
+    assert _multiset(got) == _multiset(blocks)
+    assert stream.excluded_documents() == {'web': 4}
+    assert json.loads((record / RECORD).read_text())['exclude_ids'] == 5
+    np.testing.assert_array_equal(_blocks(stream, 17), got[17:])
+    assert stream.excluded_documents() == {'web': 4}  # each found id once, also after a resume
+    assert sorted((record / 'web.excluded.txt').read_text().split()) == sorted(excluded - {'not-there'})
+    for other in (frozenset(), excluded - {'f0-3'}):
+        with pytest.raises(ValueError, match='records other'):
+            _blocks(
+                _stream(
+                    tokenizer, [Source('web', files)], record_dir=record, total_blocks=len(blocks), exclude_ids=other
+                )
+            )
+
+
+def test_exclusion_needs_a_string_id_column(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    numbered = tmp_path / 'numbered.parquet'
+    texts = _texts(np.random.default_rng(1), 30, FIRST_WORD_ID, V)
+    pq.write_table(pa.table({'text': texts, 'id': list(range(30))}), numbered)
+    for files in ((_files(tmp_path, 1)[0],), (str(numbered),)):
+        stream = _stream(tokenizer, [Source('web', files)], total_blocks=5, exclude_ids=frozenset({'3'}))
+        with pytest.raises(ValueError, match='no string column id'):
+            _blocks(stream)

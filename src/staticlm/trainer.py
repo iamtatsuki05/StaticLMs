@@ -610,6 +610,9 @@ class StaticLMTrainer(Trainer):
                 read = self.state.global_step * blocks_per_step(self.args)
                 for name, blocks in self.train_dataset.blocks_by_source(read).items():
                     logs[f'source_tokens/{name}'] = blocks * self.train_dataset.block_size
+                if self.train_dataset.exclude_ids:
+                    for name, documents in self.train_dataset.excluded_documents().items():
+                        logs[f'source_excluded/{name}'] = documents
         if 'learning_rate' in logs and self.args.use_muon and self.optimizer is not None:
             # The Trainer reports the first group's rate for the step it just took; one schedule factor scales
             # every group, so Muon's rate for that step follows from the two peak rates.
