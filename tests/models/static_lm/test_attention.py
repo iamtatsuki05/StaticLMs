@@ -177,10 +177,10 @@ def test_generation_from_left_padded_prompts_is_that_of_the_plain_sdpa_path(body
     ids = _block()[:, :6]
     mask = torch.ones_like(ids)
     mask[0, :3] = 0
-    tokens = [
-        model.generate(ids, attention_mask=mask, max_new_tokens=4, do_sample=False)
-        for model in (_model(body).eval(), _plain_sdpa(_model(body).eval()))
-    ]
+    tokens = []
+    for model in (_model(body).eval(), _plain_sdpa(_model(body).eval())):
+        assert isinstance(model, StaticLMForCausalLM)
+        tokens.append(model.generate(ids, attention_mask=mask, max_new_tokens=4, do_sample=False))
 
     assert torch.equal(tokens[0], tokens[1])
 
