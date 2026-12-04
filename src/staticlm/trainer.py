@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import math
+import sys
 import tempfile
 import threading
 import time
@@ -30,7 +31,7 @@ from transformers.trainer import TRAINER_STATE_NAME, TRAINING_ARGS_NAME
 from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
 from staticlm.model_card import MARKER, write_model_card
-from staticlm.models.static_lm.modeling_static_lm import StaticLMPreTrainedModel
+from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA, StaticLMModel, StaticLMPreTrainedModel
 from staticlm.optimization import (
     MUON,
     ChainedOptimizer,
@@ -152,6 +153,55 @@ class InputTokenCounter(TrainerCallback):
             return
         state.num_input_tokens_seen += accelerator.reduce(self._done, reduction='sum').item() // readers_per_batch
         self._done.zero_()
+
+
+def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
+    """The attention a training run takes: the attention implementation by the name a user selects it with (`eager`,
+    `sdpa`, ...), and whether a batch of full blocks reaches it without a mask, which lets SDPA take its flash kernel
+    on a GPU (StaticLM's `sdpa` path since `staticlm_sdpa`).
+
+    Both are `None` unless the model is a `StaticLMModel` (or holds one as `model`) over a transformers Transformer
+    whose attention goes through transformers' attention functions. A body of another library, such as the research
+    bodies that call SDPA themselves or recur, sets its config's implementation without running it.
+    """
+    body = getattr(model, 'model', model)
+    if not isinstance(body, StaticLMModel) or not _uses_attention_functions(body.text_model):
+        return {'attn_implementation': None, 'full_blocks_without_mask': None}
+    implementation = body.text_model.config._attn_implementation
+    fast = implementation == FULL_BLOCK_SDPA
+    # The name a user chooses: StaticLM's full-block SDPA is what `sdpa` selects.
+    return {'attn_implementation': 'sdpa' if fast else implementation, 'full_blocks_without_mask': fast}
+
+
+def _uses_attention_functions(text_model: nn.Module) -> bool:
+    # The transformers class the Transformer is or derives from (a research body may subclass one, as the position
+    # variants of Llama and LFM2 do), judged by transformers' own reading of its module.
+    for cls in type(text_model).__mro__:
+        if cls.__module__.startswith('transformers.models.') and issubclass(cls, PreTrainedModel):
+            return bool(cls._can_set_attn_implementation())
+    return False
+
+
+class AttentionRecord(TrainerCallback):
+    """Write `attention_record` of the model to the log and, when a W&B run is active, to its config as
+    `staticlm_attention`, at the start of training."""
+
+    def on_train_begin(
+        self,
+        args: TrainingArguments,
+        state: TrainerState,
+        control: TrainerControl,
+        model: nn.Module | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if model is None or not state.is_world_process_zero:
+            return
+        record = attention_record(model)
+        logger.info(f'attention: {record}')
+        # The Trainer's W&B callback has started the run by now; without one, wandb is not even imported.
+        wandb = sys.modules.get('wandb')
+        if wandb is not None and getattr(wandb, 'run', None) is not None:
+            wandb.run.config.update({'staticlm_attention': record}, allow_val_change=True)
 
 
 class StepTimer(TrainerCallback):
@@ -324,6 +374,7 @@ class StaticLMTrainer(Trainer):
         self.add_callback(self.token_counter)
         self.step_timer = StepTimer()
         self.add_callback(self.step_timer)
+        self.add_callback(AttentionRecord())
         self._hub_card_kept_logged = False
         self._multiplier_by_parameter: dict[int, float] = {}
         multipliers = self.args.learning_rate_multipliers
