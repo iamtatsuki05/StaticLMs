@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pytest
 from datasets import Dataset, List, Value, load_from_disk
 from transformers import BertTokenizer
@@ -20,6 +21,7 @@ from staticlm.data import (
     TOKEN_BLOCKS_VERIFIED,
     DataArguments,
     TokenBlocksInfo,
+    compact_token_blocks,
     load_blocks,
     load_raw_dataset,
     read_joined_token_blocks,
@@ -461,3 +463,36 @@ def test_the_command_to_verify_again_runs_for_any_directory_name(tmp_path: Path,
     )
     subprocess.run(f'{shlex.quote(sys.executable)} {command.removeprefix("python ")}', shell=True, check=True)
     assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == 6
+
+
+def _batch_rows(directory: Path) -> list[list[int]]:
+    """The rows of each record batch of each data file of `directory`."""
+    files = [entry['filename'] for entry in json.loads((directory / 'state.json').read_text())['_data_files']]
+    return [
+        [batch.num_rows for batch in pa.ipc.open_stream(pa.memory_map(str(directory / name))).read_all().to_batches()]
+        for name in files
+    ]
+
+
+def test_token_blocks_are_written_in_large_record_batches(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    text = _write_lines(tmp_path / 'train.txt', 2500, seed=0)
+    directory = _tokenize(tmp_path, text, 'train', block_size=4)
+    assert _batch_rows(directory) == [[len(_text_blocks(text, tokenizer, block_size=4))]]  # 1,000 rows each before
+
+
+def test_compacting_a_directory_keeps_its_rows_and_its_record(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    rows = np.random.default_rng(0).integers(2, V, (2500, 4)).tolist()
+    directory = tmp_path / 'old'
+    save_token_blocks(Dataset.from_dict({'input_ids': rows}), _info(tokenizer, 2500), directory)
+    for name in json.loads((directory / 'state.json').read_text())['_data_files']:  # as an earlier version wrote it
+        path = directory / name['filename']
+        table = pa.ipc.open_stream(pa.memory_map(str(path))).read_all()
+        with pa.OSFile(str(path), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            for batch in table.combine_chunks().to_batches(max_chunksize=1000):
+                writer.write_batch(batch)
+    assert _batch_rows(directory) == [[1000, 1000, 500]]
+
+    compact_token_blocks(str(directory))
+    assert _batch_rows(directory) == [[2500]]
+    assert read_token_blocks([str(directory)], tokenizer, 4, True, None)['input_ids'] == rows
+    assert json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())['largest_id'] == max(map(max, rows))

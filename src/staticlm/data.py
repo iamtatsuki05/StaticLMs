@@ -421,9 +421,51 @@ def save_token_blocks(blocks: Dataset, info: TokenBlocksInfo, output_dir: Path) 
     """
     features = Features({'input_ids': List(Value(token_id_type(info.vocab_size)), length=info.block_size)})
     blocks.cast(features).save_to_disk(output_dir)
+    _rewrite_in_large_batches(output_dir)
     incomplete = output_dir / f'{TOKEN_BLOCKS_INFO}.incomplete'
     incomplete.write_text(info.model_dump_json(indent=2) + '\n')
     incomplete.rename(output_dir / TOKEN_BLOCKS_INFO)
+
+
+BATCH_ROWS = 100_000
+"""Rows per record batch of a token block directory's Arrow files. `save_to_disk` writes batches of 1,000 rows, and
+opening a directory reads every batch's header: on a network volume with nothing cached, 2.55 s for 1,392 batches
+(1.39M blocks of 512) and 0.05 s for 15."""
+
+
+def _data_file_names(directory: Path) -> list[str]:
+    return [entry['filename'] for entry in json.loads((directory / 'state.json').read_text())['_data_files']]
+
+
+def _rewrite_in_large_batches(directory: Path) -> bool:
+    """Write each data file of `directory` again in record batches of `BATCH_ROWS` rows, under another name and
+    renamed into place (a process that has the old file mapped keeps reading it). The rows do not change.
+
+    Returns:
+        Whether a file was written again.
+    """
+    rewritten = False
+    for name in _data_file_names(directory):
+        path = directory / name
+        with pa.memory_map(str(path)) as source:
+            table = pa.ipc.open_stream(source).read_all()
+        if table.num_rows and max(batch.num_rows for batch in table.to_batches()) >= min(BATCH_ROWS, table.num_rows):
+            continue
+        partial = path.with_name(f'{name}.partial')
+        with pa.OSFile(str(partial), 'wb') as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            for batch in table.combine_chunks().to_batches(max_chunksize=BATCH_ROWS):
+                writer.write_batch(batch)
+        partial.replace(path)
+        rewritten = True
+    return rewritten
+
+
+def compact_token_blocks(directory: str) -> None:
+    """Write the Arrow files of a token block directory of an earlier version again in record batches of
+    `BATCH_ROWS` rows, so that it opens fast, and record its largest id again (`verify_token_blocks`). The rows do not
+    change; a run that has the old files open keeps reading them."""
+    _rewrite_in_large_batches(Path(directory))
+    verify_token_blocks(directory)
 
 
 def _token_block_parts(
@@ -487,8 +529,7 @@ class VerifiedTokenBlocks(BaseModel):
 
 def _arrow_files(directory: str) -> dict[str, tuple[int, int]]:
     """The size and modification time of each data file `state.json` names (not the cache files `datasets` may add)."""
-    names = [entry['filename'] for entry in json.loads((Path(directory) / 'state.json').read_text())['_data_files']]
-    stats = {name: (Path(directory) / name).stat() for name in sorted(names)}
+    stats = {name: (Path(directory) / name).stat() for name in sorted(_data_file_names(Path(directory)))}
     return {name: (stat.st_size, stat.st_mtime_ns) for name, stat in stats.items()}
 
 
