@@ -14,13 +14,16 @@ from staticlm_research import MixerBody
 from staticlm_research.front_conv import LlamaFrontConvModel
 from staticlm_research.mixer_body import (
     CHUNK,
+    RWKV7_KERNELS,
     MixerBodyConfig,
     MixerStep,
     body_parameters,
     decode,
     dplr_chunked,
     dplr_step,
+    fla_rwkv7,
     heads,
+    log_decay,
     matched_intermediate,
 )
 from staticlm_research.scaling import (
@@ -49,7 +52,7 @@ BODIES = {
 }
 
 
-def _model(body: str, perturb: float = 0.3) -> StaticLMForCausalLM:
+def _model(body: str, perturb: float = 0.3, **text_overrides: Any) -> StaticLMForCausalLM:
     """A small model of `body`, its body's weights moved off their initialisation (some start at zero, which would
     hide a wrong state)."""
     torch.manual_seed(0)
@@ -62,6 +65,7 @@ def _model(body: str, perturb: float = 0.3) -> StaticLMForCausalLM:
         'intermediate_size': 24,
         'ffn': ffn,
         'lora_rank': 4,
+        **text_overrides,
     }
     config = StaticLMConfig(
         vocab_size=V,
@@ -252,6 +256,103 @@ def test_padding_and_a_cache_are_refused() -> None:
 def test_unknown_mixers_are_refused() -> None:
     with pytest.raises(Exception, match='mixers must name'):
         MixerBodyConfig(mixers=['conv', 'attention'])
+
+
+def test_an_unknown_rwkv7_kernel_is_refused() -> None:
+    with pytest.raises(Exception, match='rwkv7_kernel must be one of'):
+        MixerBodyConfig(mixers=['rwkv7'], rwkv7_kernel='triton')
+
+
+def test_the_fla_kernel_without_fla_says_what_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, 'fla.ops.rwkv7', None)
+    x = torch.randn(1, 4, 2, 16)
+    with pytest.raises(ImportError, match=r"pip install 'fla-core>=0.6.0'"):
+        fla_rwkv7(x, x, x, -x.abs(), x, x)
+
+
+def test_a_body_trained_with_fla_saves_its_kernel_and_scores_on_a_cpu_as_the_plain_body(tmp_path: Path) -> None:
+    """The kernel is recorded in the saved config; off CUDA the body computes the same recurrence in plain PyTorch,
+    so a model trained with FLA scores and decodes on a CPU without FLA."""
+    model = _model('rwkv7', rwkv7_kernel='fla')
+    model.save_pretrained(tmp_path)
+    assert json.loads((tmp_path / 'config.json').read_text())['text_config']['rwkv7_kernel'] == 'fla'
+    loaded = AutoModelForCausalLM.from_pretrained(tmp_path).eval()
+    assert loaded.config.text_config.rwkv7_kernel == 'fla'
+    plain = _model('rwkv7')
+    plain.load_state_dict(model.state_dict())
+    x = torch.randint(0, V, (2, 2 * CHUNK + 5))
+    with torch.no_grad():
+        torch.testing.assert_close(loaded(x).logits, plain(x).logits, rtol=0, atol=0)
+        torch.testing.assert_close(decode(MixerStep(loaded), x), plain(x).logits, rtol=1e-4, atol=1e-4)
+
+
+def _fla_runs() -> bool:
+    try:
+        import fla.ops.rwkv7  # noqa: F401
+    except ImportError:
+        return False
+    return torch.cuda.is_available()
+
+
+def _relative(got: torch.Tensor, expected: torch.Tensor) -> float:
+    return float((got.float() - expected.float()).norm() / expected.float().norm())
+
+
+@pytest.mark.skipif(not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core")
+@pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
+def test_the_fla_kernel_trains_as_the_plain_kernel(length: int) -> None:
+    """Logits and every gradient of a 3-layer RWKV-7 body under bf16 autocast, as the grid trains it: FLA's kernel
+    (bf16 inputs, chunks of 64) against `dplr_chunked` (float32, chunks of 16), from the same weights. Tolerance:
+    relative error of the whole tensor, 1e-2 for the logits and 3e-2 for each gradient, a few times bf16's rounding
+    of the recurrence's inputs (2^-8 = 3.9e-3)."""
+    models = {}
+    for kernel in RWKV7_KERNELS:
+        torch.manual_seed(0)
+        models[kernel] = _model('rwkv7', rwkv7_kernel=kernel, hidden_size=128, head_dim=64).train()
+        torch.nn.Module.cuda(models[kernel])
+    models['fla'].load_state_dict(models['dplr_chunked'].state_dict())
+    x = torch.randint(0, V, (4, length), device='cuda')
+    logits = {}
+    for kernel, model in models.items():
+        with torch.autocast('cuda', dtype=torch.bfloat16):
+            out = model(x, labels=x)
+        out.loss.backward()
+        logits[kernel] = out.logits
+    assert _relative(logits['fla'], logits['dplr_chunked']) < 1e-2
+    plain = dict(models['dplr_chunked'].named_parameters())
+    for name, p in models['fla'].named_parameters():
+        reference = plain[name].grad
+        if reference is None or not reference.any():
+            assert p.grad is None or not p.grad.any(), name
+            continue
+        assert p.grad is not None, name
+        assert _relative(p.grad, reference) < 3e-2, name
+
+
+@pytest.mark.skipif(not _fla_runs(), reason="FLA's chunk_rwkv7 is a Triton kernel: it needs CUDA and fla-core")
+@pytest.mark.parametrize('length', [10, 2 * 64 + 5], ids=['shorter-than-a-chunk', 'across-chunks'])
+def test_the_fla_kernel_in_float32_is_the_chunked_recurrence(length: int) -> None:
+    """The recurrence alone in float32, outputs and the gradients of all six inputs; tolerance 2e-3 relative (the
+    kernel's tensor-core products round to TF32, 2^-11 = 4.9e-4)."""
+    generator = torch.Generator(device='cuda').manual_seed(0)
+    shape = (2, 3, length, 64)
+
+    def r() -> torch.Tensor:
+        return torch.randn(shape, generator=generator, device='cuda')
+
+    removal = torch.nn.functional.normalize(r(), dim=-1)
+    inputs = [r() * 0.5, r() * 0.5 / 8, r(), log_decay(r()), -removal, removal * torch.sigmoid(r())]
+    plain = [t.clone().requires_grad_() for t in inputs]
+    fused = [t.clone().requires_grad_() for t in inputs]
+    expected = dplr_chunked(*plain)
+    got = fla_rwkv7(*(t.transpose(1, 2) for t in fused)).transpose(1, 2)
+    assert _relative(got, expected) < 2e-3
+    weight = torch.randn(expected.shape, generator=generator, device='cuda')
+    (expected * weight).sum().backward()
+    (got * weight).sum().backward()
+    for name, p, f in zip(('q', 'k', 'v', 'log_w', 'a', 'b'), plain, fused, strict=True):
+        assert p.grad is not None and f.grad is not None
+        assert _relative(f.grad, p.grad) < 2e-3, name
 
 
 @pytest.mark.parametrize('body', ARCH2_BODIES)

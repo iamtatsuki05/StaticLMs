@@ -12,9 +12,11 @@ Mixers: `conv` (LFM2's gated short convolution), `mlstm` (xLSTM 7B's mLSTM), `rw
 (a gated delta rule with a decay per channel, the recurrence of Kimi Delta Attention without its short convolutions)
 and `hymba` (Hymba-type parallel heads: attention beside `delta`'s recurrence; the one mixer whose step reads a
 cache). The delta-rule mixers share `dplr_chunked`, a chunked form of the diagonal-plus-low-rank recurrence
-in plain PyTorch, so that they train without a compiled kernel.
+in plain PyTorch, so that they train without a compiled kernel. On CUDA, `rwkv7_kernel='fla'` trains `rwkv7` with
+flash-linear-attention's chunked kernel instead (`fla_rwkv7`; the optional `fla-core`).
 """
 
+import math
 from typing import Any, Protocol, cast
 
 import torch
@@ -68,6 +70,10 @@ class MixerBodyConfig(PreTrainedConfig):
         lora_rank: Rank of the low-rank projections of RWKV-7's decay, in-context rate and value residual and of
             `delta`'s decay; RWKV-7's gate takes twice this rank.
         max_position_embeddings: Longest sequence accepted; it sets the block size of `staticlm train`.
+        rwkv7_kernel: How the `rwkv7` mixers compute their recurrence over a block on a CUDA device: `dplr_chunked`
+            (plain PyTorch, float32) or `fla` (flash-linear-attention's chunked Triton kernel `chunk_rwkv7`, in the
+            inputs' dtype: bfloat16 under autocast). Elsewhere, and in the decode step, the mixers use the plain
+            PyTorch forms, which compute the same recurrence.
     """
 
     model_type = 'mixer_body'
@@ -80,6 +86,7 @@ class MixerBodyConfig(PreTrainedConfig):
     conv_kernel: int = 3
     lora_rank: int = 32
     max_position_embeddings: int = 512
+    rwkv7_kernel: str = 'dplr_chunked'
 
     @property
     def num_hidden_layers(self) -> int:
@@ -92,6 +99,8 @@ class MixerBodyConfig(PreTrainedConfig):
             raise ValueError(f'mixers must name mixers of {sorted(MIXERS)}, got {self.mixers}')
         if self.ffn not in FFNS:
             raise ValueError(f'ffn must be one of {sorted(FFNS)}, got {self.ffn!r}')
+        if self.rwkv7_kernel not in RWKV7_KERNELS:
+            raise ValueError(f'rwkv7_kernel must be one of {RWKV7_KERNELS}, got {self.rwkv7_kernel!r}')
         if self.hidden_size % self.head_dim:
             raise ValueError(f'hidden_size {self.hidden_size} is not a multiple of head_dim {self.head_dim}')
         for name in ('hidden_size', 'intermediate_size', 'head_dim', 'conv_kernel', 'lora_rank'):
@@ -159,6 +168,34 @@ def dplr_chunked(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch
                 + v[:, :, i].transpose(-1, -2) @ k_end[:, :, i]
             )
         return torch.stack(outputs, 2).flatten(2, 3)[:, :, :length]
+
+
+RWKV7_KERNELS = ('dplr_chunked', 'fla')
+"""The values of `MixerBodyConfig.rwkv7_kernel`."""
+
+
+def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Tensor, a: torch.Tensor,
+              b: torch.Tensor) -> torch.Tensor:  # fmt: skip
+    """`dplr_chunked`'s outputs by flash-linear-attention's `chunk_rwkv7` (CUDA and Triton only), with every tensor
+    `(B, T, heads, d)` instead of `(B, heads, T, d)`.
+
+    `log_w` stays in float32; the rest go in `q`'s dtype. The bound `log_w >= -exp(-0.5)`, which `log_decay`
+    guarantees, lets the kernel take chunks of 64 positions on tensor cores, as FLA's own RWKV-7 layer does.
+
+    Raises:
+        ImportError: Without flash-linear-attention's kernels.
+    """
+    try:
+        from fla.ops.rwkv7 import chunk_rwkv7
+    except ImportError as error:
+        raise ImportError(
+            "rwkv7_kernel='fla' needs flash-linear-attention's kernels: pip install 'fla-core>=0.6.0' (or the "
+            "staticlm extra 'fla'), on a machine with CUDA and Triton"
+        ) from error
+    k, v, a, b = (t.to(q.dtype) for t in (k, v, a, b))
+    bound = -math.exp(-0.5)
+    out, _ = chunk_rwkv7(q, log_w.float(), k, v, a, b, scale=1.0, safe_gate=True, lower_bound=bound, chunk_size=64)
+    return out
 
 
 def heads(x: torch.Tensor, head_dim: int) -> torch.Tensor:
@@ -368,6 +405,7 @@ class RWKV7(nn.Module):
         super().__init__()
         d, self.head_dim = config.hidden_size, config.head_dim
         self.heads = d // self.head_dim
+        self.kernel = config.rwkv7_kernel
         assert config.mixers is not None
         self.first = config.mixers.index('rwkv7') == index
         self.depth = index / max(1, len(config.mixers) - 1), 1 - index / len(config.mixers)
@@ -440,8 +478,11 @@ class RWKV7(nn.Module):
 
     def forward(self, x: torch.Tensor, shared: Shared) -> torch.Tensor:
         r, k, v, log_w, a, b, g = self._inputs(x, token_shift(x), shared)
-        out = dplr_chunked(*(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b)))
-        return self._output(merge(out), r, k, v, g)
+        if self.kernel == 'fla' and x.is_cuda:
+            out = fla_rwkv7(*(t.unflatten(-1, (-1, self.head_dim)) for t in (r, k, v, log_w, a, b))).flatten(-2)
+        else:
+            out = merge(dplr_chunked(*(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b))))
+        return self._output(out, r, k, v, g)
 
     def step(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
         r, k, v, log_w, a, b, g = self._inputs(x, state[0], shared)

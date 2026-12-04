@@ -17,7 +17,8 @@ class Model(torch.nn.Module):
         self.weight = torch.nn.Parameter(torch.ones(2))
         self.events = events
 
-    def forward(self, ids: torch.Tensor, labels: torch.Tensor) -> SimpleNamespace:
+    def forward(self, ids: torch.Tensor, labels: torch.Tensor, return_logits: bool) -> SimpleNamespace:
+        assert not return_logits
         self.events.append('step')
         return SimpleNamespace(loss=(self.weight**2).sum())
 
@@ -36,7 +37,7 @@ def test_the_peak_memory_counts_the_timed_steps_alone(monkeypatch: pytest.Monkey
     monkeypatch.setattr(train_step_time, 'BLOCK', 4)
     model: Any = Model(events)
 
-    times, _ = train_step_time.time_steps(model, warmup=3, steps=2, device='cpu')
+    times, _, first = train_step_time.time_steps(model, warmup=3, steps=2, device='cpu')
 
-    assert len(times) == 2
+    assert len(times) == 2 and first > 0
     assert events == ['step'] * 3 + ['reset'] + ['step'] * 2

@@ -908,6 +908,19 @@ wheels = [
 ]
 
 [[package]]
+name = "fla-core"
+version = "0.6.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "einops" },
+    { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/03/42/11591d138035cc0a28e3ad0aef2d7a3d516980ed08d2540a69d90083137b/fla_core-0.6.1.tar.gz", hash = "sha256:48cf4c8ff42242d18042828170cda272738f79e5f732955a509bdd4d59c712b5", size = 961669, upload-time = "2026-12-03T20:02:55.183Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fb/7a/895d31c3ae543ddd517ec44c09c15740ada20e589156778096a8650214a0/fla_core-0.6.1-py3-none-any.whl", hash = "sha256:e8834fdee5f7886e9bc71923916d0e6c3bb2a3ff8ce4538dcc16d1f4190f2dd7", size = 1344047, upload-time = "2026-12-03T20:02:53.759Z" },
+]
+
+[[package]]
 name = "flash-attn"
 version = "2.8.3.post2"
 source = { registry = "https://pypi.org/simple" }
@@ -4110,6 +4123,9 @@ distributed = [
 downstream = [
     { name = "lm-eval" },
 ]
+fla = [
+    { name = "fla-core" },
+]
 flash-attn = [
     { name = "flash-attn" },
 ]
@@ -4168,6 +4184,7 @@ requires-dist = [
     { name = "datasets", specifier = ">=4.0.0" },
     { name = "deepspeed", marker = "extra == 'distributed'", specifier = ">=0.20.1" },
     { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.115.0" },
+    { name = "fla-core", marker = "extra == 'fla'", specifier = ">=0.6.0" },
     { name = "flash-attn", marker = "extra == 'flash-attn'", specifier = ">=2.8.3" },
     { name = "fsspec", specifier = ">=2023.1.0" },
     { name = "httpx2", specifier = ">=2.0.0" },
@@ -4197,7 +4214,7 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'serve'", specifier = ">=0.30.0" },
     { name = "wandb", marker = "extra == 'tracking'", specifier = ">=0.31.2" },
 ]
-provides-extras = ["distributed", "model2vec", "tracking", "packing", "onnx", "serve", "truecase", "flash-attn", "downstream"]
+provides-extras = ["distributed", "model2vec", "tracking", "packing", "onnx", "serve", "truecase", "flash-attn", "downstream", "fla"]
 
 [package.metadata.requires-dev]
 dev = [
