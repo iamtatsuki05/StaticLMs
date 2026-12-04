@@ -432,7 +432,9 @@ def test_an_int8_graphs_check_scores_each_block_as_it_would_be_scored_alone(tmp_
     blocks = torch.randint(0, V, (3, BLOCK), generator=torch.Generator().manual_seed(0)).numpy()
     blocks[0] = blocks[0] % 3  # a block whose inputs differ in range from the others'
 
-    together, _ = check(model, step, tmp_path / 'int8.onnx', blocks, alone=True)
-    each = [check(model, step, tmp_path / 'int8.onnx', block[None], alone=True)[0] for block in blocks]
+    alone, _ = check(model, step, tmp_path / 'int8.onnx', blocks, alone=True)
+    together, _ = check(model, step, tmp_path / 'int8.onnx', blocks)
+    each = [check(model, step, tmp_path / 'int8.onnx', block[None])[0] for block in blocks]
 
-    assert together == pytest.approx(np.mean(each), rel=1e-6)
+    assert alone == pytest.approx(np.mean(each), rel=1e-9)
+    assert together != pytest.approx(alone, rel=1e-9)  # the rows of a batch do mix

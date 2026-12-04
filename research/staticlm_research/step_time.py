@@ -32,12 +32,16 @@ Step = Callable[[np.ndarray, np.ndarray], np.ndarray]
 """A decoder's step: the newest tokens `(B, 1)` and their positions `(B, 1)` in, the next-token scores out."""
 
 
-def session_options(threads: int) -> Any:
-    """ONNX Runtime's session options of every timed session: `threads` intra-op threads, the rest at defaults."""
+def session_options(threads: int, spinning: bool = True) -> Any:
+    """ONNX Runtime's session options of every timed session: `threads` intra-op threads, the rest at defaults;
+    without `spinning`, idle threads sleep (a tool that alternates sessions call by call, so that one session's waiting
+    pool does not take the cores of the next; it records `spinning: off`)."""
     import onnxruntime as ort
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
+    if not spinning:
+        options.add_session_config_entry('session.intra_op.allow_spinning', '0')
     return options
 
 
