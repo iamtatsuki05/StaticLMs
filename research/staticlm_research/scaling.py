@@ -812,11 +812,13 @@ def _fitted_rate(
     return rate
 
 
-def fit_tag(fit: dict[str, Any], families: Sequence[str] = GRID_FAMILIES) -> str:
-    """Six hex digits of the rate laws that `families` read (each law's slope and intercept), in the name of every run
+def fit_tag(
+    fit: dict[str, Any], families: Sequence[str] = GRID_FAMILIES, registry: Mapping[str, Family] = FAMILIES
+) -> str:
+    """Six hex digits of the rate laws that `families` (names in `registry`) read (each law's slope and intercept), in the name of every run
     of a grid at fitted rates: a refit of those laws gives other names, so runs at the old rates are never taken as runs
     of the new; a law the grid does not read (one swept later for another family) leaves the names as they were."""
-    read = {FAMILIES[name].law for name in families if name in FAMILIES}  # an unknown name: _cell_grid refuses it
+    read = {registry[name].law for name in families if name in registry}  # an unknown name: _cell_grid refuses it
     laws = {
         law: {key: float(value[key]) for key in ('slope', 'intercept')}
         for law, value in sorted(fit.items())

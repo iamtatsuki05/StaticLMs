@@ -513,6 +513,8 @@ def test_a_refit_renames_the_grid_and_a_seed_states_its_data_order() -> None:
     assert names.isdisjoint(run.name for run in expand(column_grid('0.706', other)))
     assert fit_tag(FIT) == fit_tag(dict(reversed(FIT.items())) | {'recipe_tag': T})  # the laws alone
     assert fit_tag(FIT) == fit_tag({law: FIT[law] for law in ('static', 'twin')})  # tied is not read
+    alias = {'mine': replace(FAMILIES['tied'])}  # another grid's registry, as block_grid's
+    assert fit_tag(FIT, ['mine'], alias) == fit_tag(FIT, ['tied']) != fit_tag(FIT, ['mine'])
     assert fit_tag(FIT, ['static', 'tied']) != fit_tag(
         {law: FIT[law] for law in ('static', 'twin')}, ['static', 'tied']
     )
