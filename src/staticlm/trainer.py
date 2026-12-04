@@ -156,8 +156,9 @@ class InputTokenCounter(TrainerCallback):
 
 
 def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
-    """The attention a training run takes: the Transformer's attention implementation, and whether a batch of full
-    blocks reaches it without a mask (`staticlm_sdpa`, which lets SDPA take its flash kernel on a GPU).
+    """The attention a training run takes: the attention implementation by the name a user selects it with (`eager`,
+    `sdpa`, ...), and whether a batch of full blocks reaches it without a mask, which lets SDPA take its flash kernel
+    on a GPU (StaticLM's `sdpa` path since `staticlm_sdpa`).
 
     Both are `None` unless the model is a `StaticLMModel` (or holds one as `model`) over a transformers Transformer
     whose attention goes through transformers' attention functions. A body of another library, such as the research
@@ -167,7 +168,9 @@ def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     if not isinstance(body, StaticLMModel) or not _uses_attention_functions(body.text_model):
         return {'attn_implementation': None, 'full_blocks_without_mask': None}
     implementation = body.text_model.config._attn_implementation
-    return {'attn_implementation': implementation, 'full_blocks_without_mask': implementation == FULL_BLOCK_SDPA}
+    fast = implementation == FULL_BLOCK_SDPA
+    # The name a user chooses: StaticLM's full-block SDPA is what `sdpa` selects.
+    return {'attn_implementation': 'sdpa' if fast else implementation, 'full_blocks_without_mask': fast}
 
 
 def _uses_attention_functions(text_model: nn.Module) -> bool:

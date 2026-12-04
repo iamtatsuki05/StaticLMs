@@ -18,7 +18,7 @@ CONFIGS = 'research/config/model'
         ('arch2/lm_hymba_S0.json', {'attn_implementation': None, 'full_blocks_without_mask': None}),
         ('lm_lstm4.json', {'attn_implementation': None, 'full_blocks_without_mask': None}),
         # A transformers body under a research subclass keeps transformers' attention functions.
-        ('lfm2/lm_lfm2_norope_S0.json', {'attn_implementation': 'staticlm_sdpa', 'full_blocks_without_mask': True}),
+        ('lfm2/lm_lfm2_norope_S0.json', {'attn_implementation': 'sdpa', 'full_blocks_without_mask': True}),
     ],
 )
 def test_a_research_body_records_the_attention_it_runs(config: str, expected: dict[str, object]) -> None:

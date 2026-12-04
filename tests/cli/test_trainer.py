@@ -457,7 +457,7 @@ def test_a_run_records_its_attention_in_the_log_and_in_wandb(
     recorded = dict(wandb.run.config).get('staticlm_attention') if wandb.run is not None else None
     wandb.finish()
 
-    expected = {'attn_implementation': 'staticlm_sdpa', 'full_blocks_without_mask': True}
+    expected = {'attn_implementation': 'sdpa', 'full_blocks_without_mask': True}
     assert recorded == expected
     assert f'attention: {expected}' in caplog.text
 
