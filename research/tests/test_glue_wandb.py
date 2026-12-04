@@ -60,8 +60,8 @@ def test_a_normalized_spelling_keeps_the_id_of_an_uploaded_run(tmp_path: Path) -
 
     (glue_run,) = glue_wandb.glue_runs([tmp_path])
 
-    # The id of the W&B run uploaded on 2026-12-04 for this model, protocol and rate.
-    assert glue_run.id == 'p2glue-49926a8a281425f7'
+    # The id of the W&B run for this model, protocol and rate (the key's hash, which the deleted `p2glue-` run had too).
+    assert glue_run.id == 'p2glue2-49926a8a281425f7'
 
 
 @pytest.mark.parametrize('spelling', ['./outputs/p2pp1_run_s0', 'outputs/x/../p2pp1_run_s0'])
@@ -119,7 +119,7 @@ def test_logging_replaces_the_scores_and_removes_those_no_longer_computed(
     glue_wandb.main([str(tmp_path), '--group', 'p2-glue'])
 
     (init,) = started
-    assert init['group'] == 'p2-glue' and init['resume'] == 'allow' and init['id'].startswith('p2glue-')
+    assert init['group'] == 'p2-glue' and init['resume'] == 'allow' and init['id'].startswith('p2glue2-')
     # The record test cannot see statistics a short run never sampled, so the settings themselves are checked.
     assert {key: init['settings'][key] for key in ('x_disable_stats', 'x_disable_machine_info', 'x_disable_meta')} == {
         'x_disable_stats': True,
