@@ -15,3 +15,7 @@ def tag(prompt: str, completion: str) -> str:
 
 def a_number(prompt: str) -> int:
     return len(prompt)
+
+
+def a_length(prompt: str, completion: str) -> int:
+    return len(completion)

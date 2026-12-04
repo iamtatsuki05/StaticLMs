@@ -54,7 +54,8 @@ What the functions are not:
 
 - Not the tokenizer's own processing, which the model was trained with: its normalizer and decoder stay as they are, and text that `preprocess` capitalizes is still lower-cased by the tokenizer.
 - Not stop strings: a `postprocess` that cuts the text does not stop generation; the cut tokens are still generated.
-- Not saved with the model: give them each time you load it. `staticlm eval` does not take them, so a scoring run never depends on them.
+- Not saved with the model: give them each time you load it.
+- Not part of `staticlm eval`: it scores token ids and never turns generated tokens into text, so a text function would have nothing to act on (decoding, processing and tokenizing again would lower-case the text again and change the number of scored tokens). Evaluation applies `postprocess` in one place, the research package's generation scoring, where an outside model reads the generated text: `python -m staticlm_research.gen_eval score ... --postprocess module:function`, which also takes `staticlm.truecasing:restore_case` (see `research/README.md`; with the rule-based `sentence_case`, human references scored worse there, and `restore_case` has not been measured with that judge). A score computed with a function is not comparable with one computed without it.
 
 ### Restore capital letters
 
