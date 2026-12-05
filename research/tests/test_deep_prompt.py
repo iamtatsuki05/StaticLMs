@@ -94,9 +94,39 @@ def test_a_prompt_through_the_llama_body_then_the_top_layer_on_its_cache_decodes
     assert top_cache.get_seq_length() == T
 
 
+def test_the_views_share_the_weights_and_leave_the_model_as_it_was() -> None:
+    model = _model()
+    plain, top = as_llama(model), top_layer(model)
+    layers = model.model.text_model.layers
+    assert top.model.text_model.layers[0].self_attn.q_proj.weight is layers[-1].self_attn.q_proj.weight
+    assert plain.model.text_model.layers[1].mlp.up_proj.weight is layers[1].mlp.up_proj.weight
+    assert {id(p) for p in (*plain.parameters(), *top.parameters())} <= {id(p) for p in model.parameters()}
+    assert isinstance(model.model.text_model, LlamaDeepPromptModel)
+    assert model.config.get_text_config().model_type == 'llama_deep_prompt'
+    assert [layer.self_attn.layer_idx for layer in layers] == [0, 1, 2]
+
+
 def test_a_cache_is_refused() -> None:
     with pytest.raises(ValueError, match='decodes through as_llama and top_layer'):
         _model()(_ids(4), use_cache=True)
+
+
+def test_compiled_training_draws_many_splits_in_one_graph() -> None:
+    model, ids = _model(), _ids(7, rows=1)
+    model.train()
+    torch._dynamo.reset()
+    counters = torch._dynamo.utils.counters
+    counters.clear()
+    run = torch.compile(model, backend='aot_eager')
+    with torch.no_grad():
+        plain = as_llama(model)(ids).logits
+        seen = set()
+        for seed in range(12):
+            torch.manual_seed(seed)
+            same = torch.isclose(run(ids).logits, plain, atol=1e-5).all(dim=-1)[0]
+            seen.add(int(same.logical_not().nonzero()[0]))
+    assert len(seen) > 3 and counters['stats']['unique_graphs'] == 1
+    torch._dynamo.reset()
 
 
 def test_training_draws_the_split_per_batch_inside_its_range() -> None:

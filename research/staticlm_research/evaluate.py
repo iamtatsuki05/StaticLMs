@@ -119,6 +119,8 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
     if args.backend is None and 'StaticLMForMaskedLM' in (
         AutoConfig.from_pretrained(args.model_name_or_path).architectures or []
     ):
+        if args.score_from is not None:
+            raise ValueError('score_from scores a causal language model')
         return evaluate_masked_lm(args, data_args)
 
     def check_span_options(args: ResearchEvalArguments) -> None:
