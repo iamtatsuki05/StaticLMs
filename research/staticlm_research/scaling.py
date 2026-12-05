@@ -73,14 +73,50 @@ grid's directories."""
 FLAGSHIP_TABLE = Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks_flagship.json'
 
 
-def directory_table(budget: str) -> dict[str, Any]:
-    """The directories a budget reads from, in order, with their blocks of 512: the grid's, or the longest run's.
+@dataclass(frozen=True)
+class Tokenisation:
+    """The token directories of one tokenizer: their names (run-root relative, `{}` the FineWeb file's label, `007`
+    the held-out file) and the table of their blocks of 512 in reading order (as `TOKEN_BLOCKS`). Runs of one
+    tokenisation read only its directories, and `staticlm train` stops at a directory cut by another tokenizer."""
+
+    blocks: str
+    manifest: Path
+
+    def directories(self) -> dict[str, Any]:
+        """The table of the training directories.
+
+        Raises:
+            FileNotFoundError: the tokenisation's directories are not listed yet.
+        """
+        if not self.manifest.exists():
+            raise FileNotFoundError(f'{self.manifest.name}: the token directories of {self.blocks} are not listed yet')
+        return json.loads(self.manifest.read_text())
+
+
+TOKENISATIONS = {
+    '8m': Tokenisation(BLOCKS, Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks.json'),
+    '32m': Tokenisation(
+        'data/token_blocks_potion32m/fineweb_{}',
+        Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks_potion32m.json',
+    ),
+}
+"""The token directories by tokenizer: potion-base-8M's (the grid's, also the tokenizer of potion-base-2M) and
+potion-base-32M's (FineWeb's files tokenised again with its 63,091 tokens)."""
+
+
+def directory_table(budget: str, tokenisation: Tokenisation = TOKENISATIONS['8m']) -> dict[str, Any]:
+    """The directories a budget reads from, in order, with their blocks of 512: the tokenisation's, or the longest
+    run's.
 
     Raises:
-        FileNotFoundError: a budget of the longest run before its tokens' table is written.
+        FileNotFoundError: a budget of the longest run before its tokens' table is written, or a tokenisation whose
+            directories are not listed yet.
+        ValueError: the longest run's budget in another tokenisation than potion-base-8M's.
     """
     if budget not in FLAGSHIP_BUDGETS:
-        return TOKEN_BLOCKS
+        return TOKEN_BLOCKS if tokenisation == TOKENISATIONS['8m'] else tokenisation.directories()
+    if tokenisation != TOKENISATIONS['8m']:
+        raise ValueError(f'the longest run has tokens of potion-base-8M only, not of {tokenisation.blocks}')
     if not FLAGSHIP_TABLE.exists():
         raise FileNotFoundError(f'{FLAGSHIP_TABLE.name}: the tokens of the longest run are not listed yet')
     return json.loads(FLAGSHIP_TABLE.read_text())
@@ -245,14 +281,22 @@ class Size:
         it). At a size of an odd n_layer whole layers come no nearer than 6-11% (S1, S3)."""
         return max(1, round(self.body('llama') / self._lstm_layer()))
 
-    def flops_per_token(self, body: str = 'lfm2', family: str = 'static') -> int:
+    def flops_per_token(
+        self,
+        body: str = 'lfm2',
+        family: str = 'static',
+        vocab: int = VOCAB,
+        width: int = STATIC_DIM,
+        small_width: int = SMALL_DIM,
+    ) -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
         512-token context, in the attention layers only. In `rwkv7`, 6 x the multiply-adds of its recurrence in the
         step form (`mixer_body.dplr_step`), the same at every context: per head and token S a, (S a) b^T, v k^T and
         S q, head_dim^2 each. The chunked kernels that train it compute that recurrence with more products (at chunks
         of 16, `dplr_chunked` adds 9 x 16 x head_dim per head and token, 56% more), not counted here, as the attention
-        term counts the scores, not a kernel's work."""
+        term counts the scores, not a kernel's work. StaticLM's projection reads the table's `width` and the
+        learned `small_width` (0 for the input `static`); the output layer scores `vocab` tokens."""
         d = self.d_model
         if body not in BODIES:
             raise ValueError(f'FLOPs are counted for the bodies {BODIES}, not {body!r}')
@@ -273,8 +317,8 @@ class Size:
             conv, attention = types.count('conv'), types.count('full_attention')
             blocks = self.n_layer * (4 * d * d + 3 * d * self.lfm2_intermediate()) + conv * 3 * d
         # The twin looks its input up in a table: no projection.
-        projection = (STATIC_DIM + SMALL_DIM) * d if family == 'static' else 0
-        matrices = blocks + projection + d * VOCAB
+        projection = (width + small_width) * d if family == 'static' else 0
+        matrices = blocks + projection + d * vocab
         return 6 * matrices + 6 * attention * CONTEXT * d + 6 * recurrence
 
     def lfm2_config(self, model_type: str = 'lfm2') -> dict[str, Any]:
@@ -314,11 +358,12 @@ TOKENS_PER_STEP = BATCH * CONTEXT
 
 @dataclass(frozen=True)
 class Layer:
-    """An input or output layer of a family: its `config_overrides`, its trained parameters at model width `d`, and
-    the flags it needs besides (a static table of its own)."""
+    """An input or output layer of a family: its `config_overrides`, its trained parameters, and the flags it needs
+    besides (a static table of its own, which is potion-base-8M's or of its vocabulary)."""
 
     overrides: str
-    params: Callable[[int], int]
+    params: Callable[[int, int, int], int]
+    """Trained parameters at model width `d`, vocabulary `v` and static table width `w`."""
     flags: str = ''
 
 
@@ -334,51 +379,88 @@ POTION_2M = (
 )
 """The 64-wide output table of the output ablations, at the revision of the earlier output runs."""
 
-INPUTS = {
-    'static_small': Layer(
-        'input_embedding=static_small', lambda d: VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d
+
+@dataclass(frozen=True)
+class Table:
+    """A frozen static table StaticLM reads: a model2vec model at a commit, with the rows a run holds (`vocab`, one per
+    token of the tokenizer it trains with) and their width, the tokenizer when it is not the model's own (the table is
+    then cut to its tokens, `staticlm train --tokenizer_name_or_path`), and the tokenisation of the token directories
+    the run reads (`TOKENISATIONS`)."""
+
+    model: str
+    revision: str
+    vocab: int
+    width: int
+    tokens: str
+    tokenizer: tuple[str, str] | None = None
+
+    def flags(self) -> str:
+        """The flags that read the table (base.yaml names potion-base-8M, so its flags pin the revision alone)."""
+        flags = f'--static_model_revision {self.revision}'
+        if self.model != BASE_STATIC_MODEL:
+            flags = f'--static_model_name_or_path {self.model} {flags}'
+        if self.tokenizer is not None:
+            flags += f' --tokenizer_name_or_path {self.tokenizer[0]} --tokenizer_revision {self.tokenizer[1]}'
+        return flags
+
+
+BASE_STATIC_MODEL = 'minishlab/potion-base-8M'
+"""The static model of research/config/grid/base.yaml."""
+POTION_8M = (BASE_STATIC_MODEL, STATIC_REVISION.split()[-1])
+TABLES = {
+    '8m': Table(*POTION_8M, 29528, 256, '8m'),
+    '2m': Table('minishlab/potion-base-2M', '389b9f64be5aa4ae7a6bc6fe95ef20ce485ae5da', 29528, 64, '8m'),
+    '32m-cut': Table(
+        'minishlab/potion-base-32M', '1e5a03f8eeb2c98b928fbbd846f22f816360919f', 29528, 512, '8m', POTION_8M
     ),
-    'learned': Layer('input_embedding=learned', lambda d: VOCAB * d),
+    '32m': Table('minishlab/potion-base-32M', '1e5a03f8eeb2c98b928fbbd846f22f816360919f', 63091, 512, '32m'),
+}
+"""StaticLM's tables in paper 1 (the author, 2026-12-05), by label: potion-base-8M (the default), potion-base-2M
+(the same vocabulary, 64 wide), and potion-base-32M (512 wide) whole, with its own tokenizer of 63,091 tokens, and cut
+to its first 29,528 rows, which are potion-base-8M's tokens id for id, with potion-base-8M's tokenizer and data."""
+DEFAULT_TABLE = '8m'
+
+INPUTS = {
+    'static_small': Layer('input_embedding=static_small', lambda d, v, w: v * SMALL_DIM + (w + SMALL_DIM + 1) * d),
+    'learned': Layer('input_embedding=learned', lambda d, v, w: v * d),
     'static_small_trained': Layer(
         'input_embedding=static_small_trained',
-        lambda d: VOCAB * (STATIC_DIM + SMALL_DIM) + (STATIC_DIM + SMALL_DIM + 1) * d,
+        lambda d, v, w: v * (w + SMALL_DIM) + (w + SMALL_DIM + 1) * d,
     ),
     'static_small_normperm': Layer(
         'input_embedding=static_small',
-        lambda d: VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 1) * d,
+        lambda d, v, w: v * SMALL_DIM + (w + SMALL_DIM + 1) * d,
         f'--static_model_name_or_path {NORMPERM_TABLE}',
     ),
-    'small_only': Layer('input_embedding=small_only', lambda d: VOCAB * SMALL_DIM + (SMALL_DIM + 1) * d),
+    'small_only': Layer('input_embedding=small_only', lambda d, v, w: v * SMALL_DIM + (SMALL_DIM + 1) * d),
     # The norm after the projection adds a gain and a bias of width d.
-    'small_only_norm': Layer('input_embedding=small_only_norm', lambda d: VOCAB * SMALL_DIM + (SMALL_DIM + 3) * d),
-    'static_init': Layer('input_embedding=static_init', lambda d: VOCAB * STATIC_DIM + (STATIC_DIM + 1) * d),
-    'static': Layer('input_embedding=static', lambda d: (STATIC_DIM + 1) * d),
-    'static_unit': Layer('input_embedding=static_unit', lambda d: (STATIC_DIM + 1) * d),
-    'static_norm': Layer('input_embedding=static_norm', lambda d: (STATIC_DIM + 3) * d),
+    'small_only_norm': Layer('input_embedding=small_only_norm', lambda d, v, w: v * SMALL_DIM + (SMALL_DIM + 3) * d),
+    'static_init': Layer('input_embedding=static_init', lambda d, v, w: v * w + (w + 1) * d),
+    'static': Layer('input_embedding=static', lambda d, v, w: (w + 1) * d),
+    'static_unit': Layer('input_embedding=static_unit', lambda d, v, w: (w + 1) * d),
+    'static_norm': Layer('input_embedding=static_norm', lambda d, v, w: (w + 3) * d),
     # The N-gram rows of the round-3 pilot B (`input_variants.NgramInput`) widen the projection by two rows of 32.
     'static_small_ngram': Layer(
         'input_embedding=static_small_ngram',
-        lambda d: (
-            VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 2 * NGRAM_WIDTH + 1) * d + 2 * NGRAM_ROWS * NGRAM_WIDTH
-        ),
+        lambda d, v, w: v * SMALL_DIM + (w + SMALL_DIM + 2 * NGRAM_WIDTH + 1) * d + 2 * NGRAM_ROWS * NGRAM_WIDTH,
     ),
     'static_small_ngram_frozen': Layer(
         'input_embedding=static_small_ngram_frozen',
-        lambda d: VOCAB * SMALL_DIM + (STATIC_DIM + SMALL_DIM + 2 * NGRAM_WIDTH + 1) * d,
+        lambda d, v, w: v * SMALL_DIM + (w + SMALL_DIM + 2 * NGRAM_WIDTH + 1) * d,
     ),
 }
 """Input layers by label: a mode of staticlm or `staticlm_research.input_variants`, or one with a table of its own."""
 
 OUTPUTS = {
-    'learned': Layer('output_embedding=learned', lambda d: d * VOCAB + VOCAB),
-    'tied': Layer('output_embedding=tied', lambda d: VOCAB),
-    'small_only64': Layer('output_embedding=small_only,output_small_size=64', lambda d: (d + 1) * 64 + 65 * VOCAB),
-    'static_init_2m': Layer('output_embedding=static_init', lambda d: (d + 1) * 64 + 65 * VOCAB, POTION_2M),
+    'learned': Layer('output_embedding=learned', lambda d, v, w: d * v + v),
+    'tied': Layer('output_embedding=tied', lambda d, v, w: v),
+    'small_only64': Layer('output_embedding=small_only,output_small_size=64', lambda d, v, w: (d + 1) * 64 + 65 * v),
+    'static_init_2m': Layer('output_embedding=static_init', lambda d, v, w: (d + 1) * 64 + 65 * v, POTION_2M),
     'static_small_2m': Layer(
-        'output_embedding=static_small,output_small_size=64', lambda d: (d + 1) * 128 + 65 * VOCAB, POTION_2M
+        'output_embedding=static_small,output_small_size=64', lambda d, v, w: (d + 1) * 128 + 65 * v, POTION_2M
     ),
     'static_unit_2m': Layer(
-        'output_embedding=static,output_static_unit=true', lambda d: (d + 1) * 64 + VOCAB, POTION_2M
+        'output_embedding=static,output_static_unit=true', lambda d, v, w: (d + 1) * 64 + v, POTION_2M
     ),
 }
 """Output layers by label; the `_2m` ones score against potion-base-2M's 64-wide rows."""
@@ -399,18 +481,29 @@ class Family:
     config: str = ''
     objective: str = ''
     note: str = ''
+    table: Table = TABLES[DEFAULT_TABLE]
 
     def trainable(self, size: Size, body: str = 'lfm2') -> int:
-        """Trained parameters: the body (this family's, else `body`), the input layer and the output layer."""
-        d = size.d_model
-        return size.body(self.body or body) + INPUTS[self.input].params(d) + OUTPUTS[self.output].params(d)
+        """Trained parameters: the body (this family's, else `body`), the input layer and the output layer, at the
+        table's vocabulary and width."""
+        d, v, w = size.d_model, self.table.vocab, self.table.width
+        return size.body(self.body or body) + INPUTS[self.input].params(d, v, w) + OUTPUTS[self.output].params(d, v, w)
 
     def flags(self) -> str:
+        """The family's flags: its layers, the table (or the layers' own), the objective.
+
+        Raises:
+            ValueError: A layer names a table of its own (built from potion-base-8M) beside another table.
+        """
         layers = INPUTS[self.input], OUTPUTS[self.output]
         extra = ' '.join(layer.flags for layer in layers if layer.flags)
+        if extra and self.table != TABLES[DEFAULT_TABLE]:
+            raise ValueError(
+                f'a layer of this family reads a table of potion-base-8M ({extra}), not {self.table.model}'
+            )
         extra = ' '.join(part for part in (extra, self.objective) if part)
         if '--static_model_name_or_path' not in extra:
-            extra = f'{STATIC_REVISION} {extra}'.strip()
+            extra = f'{self.table.flags()} {extra}'.strip()
         return f'--config_overrides {layers[0].overrides},{layers[1].overrides}' + (f' {extra}' if extra else '')
 
 
@@ -565,7 +658,7 @@ STATIC_INPUTS = ('static_small', 'static', 'static_norm')
 """The input layers (`INPUTS`) StaticLM, the family `static`, may take in a recipe (`Recipe.static_input`): the frozen
 256-wide rows with learned 64-wide rows beside them (the first sweep's), alone, or alone with a norm after the
 projection."""
-STATIC_INPUT_GRIDS = ('lr_sweep', 'column', 'flagship', 'canary')
+STATIC_INPUT_GRIDS = ('lr_sweep', 'column', 'flagship', 'canary', 'rates')
 """The grids a recipe with another StaticLM input may write. The others (the ablations, the objectives, the round-2 and
 round-3 pilots, P3's) hold StaticLM against families that each change one part of `static_small`; with `static`
 alone replaced, those comparisons would break without a word (in the ablations, `static` would be `static-norm`'s
@@ -594,12 +687,15 @@ class Recipe:
     lr_exponent: float = -0.36
     context: int = CONTEXT
     static_input: str = STATIC_INPUTS[0]
+    table: str = DEFAULT_TABLE
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
             raise ValueError(f'body {self.body!r} is not one of {BODIES}')
         if self.static_input not in STATIC_INPUTS:
             raise ValueError(f"static_input {self.static_input!r} is not one of StaticLM's inputs {STATIC_INPUTS}")
+        if self.table not in TABLES:
+            raise ValueError(f'table {self.table!r} is not one of {sorted(TABLES)}')
         config, overrides = RECIPE_DEFAULTS[self.body]
         object.__setattr__(self, 'model_config', self.model_config or config)
         object.__setattr__(self, 'size_overrides', overrides if self.size_overrides is None else self.size_overrides)
@@ -630,29 +726,43 @@ class Recipe:
         }
         if self.static_input != STATIC_INPUTS[0]:
             changed['static_input'] = self.static_input
+        if self.table != DEFAULT_TABLE:
+            changed['table'] = self.table
         text = json.dumps([*fields, changed] if changed else fields)
         return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
 
     @property
     def static(self) -> Family:
-        """StaticLM with the recipe's input."""
-        return replace(FAMILIES['static'], input=self.static_input)
+        """StaticLM with the recipe's input and table."""
+        return replace(FAMILIES['static'], input=self.static_input, table=TABLES[self.table])
 
     @property
     def families(self) -> dict[str, Family]:
-        """`FAMILIES` with the recipe's StaticLM as `static`."""
-        return FAMILIES | {'static': self.static}
+        """`FAMILIES` on the recipe's table, with the recipe's StaticLM as `static`."""
+        table = TABLES[self.table]
+        return {name: replace(family, table=table) for name, family in FAMILIES.items()} | {'static': self.static}
+
+    @property
+    def tokenisation(self) -> Tokenisation:
+        """The token directories the recipe's table reads."""
+        return TOKENISATIONS[TABLES[self.table].tokens]
 
     def require_default_input(self, grid: str) -> None:
-        """Refuse the recipe for `grid`, one outside `STATIC_INPUT_GRIDS`, unless StaticLM has the default input.
+        """Refuse the recipe for `grid`, one outside `STATIC_INPUT_GRIDS`, unless StaticLM has the default input and
+        table.
 
         Raises:
-            ValueError: StaticLM's input is not the default.
+            ValueError: StaticLM's input or table is not the default.
         """
         if self.static_input != STATIC_INPUTS[0]:
             raise ValueError(
                 f'{grid} compares StaticLM with families built on {STATIC_INPUTS[0]}: an input other than '
                 f'{STATIC_INPUTS[0]} (here {self.static_input}) is for {", ".join(STATIC_INPUT_GRIDS)}'
+            )
+        if self.table != DEFAULT_TABLE:
+            raise ValueError(
+                f'{grid} compares StaticLM with families built on potion-base-8M: another table (here {self.table}) '
+                f'is for {", ".join(STATIC_INPUT_GRIDS)}'
             )
 
     def optimisation_flags(self) -> str:
@@ -726,14 +836,15 @@ def eval_batch(dev: int, context: int) -> int:
     return max(b for b in range(1, 65) if dev % b == 0)
 
 
-def common_flags(context: int = CONTEXT) -> str:
-    """The flags every run of a context shares; above 512 the stored blocks are read joined (`join_token_blocks`)."""
+def common_flags(context: int = CONTEXT, blocks: str = BLOCKS) -> str:
+    """The flags every run of a context and tokenisation (`blocks`, `Tokenisation.blocks`) shares; above 512 the stored
+    blocks are read joined (`join_token_blocks`)."""
     if context % CONTEXT:
         raise ValueError(f'context {context} is not a multiple of the stored blocks of {CONTEXT}')
     joined = ' --join_token_blocks true' if context != CONTEXT else ''
     dev = DEV_BLOCKS * CONTEXT // context
     return (
-        f'--validation_blocks {BLOCKS.format("007")} --block_size {context}{joined} --num_train_epochs 1 '
+        f'--validation_blocks {blocks.format("007")} --block_size {context}{joined} --num_train_epochs 1 '
         '--dataloader_drop_last true --bf16 true --torch_compile true '
         f'--eval_strategy steps --max_eval_samples {dev} --per_device_eval_batch_size {eval_batch(dev, context)} '
         f'{DOWNSTREAM} --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 --checkpoint_hours 1'
@@ -767,7 +878,7 @@ def run_flags(
     total = samples // recipe.batch
     text = recipe.overrides(size, family)
     overrides = f'--text_config_overrides {text} ' if text else ''
-    files = train_files(samples, recipe.context, directory_table(budget))
+    files = train_files(samples, recipe.context, directory_table(budget, recipe.tokenisation))
     eval_steps = max(1, math.ceil(total / 20))
     if recipe.context == CONTEXT:
         micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch // processes)
@@ -787,7 +898,7 @@ def run_flags(
     first = first_step_for(total, samples * recipe.context / A100_TOKENS_PER_SECOND[size.name])
     return (
         f'{family.flags()} '
-        f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)} '
+        f'--train_blocks {" ".join(recipe.tokenisation.blocks.format(file) for file in files)} '
         f'--config_name {recipe.config(size, family)} {overrides}{recipe.schedule_flags(total)} '
         f'--max_train_samples {samples} --warmup_steps {warmup} '
         f'{recipe.optimisation_flags()} '
@@ -853,9 +964,9 @@ def _cell_grid(
         'entry': 'research',
         'evals': str(recipe.context),
         'train_config': f'{recipe.checkout}/research/config/grid/base.yaml',
-        'flags': common_flags(recipe.context)
+        'flags': common_flags(recipe.context, recipe.tokenisation.blocks)
         if downstream
-        else common_flags(recipe.context).replace(f' {DOWNSTREAM}', ''),
+        else common_flags(recipe.context, recipe.tokenisation.blocks).replace(f' {DOWNSTREAM}', ''),
         'axes': axes,
         'rules': rules,
     }
@@ -989,6 +1100,39 @@ def column_grid(
         {label: LR_MULTIPLIERS[label] for label in lr_multipliers},
         input_lr_multipliers,
         data_seeds,
+        processes=processes,
+    )
+
+
+def rate_grid(
+    budget: str,
+    rates: Mapping[str, float],
+    recipe: Recipe = Recipe(),
+    families: Sequence[str] = ('static',),
+    lr_multipliers: Sequence[str] = (),
+    processes: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    """One budget at rates given by size (`rates`: size name -> learning rate) rather than read from a fit, for every
+    family, with multiples of those rates (`lr_multipliers`, labels of `LR_MULTIPLIERS`) as an axis; sizes in
+    `processes` on that many GPUs. The first look at another table runs it at the best rates measured for
+    potion-base-8M. The grid's name carries a hash of the rates, so that runs at other rates never take their place.
+
+    Raises:
+        ValueError: A size is unknown or a rate is not positive.
+    """
+    unknown = sorted(set(rates) - set(SIZE))
+    if unknown or any(rate <= 0 for rate in rates.values()):
+        raise ValueError(f'rates need known sizes and positive rates, got {dict(rates)}')
+    text = json.dumps({name: float(rate) for name, rate in sorted(rates.items())})
+    return _cell_grid(
+        f'p1rate_d{budget}_{recipe.tag}_q{hashlib.sha256(text.encode()).hexdigest()[:6]}',
+        'p1-rates',
+        budget,
+        families,
+        [SIZE[name] for name in SIZE if name in rates],
+        lambda size, family: rates[size.name],
+        recipe,
+        lr_multipliers={label: LR_MULTIPLIERS[label] for label in lr_multipliers},
         processes=processes,
     )
 
@@ -1315,8 +1459,17 @@ KIND_OPTIONS = {
     'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
     'arch2': {'budget', 'families', 'sizes', 'seeds', 'static_rates', 'twin_rates'},
     'arch3': {'families', 'seeds', 'static_rates', 'twin_rates'},
+    'rates': {'budget', 'rates', 'families', 'lr_multipliers', 'ddp'},
 }
 """The options of `grid` that each kind takes (the recipe's options apply to every kind)."""
+
+
+def _size_rate(text: str) -> tuple[str, float]:
+    size, _, rate = text.partition('=')
+    try:
+        return size, float(rate)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'{text!r} is not <size>=<learning rate>') from None
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1324,7 +1477,8 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest='command', required=True)
     grid = commands.add_parser('grid', help='Print a grid file.')
     grid.add_argument(
-        'kind', choices=('lr_sweep', 'column', 'ablation', 'flagship', 'canary', 'objective', 'arch2', 'arch3')
+        'kind',
+        choices=('lr_sweep', 'column', 'ablation', 'flagship', 'canary', 'objective', 'arch2', 'arch3', 'rates'),
     )
     grid.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     grid.add_argument('--lr_fit', type=Path, help='The output of `fit`, for a column or the ablations.')
@@ -1345,6 +1499,9 @@ def main(argv: list[str] | None = None) -> None:
         '--ddp', action='store_true', help='Column: the sizes of PROCESSES_LONG on that many GPUs (above 512 tokens).'
     )
     grid.add_argument('--steps', type=int, default=300, help='Steps of a canary.')
+    grid.add_argument(
+        '--rates', nargs='+', type=_size_rate, help='rates: <size>=<learning rate>, one per size (S0=3.5e-3 ...).'
+    )
     for law, chosen in ARCH2_DEFAULT_RATES.items():
         grid.add_argument(
             f'--{law}_rates',
@@ -1367,10 +1524,15 @@ def main(argv: list[str] | None = None) -> None:
         '--static_input', choices=STATIC_INPUTS, default=Recipe.static_input, help="StaticLM's input layer (INPUTS)."
     )
     grid.add_argument(
+        '--table', choices=sorted(TABLES), default=Recipe.table, help="StaticLM's static table (TABLES)."
+    )
+    grid.add_argument(
         '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
     )
     table = commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
     table.add_argument('--body', choices=BODIES, default=Recipe.body)
+    table.add_argument('--static_input', choices=STATIC_INPUTS, default=Recipe.static_input)
+    table.add_argument('--table', choices=sorted(TABLES), default=Recipe.table)
     configs = commands.add_parser('configs', help='Write the model config of every size of the lfm2 body.')
     configs.add_argument('output_dir', type=Path)
     arch2_configs = commands.add_parser('arch2-configs', help='Write the model configs of the round-2 bodies.')
@@ -1380,17 +1542,19 @@ def main(argv: list[str] | None = None) -> None:
     fit.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     args = parser.parse_args(argv)
     if args.command == 'table':
-        body = args.body
+        body, ladder = args.body, Recipe(args.body, static_input=args.static_input, table=args.table)
+        static, twin, chosen = ladder.static, ladder.families['twin'], TABLES[args.table]
+        small = SMALL_DIM if args.static_input == 'static_small' else 0
         print('size\td_model\tn_layer\theads\tffn\tN_body\ttrainable_static\ttrainable_twin\tMFLOP_per_token')
         for size in SIZES:
             if body == 'rwkv7':
                 ffn = size.arch2_text_config(body)['intermediate_size']
             else:
                 ffn = size.intermediate if body == 'llama' else size.lfm2_intermediate()
+            flops = size.flops_per_token(body, 'static', chosen.vocab, chosen.width, small)
             print(
                 f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{ffn}\t{size.body(body)}\t'
-                f'{FAMILIES["static"].trainable(size, body)}\t{FAMILIES["twin"].trainable(size, body)}\t'
-                f'{size.flops_per_token(body) / 1e6:.1f}'
+                f'{static.trainable(size, body)}\t{twin.trainable(size, body)}\t{flops / 1e6:.1f}'
             )
         return
     if args.command == 'configs':
@@ -1426,6 +1590,7 @@ def main(argv: list[str] | None = None) -> None:
             context=args.context,
             batch=args.batch,
             static_input=args.static_input,
+            table=args.table,
         )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
         if args.kind not in STATIC_INPUT_GRIDS:
@@ -1460,6 +1625,17 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f'arch3 needs --families (of {" ".join(ARCH3_FAMILIES)} static twin)')
         rates = {law: getattr(args, f'{law}_rates') or chosen for law, chosen in ARCH3_DEFAULT_RATES.items()}
         out = arch3_grid(families, rates, tuple(args.seeds or (0,)), recipe)
+    elif args.kind == 'rates':
+        if not args.rates:
+            parser.error('rates needs --rates')
+        out = rate_grid(
+            args.budget,
+            dict(args.rates),
+            recipe,
+            tuple(args.families or ('static',)),
+            args.lr_multipliers,
+            PROCESSES_LONG if args.ddp else None,
+        )
     else:
         if args.lr_fit is None:
             parser.error(f'{args.kind} needs --lr_fit')
