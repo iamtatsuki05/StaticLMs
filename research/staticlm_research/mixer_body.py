@@ -74,6 +74,11 @@ class MixerBodyConfig(PreTrainedConfig):
             Triton kernel `chunk_rwkv7`, in the inputs' dtype: bfloat16 under autocast). Off CUDA, and in the
             decode step, the mixers use the plain PyTorch forms, which compute the same recurrence, so a model
             trained with `fla` scores on a CPU within the kernels' rounding of its CUDA scores.
+        deep_embed: RWKV-8's DeepEmbed on every layer's feed-forward output (`DeepEmbed`): `''` none (the
+            default), `static` a multiplier computed from the body's input, `learned` a learned row per token,
+            which needs the token ids beside the inputs (`staticlm_research.rwkv8`'s `static_ids` input).
+        deep_embed_vocab: Rows of the `learned` DeepEmbed table: the model's vocabulary size (not checked here; a
+            smaller table fails at the lookup).
     """
 
     model_type = 'mixer_body'
@@ -87,6 +92,8 @@ class MixerBodyConfig(PreTrainedConfig):
     lora_rank: int = 32
     max_position_embeddings: int = 512
     rwkv7_kernel: str = 'dplr_chunked'
+    deep_embed: str = ''
+    deep_embed_vocab: int = 0
 
     @property
     def num_hidden_layers(self) -> int:
@@ -101,6 +108,10 @@ class MixerBodyConfig(PreTrainedConfig):
             raise ValueError(f'ffn must be one of {sorted(FFNS)}, got {self.ffn!r}')
         if self.rwkv7_kernel not in RWKV7_KERNELS:
             raise ValueError(f'rwkv7_kernel must be one of {sorted(RWKV7_KERNELS)}, got {self.rwkv7_kernel!r}')
+        if self.deep_embed not in DEEP_EMBEDS:
+            raise ValueError(f'deep_embed must be one of {list(DEEP_EMBEDS)}, got {self.deep_embed!r}')
+        if self.deep_embed == 'learned' and self.deep_embed_vocab < 1:
+            raise ValueError(f'deep_embed=learned needs deep_embed_vocab, got {self.deep_embed_vocab}')
         if self.hidden_size % self.head_dim:
             raise ValueError(f'hidden_size {self.hidden_size} is not a multiple of head_dim {self.head_dim}')
         for name in ('hidden_size', 'intermediate_size', 'head_dim', 'conv_kernel', 'lora_rank'):
@@ -669,6 +680,51 @@ class ChannelMix(nn.Module):
 
 FFNS: dict[str, type[nn.Module]] = {'swiglu': SwiGLU, 'rwkv': ChannelMix}
 
+DEEP_EMBEDS = ('', 'static', 'learned')
+"""The values of `MixerBodyConfig.deep_embed`."""
+
+ID_BASE = 128
+"""A token id rides beside the inputs as two columns, id // ID_BASE and id % ID_BASE: integers below 256, exact in
+bfloat16, so the inputs keep the dtype the input layer gives them (vocabularies up to 32,768 tokens)."""
+
+
+def encode_ids(input_ids: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """`(B, T)` token ids as `(B, T, 2)` columns of `dtype` (`ID_BASE`)."""
+    return torch.stack([input_ids // ID_BASE, input_ids % ID_BASE], dim=-1).to(dtype)
+
+
+def decode_ids(columns: torch.Tensor) -> torch.Tensor:
+    """The inverse of `encode_ids`."""
+    return (columns[..., 0].float() * ID_BASE + columns[..., 1].float()).round().long()
+
+
+class DeepEmbed(nn.Module):
+    """RWKV-8's DeepEmbed (BlinkDL, "RWKV-8 Heron preview (1)", 2025-05-26; `rwkv_v8_rc00_demo.py` of RWKV-LM): the
+    feed-forward output of each layer scaled channelwise by a vector of the current token, `ffn(x) * (1 + e_t)`.
+
+    `learned` is the published form: a learned row per token and layer (the published table starts at one; here
+    e starts at zero, the same multiplier, so that weight decay pulls it towards one). `static` keeps the input a
+    frozen table: e_t = x0_t A, a learned map of the body's input x0 (the frozen row through StaticLM's input map),
+    A starting at zero, as RWKV-7a's DeepEmbed adds a map of the embedding to its learned rows."""
+
+    def __init__(self, config: MixerBodyConfig, index: int) -> None:
+        super().__init__()
+        d = config.hidden_size
+        self.learned = config.deep_embed == 'learned'
+        self.weight = nn.Parameter(torch.zeros(config.deep_embed_vocab if self.learned else d, d))
+
+    def reset_parameters(self) -> None:
+        with torch.no_grad():
+            self.weight.zero_()
+
+    def forward(self, out: torch.Tensor, shared: Shared) -> torch.Tensor:
+        """`out * (1 + e)` for the feed-forward output `out`, e from `shared`'s `ids` (`learned`) or `x0` (`static`).
+
+        Written `out + out * e` in `out`'s dtype: the residual stream keeps the dtype it has without DeepEmbed (the
+        learned table is float32 under bf16 autocast), and a small e is not rounded away in a bf16 `1 + e`."""
+        e = F.embedding(shared['ids'], self.weight) if self.learned else shared['x0'] @ self.weight
+        return out + out * e.to(out.dtype)
+
 
 class MixerLayer(nn.Module):
     def __init__(self, config: MixerBodyConfig, index: int) -> None:
@@ -679,23 +735,27 @@ class MixerLayer(nn.Module):
         self.mixer = cast(Mixer, MIXERS[config.mixers[index]](config, index))
         self.ffn_norm = nn.RMSNorm(d, eps=1e-5)
         self.ffn = cast(FeedForward, FFNS[config.ffn](config, index))
+        self.deep_embed = DeepEmbed(config, index) if config.deep_embed else None
 
     def initial_state(self, x: torch.Tensor) -> State:
         return (*self.mixer.initial_state(x), *self.ffn.initial_state(x))
 
+    def _scaled(self, out: torch.Tensor, shared: Shared) -> torch.Tensor:
+        return out if self.deep_embed is None else self.deep_embed(out, shared)
+
     def forward(self, x: torch.Tensor, shared: Shared) -> torch.Tensor:
         x = x + self.mixer(self.mixer_norm(x), shared)
-        return x + self.ffn(self.ffn_norm(x))
+        return x + self._scaled(self.ffn(self.ffn_norm(x)), shared)
 
     def step(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
         count = len(self.mixer.initial_state(x))
         out, mixer_state = self.mixer.step(self.mixer_norm(x), state[:count], shared)
         x = x + out
         out, ffn_state = self.ffn.step(self.ffn_norm(x), state[count:])
-        return x + out, (*mixer_state, *ffn_state)
+        return x + self._scaled(out, shared), (*mixer_state, *ffn_state)
 
 
-INITIALIZED_BY_PAPER = (*MIXERS.values(), *FFNS.values(), LowRank)
+INITIALIZED_BY_PAPER = (*MIXERS.values(), *FFNS.values(), LowRank, DeepEmbed)
 
 
 class MixerBody(PreTrainedModel):
@@ -757,10 +817,32 @@ class MixerBody(PreTrainedModel):
             raise ValueError('the mixer body has no cache; score whole sequences or use MixerStep')
         if attention_mask is not None and not bool(attention_mask.all()):
             raise ValueError('the mixer body reads every position; padding is not supported')
-        x, shared = inputs_embeds, cast(Shared, {})
+        x, shared = self.read_inputs(inputs_embeds)
         for layer in self.layers:
             x = layer(x, shared)
         return BaseModelOutputWithPast(last_hidden_state=self.norm(x))
+
+    def read_inputs(self, inputs: torch.Tensor) -> tuple[torch.Tensor, Shared]:
+        """The residual stream's start and the values every layer reads (`DeepEmbed`'s) from the inputs: with
+        `deep_embed='learned'`, the inputs carry the token ids in two more columns (`encode_ids`).
+
+        Raises:
+            ValueError: Inputs of another width than the body's (with the ids' columns): a learned DeepEmbed with an
+                input that passes no ids, or ids with a body that reads none.
+        """
+        config, shared = self.config, cast(Shared, {})
+        width = config.hidden_size + (2 if config.deep_embed == 'learned' else 0)
+        if inputs.shape[-1] != width:
+            raise ValueError(
+                f'the body takes inputs {width} wide (deep_embed={config.deep_embed!r}), got {inputs.shape[-1]}: '
+                "deep_embed='learned' needs an input that passes the token ids (staticlm_research.rwkv8's static_ids)"
+            )
+        x = inputs[..., : config.hidden_size]
+        if config.deep_embed == 'learned':
+            shared['ids'] = decode_ids(inputs[..., config.hidden_size :])
+        if config.deep_embed == 'static':
+            shared['x0'] = x
+        return x, shared
 
 
 class MixerStep(nn.Module):
@@ -796,8 +878,7 @@ class MixerStep(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, *inputs: torch.Tensor) -> tuple[torch.Tensor, ...]:
         stem = self.model.model
-        x = stem.input_embedding(input_ids, stem.input_table)[:, 0]
-        shared: Shared = {}
+        x, shared = self.body.read_inputs(stem.input_embedding(input_ids, stem.input_table)[:, 0])
         states = inputs
         if self.has_cache:
             shared['past_bias'] = inputs[0][:, None, None]
