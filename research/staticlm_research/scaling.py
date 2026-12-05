@@ -594,6 +594,17 @@ FAMILIES = {
         note='the donor map and first layer are frozen: params_trainable of the export counts them',
     ),
     'transplant-trained': Family('static', rate_at='static', start='--transplant_from {donor}'),
+    # The first layer alone from a donor of another input over the same tokens (the learned-input comparison model):
+    # the map starts afresh and must bring the static rows into that layer's input space.
+    'foreign-frozen': Family(
+        'static',
+        rate_at='static',
+        start='--transplant_from {donor} --transplant_layer_only true --freeze_transplant true',
+        note='the donor first layer is frozen: params_trainable of the export counts it',
+    ),
+    'foreign-trained': Family(
+        'static', rate_at='static', start='--transplant_from {donor} --transplant_layer_only true'
+    ),
 }
 """The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
 its law's fitted rate read at its own trained count."""
@@ -604,7 +615,14 @@ ARCH2_REFERENCES = ('static', 'twin', 'llama', 'llama-twin')
 """Families the round-2 pilots may add as references: lfm2 (the recipe's body) and Llama, both input families."""
 ARCH2_PROBES = tuple(name for name in FAMILIES if name.startswith('llama-conv'))
 ARCH3_FAMILIES = ('ngram-learned', 'ngram-frozen', 'llama-loop2', 'llama-loop2-twin', 'llama-deep2')
-INIT_FAMILIES = ('init-table', 'init-random', 'transplant-frozen', 'transplant-trained')
+INIT_FAMILIES = (
+    'init-table',
+    'init-random',
+    'transplant-frozen',
+    'transplant-trained',
+    'foreign-frozen',
+    'foreign-trained',
+)
 """Families of a column whose StaticLM has the `static` input: they change its start, not its parts."""
 ABLATION_FAMILIES = tuple(
     name
@@ -1264,7 +1282,7 @@ def column_grid(
         if others or not families:
             # The donor's hash renames every run of the grid: the others would train again under new names.
             raise ValueError(
-                f'a grid with a donor takes only families that start from one (transplant-*), not {others}'
+                f'a grid with a donor takes only families that start from one (transplant-*, foreign-*), not {others}'
             )
         if len(sizes) != 1:
             # A donor has one size; a receiver of another would fail as soon as it starts.
@@ -1689,7 +1707,8 @@ def main(argv: list[str] | None = None) -> None:
         '--rates', nargs='+', type=_size_rate, help='rates: <size>=<learning rate>, one per size (S0=3.5e-3 ...).'
     )
     grid.add_argument(
-        '--donor', help='Column: the saved run (run-root relative) that the transplant-* families start from.'
+        '--donor',
+        help='Column: the saved run (run-root relative) that the transplant-* and foreign-* families start from.',
     )
     for law, chosen in ARCH2_DEFAULT_RATES.items():
         grid.add_argument(

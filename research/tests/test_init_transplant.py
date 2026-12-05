@@ -201,8 +201,12 @@ def test_a_donor_of_another_table_or_shape_is_refused(
 
 
 def test_transplant_arguments_are_checked() -> None:
-    with pytest.raises(ValueError, match='freeze_transplant applies only with transplant_from'):
+    with pytest.raises(
+        ValueError, match='freeze_transplant and transplant_layer_only apply only with transplant_from'
+    ):
         ResearchTrainingArguments(output_dir='out', freeze_transplant=True)
+    with pytest.raises(ValueError, match='transplant_layer_only apply only with transplant_from'):
+        ResearchTrainingArguments(output_dir='out', transplant_layer_only=True)
     with pytest.raises(ValueError, match='init_from .* or transplant_from'):
         ResearchTrainingArguments(output_dir='out', transplant_from='a', init_from='b')
 
@@ -248,6 +252,7 @@ def test_the_init_families_are_staticlm_with_another_start(size: str, table: str
     # They follow the recipe's table as StaticLM does: its model, revision, tokenizer and token directories.
     runs = _runs(['static', 'init-table', 'init-random'], (size,), table)
     runs |= _runs(['transplant-frozen', 'transplant-trained'], (size,), table, donor='outputs/p1_d5.65_S2')
+    runs |= _runs(['foreign-frozen', 'foreign-trained'], (size,), table, donor='outputs/p1_d5.65_twin_S2')
     static = _values(runs['static'][size])
     expected = {
         'init-table': {'config_overrides': 'input_embedding=static_init,output_embedding=learned'},
@@ -257,6 +262,12 @@ def test_the_init_families_are_staticlm_with_another_start(size: str, table: str
         },
         'transplant-frozen': {'transplant_from': 'outputs/p1_d5.65_S2', 'freeze_transplant': 'true'},
         'transplant-trained': {'transplant_from': 'outputs/p1_d5.65_S2'},
+        'foreign-frozen': {
+            'transplant_from': 'outputs/p1_d5.65_twin_S2',
+            'transplant_layer_only': 'true',
+            'freeze_transplant': 'true',
+        },
+        'foreign-trained': {'transplant_from': 'outputs/p1_d5.65_twin_S2', 'transplant_layer_only': 'true'},
     }
     for family, changed in expected.items():
         values = _values(runs[family][size])
@@ -299,6 +310,7 @@ def test_a_start_familys_count_is_that_of_the_model_its_flags_build(size: str, t
     # Built from the flags alone: the frozen receiver trains fewer than this (its family's note says so).
     runs = _runs(['init-table', 'init-random'], (size,), table)
     runs |= _runs(['transplant-frozen', 'transplant-trained'], (size,), table, donor='outputs/p1_d5.65_S2')
+    runs |= _runs(['foreign-frozen', 'foreign-trained'], (size,), table, donor='outputs/p1_d5.65_twin_S2')
     rows = TABLES[table]
     for family in INIT_FAMILIES:
         values = _values(runs[family][size])
@@ -339,3 +351,41 @@ def test_the_trained_table_and_the_donor_check_read_the_chosen_table(
     _save_donor(rwkv_config, parse, tmp_path / 'default_donor')
     with pytest.raises(ValueError, match='not a model of the same shape'):
         _model(rwkv_config, parse, *on_narrow, '--transplant_from', str(tmp_path / 'default_donor'))
+
+
+def test_a_foreign_donor_gives_its_first_layer_alone_and_the_map_starts_afresh(
+    rwkv_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    learned = ('--config_overrides', 'input_embedding=learned')
+    donor = _save_donor(rwkv_config, parse, tmp_path / 'twin', *learned).state_dict()
+    fresh = _model(rwkv_config, parse).state_dict()
+    foreign = ('--transplant_from', str(tmp_path / 'twin'), '--transplant_layer_only', 'true')
+
+    with pytest.raises(ValueError, match='not a model of the same shape'):
+        _model(rwkv_config, parse, '--transplant_from', str(tmp_path / 'twin'))
+    trainer = build_trainer(parse(rwkv_config, *foreign, '--freeze_transplant', 'true'))
+    receiver = trainer.model
+    assert isinstance(receiver, StaticLMForCausalLM)
+    state = receiver.state_dict()
+
+    layer = [name for name in state if name.startswith('model.text_model.layers.0.')]
+    assert layer and all(torch.equal(state[name], donor[name]) for name in layer)
+    assert all(torch.equal(state[name], fresh[name]) for name in state if name not in layer)
+    trained = {name for name, p in receiver.named_parameters() if p.requires_grad}
+    assert not trained & set(layer)
+    assert {'model.input_embedding.proj.weight', 'model.input_embedding.proj.bias'} <= trained
+    in_optimizer = {id(p) for group in trainer.create_optimizer().param_groups for p in group['params']}
+    assert id(receiver.model.input_embedding.get_parameter('proj.weight')) in in_optimizer
+
+
+def test_a_foreign_donor_must_have_the_same_body(rwkv_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    learned = ('--config_overrides', 'input_embedding=learned')
+    _save_donor(rwkv_config, parse, tmp_path / 'wide', *learned, '--text_config_overrides', 'hidden_size=48')
+    _save_donor(rwkv_config, parse, tmp_path / 'other', *learned, '--text_config_overrides', 'conv_kernel=5')
+
+    for donor, message in (
+        ('wide', 'not a body of the same shape'),
+        ('other', r"another body config: \['conv_kernel'\]"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            _model(rwkv_config, parse, '--transplant_from', str(tmp_path / donor), '--transplant_layer_only', 'true')
