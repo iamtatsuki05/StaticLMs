@@ -21,6 +21,7 @@ import ast
 import csv
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ FLAGS = (
     'input_lr_multiplier',
     'static_model_name_or_path',
     'output_static_model_name_or_path',
+    'tokenizer_name_or_path',
 )
 """The flags a run's row carries: with `config_overrides` and `config_name`, they tell the families of the grid apart
 (a table of its own, a separate output table, a rate of the input layer, a data order)."""
@@ -233,12 +235,41 @@ def row(out: Path) -> dict[str, Any]:
     }
 
 
-def export(root: Path, paper_dir: Path, name: str, runs: str = '*') -> Path:
-    """Write the table and return its path. Raises if no finished run matches."""
+def characters_columns(out: Path, characters: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """`bits_per_character`, `scored_characters` and `vocab_sha256` of a run, from the one count
+    (`staticlm_research.characters`) made with the run's tokenizer on the blocks its `eval.json` scored.
+
+    Raises:
+        ValueError: Not exactly one such count.
+    """
+    # Imported here: they load transformers and datasets, which a table without the column does not need.
+    from transformers import AutoTokenizer
+
+    from staticlm.data import vocabulary_sha256
+    from staticlm_research.characters import bits_per_character, scored_on
+
+    vocabulary = vocabulary_sha256(AutoTokenizer.from_pretrained(out))
+    evaluation = json.loads((out / 'eval.json').read_text())
+    counts = [count for count in characters if count['vocab_sha256'] == vocabulary and scored_on(evaluation, count)]
+    if len(counts) != 1:
+        raise ValueError(
+            f'{out.name}: {len(counts)} character counts were made with its tokenizer (vocabulary {vocabulary[:12]}) '
+            'on the blocks it scored; give exactly one'
+        )
+    return {
+        'bits_per_character': bits_per_character(evaluation, counts[0]),
+        'scored_characters': counts[0]['scored_characters'],
+        'vocab_sha256': vocabulary,
+    }
+
+
+def export(root: Path, paper_dir: Path, name: str, runs: str = '*', characters: Sequence[dict[str, Any]] = ()) -> Path:
+    """Write the table and return its path; with `characters` (counts of `staticlm_research.characters`, one per
+    tokenizer), the columns of `characters_columns` too. Raises if no finished run matches."""
     outputs = sorted(out for out in (root / 'outputs').glob(runs) if (out / 'eval.json').is_file())
     if not outputs:
         raise SystemExit(f'no finished run matches {runs!r} in {root / "outputs"}')
-    rows = [row(out) for out in outputs]
+    rows = [row(out) | (characters_columns(out, characters) if characters else {}) for out in outputs]
     columns = list(dict.fromkeys(column for r in rows for column in r))
     path = paper_dir / 'data' / f'{name}.csv'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,8 +287,16 @@ def main() -> None:
     parser.add_argument('paper_dir', type=Path, help='The paper directory; the table goes to its data/.')
     parser.add_argument('--name', required=True, help='File name of the table, without .csv.')
     parser.add_argument('--runs', default='*', help='Glob of run names (default: every finished run).')
+    parser.add_argument(
+        '--characters',
+        type=Path,
+        nargs='+',
+        default=[],
+        help='Character counts (python -m staticlm_research.characters), one per tokenizer: adds bits_per_character.',
+    )
     args = parser.parse_args()
-    export(args.root, args.paper_dir, args.name, args.runs)
+    characters = [json.loads(path.read_text()) for path in args.characters]
+    export(args.root, args.paper_dir, args.name, args.runs, characters)
 
 
 if __name__ == '__main__':

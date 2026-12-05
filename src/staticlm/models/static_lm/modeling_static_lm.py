@@ -40,7 +40,7 @@ from transformers.utils import is_flash_attn_2_available
 
 from staticlm.model_card import write_model_card
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
-from staticlm.static_table import read_static_table, static_model_file
+from staticlm.static_table import read_static_table, static_model_file, static_table_rows
 
 if TYPE_CHECKING:
     from model2vec import StaticModel
@@ -479,6 +479,44 @@ def _check_same_token_ids(models: tuple[tuple[str | Path, str | None], tuple[str
         )
 
 
+def _tokens_by_id(name: str | Path, revision: str | None) -> list[str]:
+    """The tokens of a tokenizer in the order of their ids."""
+    vocabulary = AutoTokenizer.from_pretrained(name, revision=revision).get_vocab()
+    tokens = sorted(vocabulary, key=vocabulary.__getitem__)
+    if [vocabulary[token] for token in tokens] != list(range(len(tokens))):
+        raise ValueError(f'the tokenizer of {name} does not number its {len(tokens)} tokens 0 to {len(tokens) - 1}')
+    return tokens
+
+
+def _rows_for_tokenizer(
+    table_model: tuple[str | Path, str | None], tokenizer_model: tuple[str | Path, str | None], rows: int
+) -> int | None:
+    """The rows of a table of `rows` rows from `table_model` (its path and resolved revision) that a model trained
+    with the tokenizer of `tokenizer_model` holds: `None` (all) when the tokenizer has one token per row, its first
+    `len(tokenizer)` when the table has more.
+
+    Raises:
+        ValueError: The table has fewer rows than the tokenizer has tokens, or the table's own tokenizer differs from
+            it in one of those tokens or their ids.
+    """
+    tokens, table_tokens = _tokens_by_id(*tokenizer_model), _tokens_by_id(*table_model)
+    if rows < len(tokens):
+        raise ValueError(
+            f'{table_model[0]} has {rows} rows, fewer than the {len(tokens)} tokens of the tokenizer of '
+            f'{tokenizer_model[0]}'
+        )
+    theirs: list[str | None] = [*table_tokens, *[None] * (len(tokens) - len(table_tokens))]
+    differing = [i for i, token in enumerate(tokens) if theirs[i] != token]
+    if differing:
+        first = differing[0]
+        raise ValueError(
+            f'the first {len(tokens)} tokens of the tokenizer of {tokenizer_model[0]} must be those of '
+            f'{table_model[0]}, id for id, to cut its table to them; id {first} is {tokens[first]!r} there and '
+            f'{theirs[first]!r} here ({len(differing)} ids differ)'
+        )
+    return len(tokens) if rows > len(tokens) else None
+
+
 def _read_output_table(
     config: StaticLMConfig,
     vocab_size: int,
@@ -727,6 +765,8 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         revision: str | None = None,
         output_model_name_or_path: str | Path | None = None,
         output_revision: str | None = None,
+        tokenizer_name_or_path: str | Path | None = None,
+        tokenizer_revision: str | None = None,
         random_seed: int | None = None,
         config: StaticLMConfig | None = None,
         **config_kwargs: Any,
@@ -749,6 +789,13 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                 `output_embedding_size`. Only for the head models whose output layer uses static rows.
             output_revision (`str`, *optional*):
                 Branch, tag or commit of `output_model_name_or_path` on the Hub.
+            tokenizer_name_or_path (`str` or `os.PathLike`, *optional*):
+                The tokenizer the model will be trained with, when it is not the table's own. Its tokens must be the
+                first tokens of the table's own tokenizer, id for id; a table with more rows is cut to the first
+                `len(tokenizer)`, recorded as `static_table_rows`, and scaled on the rows it keeps. `None` reads every
+                row, one per token of the table's own tokenizer.
+            tokenizer_revision (`str`, *optional*):
+                Branch, tag or commit of `tokenizer_name_or_path` on the Hub.
             random_seed (`int`, *optional*):
                 Replace the input table with standard normal noise drawn from this seed (see `load_static_table`).
             config (`StaticLMConfig`, *optional*):
@@ -771,7 +818,9 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                 input's (rows or token ids), its width differs from the `output_embedding_size` the config states, the
                 config states one without an output table, `output_revision` is given without
                 `output_model_name_or_path`, `output_model_name_or_path` is given to a model without an output layer
-                (`StaticLMModel`), or the config is invalid.
+                (`StaticLMModel`), `tokenizer_revision` is given without `tokenizer_name_or_path` or with a local
+                directory, the tokenizer's tokens are not the first of the table's own or outnumber its rows, a table
+                cut to the tokenizer is given a separate output table, or the config is invalid.
         """
         if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
             raise TypeError(
@@ -794,11 +843,28 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             raise ValueError('output_revision needs output_model_name_or_path')
         if output_model_name_or_path is not None and not issubclass(cls, StaticLMHeadModel):
             raise ValueError(f'{cls.__name__} has no output layer, so it takes no output_model_name_or_path')
+        if tokenizer_name_or_path is None and tokenizer_revision is not None:
+            raise ValueError('tokenizer_revision needs tokenizer_name_or_path')
+        if tokenizer_revision is not None and Path(tokenizer_name_or_path or '').is_dir():
+            raise ValueError(
+                f'{tokenizer_name_or_path} is a local directory, so revision={tokenizer_revision!r} cannot apply to it'
+            )
         source = static_model_file(model_name_or_path, revision)
-        table = read_static_table(source.path, random_seed)
+        rows = None
+        if tokenizer_name_or_path is not None:
+            rows = _rows_for_tokenizer(
+                (model_name_or_path, source.revision),
+                (tokenizer_name_or_path, tokenizer_revision),
+                static_table_rows(source.path),
+            )
+        if rows is not None and output_model_name_or_path is not None:
+            # The output table would need the same cut and its own check against the tokenizer.
+            raise ValueError('a separate output table is not read beside a table cut to the tokenizer')
+        table = read_static_table(source.path, random_seed, rows)
         config.vocab_size, config.embedding_size = table.shape
         source.record(config, TableSlot.INPUT)
         config.static_table_random_seed = random_seed
+        config.static_table_rows = None if rows is None else static_table_rows(source.path)
         tables = {'static_table': table}
         if output_model_name_or_path is not None:
             tables['output_static_table'] = _read_output_table(

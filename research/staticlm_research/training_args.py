@@ -194,8 +194,34 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
             'training data that run read.'
         },
     )
+    transplant_from: str | None = field(
+        default=None,
+        metadata={
+            'help': 'Start the input map and the first body layer from those of this saved model '
+            '(staticlm_research.transplant), which must hold tensors of the same names and shapes and the same static '
+            'table; the other layers start from their initialisation.'
+        },
+    )
+    # None rather than False, so that the recorded arguments of every other run stay as they were.
+    freeze_transplant: bool | None = field(
+        default=None,
+        metadata={'help': 'true: keep the layers taken with transplant_from as they are, out of the optimizer.'},
+    )
+
+    # None rather than False, as freeze_transplant.
+    transplant_layer_only: bool | None = field(
+        default=None,
+        metadata={
+            'help': 'true: take the first body layer alone from transplant_from, a donor whose input may be another '
+            '(its table and map are not taken; the map starts afresh).'
+        },
+    )
 
     def __post_init__(self) -> None:
+        if (self.freeze_transplant or self.transplant_layer_only) and self.transplant_from is None:
+            raise ValueError('freeze_transplant and transplant_layer_only apply only with transplant_from')
+        if self.transplant_from is not None and self.init_from is not None:
+            raise ValueError('set init_from (the whole model) or transplant_from (its first layer), not both')
         if self.input_lr_multiplier is not None:
             if self.input_lr_multiplier <= 0:
                 raise ValueError(f'input_lr_multiplier must be positive, got {self.input_lr_multiplier}')
