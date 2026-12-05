@@ -656,7 +656,7 @@ def test_staticlm_s_input_is_part_of_the_recipe_only_where_it_changes() -> None:
 def test_a_column_of_the_frozen_input_warms_both_families_up_on_its_count() -> None:
     recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048, static_input='static')
     fit = {
-        'recipe_tag': 'r979d1d',
+        'recipe_tag': 'rc9fd71',  # the sweep of the frozen input
         'static': {'slope': -0.36, 'intercept': -1.0},
         'twin': {'slope': -0.5, 'intercept': 0.0},
     }
@@ -664,8 +664,10 @@ def test_a_column_of_the_frozen_input_warms_both_families_up_on_its_count() -> N
     warmup = {'S0': 16, 'S3': 60, 'S7': 411}  # 23, 67 and 418 with the learned 64-wide rows
     runs = {r.name: r.flags for r in expand(column_grid('1.41', fit, recipe=recipe, sizes=[SIZE[s] for s in trained]))}
     default = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    assert recipe.tag == 'rc9fd71'
+    old = {**fit, 'recipe_tag': default.tag}
     before = {
-        r.name: r.flags for r in expand(column_grid('1.41', fit, recipe=default, sizes=[SIZE[s] for s in trained]))
+        r.name: r.flags for r in expand(column_grid('1.41', old, recipe=default, sizes=[SIZE[s] for s in trained]))
     }
     assert len(runs) == 6 and runs.keys().isdisjoint(before)
     for name, flags in runs.items():
@@ -682,9 +684,8 @@ def test_a_column_of_the_frozen_input_warms_both_families_up_on_its_count() -> N
                 r'--warmup_steps \d+ ', '', before[name.replace(recipe.tag, default.tag)]
             )  # the twin's run changes by its warmup only
         assert _rate(flags) == pytest.approx(expected, rel=1e-3)
-    norm = {**fit, 'recipe_tag': replace(recipe, static_input='static_norm').tag}  # the sweep of a third input
-    with pytest.raises(ValueError, match='fitted on the sweep of recipe'):
-        column_grid('1.41', norm, recipe=recipe)
+    with pytest.raises(ValueError, match='fitted on the sweep of recipe r979d1d'):
+        column_grid('1.41', old, recipe=recipe)  # a rate measured with the other input is never read
 
 
 def test_the_command_line_input_reaches_a_column_and_the_longest_run(

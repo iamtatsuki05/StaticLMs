@@ -882,15 +882,13 @@ def _fitted_rate(
     fit: dict[str, Any], recipe: Recipe, registry: Mapping[str, Family] | None = None
 ) -> Callable[[Size, str], float]:
     """A family's rate (a name in `registry`, by default the recipe's) from its law's fit, read at the family's own
-    trained count. The fit may come from the sweep of the recipe, or of the recipe with StaticLM's first input: a law
-    is read at each family's count, as the ablations of StaticLM's input read StaticLM's.
+    trained count.
 
     Raises:
         ValueError: `fit` was fitted on a sweep of another recipe.
     """
     registry = recipe.families if registry is None else registry
-    sweeps = (recipe.tag, replace(recipe, static_input=STATIC_INPUTS[0]).tag)
-    if fit.get('recipe_tag') not in (None, *sweeps):
+    if fit.get('recipe_tag') not in (None, recipe.tag):
         raise ValueError(
             f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}; give the '
             "sweep's body, schedule, lr_centre and lr_exponent too"
