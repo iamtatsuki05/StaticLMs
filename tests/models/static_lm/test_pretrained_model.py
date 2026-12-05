@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoModelForCausalLM, BertTokenizer
 
@@ -349,3 +350,112 @@ def test_from_model2vec_checks_the_output_table_arguments(
     output_model = _write_model2vec(tmp_path / 'output_model', V, 6) if output else None
     with pytest.raises(ValueError, match=message):
         model_class.from_model2vec(source, output_model_name_or_path=output_model, output_revision=revision)
+
+
+def test_from_model2vec_cuts_a_larger_table_to_the_tokenizer_it_trains_with(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'large', V + 6, D)
+    tokenizer = save_tokenizer(tmp_path / 'small_tokenizer', V)
+    text_config = SMALL_GPT2 | {'n_embd': 8, 'n_positions': 16}
+
+    model = StaticLMForCausalLM.from_model2vec(
+        source, tokenizer_name_or_path=tmp_path / 'small_tokenizer', input_embedding='static', text_config=text_config
+    )
+
+    assert (model.config.vocab_size, model.config.static_table_rows) == (len(tokenizer), V + 6)
+    rows = torch.from_numpy(np.random.default_rng(0).standard_normal((V + 6, D)).astype(np.float32))[:V]
+    # Scaled on the rows it keeps: their median length is 1, whatever the cut rows held.
+    assert model.static_table is not None
+    torch.testing.assert_close(model.static_table, rows / rows.norm(dim=1).median())
+    assert model(torch.tensor([[V - 1]])).logits.shape == (1, 1, V)
+
+
+def test_from_model2vec_keeps_every_row_when_the_tokenizer_matches_the_table(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    save_tokenizer(tmp_path / 'tokenizer', V)
+
+    model = StaticLMForCausalLM.from_model2vec(
+        source, tokenizer_name_or_path=tmp_path / 'tokenizer', input_embedding='static', text_config=SMALL_GPT2
+    )
+
+    assert (model.config.vocab_size, model.config.static_table_rows) == (V, None)
+    table = model.static_table
+    assert table is not None and torch.equal(table, load_static_table(source))
+
+
+def test_from_model2vec_refuses_a_tokenizer_with_more_tokens_than_the_table_has_rows(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    save_tokenizer(tmp_path / 'tokenizer', V + 1)
+    with pytest.raises(ValueError, match=f'has {V} rows, fewer than the {V + 1} tokens of the tokenizer of'):
+        StaticLMForCausalLM.from_model2vec(source, tokenizer_name_or_path=tmp_path / 'tokenizer')
+
+
+def test_from_model2vec_refuses_a_tokenizer_that_is_not_the_first_part_of_the_tables(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'large', V + 6, D)
+    vocab = SPECIAL_TOKENS + [f'w{i}' for i in range(V - FIRST_WORD_ID)]
+    vocab[7] = 'other'
+    BertTokenizer(vocab={token: i for i, token in enumerate(vocab)}).save_pretrained(tmp_path / 'tokenizer')
+    with pytest.raises(ValueError, match=r"id 7 is 'other' there and 'w2' here \(1 ids differ\)"):
+        StaticLMForCausalLM.from_model2vec(source, tokenizer_name_or_path=tmp_path / 'tokenizer')
+
+
+def test_from_model2vec_takes_a_tokenizer_revision_only_with_a_tokenizer(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'static_model', V, D)
+    with pytest.raises(ValueError, match='tokenizer_revision needs tokenizer_name_or_path'):
+        StaticLMForCausalLM.from_model2vec(source, tokenizer_revision='main')
+
+
+def test_a_config_records_a_cut_only_above_its_vocabulary() -> None:
+    with pytest.raises(StrictDataclassClassValidationError, match='static_table_rows records a table cut'):
+        StaticLMConfig(vocab_size=V, static_table_rows=V).validate()
+
+
+def test_from_model2vec_cuts_a_quantised_and_weighted_table_after_applying_them(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    tensors = {
+        'embeddings': rng.standard_normal((5, D)).astype(np.float32),
+        'mapping': rng.integers(0, 5, V + 6),
+        'weights': rng.uniform(0.5, 2.0, V + 6).astype(np.float32),
+    }
+    (tmp_path / 'large').mkdir()
+    save_file(tensors, tmp_path / 'large' / 'model.safetensors')
+    save_tokenizer(tmp_path / 'large', V + 6)
+    save_tokenizer(tmp_path / 'small_tokenizer', V)
+
+    model = StaticLMForCausalLM.from_model2vec(
+        tmp_path / 'large', tokenizer_name_or_path=tmp_path / 'small_tokenizer', input_embedding='static'
+    )
+
+    assert (model.config.vocab_size, model.config.static_table_rows) == (V, V + 6)
+    rows = torch.from_numpy(tensors['embeddings'][tensors['mapping']] * tensors['weights'][:, None])[:V]
+    assert model.static_table is not None
+    torch.testing.assert_close(model.static_table, rows / rows.norm(dim=1).median())
+
+
+def test_from_model2vec_refuses_an_output_table_beside_a_cut_and_a_revision_of_a_local_tokenizer(
+    tmp_path: Path,
+) -> None:
+    source = _write_model2vec(tmp_path / 'large', V + 6, D)
+    output = _write_model2vec(tmp_path / 'output_model', V, 6)
+    save_tokenizer(tmp_path / 'tokenizer', V)
+    with pytest.raises(ValueError, match='a separate output table is not read beside a table cut'):
+        StaticLMForCausalLM.from_model2vec(
+            source,
+            tokenizer_name_or_path=tmp_path / 'tokenizer',
+            output_model_name_or_path=output,
+            output_embedding='static',
+        )
+    with pytest.raises(ValueError, match="is a local directory, so revision='main' cannot apply to it"):
+        StaticLMForCausalLM.from_model2vec(
+            source, tokenizer_name_or_path=tmp_path / 'tokenizer', tokenizer_revision='main'
+        )
+
+
+def test_from_model2vec_cuts_the_random_table_control_to_the_tokenizer(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'large', V + 6, D)
+    save_tokenizer(tmp_path / 'tokenizer', V)
+    model = StaticLMForCausalLM.from_model2vec(
+        source, tokenizer_name_or_path=tmp_path / 'tokenizer', random_seed=3, input_embedding='static'
+    )
+    config = model.config
+    assert (config.vocab_size, config.static_table_rows, config.static_table_random_seed) == (V, V + 6, 3)
+    assert model.static_table is not None and model.static_table.shape == (V, D)

@@ -101,6 +101,20 @@ class ModelArguments:
             'local directory.'
         ),
     ] = None
+    tokenizer_name_or_path: Annotated[
+        str | None,
+        Field(
+            description='The tokenizer to train with (Hub id or local directory), when it is not the static '
+            "model's own; it is saved with the model. Its tokens must be the first tokens of the static model's "
+            'tokenizer, id for id: a table with more rows is cut to them (recorded as static_table_rows), so that '
+            'for example minishlab/potion-base-32M trains with the tokenizer of minishlab/potion-base-8M on its '
+            'first 29,528 rows. Only for a static_lm model.'
+        ),
+    ] = None
+    tokenizer_revision: Annotated[
+        str | None,
+        Field(description='Branch, tag or commit of tokenizer_name_or_path on the Hub, to pin the tokenizer.'),
+    ] = None
     config_name: Annotated[
         str | None,
         Field(
@@ -140,6 +154,8 @@ class ModelArguments:
     def __post_init__(self) -> None:
         if self.output_static_model_revision is not None and self.output_static_model_name_or_path is None:
             raise ValueError('output_static_model_revision needs output_static_model_name_or_path')
+        if self.tokenizer_revision is not None and self.tokenizer_name_or_path is None:
+            raise ValueError('tokenizer_revision needs tokenizer_name_or_path')
 
 
 @dataclass
