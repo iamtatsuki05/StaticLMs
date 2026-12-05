@@ -113,7 +113,10 @@ class ModelArguments:
     ] = None
     tokenizer_revision: Annotated[
         str | None,
-        Field(description='Branch, tag or commit of tokenizer_name_or_path on the Hub, to pin the tokenizer.'),
+        Field(
+            description='Branch, tag or commit of tokenizer_name_or_path on the Hub, to pin the tokenizer. Not allowed '
+            'with a local directory.'
+        ),
     ] = None
     config_name: Annotated[
         str | None,

@@ -105,8 +105,10 @@ def character_counts(
 
 
 def scored_on(evaluation: dict[str, Any], counts: dict[str, Any]) -> bool:
-    """Whether a run's `eval.json` (`evaluation`) scored the blocks `counts` describes: cut from the text of the same
-    file (not read from token directories, nor packed) into as many blocks of the same size."""
+    """Whether a run's `eval.json` (`evaluation`) scored the blocks `counts` describes: cut from the text of a file of
+    the same name (not read from token directories, nor packed) into as many blocks of the same size. The count's
+    `add_special_tokens` and `max_eval_samples` are a record only: `eval.json` holds neither, so they are not
+    compared, and two extracts of one name are not told apart."""
     from_text = all(
         evaluation.get(name) is None for name in ('validation_blocks', 'join_token_blocks', 'packing_strategy')
     )

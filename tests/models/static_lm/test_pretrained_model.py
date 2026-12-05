@@ -458,4 +458,6 @@ def test_from_model2vec_cuts_the_random_table_control_to_the_tokenizer(tmp_path:
     )
     config = model.config
     assert (config.vocab_size, config.static_table_rows, config.static_table_random_seed) == (V, V + 6, 3)
-    assert model.static_table is not None and model.static_table.shape == (V, D)
+    noise = torch.randn((V, D), generator=torch.Generator().manual_seed(3))
+    assert model.static_table is not None
+    torch.testing.assert_close(model.static_table, noise / noise.norm(dim=1).median())
