@@ -21,7 +21,7 @@ curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
   "created": 1796269260,
   "model": "outputs/lm_static",
   "choices": [{"index": 0, "text": "the world, and the history of ...", "finish_reason": "length", "logprobs": null}],
-  "usage": {"prompt_tokens": 4, "completion_tokens": 64, "total_tokens": 68}
+  "usage": {"prompt_tokens": 3, "completion_tokens": 64, "total_tokens": 67}
 }
 ```
 
