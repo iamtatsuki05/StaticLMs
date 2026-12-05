@@ -1115,6 +1115,9 @@ def _cell_grid(
         if set(families) & set(INIT_FAMILIES):
             # They are StaticLM with another start, held against it: at the body's input rate they would differ twice.
             raise ValueError(f'{INIT_FAMILIES} are compared with static: not with another input rate of static')
+        if 'static-normperm' in families:
+            # It differs from static by its table alone; the input rate goes to static only.
+            raise ValueError('static-normperm is compared with static: not with another input rate of static')
     multipliers: list[tuple[str | None, float]] = list((lr_multipliers or {}).items())
     multipliers = multipliers or [(None, 1.0)]
     rules: list[dict[str, Any]] = []

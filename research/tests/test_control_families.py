@@ -30,6 +30,7 @@ from staticlm_research.scaling import (
     SIZE,
     VOCAB,
     Recipe,
+    canary_grid,
     column_grid,
 )
 from staticlm_research.stratified_table import strata, stratified_permutation, write
@@ -129,11 +130,10 @@ TRAINED_INPUT = {
 
 @pytest.mark.usefixtures('registered')
 @pytest.mark.parametrize('size', ['S0', 'S2'])
-# The start families (INIT_FAMILIES) and static-normperm need StaticLM's static input (STATIC_INPUT_RECIPE).
-@pytest.mark.parametrize('family', sorted(FAMILIES))
+# The start families (INIT_FAMILIES) need StaticLM's static input: tests/test_init_transplant.py counts them;
+# static-normperm is built under STATIC_INPUT_RECIPE.
+@pytest.mark.parametrize('family', sorted(set(FAMILIES) - set(INIT_FAMILIES)))
 def test_a_familys_count_and_frozen_tables_are_those_of_the_model_its_flags_build(family: str, size: str) -> None:
-    if family in INIT_FAMILIES:
-        pytest.skip('a start family reads a donor: tests/test_init_transplant.py counts them')
     model = _grid_model(family, size, STATIC_INPUT_RECIPE if family == 'static-normperm' else DEFAULT_RECIPE)
 
     trained = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -172,9 +172,19 @@ def test_static_normperm_is_the_static_input_recipes_static_lm_but_for_the_table
         assert _flag(normperm, 'config_overrides') == 'input_embedding=static,output_embedding=learned'
 
 
-def test_static_normperm_is_refused_beside_another_input_of_static_lm() -> None:
+@pytest.mark.parametrize('static_input', ['static_small', 'static_norm'])
+def test_static_normperm_is_refused_beside_another_input_of_static_lm(static_input: str) -> None:
+    recipe = Recipe(static_input=static_input)
     with pytest.raises(ValueError, match='--static_input static'):
-        column_grid('0.706', FIT, families=['static-normperm'])
+        column_grid('0.706', FIT, recipe=recipe, families=['static-normperm'])
+    with pytest.raises(ValueError, match='--static_input static'):
+        canary_grid(['static-normperm'], recipe=recipe)
+
+
+def test_static_normperm_is_refused_beside_another_input_rate_of_static_lm() -> None:
+    recipe = Recipe(static_input='static', static_input_lr=4)
+    with pytest.raises(ValueError, match='another input rate'):
+        column_grid('0.706', FIT, recipe=recipe, families=['static', 'static-normperm'])
 
 
 def _tiny(input_embedding: str, output_embedding: str = 'learned', text_type: str = 'llama') -> StaticLMForCausalLM:
