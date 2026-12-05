@@ -59,6 +59,7 @@ from staticlm_research.rescan import ReScanConfig
 from staticlm_research.span_lm import SpanLM
 from staticlm_research.trainer import COMPLETE, INCOMPLETE, ResearchTrainer, complete_checkpoints
 from staticlm_research.training_args import ResearchTrainingArguments
+from staticlm_research.transplant import transplant_first_layer
 
 # Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
 logger = logging.getLogger('staticlm_research.train')
@@ -321,6 +322,9 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         start = type(model).from_pretrained(args.init_from)
         # Strict: a missing, unexpected or reshaped tensor is an error.
         model.load_state_dict(start.state_dict())
+    if args.transplant_from is not None:
+        taken = transplant_first_layer(model, args.transplant_from, bool(args.freeze_transplant))
+        logger.info(f'took {len(taken)} tensors from {args.transplant_from}, frozen: {args.freeze_transplant}')
     if data_args.packing:
         if args.next_chunk_loss_weight is not None:
             # A packed row holds several documents and padding, which a chunk would read across.
