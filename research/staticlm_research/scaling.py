@@ -120,11 +120,13 @@ model), S5 48.5 (52.5), S6 66.9 (73.2); S7 does not fit whole (64: 45.9 and 50.6
 
 LFM2_TYPES = ('lfm2', 'lfm2_norope', 'lfm2_sinusoidal')
 """The lfm2 body and its position variants (`staticlm_research.position_bodies`), a model config per size each."""
-BODIES = ('lfm2', 'llama')
+BODIES = ('lfm2', 'llama', 'rwkv7')
 """The bodies of the ladder. `lfm2` (the decision of 2026-12-03): LFM2's gated short convolutions (kernel 3) and full
 attention, alternating from a convolution, SwiGLU FFN, its width chosen so that the body holds as many parameters as
 the Llama body of that size. `llama`: RoPE attention with as many key/value heads as heads, SwiGLU of width
-round(8 d / 3); the fallback and an ablation. Both: head dimension 64, no biases, RMSNorm."""
+round(8 d / 3); the fallback and an ablation. Both: head dimension 64, no biases, RMSNorm. `rwkv7`: the round-2 body
+of RWKV-7's time mix and channel mix (`ARCH2_BODIES`, its configs `ARCH2_CONFIG`), its FFN width matched to the Llama
+body's count, trained with flash-linear-attention's kernel (`RECIPE_DEFAULTS`)."""
 
 ARCH2_BODIES: dict[str, tuple[Callable[[int], list[str]], str]] = {
     'cd': (lambda layers: ['conv' if i % 2 == 0 else 'delta' for i in range(layers)], 'swiglu'),
@@ -135,7 +137,7 @@ ARCH2_BODIES: dict[str, tuple[Callable[[int], list[str]], str]] = {
 """The bodies of the round-2 exploration (`p1-arch-exploration-2.md`), `staticlm_research.mixer_body` with these
 mixers by depth and this FFN, at the Llama body's count: `cd` our own (LFM2's alternation, a gated delta rule in
 place of attention), `rwkv7` RWKV-7, `mlstm` xLSTM's mLSTM block, `hymba` attention and delta-rule heads in parallel.
-Research bodies of families only, not of a recipe."""
+Bodies of families; `rwkv7` is also a recipe's (`BODIES`)."""
 ARCH2_CONFIG = 'research/config/model/arch2/lm_{body}_{{size}}.json'
 ARCH2_PROBE_KERNELS = {'llama-conv4': 4, 'llama-conv1': 1}
 """The probe bodies of round 2 and their kernels: the Llama body after one residual causal convolution of its inputs
@@ -246,12 +248,26 @@ class Size:
     def flops_per_token(self, body: str = 'lfm2', family: str = 'static') -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
-        512-token context, in the attention layers only."""
+        512-token context, in the attention layers only. In `rwkv7`, 6 x the multiply-adds of its recurrence in the
+        step form (`mixer_body.dplr_step`), the same at every context: per head and token S a, (S a) b^T, v k^T and
+        S q, head_dim^2 each. The chunked kernels that train it compute that recurrence with more products (at chunks
+        of 16, `dplr_chunked` adds 9 x 16 x head_dim per head and token, 56% more), not counted here, as the attention
+        term counts the scores, not a kernel's work."""
         d = self.d_model
         if body not in BODIES:
             raise ValueError(f'FLOPs are counted for the bodies {BODIES}, not {body!r}')
+        recurrence = 0
         if body == 'llama':
             blocks, attention = self.n_layer * (4 * d * d + 3 * d * self.intermediate), self.n_layer
+        elif body == 'rwkv7':
+            text = self.arch2_text_config(body)
+            rank, head_dim = text['lora_rank'], text['head_dim']
+            # A layer: r, k, v and the output (d x d each); the low-rank maps of the decay and the in-context rate
+            # (rank r each way), of the gate (2r) and, after the first layer, of the value residual (r); the channel
+            # mix's key and value.
+            blocks = self.n_layer * (4 * d * d + 8 * rank * d + 2 * d * text['intermediate_size'])
+            blocks += (self.n_layer - 1) * 2 * rank * d
+            attention, recurrence = 0, self.n_layer * 4 * head_dim * d
         else:
             types = self.layer_types()
             conv, attention = types.count('conv'), types.count('full_attention')
@@ -259,7 +275,7 @@ class Size:
         # The twin looks its input up in a table: no projection.
         projection = (STATIC_DIM + SMALL_DIM) * d if family == 'static' else 0
         matrices = blocks + projection + d * VOCAB
-        return 6 * matrices + 6 * attention * CONTEXT * d
+        return 6 * matrices + 6 * attention * CONTEXT * d + 6 * recurrence
 
     def lfm2_config(self, model_type: str = 'lfm2') -> dict[str, Any]:
         """The StaticLM model config of the lfm2 body at this size (`packing` stays off: LFM2's convolution reads
@@ -525,6 +541,12 @@ BODY_DEFAULTS = {
 size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3), `{lstm_layers}`, `{deep_layers}` = `ARCH3_LOOPS` x
 layers); `lstm` is a family's body only, not a recipe's; the lfm2 sizes have a config file each
 (`python -m staticlm_research.scaling configs`)."""
+RECIPE_DEFAULTS = {body: BODY_DEFAULTS[body] for body in BODIES} | {
+    'rwkv7': (BODY_DEFAULTS['rwkv7'][0], 'rwkv7_kernel=fla')
+}
+"""A recipe's model config and size overrides by body (`BODIES`): the bodies' own, but RWKV-7 trains with
+flash-linear-attention's kernel, its overrides and so its tag apart from the round-2 family `rwkv7`'s (the plain
+PyTorch `dplr_chunked`, whose runs keep their names)."""
 
 
 OPTIMISATION_DEFAULTS = {
@@ -578,7 +600,7 @@ class Recipe:
             raise ValueError(f'body {self.body!r} is not one of {BODIES}')
         if self.static_input not in STATIC_INPUTS:
             raise ValueError(f"static_input {self.static_input!r} is not one of StaticLM's inputs {STATIC_INPUTS}")
-        config, overrides = BODY_DEFAULTS[self.body]
+        config, overrides = RECIPE_DEFAULTS[self.body]
         object.__setattr__(self, 'model_config', self.model_config or config)
         object.__setattr__(self, 'size_overrides', overrides if self.size_overrides is None else self.size_overrides)
         path = Path(self.model_config)
@@ -1361,7 +1383,10 @@ def main(argv: list[str] | None = None) -> None:
         body = args.body
         print('size\td_model\tn_layer\theads\tffn\tN_body\ttrainable_static\ttrainable_twin\tMFLOP_per_token')
         for size in SIZES:
-            ffn = size.intermediate if body == 'llama' else size.lfm2_intermediate()
+            if body == 'rwkv7':
+                ffn = size.arch2_text_config(body)['intermediate_size']
+            else:
+                ffn = size.intermediate if body == 'llama' else size.lfm2_intermediate()
             print(
                 f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{ffn}\t{size.body(body)}\t'
                 f'{FAMILIES["static"].trainable(size, body)}\t{FAMILIES["twin"].trainable(size, body)}\t'

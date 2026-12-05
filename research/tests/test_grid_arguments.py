@@ -7,10 +7,10 @@ recipe) writes the file again, and its diff shows what moved:
 
     WRITE_GRID_ARGUMENTS=1 pytest research/tests/test_grid_arguments.py
 
-The grids are those the generators write with their default options, for each body, with the families and fixed
-learning-rate fit below, and the grid files of research/config/sweep. A run's flags are split on whitespace, as the
-runner's shell splits them. `muon_learning_rate` and `muon_momentum` are left out of the runs without `use_muon`, on
-which they have no effect.
+The grids are those the generators write with their default options, for the lfm2 and Llama bodies, with the
+families and fixed learning-rate fit below, and the grid files of research/config/sweep. A run's flags are split on
+whitespace, as the runner's shell splits them. `muon_learning_rate` and `muon_momentum` are left out of the runs
+without `use_muon`, on which they have no effect.
 """
 
 import contextlib
@@ -42,7 +42,7 @@ COLUMN_FAMILIES = ('static', 'twin', 'trained', 'factored', 'tied', 'normperm')
 
 def _grid_commands(fit: str) -> dict[str, tuple[Callable[[list[str]], None], list[str]]]:
     commands: dict[str, tuple[Callable[[list[str]], None], list[str]]] = {}
-    for body in scaling.BODIES:
+    for body in ('lfm2', 'llama'):  # the RWKV-7 recipe's grids are not recorded yet
         body_flag = ['--body', body]
         commands |= {
             f'scaling lr_sweep {body}': (scaling.main, ['grid', 'lr_sweep', *body_flag]),
