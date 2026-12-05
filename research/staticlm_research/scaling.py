@@ -1078,7 +1078,10 @@ def _cell_grid(
         raise ValueError(f'{without_donor} start from a donor run: write them with grid column --donor')
     if recipe.static_input != 'static' and set(families) & set(INIT_FAMILIES):
         raise ValueError(f'{INIT_FAMILIES} change the start of StaticLM with the static input: --static_input static')
-    if recipe.static_input_lr != 1 and 'static' in families:
+    if recipe.static_input_lr != 1:
+        if 'static' not in families:
+            # The option would rename the runs without changing one of them.
+            raise ValueError(f'static_input_lr sets the input rate of static, which the grid lacks: {list(families)}')
         if input_lr_multipliers:
             raise ValueError(
                 f'the recipe sets the input rate of static ({recipe.static_input_lr:g}): an inlr axis would give its '
@@ -1197,7 +1200,8 @@ def _fitted_rate(
     if fit.get('recipe_tag') not in (None, recipe.tag):
         raise ValueError(
             f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}; give the '
-            "sweep's body, schedule, lr_centre, lr_exponent and static_input too"
+            "sweep's recipe options too (body, schedule, lr_centre, lr_exponent, context, batch, static_input, table, "
+            'warmup, static_input_lr)'
         )
 
     def rate(size: Size, name: str) -> float:

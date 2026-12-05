@@ -220,12 +220,15 @@ def test_a_fixed_warmup_ends_within_the_run_and_before_a_decay() -> None:
     canary_grid(['static'], 300, replace(wsd, warmup='45'))
     with pytest.raises(ValueError, match='runs into the decay'):
         canary_grid(['static'], 300, replace(wsd, warmup='46'))
+    with pytest.raises(ValueError, match='runs into the decay'):  # tokens:4 gives 15 steps, the cap's
+        canary_grid(['static'], 300, replace(wsd, schedule='wsd:0.85', warmup='tokens:4'))
     canary_grid(['static'], 300, wsd)  # the token rule's 16 steps (20% of the run at most) are not checked
 
 
 def test_the_static_input_rate_trains_the_projection_of_static_only_under_another_tag() -> None:
     faster = replace(RECIPE, static_input_lr=2)
     assert faster.tag != RECIPE.tag and replace(RECIPE, static_input_lr=1.0) == RECIPE
+    assert replace(RECIPE, static_input_lr=2.0).tag == faster.tag
     for recipe, expected in ((RECIPE, None), (faster, '2.0')):
         runs = _values(column_grid('1.41', FIT, recipe=recipe, sizes=[SIZE['S0']]))
         assert runs['static', 'S0'].get('input_lr_multiplier') == expected
@@ -242,7 +245,9 @@ def test_the_static_input_rate_trains_the_projection_of_static_only_under_anothe
             replace(RECIPE, static_input_lr=bad)
     with pytest.raises(ValueError, match='inlr axis'):
         column_grid('1.41', FIT, recipe=faster, sizes=[SIZE['S0']], input_lr_multipliers=[4])
-    column_grid('1.41', FIT, recipe=faster, families=['twin'], sizes=[SIZE['S0']], input_lr_multipliers=[4])
+    for families, donor in ((['twin'], None), (['init-table'], None), (['transplant-frozen'], 'runs/donor')):
+        with pytest.raises(ValueError, match='which the grid lacks'):
+            column_grid('1.41', FIT, recipe=faster, families=families, sizes=[SIZE['S0']], donor=donor)
     with pytest.raises(ValueError, match='another input rate'):
         column_grid('1.41', FIT, recipe=faster, families=['static', 'init-table'], sizes=[SIZE['S0']])
     with pytest.raises(ValueError, match='another input rate'):
