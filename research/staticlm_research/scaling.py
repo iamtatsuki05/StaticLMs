@@ -158,7 +158,7 @@ MICRO_BATCH_LONG = {'lfm2': {'S7': 64}, 'llama': {'S7': 64}, 'rwkv7': {f'S{i}': 
 job gets; a job asks only for GPUs its size fits (S0-S4: 48 GB or more, S5-S7: 80 GB or more, the learned-input
 model's S6: 96 GB). lfm2 and Llama, peaks of 128 x 2,048 on an RTX PRO 6000 Blackwell (96 GB) with the logits left
 out of the training step (#140): S0 16.9 GiB, S4 33.6 (35.8 the learned-input model), S5 48.5 (52.5), S6 66.9 (73.2);
-S7 does not fit whole (64: 45.9 and 50.6). RWKV-7 on an A100 80GB: S7 peaks at 50.6 GiB with 32 per pass and runs
+S7 does not fit whole (64: 45.9 and 50.6). RWKV-7 on an A100 80GB (readiness jobs 86806, and 86807 on an RTX A6000): S7 peaks at 50.6 GiB with 32 per pass and runs
 out of memory at 64, so every size and both families take 32 per pass, one split for the whole ladder."""
 
 
@@ -910,9 +910,9 @@ A100_SPEED = {
         80.0,
     ),
 }
-"""The recipe's body -> its costs (`A100Speed`). RWKV-7's: compiled steps of 128 x 2,048 as 4 x 32, at every
-context, and the points of its runs' in-training `training_wide` evaluations, the first of which took 97-103 s
-with its setup; the sizes not measured lie between the measured ones (`by_log_width`)."""
+"""The recipe's body -> its costs (`A100Speed`). RWKV-7's: compiled steps of 128 x 2,048 as 4 x 32 (readiness jobs
+86806 and 86807), at every context, and the points of its runs' in-training `training_wide` evaluations, the first
+of which took 97-103 s with its setup (its rate study at 1.41B, jobs 86796-87109); the sizes not measured lie between the measured ones (`by_log_width`)."""
 DEV_BLOCKS = TOKENISATIONS['8m'].dev_blocks
 """The dev set: the first 4,033 blocks of 512 of the held-out file; at a longer context, as many of its joined blocks
 as these hold whole (1,008 of 2,048, the first 4,032 stored blocks), so that every context scores the same tokens."""
