@@ -21,7 +21,16 @@ from staticlm.trainer import StaticLMTrainer
 from staticlm_research import input_variants
 from staticlm_research.export import RUN_FAMILY, parameters_by_part
 from staticlm_research.input_variants import INPUT_NORM_GAIN
-from staticlm_research.scaling import ARCH2_FAMILIES, ARCH2_PROBES, FAMILIES, SIZE, VOCAB, Recipe, column_grid
+from staticlm_research.scaling import (
+    ARCH2_FAMILIES,
+    ARCH2_PROBES,
+    FAMILIES,
+    INIT_FAMILIES,
+    SIZE,
+    VOCAB,
+    Recipe,
+    column_grid,
+)
 from staticlm_research.stratified_table import strata, stratified_permutation, write
 from staticlm_research.sweep import expand
 from staticlm_research.train import build_trainer
@@ -114,7 +123,8 @@ TRAINED_INPUT = {
 
 @pytest.mark.usefixtures('registered')
 @pytest.mark.parametrize('size', ['S0', 'S2'])
-@pytest.mark.parametrize('family', sorted(FAMILIES))
+# The start families (INIT_FAMILIES) need StaticLM's static input: tests/test_init_transplant.py counts them.
+@pytest.mark.parametrize('family', sorted(set(FAMILIES) - set(INIT_FAMILIES)))
 def test_a_familys_count_and_frozen_tables_are_those_of_the_model_its_flags_build(family: str, size: str) -> None:
     model = _grid_model(family, size)
 
@@ -380,7 +390,7 @@ def test_the_data_order_seed_and_the_initialisation_seed_act_independently(
 
 
 def test_a_familys_flags_name_its_layers_and_tables() -> None:
-    grid = column_grid('0.706', FIT, families=list(FAMILIES), sizes=[SIZE['S0']])
+    grid = column_grid('0.706', FIT, families=[f for f in FAMILIES if f not in INIT_FAMILIES], sizes=[SIZE['S0']])
     runs = {run.name.split('_')[4]: run.flags for run in expand(grid)}
     assert '--config_overrides input_embedding=static_small_trained,output_embedding=learned ' in runs['trained']
     assert '--config_overrides input_embedding=learned,output_embedding=tied ' in runs['tied']

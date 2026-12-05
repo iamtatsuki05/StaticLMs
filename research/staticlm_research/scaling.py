@@ -478,7 +478,10 @@ class Family:
     name when it has a sweep of its own), and, for a body other than the recipe's, the body and the model config
     (relative to the recipe's checkout, `{size}` the size's name). `objective` holds the training flags of a
     training-only objective (`staticlm_research.objectives`), which leaves the saved model the family's plain model.
-    `note` says how the family departs from what its name promises; the export writes it beside each of its runs."""
+    `note` says how the family departs from what its name promises; the export writes it beside each of its runs.
+    `rate_at` names the family whose trained count the law is read at, when not the family's own (the recipe's
+    StaticLM for families that must train at StaticLM's rate). `start` holds the training flags of where the run
+    starts, with `{donor}` the donor run's directory that `column_grid` fills in."""
 
     input: str
     output: str = 'learned'
@@ -488,6 +491,8 @@ class Family:
     objective: str = ''
     note: str = ''
     table: Table = TABLES[DEFAULT_TABLE]
+    rate_at: str = ''
+    start: str = ''
 
     def trainable(self, size: Size, body: str = 'lfm2') -> int:
         """Trained parameters: the body (this family's, else `body`), the input layer and the output layer, at the
@@ -507,7 +512,7 @@ class Family:
             raise ValueError(
                 f'a layer of this family reads a table of potion-base-8M ({extra}), not {self.table.model}'
             )
-        extra = ' '.join(part for part in (extra, self.objective) if part)
+        extra = ' '.join(part for part in (extra, self.objective, self.start) if part)
         if '--static_model_name_or_path' not in extra:
             extra = f'{self.table.flags()} {extra}'.strip()
         return f'--config_overrides {layers[0].overrides},{layers[1].overrides}' + (f' {extra}' if extra else '')
@@ -573,6 +578,20 @@ FAMILIES = {
     'llama-loop2': Family('static_small', body='llama-loop2', config=ARCH3_LOOP_CONFIG),
     'llama-loop2-twin': Family('learned', law='twin', body='llama-loop2', config=ARCH3_LOOP_CONFIG),
     'llama-deep2': Family('static_small', body='llama-deep2', config='research/config/model/lm_llama.json'),
+    # Paper 1's added experiments (notes/p1-init-and-transplant.md), beside StaticLM with the `static` input and at
+    # its rate: the table trained from the static rows or from Gaussian rows; and the donor's map and first layer,
+    # frozen or trained, under layers trained from their initialisation.
+    'init-table': Family('static_init', rate_at='static'),
+    # The table started from Gaussian rows of median length 1, drawn by a generator of its own after the table is
+    # read (and cut), so that only the table's start differs from `init-table`'s.
+    'init-random': Family('static_init', rate_at='static', start='--static_table_random_seed 0'),
+    'transplant-frozen': Family(
+        'static',
+        rate_at='static',
+        start='--transplant_from {donor} --freeze_transplant true',
+        note='the donor map and first layer are frozen: params_trainable of the export counts them',
+    ),
+    'transplant-trained': Family('static', rate_at='static', start='--transplant_from {donor}'),
 }
 """The families by run-name label. `static` and `twin` are StaticLM and its learned-input twin; a family's rate is
 its law's fitted rate read at its own trained count."""
@@ -583,6 +602,8 @@ ARCH2_REFERENCES = ('static', 'twin', 'llama', 'llama-twin')
 """Families the round-2 pilots may add as references: lfm2 (the recipe's body) and Llama, both input families."""
 ARCH2_PROBES = tuple(name for name in FAMILIES if name.startswith('llama-conv'))
 ARCH3_FAMILIES = ('ngram-learned', 'ngram-frozen', 'llama-loop2', 'llama-loop2-twin', 'llama-deep2')
+INIT_FAMILIES = ('init-table', 'init-random', 'transplant-frozen', 'transplant-trained')
+"""Families of a column whose StaticLM has the `static` input: they change its start, not its parts."""
 ABLATION_FAMILIES = tuple(
     name
     for name in FAMILIES
@@ -591,6 +612,7 @@ ABLATION_FAMILIES = tuple(
     and name not in ARCH2_FAMILIES
     and name not in ARCH2_PROBES
     and name not in ARCH3_FAMILIES
+    and name not in INIT_FAMILIES
 )
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
@@ -947,6 +969,11 @@ def _cell_grid(
     unknown = sorted(set(families) - set(registry))
     if unknown:
         raise ValueError(f'unknown families {unknown}; choose from {sorted(registry)}')
+    without_donor = [name for name in families if '{donor}' in registry[name].start]
+    if without_donor:
+        raise ValueError(f'{without_donor} start from a donor run: write them with grid column --donor')
+    if recipe.static_input != 'static' and set(families) & set(INIT_FAMILIES):
+        raise ValueError(f'{INIT_FAMILIES} change the start of StaticLM with the static input: --static_input static')
     multipliers: list[tuple[str | None, float]] = list((lr_multipliers or {}).items())
     multipliers = multipliers or [(None, 1.0)]
     rules: list[dict[str, Any]] = []
@@ -1046,7 +1073,7 @@ def _fitted_rate(
     fit: dict[str, Any], recipe: Recipe, registry: Mapping[str, Family] | None = None
 ) -> Callable[[Size, str], float]:
     """A family's rate (a name in `registry`, by default the recipe's) from its law's fit, read at the family's own
-    trained count.
+    trained count, or at that of the family its `rate_at` names.
 
     Raises:
         ValueError: `fit` was fitted on a sweep of another recipe.
@@ -1064,7 +1091,8 @@ def _fitted_rate(
             raise ValueError(
                 f'{name} reads the rate law of {family.law}, which the fit lacks: sweep {family.law} first'
             )
-        return fitted_lr(fit[family.law], family.trainable(size, recipe.body))
+        counted = registry[family.rate_at] if family.rate_at else family
+        return fitted_lr(fit[family.law], counted.trainable(size, recipe.body))
 
     return rate
 
@@ -1095,26 +1123,50 @@ def column_grid(
     input_lr_multipliers: Sequence[float] = (),
     data_seeds: Sequence[int] = (),
     processes: Mapping[str, int] | None = None,
+    donor: str | None = None,
 ) -> dict[str, Any]:
     """One data budget of the grid, each family at its law's fitted rate (sizes in `processes` on that many GPUs); the optional axes of `_cell_grid` add the
-    checks of the rate (`lr_multipliers`, `input_lr_multipliers`) and of the data order (`data_seeds`).
+    checks of the rate (`lr_multipliers`, `input_lr_multipliers`) and of the data order (`data_seeds`). `donor` is the
+    directory (in the run root) of the saved run that the families with a `start` start from.
 
     Raises:
-        ValueError: `fit` was fitted on a sweep of another recipe, or lacks the law a family reads.
+        ValueError: `fit` was fitted on a sweep of another recipe, or lacks the law a family reads; or `donor` is given
+            without a family that reads it, or is not a path inside the run root.
     """
+    registry, name = recipe.families, f'p1_d{budget}_{recipe.tag}_{fit_tag(fit, families)}'
+    if donor is not None:
+        path = Path(donor)
+        if path.is_absolute() or donor.startswith('~') or '..' in path.parts:
+            # A grid file goes to W&B and may be committed: it names files inside the run root only.
+            raise ValueError(f'donor must be a path inside the run root: {donor}')
+        if re.search(r'[\s{}]', donor):
+            raise ValueError(f'donor must be one word without braces: {donor!r}')
+        others = [family for family in families if family in registry and '{donor}' not in registry[family].start]
+        if others or not families:
+            # The donor's hash renames every run of the grid: the others would train again under new names.
+            raise ValueError(
+                f'a grid with a donor takes only families that start from one (transplant-*), not {others}'
+            )
+        if len(sizes) != 1:
+            # A donor has one size; a receiver of another would fail as soon as it starts.
+            raise ValueError(f'a donor run has one size: give one with --sizes, not {[s.name for s in sizes]}')
+        registry = {label: replace(f, start=f.start.format(donor=donor)) for label, f in registry.items()}
+        # Another donor gives other run names, so that a finished run of one is never taken for a run of another.
+        name += '_from' + hashlib.sha256(donor.encode()).hexdigest()[:6]
     return _cell_grid(
-        f'p1_d{budget}_{recipe.tag}_{fit_tag(fit, families)}',
+        name,
         'p1-grid',
         budget,
         families,
         sizes,
-        _fitted_rate(fit, recipe),
+        _fitted_rate(fit, recipe, registry),
         recipe,
         seeds,
         {label: LR_MULTIPLIERS[label] for label in lr_multipliers},
         input_lr_multipliers,
         data_seeds,
         processes=processes,
+        registry=registry,
     )
 
 
@@ -1466,6 +1518,7 @@ KIND_OPTIONS = {
         'input_lr_multipliers',
         'data_seeds',
         'ddp',
+        'donor',
     },
     'ablation': {'lr_fit', 'seeds'},
     'flagship': {'lr_fit', 'families', 'sizes'},
@@ -1515,6 +1568,9 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument('--steps', type=int, default=300, help='Steps of a canary.')
     grid.add_argument(
         '--rates', nargs='+', type=_size_rate, help='rates: <size>=<learning rate>, one per size (S0=3.5e-3 ...).'
+    )
+    grid.add_argument(
+        '--donor', help='Column: the saved run (run-root relative) that the transplant-* families start from.'
     )
     for law, chosen in ARCH2_DEFAULT_RATES.items():
         grid.add_argument(
@@ -1673,10 +1729,12 @@ def main(argv: list[str] | None = None) -> None:
                 args.input_lr_multipliers,
                 args.data_seeds,
                 PROCESSES_LONG if args.ddp else None,
+                args.donor,
             )
     # The arguments, not the command line: --lr_fit names a file of the machine.
     budget = '' if args.kind in ('canary', 'ablation', 'objective', 'flagship') else f' --budget {args.budget}'
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget} {recipe}')
+    donor = f' --donor {args.donor}' if args.donor else ''
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget}{donor} {recipe}')
     print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
