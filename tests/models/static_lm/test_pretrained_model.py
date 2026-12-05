@@ -407,3 +407,55 @@ def test_from_model2vec_takes_a_tokenizer_revision_only_with_a_tokenizer(tmp_pat
 def test_a_config_records_a_cut_only_above_its_vocabulary() -> None:
     with pytest.raises(StrictDataclassClassValidationError, match='static_table_rows records a table cut'):
         StaticLMConfig(vocab_size=V, static_table_rows=V).validate()
+
+
+def test_from_model2vec_cuts_a_quantised_and_weighted_table_after_applying_them(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    tensors = {
+        'embeddings': rng.standard_normal((5, D)).astype(np.float32),
+        'mapping': rng.integers(0, 5, V + 6),
+        'weights': rng.uniform(0.5, 2.0, V + 6).astype(np.float32),
+    }
+    (tmp_path / 'large').mkdir()
+    save_file(tensors, tmp_path / 'large' / 'model.safetensors')
+    save_tokenizer(tmp_path / 'large', V + 6)
+    save_tokenizer(tmp_path / 'small_tokenizer', V)
+
+    model = StaticLMForCausalLM.from_model2vec(
+        tmp_path / 'large', tokenizer_name_or_path=tmp_path / 'small_tokenizer', input_embedding='static'
+    )
+
+    assert (model.config.vocab_size, model.config.static_table_rows) == (V, V + 6)
+    rows = torch.from_numpy(tensors['embeddings'][tensors['mapping']] * tensors['weights'][:, None])[:V]
+    assert model.static_table is not None
+    torch.testing.assert_close(model.static_table, rows / rows.norm(dim=1).median())
+
+
+def test_from_model2vec_refuses_an_output_table_beside_a_cut_and_a_revision_of_a_local_tokenizer(
+    tmp_path: Path,
+) -> None:
+    source = _write_model2vec(tmp_path / 'large', V + 6, D)
+    output = _write_model2vec(tmp_path / 'output_model', V, 6)
+    save_tokenizer(tmp_path / 'tokenizer', V)
+    with pytest.raises(ValueError, match='a separate output table is not read beside a table cut'):
+        StaticLMForCausalLM.from_model2vec(
+            source,
+            tokenizer_name_or_path=tmp_path / 'tokenizer',
+            output_model_name_or_path=output,
+            output_embedding='static',
+        )
+    with pytest.raises(ValueError, match="is a local directory, so revision='main' cannot apply to it"):
+        StaticLMForCausalLM.from_model2vec(
+            source, tokenizer_name_or_path=tmp_path / 'tokenizer', tokenizer_revision='main'
+        )
+
+
+def test_from_model2vec_cuts_the_random_table_control_to_the_tokenizer(tmp_path: Path) -> None:
+    source = _write_model2vec(tmp_path / 'large', V + 6, D)
+    save_tokenizer(tmp_path / 'tokenizer', V)
+    model = StaticLMForCausalLM.from_model2vec(
+        source, tokenizer_name_or_path=tmp_path / 'tokenizer', random_seed=3, input_embedding='static'
+    )
+    config = model.config
+    assert (config.vocab_size, config.static_table_rows, config.static_table_random_seed) == (V, V + 6, 3)
+    assert model.static_table is not None and model.static_table.shape == (V, D)

@@ -82,7 +82,7 @@ class StaticLMConfig(PreTrainedConfig):
             identifies a table read from a local directory.
         static_table_random_seed (`int`, *optional*):
             The seed of the random-table control: the static table is standard normal noise of the read table's shape
-            (see `load_static_table`), not the read rows.
+            (after a cut to `vocab_size` rows, see `static_table_rows`) (see `load_static_table`), not the read rows.
         static_table_rows (`int`, *optional*):
             The rows of the read table when the model holds only its first `vocab_size`: the model was trained with a
             tokenizer whose tokens are the first `vocab_size` of the table's own (`from_model2vec`'s

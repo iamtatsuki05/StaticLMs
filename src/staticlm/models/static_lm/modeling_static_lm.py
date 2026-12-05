@@ -818,8 +818,9 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                 input's (rows or token ids), its width differs from the `output_embedding_size` the config states, the
                 config states one without an output table, `output_revision` is given without
                 `output_model_name_or_path`, `output_model_name_or_path` is given to a model without an output layer
-                (`StaticLMModel`), `tokenizer_revision` is given without `tokenizer_name_or_path`, the tokenizer's
-                tokens are not the first of the table's own or outnumber its rows, or the config is invalid.
+                (`StaticLMModel`), `tokenizer_revision` is given without `tokenizer_name_or_path` or with a local
+                directory, the tokenizer's tokens are not the first of the table's own or outnumber its rows, a table
+                cut to the tokenizer is given a separate output table, or the config is invalid.
         """
         if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
             raise TypeError(
@@ -844,6 +845,10 @@ class StaticLMPreTrainedModel(PreTrainedModel):
             raise ValueError(f'{cls.__name__} has no output layer, so it takes no output_model_name_or_path')
         if tokenizer_name_or_path is None and tokenizer_revision is not None:
             raise ValueError('tokenizer_revision needs tokenizer_name_or_path')
+        if tokenizer_revision is not None and Path(tokenizer_name_or_path or '').is_dir():
+            raise ValueError(
+                f'{tokenizer_name_or_path} is a local directory, so revision={tokenizer_revision!r} cannot apply to it'
+            )
         source = static_model_file(model_name_or_path, revision)
         rows = None
         if tokenizer_name_or_path is not None:
@@ -852,6 +857,9 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                 (tokenizer_name_or_path, tokenizer_revision),
                 static_table_rows(source.path),
             )
+        if rows is not None and output_model_name_or_path is not None:
+            # The output table would need the same cut and its own check against the tokenizer.
+            raise ValueError('a separate output table is not read beside a table cut to the tokenizer')
         table = read_static_table(source.path, random_seed, rows)
         config.vocab_size, config.embedding_size = table.shape
         source.record(config, TableSlot.INPUT)
