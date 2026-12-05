@@ -27,7 +27,7 @@ import math
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -480,21 +480,28 @@ ABLATION_FAMILIES = tuple(
 """The ablation table (E7): StaticLM, the twin, and every family that changes one part of StaticLM."""
 
 
-def lr_centre(size: Size, body: str = 'lfm2', centre: float = 3e-3, exponent: float = -0.36) -> float:
+def lr_centre(
+    size: Size,
+    body: str = 'lfm2',
+    centre: float = 3e-3,
+    exponent: float = -0.36,
+    static: Family = FAMILIES['static'],
+) -> float:
     """The centre of a size's sweep: `centre` at 12.85M trained parameters (3e-3, the best rate measured at S2, GPT-2
-    body), scaled by N^`exponent` of StaticLM's count (Porian et al.'s -0.36), for every family. Only a centre: the
-    sweep spans x0.5 to x2 around it and the fit replaces it. The lfm2 sweep found the best rate nearly flat in size,
-    so a later sweep may take exponent 0."""
-    return centre * (FAMILIES['static'].trainable(size, body) / 12.85e6) ** exponent
+    body), scaled by N^`exponent` of StaticLM's count (`static`, the recipe's StaticLM: `Recipe.static`; Porian et
+    al.'s -0.36), for every family. Only a centre: the sweep spans x0.5 to x2 around it and the fit replaces it. The
+    lfm2 sweep found the best rate nearly flat in size, so a later sweep may take exponent 0."""
+    return centre * (static.trainable(size, body) / 12.85e6) ** exponent
 
 
 def steps(budget: str) -> int:
     return round(FILE_STEPS * (BUDGETS | FLAGSHIP_BUDGETS)[budget])
 
 
-def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2') -> int:
-    """min(StaticLM's N_trainable tokens, 20% of the run) in steps of 128 x 512, for every family."""
-    trainable = FAMILIES['static'].trainable(size, body)
+def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2', static: Family = FAMILIES['static']) -> int:
+    """min(StaticLM's N_trainable tokens, 20% of the run) in steps of 128 x 512, for every family; `static` is the
+    recipe's StaticLM (`Recipe.static`)."""
+    trainable = static.trainable(size, body)
     return max(1, round(min(trainable, 0.2 * total_steps * TOKENS_PER_STEP) / TOKENS_PER_STEP))
 
 
@@ -532,6 +539,10 @@ OPTIMISATION_DEFAULTS = {
 }
 """The optimisation settings of the first tagged sweep (p1lr_d0.353_r78fb0b, lfm2, wsd:0.3), the sweep's centre
 included: a run named x1 is that centre, so another centre is another recipe."""
+STATIC_INPUTS = ('static_small', 'static', 'static_norm')
+"""The input layers (`INPUTS`) StaticLM, the family `static`, may take in a recipe (`Recipe.static_input`): the frozen
+256-wide rows with learned 64-wide rows beside them (the first sweep's), alone, or alone with a norm after the
+projection."""
 
 
 @dataclass(frozen=True)
@@ -539,7 +550,9 @@ class Recipe:
     """What a sweep and its grid are run with: the body (one of `BODIES`, which also sets the parameter counts the
     learning rate and the warmup are read from), its model config and overrides when not the body's own, and the
     schedule: `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear
-    decay to 0 over that share of the run's steps."""
+    decay to 0 over that share of the run's steps. `static_input` is StaticLM's input layer (one of `STATIC_INPUTS`):
+    the family `static` of the recipe's grids, and the count its warmup and sweep centre are read from for every
+    family."""
 
     body: str = 'lfm2'
     model_config: str = ''
@@ -553,10 +566,13 @@ class Recipe:
     lr_centre: float = 3e-3
     lr_exponent: float = -0.36
     context: int = CONTEXT
+    static_input: str = STATIC_INPUTS[0]
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
             raise ValueError(f'body {self.body!r} is not one of {BODIES}')
+        if self.static_input not in STATIC_INPUTS:
+            raise ValueError(f"static_input {self.static_input!r} is not one of StaticLM's inputs {STATIC_INPUTS}")
         config, overrides = BODY_DEFAULTS[self.body]
         object.__setattr__(self, 'model_config', self.model_config or config)
         object.__setattr__(self, 'size_overrides', overrides if self.size_overrides is None else self.size_overrides)
@@ -582,11 +598,23 @@ class Recipe:
         fields = [self.body, self.model_config, self.size_overrides, self.schedule]
         # The optimisation settings enter only where they differ from those of the first tagged sweep, so that its
         # tag (and its finished runs) stay valid; a change of any of them gives other names.
-        changed = {
+        changed: dict[str, Any] = {
             name: getattr(self, name) for name, first in OPTIMISATION_DEFAULTS.items() if getattr(self, name) != first
         }
+        if self.static_input != STATIC_INPUTS[0]:
+            changed['static_input'] = self.static_input
         text = json.dumps([*fields, changed] if changed else fields)
         return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
+
+    @property
+    def static(self) -> Family:
+        """StaticLM with the recipe's input."""
+        return replace(FAMILIES['static'], input=self.static_input)
+
+    @property
+    def families(self) -> dict[str, Family]:
+        """`FAMILIES` with the recipe's StaticLM as `static`."""
+        return FAMILIES | {'static': self.static}
 
     def optimisation_flags(self) -> str:
         return (
@@ -681,7 +709,7 @@ def run_flags(
     budget: str,
     lr: float,
     recipe: Recipe = Recipe(),
-    family: Family = FAMILIES['static'],
+    family: Family | None = None,
     max_steps: int | None = None,
     downstream: bool = True,
     processes: int = 1,
@@ -690,10 +718,11 @@ def run_flags(
     warmup, rate, and the evaluations: dev CE 20 times, and the `training_wide` downstream suite at steps evenly
     spaced in log tokens, as many as cost under 3% of the run on an A100 and at least two (not without
     `downstream`). `max_steps` (of 128 x 512) shortens the run to its first blocks, schedule and
-    warmup included (canaries).
+    warmup included (canaries). Without `family`, the recipe's StaticLM.
 
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
+    family = recipe.static if family is None else family
     stored = (steps(budget) if max_steps is None else max_steps) * BATCH  # the budget's blocks of 512
     samples = stored * CONTEXT // recipe.context  # the budget's sequences of the recipe's context, whatever the batch
     total = samples // recipe.batch
@@ -714,9 +743,8 @@ def run_flags(
         f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // (micro * processes)}'
     )
     # The warmup is a number of tokens, the same at every batch and context.
-    warmup = max(
-        1, warmup_steps(size, stored // BATCH, recipe.body) * TOKENS_PER_STEP // (recipe.batch * recipe.context)
-    )
+    warmup_tokens = warmup_steps(size, stored // BATCH, recipe.body, recipe.static) * TOKENS_PER_STEP
+    warmup = max(1, warmup_tokens // (recipe.batch * recipe.context))
     first = first_step_for(total, samples * recipe.context / A100_TOKENS_PER_SECOND[size.name])
     return (
         f'{family.flags()} '
@@ -742,14 +770,16 @@ def _cell_grid(
     input_lr_multipliers: Sequence[float] = (),
     data_seeds: Sequence[int] = (),
     max_steps: int | None = None,
-    registry: Mapping[str, Family] = FAMILIES,
+    registry: Mapping[str, Family] | None = None,
     downstream: bool = True,
     processes: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """A grid of `families` (names in `registry`) x `sizes` at one budget, each run at `rate(size, family)`, with the
     axes that are given: rates `lr_multipliers` (label: factor) times that (`lr`), the input layer's rate a multiple of
     the rest (`inlr`), data orders (`data`), and seeds (`seed`: the initialisation, and the data order where no data axis is given). An axis that is not given is left out,
-    so that the names of the runs without it stay as they were. Without `downstream`, no downstream suite."""
+    so that the names of the runs without it stay as they were. Without `downstream`, no downstream suite. Without
+    `registry`, the recipe's (`Recipe.families`)."""
+    registry = recipe.families if registry is None else registry
     unknown = sorted(set(families) - set(registry))
     if unknown:
         raise ValueError(f'unknown families {unknown}; choose from {sorted(registry)}')
@@ -829,7 +859,7 @@ def lr_sweep_grid(
         budget,
         families,
         SIZES,
-        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent, recipe.static),
         recipe,
         lr_multipliers=LR_MULTIPLIERS | extra,
     )
@@ -849,14 +879,18 @@ def lr_sweep_grid(
 
 
 def _fitted_rate(
-    fit: dict[str, Any], recipe: Recipe, registry: Mapping[str, Family] = FAMILIES
+    fit: dict[str, Any], recipe: Recipe, registry: Mapping[str, Family] | None = None
 ) -> Callable[[Size, str], float]:
-    """A family's rate (a name in `registry`) from its law's fit, read at the family's own trained count.
+    """A family's rate (a name in `registry`, by default the recipe's) from its law's fit, read at the family's own
+    trained count. The fit may come from the sweep of the recipe, or of the recipe with StaticLM's first input: a law
+    is read at each family's count, as the ablations of StaticLM's input read StaticLM's.
 
     Raises:
         ValueError: `fit` was fitted on a sweep of another recipe.
     """
-    if fit.get('recipe_tag') not in (None, recipe.tag):
+    registry = recipe.families if registry is None else registry
+    sweeps = (recipe.tag, replace(recipe, static_input=STATIC_INPUTS[0]).tag)
+    if fit.get('recipe_tag') not in (None, *sweeps):
         raise ValueError(
             f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}; give the '
             "sweep's body, schedule, lr_centre and lr_exponent too"
@@ -985,7 +1019,7 @@ def objective_grid(seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()
         '0.706',
         ('static', *OBJECTIVE_FAMILIES),
         [SIZE['S2']],
-        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent, recipe.static),
         recipe,
         seeds,
     )
@@ -1006,7 +1040,7 @@ def canary_grid(
         '0.706',
         families,
         [SIZE['S2']],
-        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent, recipe.static),
         recipe,
         input_lr_multipliers=input_lr_multipliers,
         data_seeds=data_seeds,
@@ -1098,7 +1132,7 @@ def _pilot_grid(
         budget,
         families,
         sizes,
-        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent),
+        lambda size, family: lr_centre(size, recipe.body, recipe.lr_centre, recipe.lr_exponent, recipe.static),
         recipe,
         seeds,
         lr_multipliers={label: ARCH2_RATES[label] for label in ARCH2_RATES if label in labels},
@@ -1279,6 +1313,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     grid.add_argument('--batch', type=int, default=Recipe.batch, help='Sequences per optimizer step.')
     grid.add_argument(
+        '--static_input', choices=STATIC_INPUTS, default=Recipe.static_input, help="StaticLM's input layer (INPUTS)."
+    )
+    grid.add_argument(
         '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
     )
     table = commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
@@ -1334,6 +1371,7 @@ def main(argv: list[str] | None = None) -> None:
             lr_exponent=args.lr_exponent,
             context=args.context,
             batch=args.batch,
+            static_input=args.static_input,
         )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
     except ValueError as error:
