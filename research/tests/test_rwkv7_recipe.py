@@ -2,7 +2,10 @@
 its trained counts and FLOPs are those of the models the grids build."""
 
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -131,3 +134,60 @@ def test_the_flops_are_the_counted_products_of_a_forward(family: str, monkeypatc
     recurrence = 6 * size.n_layer * 4 * 64 * size.d_model
     assert 3 * products == tokens * (size.flops_per_token('rwkv7', family) - recurrence)
     assert full - products == tokens * size.n_layer * size.heads * 2 * (4 * 64 * 64 + 9 * 16 * 64)
+
+
+def _values(grid: dict[str, Any]) -> dict[tuple[str, str], dict[str, str]]:
+    """(family, size) -> the flags of each run of `grid`, the last value of each."""
+    runs = {}
+    for run in expand(grid):
+        family, size = run.name.split('_')[4:6]
+        runs[family, size] = dict(re.findall(r'--(\w+) (\S+)', run.flags))
+    return runs
+
+
+@pytest.mark.parametrize(('processes', 'accumulated'), [(1, 4), (2, 2)])
+def test_every_size_and_family_takes_32_sequences_a_pass(processes: int, accumulated: int) -> None:
+    gpus = {size.name: processes for size in SIZES}
+    runs = _values(column_grid('1.41', FIT, recipe=RECIPE, processes=gpus))
+    assert len(runs) == 2 * len(SIZES)
+    for values in runs.values():
+        assert values['per_device_train_batch_size'] == '32'
+        assert values['gradient_accumulation_steps'] == str(accumulated)
+
+
+def test_the_first_downstream_step_follows_the_body_s_own_speeds() -> None:
+    """At 5.65B, RWKV-7's own costs move the first step from the one the lfm2 throughput gives the Llama body: its
+    dearer points and setup afford fewer points (later) at S0, at S3 (an interpolated size) and at S4."""
+    sizes = [SIZE[name] for name in ('S0', 'S3', 'S4', 'S7')]
+    first = {}
+    for body in ('rwkv7', 'llama'):
+        recipe = replace(RECIPE, body=body, model_config='', size_overrides=None)
+        runs = _values(column_grid('5.65', FIT, recipe=recipe, families=['static'], sizes=sizes))
+        first[body] = {size: int(values['downstream_eval_first_step']) for (_, size), values in runs.items()}
+    assert first == {
+        'rwkv7': {'S0': 16384, 'S3': 2048, 'S4': 512, 'S7': 64},
+        'llama': {'S0': 8192, 'S3': 1024, 'S4': 256, 'S7': 64},
+    }
+
+
+def test_a_warmup_in_optimizer_steps_replaces_the_token_rule_under_another_tag() -> None:
+    steps = replace(RECIPE, warmup='200')
+    assert steps.tag != RECIPE.tag
+    for values in _values(column_grid('1.41', FIT, recipe=steps, sizes=[SIZE['S0'], SIZE['S7']])).values():
+        assert values['warmup_steps'] == '200'
+    for bad in ('0', '-5', '1.5', 'updates'):
+        with pytest.raises(ValueError, match='warmup'):
+            replace(RECIPE, warmup=bad)
+    with pytest.raises(ValueError, match='does not end within the 75 steps'):
+        canary_grid(['static'], 300, replace(RECIPE, warmup='75'))
+
+
+def test_the_command_line_warmup_reaches_the_recipe(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps(FIT))
+    recipe = ['--body', 'rwkv7', '--schedule', 'cosine:0.1', '--context', '2048', '--static_input', 'static']
+    command = ['grid', 'column', '--budget', '1.41', '--lr_fit', str(fit), '--sizes', 'S0', '--families', 'static']
+    main([*command, *recipe, '--warmup', '200'])
+    (run,) = expand(yaml.safe_load(capsys.readouterr().out))
+    assert f'_{replace(RECIPE, warmup="200").tag}_' in run.name
+    assert ' --warmup_steps 200 ' in run.flags
