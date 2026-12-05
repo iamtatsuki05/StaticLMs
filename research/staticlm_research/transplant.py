@@ -38,7 +38,8 @@ def transplant_first_layer(model: PreTrainedModel, donor: str, freeze: bool, lay
     Raises:
         ValueError: `model` is not a StaticLM head model that reads the static table at its input, or the donor
             differs from it in the name or shape of any tensor (of the body, with `layer_only`), in its vocabulary
-            or body config, or (without `layer_only`) in its input or its static table.
+            or body config, or (without `layer_only`) in its input or its static table; or, with `layer_only`, it
+            has the same input as `model`.
     """
     if not isinstance(model, StaticLMHeadModel) or model.model.input_table is None:
         raise ValueError('transplant_from takes a StaticLM model whose input reads the static table')
@@ -52,6 +53,9 @@ def transplant_first_layer(model: PreTrainedModel, donor: str, freeze: bool, lay
         raise ValueError(f'{donor} reads {start.config.vocab_size} tokens, not {model.config.vocab_size}')
     if not layer_only and start.config.input_embedding != model.config.input_embedding:
         raise ValueError(f'{donor} has the input {start.config.input_embedding}, not {model.config.input_embedding}')
+    if layer_only and start.config.input_embedding == model.config.input_embedding:
+        # A donor of this run's own input gives its map too: that is the full transplant, under its own name.
+        raise ValueError(f"{donor} has this run's input {model.config.input_embedding}: take it without layer_only")
     # A kernel computes the same layer; any other difference in the body's config is another layer.
     theirs_text, mine_text = (
         {k: v for k, v in m.config.get_text_config().to_diff_dict().items() if k not in SAME_LAYER}

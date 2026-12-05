@@ -2,6 +2,7 @@
 input map and first body layer taken from a donor run, frozen or trained; and the grid families that write them at
 StaticLM's settings."""
 
+import copy
 import json
 import shlex
 from dataclasses import replace
@@ -13,7 +14,7 @@ import torch
 from safetensors.numpy import save_file
 from transformers import AutoConfig
 
-from staticlm import StaticLMForCausalLM
+from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm_research.export import RUN_FAMILY
 from staticlm_research.scaling import (
     ABLATION_FAMILIES,
@@ -26,6 +27,7 @@ from staticlm_research.scaling import (
 from staticlm_research.sweep import expand
 from staticlm_research.train import IDENTITY, build_trainer, run_identity, train
 from staticlm_research.training_args import ResearchTrainingArguments
+from staticlm_research.transplant import transplant_first_layer
 from tests.cli.conftest import Parse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -363,6 +365,9 @@ def test_a_foreign_donor_gives_its_first_layer_alone_and_the_map_starts_afresh(
 
     with pytest.raises(ValueError, match='not a model of the same shape'):
         _model(rwkv_config, parse, '--transplant_from', str(tmp_path / 'twin'))
+    _save_donor(rwkv_config, parse, tmp_path / 'static')
+    with pytest.raises(ValueError, match="has this run's input static: take it without layer_only"):
+        _model(rwkv_config, parse, '--transplant_from', str(tmp_path / 'static'), '--transplant_layer_only', 'true')
     trainer = build_trainer(parse(rwkv_config, *foreign, '--freeze_transplant', 'true'))
     receiver = trainer.model
     assert isinstance(receiver, StaticLMForCausalLM)
@@ -389,3 +394,19 @@ def test_a_foreign_donor_must_have_the_same_body(rwkv_config: dict[str, Any], pa
     ):
         with pytest.raises(ValueError, match=message):
             _model(rwkv_config, parse, '--transplant_from', str(tmp_path / donor), '--transplant_layer_only', 'true')
+
+
+def test_a_foreign_donor_must_read_as_many_tokens(rwkv_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    receiver = _model(rwkv_config, parse)
+    config = copy.deepcopy(receiver.config)
+    assert isinstance(config, StaticLMConfig)
+    config.input_embedding, config.vocab_size = 'learned', 41
+    StaticLMForCausalLM(config).save_pretrained(tmp_path / 'other_vocab')
+
+    with pytest.raises(ValueError, match='reads 41 tokens, not 40'):
+        transplant_first_layer(receiver, str(tmp_path / 'other_vocab'), freeze=False, layer_only=True)
+
+
+def test_a_donor_grid_holds_one_kind_of_donor() -> None:
+    with pytest.raises(ValueError, match='start from different donors'):
+        _runs(['transplant-frozen', 'foreign-frozen'], ('S2',), donor='outputs/p1')

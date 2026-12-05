@@ -1284,6 +1284,11 @@ def column_grid(
             raise ValueError(
                 f'a grid with a donor takes only families that start from one (transplant-*, foreign-*), not {others}'
             )
+        if len({'--transplant_layer_only' in registry[family].start for family in families}) > 1:
+            # Each kind needs its own donor: a StaticLM for transplant-*, a model of another input for foreign-*.
+            raise ValueError(
+                f'transplant-* and foreign-* start from different donors: write them apart, not {families}'
+            )
         if len(sizes) != 1:
             # A donor has one size; a receiver of another would fail as soon as it starts.
             raise ValueError(f'a donor run has one size: give one with --sizes, not {[s.name for s in sizes]}')
