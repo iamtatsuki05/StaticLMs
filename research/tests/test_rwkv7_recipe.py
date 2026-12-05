@@ -14,6 +14,7 @@ from torch.utils.flop_counter import FlopCounterMode
 from transformers import AutoConfig
 
 from staticlm import StaticLMForCausalLM
+from staticlm.optimization import parameter_components
 from staticlm_research import mixer_body
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
@@ -191,3 +192,87 @@ def test_the_command_line_warmup_reaches_the_recipe(tmp_path: Path, capsys: pyte
     (run,) = expand(yaml.safe_load(capsys.readouterr().out))
     assert f'_{replace(RECIPE, warmup="200").tag}_' in run.name
     assert ' --warmup_steps 200 ' in run.flags
+
+
+def test_a_multiple_of_the_token_rule_warms_up_longer_under_the_same_cap_and_another_tag() -> None:
+    longer = replace(RECIPE, warmup='tokens:4')
+    assert len({longer.tag, RECIPE.tag, replace(RECIPE, warmup='4').tag}) == 3
+    assert replace(RECIPE, warmup='tokens:1') == RECIPE and replace(RECIPE, warmup='tokens:04') == longer
+    sizes = [SIZE['S0'], SIZE['S7']]
+    for budget, warmup in (('1.41', {'S0': 64, 'S7': 1076}), ('5.65', {'S0': 64, 'S7': 1645})):
+        # At 1.41B, 4 x 411 steps of S7 pass 20% of its 5,383: the cap binds, as it would for the token rule.
+        runs = _values(column_grid(budget, FIT, recipe=longer, sizes=sizes))
+        assert {key: int(values['warmup_steps']) for key, values in runs.items()} == {
+            (family, size): steps for family in ('static', 'twin') for size, steps in warmup.items()
+        }
+    for bad in ('tokens:0', 'tokens:-4', 'tokens:1.5', 'tokens:', 'tokens:4:2', 'updates:4', 'TOKENS:4'):
+        with pytest.raises(ValueError, match='warmup'):
+            replace(RECIPE, warmup=bad)
+
+
+def test_a_fixed_warmup_ends_within_the_run_and_before_a_decay() -> None:
+    """A canary of 300 steps of 128 x 512 runs 75 steps at 2,048 tokens."""
+    (run,) = expand(canary_grid(['static'], 300, replace(RECIPE, warmup='74')))
+    assert ' --warmup_steps 74 ' in run.flags
+    with pytest.raises(ValueError, match='does not end within the 75 steps'):
+        canary_grid(['static'], 300, replace(RECIPE, warmup='75'))
+    wsd = replace(RECIPE, schedule='wsd:0.4')  # a decay of 30 steps
+    canary_grid(['static'], 300, replace(wsd, warmup='45'))
+    with pytest.raises(ValueError, match='runs into the decay'):
+        canary_grid(['static'], 300, replace(wsd, warmup='46'))
+    with pytest.raises(ValueError, match='runs into the decay'):  # tokens:4 gives 15 steps, the cap's
+        canary_grid(['static'], 300, replace(wsd, schedule='wsd:0.85', warmup='tokens:4'))
+    canary_grid(['static'], 300, wsd)  # the token rule's 16 steps (20% of the run at most) are not checked
+
+
+def test_the_static_input_rate_trains_the_projection_of_static_only_under_another_tag() -> None:
+    faster = replace(RECIPE, static_input_lr=2)
+    assert faster.tag != RECIPE.tag and replace(RECIPE, static_input_lr=1.0) == RECIPE
+    assert replace(RECIPE, static_input_lr=2.0).tag == faster.tag
+    for recipe, expected in ((RECIPE, None), (faster, '2.0')):
+        runs = _values(column_grid('1.41', FIT, recipe=recipe, sizes=[SIZE['S0']]))
+        assert runs['static', 'S0'].get('input_lr_multiplier') == expected
+        assert 'input_lr_multiplier' not in runs['twin', 'S0']
+    (run,) = expand(column_grid('1.41', FIT, recipe=faster, families=['static'], sizes=[SIZE['S0']]))
+    model = _model(run.flags)
+    groups = parameter_components(model, {'input': 2.0})
+    assert sorted(name for name, group in groups.items() if group == 'input') == [
+        'model.input_embedding.proj.bias',
+        'model.input_embedding.proj.weight',
+    ]
+    for bad in (0, -1, float('nan'), float('inf')):
+        with pytest.raises(ValueError, match='static_input_lr'):
+            replace(RECIPE, static_input_lr=bad)
+    with pytest.raises(ValueError, match='inlr axis'):
+        column_grid('1.41', FIT, recipe=faster, sizes=[SIZE['S0']], input_lr_multipliers=[4])
+    for families, donor in ((['twin'], None), (['init-table'], None), (['transplant-frozen'], 'runs/donor')):
+        with pytest.raises(ValueError, match='which the grid lacks'):
+            column_grid('1.41', FIT, recipe=faster, families=families, sizes=[SIZE['S0']], donor=donor)
+    with pytest.raises(ValueError, match='another input rate'):
+        column_grid('1.41', FIT, recipe=faster, families=['static', 'init-table'], sizes=[SIZE['S0']])
+    with pytest.raises(ValueError, match='another input rate'):
+        Recipe(static_input_lr=2).require_default_input('ablation')
+
+
+def test_the_command_line_takes_the_warmup_multiple_and_the_static_input_rate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps(FIT))
+    recipe = ['--body', 'rwkv7', '--schedule', 'cosine:0.1', '--context', '2048', '--static_input', 'static']
+    command = ['grid', 'column', '--budget', '1.41', '--lr_fit', str(fit), '--sizes', 'S7']
+    main([*command, *recipe, '--warmup', 'tokens:4', '--static_input_lr', '2'])
+    runs = {run.name.split('_')[4]: run for run in expand(yaml.safe_load(capsys.readouterr().out))}
+    tag = replace(RECIPE, warmup='tokens:4', static_input_lr=2).tag
+    assert all(f'_{tag}_' in run.name for run in runs.values())
+    assert all(' --warmup_steps 1076 ' in run.flags for run in runs.values())
+    assert '--input_lr_multiplier 2.0' in runs['static'].flags and '--input_lr_multiplier' not in runs['twin'].flags
+    for bad, refusal in (
+        (['--warmup', 'tokens:0'], 'warmup must be'),
+        (['--static_input_lr', '0'], 'static_input_lr'),
+    ):
+        with pytest.raises(SystemExit):
+            main([*command, *recipe, *bad])
+        assert refusal in capsys.readouterr().err
+    with pytest.raises(ValueError, match='inlr axis'):
+        main([*command, *recipe, '--static_input_lr', '2', '--input_lr_multipliers', '4'])
