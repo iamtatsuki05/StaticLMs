@@ -153,11 +153,13 @@ PROCESSES_LONG = {'S7': 2}
 """The GPUs of one node a size trains on above 512 tokens under DDP (the author, 2026-12-04: S7 on two, its step split
 over the processes, never over accumulation on one GPU), for the main experiment's column grids
 (`column_grid(..., processes=PROCESSES_LONG)`, `grid column --ddp`); its launcher starts those runs with NPROC=2."""
-MICRO_BATCH_LONG = {'S7': 64}
-"""The split above 512 tokens, fixed by size whatever GPU a job gets; a job asks only for GPUs its size fits (S0-S4: 48
-GB or more, S5-S7: 80 GB or more, the learned-input model's S6: 96 GB). Peaks of 128 x 2,048 on an RTX PRO 6000
-Blackwell (96 GB) with the logits left out of the training step (#140): S0 16.9 GiB, S4 33.6 (35.8 the learned-input
-model), S5 48.5 (52.5), S6 66.9 (73.2); S7 does not fit whole (64: 45.9 and 50.6)."""
+MICRO_BATCH_LONG = {'lfm2': {'S7': 64}, 'llama': {'S7': 64}, 'rwkv7': {f'S{i}': 32 for i in range(8)}}
+"""The split above 512 tokens by the recipe's body and size (a size not listed: the whole step), fixed whatever GPU a
+job gets; a job asks only for GPUs its size fits (S0-S4: 48 GB or more, S5-S7: 80 GB or more, the learned-input
+model's S6: 96 GB). lfm2 and Llama, peaks of 128 x 2,048 on an RTX PRO 6000 Blackwell (96 GB) with the logits left
+out of the training step (#140): S0 16.9 GiB, S4 33.6 (35.8 the learned-input model), S5 48.5 (52.5), S6 66.9 (73.2);
+S7 does not fit whole (64: 45.9 and 50.6). RWKV-7 on an A100 80GB: S7 peaks at 50.6 GiB with 32 per pass and runs
+out of memory at 64, so every size and both families take 32 per pass, one split for the whole ladder."""
 
 
 LFM2_TYPES = ('lfm2', 'lfm2_norope', 'lfm2_sinusoidal')
@@ -635,6 +637,11 @@ def steps(budget: str) -> int:
     return round(FILE_STEPS * (BUDGETS | FLAGSHIP_BUDGETS)[budget])
 
 
+WARMUP_RULE = 'tokens'
+"""The recipe's default warmup (`warmup_steps`); a recipe may give a number of optimizer steps instead
+(`Recipe.warmup`, `grid --warmup`)."""
+
+
 def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2', static: Family = FAMILIES['static']) -> int:
     """min(StaticLM's N_trainable tokens, 20% of the run) in steps of 128 x 512, for every family; `static` is the
     recipe's StaticLM (`Recipe.static`)."""
@@ -700,7 +707,7 @@ class Recipe:
     schedule: `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear
     decay to 0 over that share of the run's steps. `static_input` is StaticLM's input layer (one of `STATIC_INPUTS`):
     the family `static` of the recipe's grids, and the count its warmup and sweep centre are read from for every
-    family."""
+    family. `warmup` is `WARMUP_RULE` or a number of optimizer steps for every run."""
 
     body: str = 'lfm2'
     model_config: str = ''
@@ -716,6 +723,7 @@ class Recipe:
     context: int = CONTEXT
     static_input: str = STATIC_INPUTS[0]
     table: str = DEFAULT_TABLE
+    warmup: str = WARMUP_RULE
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
@@ -738,6 +746,13 @@ class Recipe:
             raise ValueError(f'context must be a multiple of the stored blocks of {CONTEXT}, not {self.context}')
         if self.batch < 1:
             raise ValueError(f'batch must be at least 1 sequence per step, not {self.batch}')
+        if self.warmup != WARMUP_RULE:
+            if not (self.warmup.isdecimal() and int(self.warmup) > 0):
+                raise ValueError(
+                    f'warmup must be {WARMUP_RULE!r} or a positive number of optimizer steps, not {self.warmup!r}'
+                )
+            # The tag hashes the text: 0200 written for 200 would name the same sweep twice.
+            object.__setattr__(self, 'warmup', str(int(self.warmup)))
         for name, first in OPTIMISATION_DEFAULTS.items():
             # The tag hashes the printed value: 0 and -0.0 written for 0.0 would name the same sweep twice.
             object.__setattr__(self, name, type(first)(getattr(self, name)) + 0)
@@ -756,6 +771,8 @@ class Recipe:
             changed['static_input'] = self.static_input
         if self.table != DEFAULT_TABLE:
             changed['table'] = self.table
+        if self.warmup != WARMUP_RULE:
+            changed['warmup'] = self.warmup
         text = json.dumps([*fields, changed] if changed else fields)
         return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
 
@@ -842,18 +859,60 @@ class Recipe:
 
 
 DOWNSTREAM = '--downstream_eval_suite training_wide'
-A100_TOKENS_PER_SECOND = {
-    'S0': 1.234e6,
-    'S1': 979e3,
-    'S2': 820e3,
-    'S3': 616e3,
-    'S4': 496e3,
-    'S5': 346e3,
-    'S6': 224e3,
-    'S7': 151e3,
+
+
+def by_log_width(measured: Mapping[str, float]) -> dict[str, float]:
+    """`measured` (sizes in order of width) at every size: a size between two measured ones on the straight line
+    through them in log value against log d_model, a power law of the width between neighbours."""
+    widths = np.log([SIZE[name].d_model for name in measured])
+    values = np.interp(np.log([size.d_model for size in SIZES]), widths, np.log(list(measured.values())))
+    return {size.name: float(np.exp(value)) for size, value in zip(SIZES, values, strict=True)}
+
+
+@dataclass(frozen=True)
+class A100Speed:
+    """A body's costs on an A100 80GB, by size, which set how many in-training downstream points a run can afford
+    (`first_step_for`): steady training throughput, the seconds of one `training_wide` point, and the seconds spent
+    once (lm_eval's task index, the first loading of the datasets)."""
+
+    tokens_per_second: dict[str, float]
+    point_seconds: dict[str, float]
+    setup_seconds: float
+
+
+LFM2_SPEED = A100Speed(
+    {
+        'S0': 1.234e6,
+        'S1': 979e3,
+        'S2': 820e3,
+        'S3': 616e3,
+        'S4': 496e3,
+        'S5': 346e3,
+        'S6': 224e3,
+        'S7': 151e3,
+    },
+    {f'S{i}': 21.0 for i in range(8)},
+    40.0,
+)
+"""Medians of the scored lfm2 sweep runs (the Llama body's throughput measured within 6%); the point at S2 (job 83226:
+20.9-22.1 s a point, the first 62 s)."""
+A100_SPEED = {
+    'lfm2': LFM2_SPEED,
+    'llama': LFM2_SPEED,
+    'rwkv7': A100Speed(
+        {
+            name: 128 * 2048 / seconds
+            for name, seconds in by_log_width(
+                {'S0': 0.181, 'S2': 0.391, 'S4': 0.743, 'S5': 1.268, 'S7': 2.973}
+            ).items()
+        },
+        by_log_width({'S0': 22.7, 'S2': 24.1, 'S4': 32.5, 'S7': 35.4}),
+        80.0,
+    ),
 }
-"""Steady training throughput on an A100 80GB (medians of the scored lfm2 sweep runs; the Llama body measured within
-6%), which sets how many in-training downstream points a run can afford (`first_step_for`)."""
+"""The recipe's body -> its costs (`A100Speed`). RWKV-7's: compiled steps of 128 x 2,048 as 4 x 32 (0.181 s at S0 to
+2.973 at S7), and the points of its runs' in-training `training_wide` evaluations, the first of which took 97-103 s
+with its setup; the sizes not measured lie between the measured ones (`by_log_width`)."""
 DEV_BLOCKS = TOKENISATIONS['8m'].dev_blocks
 """The dev set: the first 4,033 blocks of 512 of the held-out file; at a longer context, as many of its joined blocks
 as these hold whole (1,008 of 2,048, the first 4,032 stored blocks), so that every context scores the same tokens."""
@@ -919,7 +978,7 @@ def run_flags(
     if recipe.context == CONTEXT:
         micro = min(MICRO_BATCH.get(size.name, recipe.batch), recipe.batch // processes)
     else:  # at most the 128 sequences measured per pass, whatever the batch
-        micro = min(MICRO_BATCH_LONG.get(size.name, BATCH), recipe.batch // processes)
+        micro = min(MICRO_BATCH_LONG[recipe.body].get(size.name, BATCH), recipe.batch // processes)
     if recipe.batch % (micro * processes):
         raise ValueError(
             f'a batch of {recipe.batch} is not a whole number of micro-batches of {micro} on {processes} GPUs at '
@@ -928,10 +987,18 @@ def run_flags(
     batch = (
         f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // (micro * processes)}'
     )
-    # The warmup is a number of tokens, the same at every batch and context.
-    warmup_tokens = warmup_steps(size, stored // BATCH, recipe.body, recipe.static) * TOKENS_PER_STEP
-    warmup = max(1, warmup_tokens // (recipe.batch * recipe.context))
-    first = first_step_for(total, samples * recipe.context / A100_TOKENS_PER_SECOND[size.name])
+    if recipe.warmup == WARMUP_RULE:  # a number of tokens, the same at every batch and context
+        warmup_tokens = warmup_steps(size, stored // BATCH, recipe.body, recipe.static) * TOKENS_PER_STEP
+        warmup = max(1, warmup_tokens // (recipe.batch * recipe.context))
+    else:
+        warmup = int(recipe.warmup)
+    speed = A100_SPEED[recipe.body]
+    first = first_step_for(
+        total,
+        samples * recipe.context / speed.tokens_per_second[size.name],
+        point_seconds=speed.point_seconds[size.name],
+        setup_seconds=speed.setup_seconds,
+    )
     return (
         f'{family.flags()} '
         f'--train_blocks {" ".join(recipe.tokenisation.blocks.format(file) for file in files)} '
@@ -1597,6 +1664,11 @@ def main(argv: list[str] | None = None) -> None:
         '--table', choices=sorted(TABLES), default=Recipe.table, help="StaticLM's static table (TABLES)."
     )
     grid.add_argument(
+        '--warmup',
+        default=Recipe.warmup,
+        help="tokens (min(StaticLM's trained tokens, 20%% of the run)) or a number of optimizer steps.",
+    )
+    grid.add_argument(
         '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
     )
     table = commands.add_parser('table', help='Print the ladder: parameters and FLOPs per token of each size.')
@@ -1661,6 +1733,7 @@ def main(argv: list[str] | None = None) -> None:
             batch=args.batch,
             static_input=args.static_input,
             table=args.table,
+            warmup=args.warmup,
         )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
         if args.kind not in STATIC_INPUT_GRIDS:
