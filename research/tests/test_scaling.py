@@ -9,7 +9,7 @@ import pytest
 import yaml
 from transformers import LlamaConfig, LlamaModel
 
-from staticlm_research import scaling
+from staticlm_research import block_grid, scaling
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
     ABLATION_FAMILIES,
@@ -704,3 +704,51 @@ def test_the_command_line_input_reaches_a_column_and_the_longest_run(
         assert f'_{tag}_' in run.name and '--config_overrides input_embedding=static,' in run.flags
     with pytest.raises(SystemExit):
         main(['grid', 'column', *common, '--static_input', 'learned'])
+
+
+def test_a_sweep_and_a_canary_centre_on_the_count_of_the_recipes_input() -> None:
+    recipe = Recipe(static_input='static')
+    centre = 3e-3 * (recipe.static.trainable(SIZES[2]) / 12.85e6) ** -0.36
+    assert recipe.static.trainable(SIZES[2]) < FAMILIES['static'].trainable(SIZES[2])  # the 64-wide rows are gone
+    sweep = {r.name: r.flags for r in expand(lr_sweep_grid(recipe=recipe))}
+    canary = {r.name: r.flags for r in expand(canary_grid(['static', 'twin'], recipe=recipe))}
+    for family in ('static', 'twin'):
+        assert _rate(sweep[f'p1lr_d0.353_{recipe.tag}_{family}_S2_x1_s0']) == pytest.approx(centre, rel=1e-3)
+        assert _rate(canary[f'p1canary300_{recipe.tag}_{family}_S2_s0']) == pytest.approx(centre, rel=1e-3)
+
+
+def test_the_normed_input_trains_its_projection_and_the_norms_gain_and_bias() -> None:
+    for size in (SIZES[0], SIZES[7]):
+        d = size.d_model
+        body_and_output = size.body() + d * VOCAB + VOCAB
+        assert Recipe(static_input='static_norm').static.trainable(size) - body_and_output == (256 + 3) * d
+
+
+def test_the_grids_that_compare_with_the_first_input_refuse_another(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recipe = Recipe(body='llama', schedule='cosine:0.1', static_input='static')
+    fit = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
+    message = 'is for lr_sweep, column, flagship, canary'
+    for build in (
+        lambda: ablation_grid(fit, recipe=recipe),
+        lambda: objective_grid(recipe=recipe),
+        lambda: scaling.arch2_grid(['static', 'twin'], recipe=recipe),
+        lambda: scaling.arch3_grid(['static', 'twin'], recipe=recipe),
+        lambda: block_grid.grid('q1', fit, recipe),
+    ):
+        with pytest.raises(ValueError, match=message):
+            build()
+    path = tmp_path / 'fit.json'
+    path.write_text(json.dumps(fit))
+    for kind in (
+        ['ablation', '--lr_fit', str(path)],
+        ['objective'],
+        ['arch2', '--families', 'static'],
+        ['arch3', '--families', 'static'],
+    ):
+        with pytest.raises(SystemExit):
+            main(['grid', *kind, '--static_input', 'static'])
+        assert message in capsys.readouterr().err
+    main(['grid', 'canary', '--families', 'static', '--static_input', 'static'])  # a grid that takes it
+    assert 'input_embedding=static,' in capsys.readouterr().out

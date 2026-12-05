@@ -543,6 +543,11 @@ STATIC_INPUTS = ('static_small', 'static', 'static_norm')
 """The input layers (`INPUTS`) StaticLM, the family `static`, may take in a recipe (`Recipe.static_input`): the frozen
 256-wide rows with learned 64-wide rows beside them (the first sweep's), alone, or alone with a norm after the
 projection."""
+STATIC_INPUT_GRIDS = ('lr_sweep', 'column', 'flagship', 'canary')
+"""The grids a recipe with another StaticLM input may write. The others (the ablations, the objectives, the round-2 and
+round-3 pilots, P3's) hold StaticLM against families that each change one part of `static_small`; with `static`
+alone replaced, those comparisons would break without a word (in the ablations, `static` would be `static-norm`'s
+run)."""
 
 
 @dataclass(frozen=True)
@@ -615,6 +620,18 @@ class Recipe:
     def families(self) -> dict[str, Family]:
         """`FAMILIES` with the recipe's StaticLM as `static`."""
         return FAMILIES | {'static': self.static}
+
+    def require_default_input(self, grid: str) -> None:
+        """Refuse the recipe for `grid`, one outside `STATIC_INPUT_GRIDS`, unless StaticLM has the default input.
+
+        Raises:
+            ValueError: StaticLM's input is not the default.
+        """
+        if self.static_input != STATIC_INPUTS[0]:
+            raise ValueError(
+                f'{grid} compares StaticLM with families built on {STATIC_INPUTS[0]}: an input other than '
+                f'{STATIC_INPUTS[0]} (here {self.static_input}) is for {", ".join(STATIC_INPUT_GRIDS)}'
+            )
 
     def optimisation_flags(self) -> str:
         return (
@@ -891,7 +908,7 @@ def _fitted_rate(
     if fit.get('recipe_tag') not in (None, recipe.tag):
         raise ValueError(
             f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}; give the '
-            "sweep's body, schedule, lr_centre and lr_exponent too"
+            "sweep's body, schedule, lr_centre, lr_exponent and static_input too"
         )
 
     def rate(size: Size, name: str) -> float:
@@ -994,7 +1011,12 @@ def flagship_grid(
 def ablation_grid(
     fit: dict[str, Any], seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()
 ) -> dict[str, Any]:
-    """The ablation table (E7) under the grid's protocol: `ABLATION_FAMILIES` at S2, 0.706B, at fitted rates."""
+    """The ablation table (E7) under the grid's protocol: `ABLATION_FAMILIES` at S2, 0.706B, at fitted rates.
+
+    Raises:
+        ValueError: The recipe gives StaticLM another input (`Recipe.require_default_input`).
+    """
+    recipe.require_default_input('ablation')
     return _cell_grid(
         f'p1abl_d0.706_{recipe.tag}_{fit_tag(fit, ABLATION_FAMILIES)}',
         'p1-ablation',
@@ -1010,7 +1032,12 @@ def ablation_grid(
 def objective_grid(seeds: tuple[int, ...] = (0, 1, 2), recipe: Recipe = Recipe()) -> dict[str, Any]:
     """The objective ablations against their control, read before the grid launches: StaticLM (`static`) and
     `OBJECTIVE_FAMILIES` at S2, 0.706B, all at the sweep's centre rate, so that the runs differ only by the
-    objective."""
+    objective.
+
+    Raises:
+        ValueError: The recipe gives StaticLM another input (`Recipe.require_default_input`).
+    """
+    recipe.require_default_input('objective')
     return _cell_grid(
         f'p1obj_d0.706_{recipe.tag}',
         'p1-objectives',
@@ -1078,8 +1105,10 @@ def arch2_grid(
     each family at the rates its law's entry of `rates` names (multiples of the sweep's centre, `ARCH2_RATES`).
 
     Raises:
-        ValueError: A family is not a round-2 family, or a rate label is unknown.
+        ValueError: A family is not a round-2 family, or a rate label is unknown, or the recipe gives StaticLM another
+            input (`Recipe.require_default_input`).
     """
+    recipe.require_default_input('arch2')
     allowed = (*ARCH2_FAMILIES, *ARCH2_REFERENCES, *ARCH2_PROBES)
     return _pilot_grid('p1arch2', 'p1-arch2', allowed, families, budget, sizes, rates, seeds, recipe)
 
@@ -1101,8 +1130,10 @@ def arch3_grid(
     and `twin` (the recipe's body) as references, each at the rates its law's entry of `rates` names.
 
     Raises:
-        ValueError: A family is not a round-3 family or a reference, or a rate label is unknown.
+        ValueError: A family is not a round-3 family or a reference, or a rate label is unknown, or the recipe gives
+            StaticLM another input (`Recipe.require_default_input`).
     """
+    recipe.require_default_input('arch3')
     allowed = (*ARCH3_FAMILIES, 'static', 'twin')
     return _pilot_grid('p1arch3', 'p1-arch3', allowed, families, '0.353', (SIZE['S2'],), rates, seeds, recipe)
 
@@ -1372,6 +1403,8 @@ def main(argv: list[str] | None = None) -> None:
             static_input=args.static_input,
         )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
+        if args.kind not in STATIC_INPUT_GRIDS:
+            recipe.require_default_input(args.kind)
     except ValueError as error:
         parser.error(str(error))
     families = tuple(args.families or GRID_FAMILIES)

@@ -167,8 +167,9 @@ def grid(name: str, fit: dict[str, Any], recipe: Recipe, init_from: str | None =
 
     Raises:
         ValueError: `init_from` is missing for a preset that starts from P1's model, or given for another; or the
-            fit is of another recipe.
+            fit is of another recipe; or the recipe gives StaticLM another input (`Recipe.require_default_input`).
     """
+    recipe.require_default_input(f'block_grid {name}')
     preset = PRESETS[name]
     if (preset.init_budget is not None) != (init_from is not None):
         raise ValueError(f'{name} {"needs" if preset.init_budget else "does not take"} init_from')
