@@ -151,7 +151,7 @@ at 64 x 2 at 19.4 (the Llama body's S4 ran out of memory at 128 there). So every
 """
 PROCESSES_LONG = {'S7': 2}
 """The GPUs of one node a size trains on above 512 tokens under DDP (the author, 2026-12-04: S7 on two, its step split
-over the processes, never over accumulation on one GPU), for the main experiment's column grids
+over the processes, never over accumulation on one GPU; RWKV-7 still accumulates on each, `MICRO_BATCH_LONG`), for the main experiment's column grids
 (`column_grid(..., processes=PROCESSES_LONG)`, `grid column --ddp`); its launcher starts those runs with NPROC=2."""
 MICRO_BATCH_LONG = {'lfm2': {'S7': 64}, 'llama': {'S7': 64}, 'rwkv7': {f'S{i}': 32 for i in range(8)}}
 """The split above 512 tokens by the recipe's body and size (a size not listed: the whole step), fixed whatever GPU a
@@ -910,8 +910,8 @@ A100_SPEED = {
         80.0,
     ),
 }
-"""The recipe's body -> its costs (`A100Speed`). RWKV-7's: compiled steps of 128 x 2,048 as 4 x 32 (0.181 s at S0 to
-2.973 at S7), and the points of its runs' in-training `training_wide` evaluations, the first of which took 97-103 s
+"""The recipe's body -> its costs (`A100Speed`). RWKV-7's: compiled steps of 128 x 2,048 as 4 x 32, at every
+context, and the points of its runs' in-training `training_wide` evaluations, the first of which took 97-103 s
 with its setup; the sizes not measured lie between the measured ones (`by_log_width`)."""
 DEV_BLOCKS = TOKENISATIONS['8m'].dev_blocks
 """The dev set: the first 4,033 blocks of 512 of the held-out file; at a longer context, as many of its joined blocks
@@ -992,6 +992,8 @@ def run_flags(
         warmup = max(1, warmup_tokens // (recipe.batch * recipe.context))
     else:
         warmup = int(recipe.warmup)
+    if warmup >= total:
+        raise ValueError(f'a warmup of {warmup} steps does not end within the {total} steps of the run at {size.name}')
     speed = A100_SPEED[recipe.body]
     first = first_step_for(
         total,

@@ -156,15 +156,18 @@ def test_every_size_and_family_takes_32_sequences_a_pass(processes: int, accumul
 
 
 def test_the_first_downstream_step_follows_the_body_s_own_speeds() -> None:
-    """At 5.65B, RWKV-7's own costs move the first step from the one the lfm2 throughput gives the Llama body: at S0
-    its faster steps and dearer points afford fewer points (later), at S4 its slower steps more (earlier)."""
-    sizes = [SIZE[name] for name in ('S0', 'S4', 'S7')]
+    """At 5.65B, RWKV-7's own costs move the first step from the one the lfm2 throughput gives the Llama body: its
+    dearer points and setup afford fewer points (later) at S0, at S3 (an interpolated size) and at S4."""
+    sizes = [SIZE[name] for name in ('S0', 'S3', 'S4', 'S7')]
     first = {}
     for body in ('rwkv7', 'llama'):
         recipe = replace(RECIPE, body=body, model_config='', size_overrides=None)
         runs = _values(column_grid('5.65', FIT, recipe=recipe, families=['static'], sizes=sizes))
         first[body] = {size: int(values['downstream_eval_first_step']) for (_, size), values in runs.items()}
-    assert first == {'rwkv7': {'S0': 16384, 'S4': 512, 'S7': 64}, 'llama': {'S0': 8192, 'S4': 256, 'S7': 64}}
+    assert first == {
+        'rwkv7': {'S0': 16384, 'S3': 2048, 'S4': 512, 'S7': 64},
+        'llama': {'S0': 8192, 'S3': 1024, 'S4': 256, 'S7': 64},
+    }
 
 
 def test_a_warmup_in_optimizer_steps_replaces_the_token_rule_under_another_tag() -> None:
@@ -175,6 +178,8 @@ def test_a_warmup_in_optimizer_steps_replaces_the_token_rule_under_another_tag()
     for bad in ('0', '-5', '1.5', 'updates'):
         with pytest.raises(ValueError, match='warmup'):
             replace(RECIPE, warmup=bad)
+    with pytest.raises(ValueError, match='does not end within the 75 steps'):
+        canary_grid(['static'], 300, replace(RECIPE, warmup='75'))
 
 
 def test_the_command_line_warmup_reaches_the_recipe(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
