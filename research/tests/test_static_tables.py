@@ -202,3 +202,13 @@ def test_the_table_choice_holds_on_the_rwkv7_body() -> None:
     assert recipe.static.trainable(s4, 'rwkv7') == s4.body('rwkv7') + 513 * d + d * 63091 + 63091
     (run,) = expand(rate_grid('1.41', {'S4': 2e-3}, recipe))
     assert 'lm_rwkv7_S4.json' in run.flags and '--train_blocks data/token_blocks_potion32m/fineweb_000 ' in run.flags
+    assert 'rwkv7_kernel=fla' in run.flags
+    assert '--validation_blocks data/token_blocks_potion32m/fineweb_007 ' in run.flags
+    assert '--max_eval_samples 966 ' in run.flags
+    # The warmup is the 32M StaticLM's trained count in tokens: more than the 8M table's at this size.
+    eight = Recipe(body='rwkv7', schedule='cosine:0.1', context=2048, static_input='static')
+    (small,) = expand(rate_grid('1.41', {'S4': 2e-3}, eight))
+    warmup = {
+        name: int(flags.split('--warmup_steps ')[1].split()[0]) for name, flags in ((0, run.flags), (1, small.flags))
+    }
+    assert warmup[0] == round(recipe.static.trainable(s4, 'rwkv7') / (128 * 2048)) > warmup[1]

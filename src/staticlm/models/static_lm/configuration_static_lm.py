@@ -81,8 +81,8 @@ class StaticLMConfig(PreTrainedConfig):
             SHA-256 of the `model.safetensors` the table was read from, the digest the Hub shows for the file. It
             identifies a table read from a local directory.
         static_table_random_seed (`int`, *optional*):
-            The seed of the random-table control: the static table is standard normal noise of the read table's shape
-            (after a cut to `vocab_size` rows, see `static_table_rows`) (see `load_static_table`), not the read rows.
+            The seed of the random-table control: the static table is standard normal noise of the shape of the rows
+            kept (`vocab_size` of them; see `static_table_rows` and `read_static_table`), not the read rows.
         static_table_rows (`int`, *optional*):
             The rows of the read table when the model holds only its first `vocab_size`: the model was trained with a
             tokenizer whose tokens are the first `vocab_size` of the table's own (`from_model2vec`'s
