@@ -1,0 +1,30 @@
+{
+  "what": "FineWeb sample/10BT files cut by staticlm tokenize with minishlab/potion-base-32M at 1e5a03f8eeb2c98b928fbbd846f22f816360919f (63,091 tokens), the same documents as token_blocks.json's directories of those names; from the data worker's manifest.json (SHA-256 5b8ad42dd1c4218d2b1d0572f62252c5d54add981ef073f9daada829df06fb78), 007 (validation only) left out.",
+  "vocab_sha256": "c1a9375883489cca4ee395f71a3dba1a53f493997de94b49b1907f8fa76fc205",
+  "directories": [
+    {
+      "name": "000",
+      "source": "sample/10BT/000_00000.parquet",
+      "excluded": false,
+      "blocks": 1321109
+    },
+    {
+      "name": "001",
+      "source": "sample/10BT/001_00000.parquet",
+      "excluded": false,
+      "blocks": 1321514
+    },
+    {
+      "name": "002",
+      "source": "sample/10BT/002_00000.parquet",
+      "excluded": false,
+      "blocks": 1322456
+    }
+  ],
+  "dev": {
+    "name": "007",
+    "documents": 3000,
+    "stored_blocks_512": 3866,
+    "sequences_2048": 966
+  }
+}
