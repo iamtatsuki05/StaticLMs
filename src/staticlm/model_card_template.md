@@ -67,7 +67,7 @@ embeddings = encoder.encode(['The cat sat on the mat.'])
 {% endif %}
 ## Model
 
-- Static table: {{ table_source or 'not recorded' }}{% if config.static_table_random_seed is not none %}, replaced by standard normal noise from seed {{ config.static_table_random_seed }} (the random-table control){% endif %}. {{ '{:,}'.format(config.vocab_size) }} rows of width {{ config.embedding_size }}{% if table_values != '0' %}, held fixed: training does not change them{% else %}; the model holds none of them: its layers learn their own rows{% if 'static_init' in [config.input_embedding, config.output_embedding] %}, which start from the table{% endif %}{% endif %}.
+- Static table: {{ table_source or 'not recorded' }}{% if config.static_table_random_seed is not none %}, replaced by standard normal noise from seed {{ config.static_table_random_seed }} (the random-table control){% endif %}. {{ '{:,}'.format(config.vocab_size) }} rows of width {{ config.embedding_size }}{% if config.static_table_rows is not none %} (the first of its {{ '{:,}'.format(config.static_table_rows) }}: the tokenizer is the first part of the table's own){% endif %}{% if table_values != '0' %}, held fixed: training does not change them{% else %}; the model holds none of them: its layers learn their own rows{% if 'static_init' in [config.input_embedding, config.output_embedding] %}, which start from the table{% endif %}{% endif %}.
 {%- if output_table_source %}
 - Separate output table: {{ output_table_source }}, width {{ config.output_embedding_size }}.
 {%- endif %}

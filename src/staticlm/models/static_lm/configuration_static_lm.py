@@ -83,6 +83,10 @@ class StaticLMConfig(PreTrainedConfig):
         static_table_random_seed (`int`, *optional*):
             The seed of the random-table control: the static table is standard normal noise of the read table's shape
             (see `load_static_table`), not the read rows.
+        static_table_rows (`int`, *optional*):
+            The rows of the read table when the model holds only its first `vocab_size`: the model was trained with a
+            tokenizer whose tokens are the first `vocab_size` of the table's own (`from_model2vec`'s
+            `tokenizer_name_or_path`). `None` when the model holds every row. A record only.
         output_small_size (`int`, *optional*, defaults to `0`):
             Width of the small learned output table of `static_small` and `small_only`. Required by those two, 0 for
             the others.
@@ -135,6 +139,7 @@ class StaticLMConfig(PreTrainedConfig):
     static_model_revision: str | None = None
     static_model_sha256: str | None = None
     static_table_random_seed: int | None = None
+    static_table_rows: int | None = None
     output_small_size: int = 0
     output_embedding_size: int | None = None
     output_static_unit: bool = False
@@ -201,6 +206,11 @@ class StaticLMConfig(PreTrainedConfig):
         for name in ('vocab_size', 'embedding_size'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
+        if self.static_table_rows is not None and self.static_table_rows <= self.vocab_size:
+            raise ValueError(
+                f'static_table_rows records a table cut to its first vocab_size rows, so it must exceed vocab_size '
+                f'({self.vocab_size}), got {self.static_table_rows}'
+            )
         if spec.small and self.output_small_size < 1:
             raise ValueError(
                 f'output_embedding={output} needs output_small_size, the width of its learned table, as a '

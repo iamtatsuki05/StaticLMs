@@ -23,9 +23,10 @@ from staticlm.cli import main
 from staticlm.cli.arguments import ArgumentsError
 from staticlm.cli.train import build_model, build_trainer, card_datasets, save_final_model, train
 from staticlm.static_table import load_static_table
-from tests.cli.conftest import Parse, run_card_usage
+from tests.cli.conftest import Parse, V, run_card_usage
 from tests.hub import FakeHub
 from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
+from tests.text_data import save_tokenizer
 
 
 def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
@@ -817,3 +818,40 @@ def test_staticlm_train_waits_for_every_process_and_ends_the_process_group(
             destroy()
     assert not left_open
     assert calls == ['train', 'barrier', 'destroy']
+
+
+def test_train_with_the_tokenizer_of_a_smaller_vocabulary_cuts_the_table(
+    train_config: dict[str, Any], parse: Parse, tmp_path: Path
+) -> None:
+    large = tmp_path / 'large_static_model'
+    large.mkdir()
+    rows = np.random.default_rng(1).standard_normal((V + 6, 8)).astype(np.float32)
+    save_file({'embeddings': rows}, large / 'model.safetensors')
+    save_tokenizer(large, V + 6)
+    train_config |= {
+        'static_model_name_or_path': str(large),
+        'tokenizer_name_or_path': train_config['static_model_name_or_path'],
+        'config_overrides': 'input_embedding=static',
+    }
+
+    saved = train(parse(train_config))
+
+    model = StaticLMForCausalLM.from_pretrained(saved)
+    assert (model.config.vocab_size, model.config.static_table_rows) == (V, V + 6)
+    assert len(AutoTokenizer.from_pretrained(saved)) == V
+    assert f'{V} rows of width 8 (the first of its {V + 6}' in (saved / 'README.md').read_text()
+
+
+def test_train_refuses_a_tokenizer_revision_without_a_tokenizer(train_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ArgumentsError, match='tokenizer_revision needs tokenizer_name_or_path'):
+        parse(train_config | {'tokenizer_revision': 'main'})
+
+
+@pytest.mark.parametrize('name', ['output_static_model_name_or_path', 'tokenizer_name_or_path'])
+def test_a_table_or_tokenizer_of_its_own_needs_a_static_lm_model(
+    train_config: dict[str, Any], parse: Parse, name: str
+) -> None:
+    del train_config['config_overrides'], train_config['text_config_overrides']
+    train_config.update(model_type='gpt2', **{name: train_config['static_model_name_or_path']})
+    with pytest.raises(ValueError, match=f"{name} needs a static_lm model, got model_type='gpt2'"):
+        build_model(parse(train_config).model_args, mlm=False)

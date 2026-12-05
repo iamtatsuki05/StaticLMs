@@ -107,6 +107,7 @@ logging は `run_clm.py` に揃えています。主プロセスでは StaticLM 
   - `use_muon` と `deepspeed`
 - 拡張子の違う `train_file` と `validation_file` も拒否されますが、メッセージに出るのは引数名ではなくファイル名です(`the data files are read by one datasets builder, so need one extension: {'train': 'a.txt', 'validation': 'b.json'}`)。
 - ローカルのディレクトリに `static_model_revision` や `output_static_model_revision` を付けても、引数の検査は通ります。止まるのはモデルを作る段階で、メッセージには引数名ではなくディレクトリ名が出ます。入力側と出力側で同じ文面です(`<directory> is a local directory, so revision='main' cannot apply to it`)。`output_static_model_name_or_path` なしの `output_static_model_revision` も同じ段階で止まります(`output_static_model_revision needs output_static_model_name_or_path`)。
+- `tokenizer_name_or_path` を付けると、静的モデル自身のものとは別の tokenizer で学習し、その tokenizer をモデルと一緒に保存します。この tokenizer の token は、静的モデルの tokenizer の先頭の token と id ごとに一致していなければなりません。表の行がそれより多ければ、先頭の `len(tokenizer)` 行だけを使い(元の行数は config の `static_table_rows` に記録します)、残した行で大きさをそろえます。tokenizer の token が表の行より多い場合や、token が一致しない場合は、モデルを作る段階で止まり、最初に違う id を示します。読む token のディレクトリは同じ tokenizer で作ったもの(`staticlm tokenize --static_model_name_or_path` に同じモデル)でなければならず、違えば語彙の確認で止まります。
 - `streaming` には、validation の split がある data と `max_steps` が必要です。validation の split は、Trainer が評価するとき(`eval_strategy`)だけ読みます。
 
 ## transformers と torch から受け継ぐ既定値

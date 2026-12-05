@@ -80,13 +80,14 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
             revision=model_args.static_model_revision,
             output_model_name_or_path=model_args.output_static_model_name_or_path,
             output_revision=model_args.output_static_model_revision,
+            tokenizer_name_or_path=model_args.tokenizer_name_or_path,
+            tokenizer_revision=model_args.tokenizer_revision,
             random_seed=model_args.static_table_random_seed,
             config=config,
         )
-    if model_args.output_static_model_name_or_path is not None:
-        raise ValueError(
-            f'output_static_model_name_or_path needs a static_lm model, got model_type={config.model_type!r}'
-        )
+    for name in ('output_static_model_name_or_path', 'tokenizer_name_or_path'):
+        if getattr(model_args, name) is not None:
+            raise ValueError(f'{name} needs a static_lm model, got model_type={config.model_type!r}')
     table = load_static_table(
         model_args.static_model_name_or_path,
         revision=model_args.static_model_revision,
@@ -144,17 +145,22 @@ def build_training_inputs(
     model: PreTrainedModel, model_args: ModelArguments, data_args: DataTrainingArguments, args: TrainingArguments
 ) -> TrainingInputs:
     """The tokenizer, collator and datasets that train `model`, which `build_model` built: the tokenizer of the
-    static table at the commit the table was read at, which must hold one token per row, and the blocks of
+    static table at the commit the table was read at (or `tokenizer_name_or_path`), which must hold one token per
+    row, and the blocks of
     `block_size` (unset: the Transformer's `max_position_embeddings`), cut on the main process first, or the stream
     of `train_sources`. With `packing`, it also sets `args.remove_unused_columns` false, so that the collator gets
     `seq_lengths`."""
-    # A static_lm model records the commit its table was read at; its tokenizer is read there too.
-    revision = getattr(model.config, 'static_model_revision', model_args.static_model_revision)
-    tokenizer = AutoTokenizer.from_pretrained(model_args.static_model_name_or_path, revision=revision)
+    if model_args.tokenizer_name_or_path is not None:
+        name, revision = model_args.tokenizer_name_or_path, model_args.tokenizer_revision
+    else:
+        # A static_lm model records the commit its table was read at; its tokenizer is read there too.
+        name = model_args.static_model_name_or_path
+        revision = getattr(model.config, 'static_model_revision', model_args.static_model_revision)
+    tokenizer = AutoTokenizer.from_pretrained(name, revision=revision)
     if len(tokenizer) != model.config.vocab_size:
         raise ValueError(
-            f'the tokenizer of {model_args.static_model_name_or_path} has {len(tokenizer)} tokens, but its static '
-            f'table has {model.config.vocab_size} rows; the two must cover one vocabulary'
+            f'the tokenizer of {name} has {len(tokenizer)} tokens, but its static table has '
+            f'{model.config.vocab_size} rows; the two must cover one vocabulary'
         )
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
