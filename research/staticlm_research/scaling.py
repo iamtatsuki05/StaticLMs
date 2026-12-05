@@ -638,15 +638,17 @@ def steps(budget: str) -> int:
 
 
 WARMUP_RULE = 'tokens'
-"""The recipe's default warmup (`warmup_steps`); a recipe may give a number of optimizer steps instead
-(`Recipe.warmup`, `grid --warmup`)."""
+"""The recipe's default warmup (`warmup_steps`); a recipe may give a multiple of its tokens (`tokens:<K>`) or a number
+of optimizer steps instead (`Recipe.warmup`, `grid --warmup`)."""
 
 
-def warmup_steps(size: Size, total_steps: int, body: str = 'lfm2', static: Family = FAMILIES['static']) -> int:
-    """min(StaticLM's N_trainable tokens, 20% of the run) in steps of 128 x 512, for every family; `static` is the
-    recipe's StaticLM (`Recipe.static`)."""
+def warmup_steps(
+    size: Size, total_steps: int, body: str = 'lfm2', static: Family = FAMILIES['static'], multiple: int = 1
+) -> int:
+    """min(`multiple` x StaticLM's N_trainable tokens, 20% of the run) in steps of 128 x 512, for every family;
+    `static` is the recipe's StaticLM (`Recipe.static`)."""
     trainable = static.trainable(size, body)
-    return max(1, round(min(trainable, 0.2 * total_steps * TOKENS_PER_STEP) / TOKENS_PER_STEP))
+    return max(1, round(min(multiple * trainable, 0.2 * total_steps * TOKENS_PER_STEP) / TOKENS_PER_STEP))
 
 
 LLAMA_OVERRIDES = (
@@ -707,7 +709,9 @@ class Recipe:
     schedule: `cosine:<floor>`, a cosine to that share of the peak, or `wsd:<share>`, warmup_stable_decay with a linear
     decay to 0 over that share of the run's steps. `static_input` is StaticLM's input layer (one of `STATIC_INPUTS`):
     the family `static` of the recipe's grids, and the count its warmup and sweep centre are read from for every
-    family. `warmup` is `WARMUP_RULE` or a number of optimizer steps for every run."""
+    family. `warmup` is `WARMUP_RULE`, `tokens:<K>` (K times its tokens, under the same cap) or a number of optimizer
+    steps for every run. `static_input_lr` multiplies the rate of the input layer of the family `static` only
+    (`--input_lr_multiplier`; with the `static` input, its projection, the frozen rows being no parameters)."""
 
     body: str = 'lfm2'
     model_config: str = ''
@@ -724,6 +728,7 @@ class Recipe:
     static_input: str = STATIC_INPUTS[0]
     table: str = DEFAULT_TABLE
     warmup: str = WARMUP_RULE
+    static_input_lr: float = 1.0
 
     def __post_init__(self) -> None:
         if self.body not in BODIES:
@@ -747,12 +752,19 @@ class Recipe:
         if self.batch < 1:
             raise ValueError(f'batch must be at least 1 sequence per step, not {self.batch}')
         if self.warmup != WARMUP_RULE:
-            if not (self.warmup.isdecimal() and int(self.warmup) > 0):
+            prefix = f'{WARMUP_RULE}:'
+            count = self.warmup.removeprefix(prefix)
+            if not (count.isdecimal() and int(count) > 0):
                 raise ValueError(
-                    f'warmup must be {WARMUP_RULE!r} or a positive number of optimizer steps, not {self.warmup!r}'
+                    f'warmup must be {WARMUP_RULE!r}, {prefix}<K> for a positive integer K, or a positive number of '
+                    f'optimizer steps, not {self.warmup!r}'
                 )
-            # The tag hashes the text: 0200 written for 200 would name the same sweep twice.
-            object.__setattr__(self, 'warmup', str(int(self.warmup)))
+            # The tag hashes the text: 0200 written for 200, or tokens:1 for tokens, would name the same sweep twice.
+            text = f'{prefix}{int(count)}' if self.warmup.startswith(prefix) else str(int(count))
+            object.__setattr__(self, 'warmup', WARMUP_RULE if text == f'{prefix}1' else text)
+        object.__setattr__(self, 'static_input_lr', float(self.static_input_lr) + 0)
+        if not (math.isfinite(self.static_input_lr) and self.static_input_lr > 0):
+            raise ValueError(f'static_input_lr must be a positive number, not {self.static_input_lr}')
         for name, first in OPTIMISATION_DEFAULTS.items():
             # The tag hashes the printed value: 0 and -0.0 written for 0.0 would name the same sweep twice.
             object.__setattr__(self, name, type(first)(getattr(self, name)) + 0)
@@ -773,8 +785,18 @@ class Recipe:
             changed['table'] = self.table
         if self.warmup != WARMUP_RULE:
             changed['warmup'] = self.warmup
+        if self.static_input_lr != 1:
+            changed['static_input_lr'] = self.static_input_lr
         text = json.dumps([*fields, changed] if changed else fields)
         return 'r' + hashlib.sha256(text.encode()).hexdigest()[:6]
+
+    @property
+    def warmup_multiple(self) -> int | None:
+        """K of the token rule (1 for `tokens`), or None when the warmup is a number of optimizer steps."""
+        if self.warmup == WARMUP_RULE:
+            return 1
+        prefix = f'{WARMUP_RULE}:'
+        return int(self.warmup.removeprefix(prefix)) if self.warmup.startswith(prefix) else None
 
     @property
     def static(self) -> Family:
@@ -797,11 +819,11 @@ class Recipe:
         return TOKENISATIONS[self.tokenisation_name]
 
     def require_default_input(self, grid: str) -> None:
-        """Refuse the recipe for `grid`, one outside `STATIC_INPUT_GRIDS`, unless StaticLM has the default input and
-        table.
+        """Refuse the recipe for `grid`, one outside `STATIC_INPUT_GRIDS`, unless StaticLM has the default input,
+        table and input rate.
 
         Raises:
-            ValueError: StaticLM's input or table is not the default.
+            ValueError: StaticLM's input, table or input rate is not the default.
         """
         if self.static_input != STATIC_INPUTS[0]:
             raise ValueError(
@@ -812,6 +834,11 @@ class Recipe:
             raise ValueError(
                 f'{grid} compares StaticLM with families built on potion-base-8M: another table (here {self.table}) '
                 f'is for {", ".join(STATIC_INPUT_GRIDS)}'
+            )
+        if self.static_input_lr != 1:
+            raise ValueError(
+                f"{grid} compares StaticLM with families at the body's rate: another input rate (here "
+                f'{self.static_input_lr:g}) is for {", ".join(STATIC_INPUT_GRIDS)}'
             )
 
     def optimisation_flags(self) -> str:
@@ -987,13 +1014,20 @@ def run_flags(
     batch = (
         f' --per_device_train_batch_size {micro} --gradient_accumulation_steps {recipe.batch // (micro * processes)}'
     )
-    if recipe.warmup == WARMUP_RULE:  # a number of tokens, the same at every batch and context
-        warmup_tokens = warmup_steps(size, stored // BATCH, recipe.body, recipe.static) * TOKENS_PER_STEP
+    multiple = recipe.warmup_multiple
+    if multiple is not None:  # a number of tokens, the same at every batch and context
+        warmup_tokens = warmup_steps(size, stored // BATCH, recipe.body, recipe.static, multiple) * TOKENS_PER_STEP
         warmup = max(1, warmup_tokens // (recipe.batch * recipe.context))
     else:
         warmup = int(recipe.warmup)
     if warmup >= total:
         raise ValueError(f'a warmup of {warmup} steps does not end within the {total} steps of the run at {size.name}')
+    kind, _, share = recipe.schedule.partition(':')
+    if recipe.warmup != WARMUP_RULE and kind == 'wsd' and warmup + round(float(share) * total) > total:
+        raise ValueError(
+            f'a warmup of {warmup} steps runs into the decay of {recipe.schedule} over the {total} steps of the run '
+            f'at {size.name}'
+        )
     speed = A100_SPEED[recipe.body]
     first = first_step_for(
         total,
@@ -1043,6 +1077,15 @@ def _cell_grid(
         raise ValueError(f'{without_donor} start from a donor run: write them with grid column --donor')
     if recipe.static_input != 'static' and set(families) & set(INIT_FAMILIES):
         raise ValueError(f'{INIT_FAMILIES} change the start of StaticLM with the static input: --static_input static')
+    if recipe.static_input_lr != 1 and 'static' in families:
+        if input_lr_multipliers:
+            raise ValueError(
+                f'the recipe sets the input rate of static ({recipe.static_input_lr:g}): an inlr axis would give its '
+                'runs a second one'
+            )
+        if set(families) & set(INIT_FAMILIES):
+            # They are StaticLM with another start, held against it: at the body's input rate they would differ twice.
+            raise ValueError(f'{INIT_FAMILIES} are compared with static: not with another input rate of static')
     multipliers: list[tuple[str | None, float]] = list((lr_multipliers or {}).items())
     multipliers = multipliers or [(None, 1.0)]
     rules: list[dict[str, Any]] = []
@@ -1054,6 +1097,8 @@ def _cell_grid(
                 lr = rate(size, family) * multiplier
                 gpus = (processes or {}).get(size.name, 1)
                 flags = run_flags(size, budget, lr, recipe, registry[family], max_steps, downstream, gpus)
+                if family == 'static' and recipe.static_input_lr != 1:
+                    flags += f' --input_lr_multiplier {recipe.static_input_lr}'
                 rules.append({'when': when, 'flags': flags})
     axes: dict[str, dict[str, str]] = {'family': dict.fromkeys(families, ''), 'size': {s.name: '' for s in sizes}}
     if lr_multipliers:
@@ -1668,7 +1713,14 @@ def main(argv: list[str] | None = None) -> None:
     grid.add_argument(
         '--warmup',
         default=Recipe.warmup,
-        help="tokens (min(StaticLM's trained tokens, 20%% of the run)) or a number of optimizer steps.",
+        help="tokens (min(StaticLM's trained tokens, 20%% of the run)), tokens:K (K times those tokens, the same "
+        'cap) or a number of optimizer steps.',
+    )
+    grid.add_argument(
+        '--static_input_lr',
+        type=float,
+        default=Recipe.static_input_lr,
+        help='The rate of the input layer of the family static over the rest (--input_lr_multiplier; 1: no flag).',
     )
     grid.add_argument(
         '--extend', nargs='+', default=[], help='Sweep steps past an end: <family>:<size>:<high|low>, once per step.'
@@ -1736,6 +1788,7 @@ def main(argv: list[str] | None = None) -> None:
             static_input=args.static_input,
             table=args.table,
             warmup=args.warmup,
+            static_input_lr=args.static_input_lr,
         )
         recipe.schedule_flags(1)  # fails here on a malformed schedule
         if args.kind not in STATIC_INPUT_GRIDS:
