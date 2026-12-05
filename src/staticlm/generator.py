@@ -11,6 +11,7 @@ from transformers import AutoConfig, AutoTokenizer, DynamicCache, GenerationConf
 
 from staticlm.backend.onnx import OnnxBackend
 from staticlm.models.static_lm import StaticLMForCausalLM
+from staticlm.special_tokens import text_boundary_tokens
 
 
 class GenerationBackend(Protocol):
@@ -413,6 +414,10 @@ class StaticLMTextGenerator:
     ) -> None:
         self.generator, self.tokenizer = generator, tokenizer
         self.preprocess, self.postprocess = preprocess, postprocess
+        start = text_boundary_tokens(tokenizer).start
+        self.start_ids: list[int] = [] if start is None else [start]
+        """What `encode` puts before every prompt: the token the tokenizer puts before a text in training
+        (`[CLS]` for the potion tokenizers, the BOS of a Llama one), or nothing."""
 
     @classmethod
     def from_pretrained(
@@ -435,7 +440,8 @@ class StaticLMTextGenerator:
         return cls(generator, tokenizer, preprocess=preprocess, postprocess=postprocess)
 
     def encode(self, prompts: list[str]) -> list[list[int]]:
-        """The token ids of each prompt after `preprocess`, without special tokens.
+        """The token ids of each prompt after `preprocess`, as a training text begins: `start_ids`, then the prompt's
+        tokens, without the end token that the tokenizer would put after a text.
 
         Raises:
             TypeError: `preprocess` returned something other than a `str`.
@@ -443,7 +449,7 @@ class StaticLMTextGenerator:
         if self.preprocess is not None:
             prompts = [_checked(self.preprocess, 'preprocess', self.preprocess(prompt)) for prompt in prompts]
         ids: list[list[int]] = self.tokenizer(prompts, add_special_tokens=False)['input_ids']
-        return ids
+        return [[*self.start_ids, *row] for row in ids]
 
     def decode(self, prompt: str, prompt_ids: list[int], new_ids: list[int]) -> str:
         """The text that `new_ids`, without an end token, add to `prompt_ids`, after `postprocess`. `prompt` is the

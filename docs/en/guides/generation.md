@@ -3,14 +3,19 @@
 `StaticLMGenerator` generates text with a saved `StaticLMForCausalLM` on a backend you pick by name. The `onnx` backend runs the model exported to ONNX in ONNX Runtime, which makes a decode step faster on a CPU than PyTorch and, for a float32 checkpoint, gives the same greedy tokens.
 
 ```python
+import numpy as np
 from transformers import AutoTokenizer
 
 from staticlm import StaticLMGenerator
+from staticlm.special_tokens import text_boundary_tokens
 
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx')
-# Without [SEP] at the end of the prompt, which the tokenizer adds by default.
-ids = tokenizer(['The weather is'], add_special_tokens=False, return_tensors='np')['input_ids']
+# As a training text begins: the token the tokenizer puts before a text ([CLS] for potion, none for
+# GPT-2's), then the prompt, without the [SEP] the tokenizer would put after it.
+start = text_boundary_tokens(tokenizer).start
+prompt = tokenizer('The weather is', add_special_tokens=False)['input_ids']
+ids = np.array([prompt if start is None else [start, *prompt]])
 print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 ```
 
@@ -48,7 +53,7 @@ text_generator = StaticLMTextGenerator.from_pretrained(
 print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 ```
 
-In order, a prompt goes through `preprocess`, then the tokenizer without special tokens (its normalizer lower-cases it); the model continues it; the new tokens up to the end token are decoded as what they add to the decoded prompt, with `skip_special_tokens=True`, so that WordPiece's spaces and joined word pieces are in place; and that text goes through `postprocess`. The call returns one completion per prompt, without the prompt. Without `preprocess` and `postprocess`, the text is exactly what the tokenizer and `generate` calls at the top of this page give, decoded that way. Each function takes and returns one `str`; one that returns another type raises `TypeError`, which names it. The call takes the arguments of `generate` (`do_sample`, `temperature`, `top_k`, `top_p`, `eos_token_id`, `seed`); prompts of one token length are generated as one batch, as on the server.
+In order, a prompt goes through `preprocess`, then the tokenizer without special tokens (its normalizer lower-cases it), and gets the token the tokenizer puts before every training text in front (`[CLS]` for potion, the BOS of a Llama tokenizer, nothing for GPT-2's; never the end token); the model continues it; the new tokens up to the end token are decoded as what they add to the decoded prompt, with `skip_special_tokens=True`, so that WordPiece's spaces and joined word pieces are in place; and that text goes through `postprocess`. The call returns one completion per prompt, without the prompt. Without `preprocess` and `postprocess`, the text is exactly what the tokenizer and `generate` calls at the top of this page give, decoded that way. Each function takes and returns one `str`; one that returns another type raises `TypeError`, which names it. The call takes the arguments of `generate` (`do_sample`, `temperature`, `top_k`, `top_p`, `eos_token_id`, `seed`); prompts of one token length are generated as one batch, as on the server.
 
 What the functions are not:
 

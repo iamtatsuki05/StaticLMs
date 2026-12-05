@@ -3,14 +3,19 @@
 `StaticLMGenerator` は、保存した `StaticLMForCausalLM` で、名前で選んだ backend を使って文を生成します。`onnx` の backend は ONNX に書き出したモデルを ONNX Runtime で動かすもので、CPU での decode の 1 step が PyTorch より速く、float32 の checkpoint なら greedy で同じトークン列を返します。
 
 ```python
+import numpy as np
 from transformers import AutoTokenizer
 
 from staticlm import StaticLMGenerator
+from staticlm.special_tokens import text_boundary_tokens
 
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx')
-# tokenizer が既定で付ける [SEP] を prompt の末尾に付けない。
-ids = tokenizer(['The weather is'], add_special_tokens=False, return_tensors='np')['input_ids']
+# 学習のテキストと同じ始まり方にする: tokenizer がテキストの前に付けるトークン(potion では [CLS]、
+# GPT-2 の tokenizer ではなし)、続けて prompt。後ろに付く [SEP] は付けない。
+start = text_boundary_tokens(tokenizer).start
+prompt = tokenizer('The weather is', add_special_tokens=False)['input_ids']
+ids = np.array([prompt if start is None else [start, *prompt]])
 print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 ```
 
@@ -48,7 +53,7 @@ text_generator = StaticLMTextGenerator.from_pretrained(
 print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 ```
 
-処理の順は次のとおりです。prompt は `preprocess` を通り、特殊トークンなしで tokenizer にかけられます(tokenizer の normalizer が小文字にします)。モデルがその続きを生成し、終了トークンまでの新しいトークンを、decode した prompt に加わる文字列として `skip_special_tokens=True` で decode します。こうすると WordPiece の空白や単語の断片のつながりが正しくなります。その文字列が `postprocess` を通ります。返り値は prompt ごとに 1 つの completion で、prompt は含みません。`preprocess` と `postprocess` を渡さなければ、このページの冒頭の tokenizer と `generate` の呼び出しを同じ方法で decode した文字列と完全に同じです。どちらの関数も `str` を 1 つ受け取って 1 つ返します。ほかの型を返すと、その関数の名前を挙げた `TypeError` になります。呼び出しには `generate` の引数(`do_sample`、`temperature`、`top_k`、`top_p`、`eos_token_id`、`seed`)を渡せます。トークン数が同じ prompt は、サーバと同じく 1 つの batch で生成します。
+処理の順は次のとおりです。prompt は `preprocess` を通り、特殊トークンなしで tokenizer にかけられます(tokenizer の normalizer が小文字にします)。その前に、学習のテキストの前に tokenizer が付けるトークンを置きます(potion では `[CLS]`、Llama の tokenizer では BOS、GPT-2 の tokenizer ではなし。終了トークンは付けません)。モデルがその続きを生成し、終了トークンまでの新しいトークンを、decode した prompt に加わる文字列として `skip_special_tokens=True` で decode します。こうすると WordPiece の空白や単語の断片のつながりが正しくなります。その文字列が `postprocess` を通ります。返り値は prompt ごとに 1 つの completion で、prompt は含みません。`preprocess` と `postprocess` を渡さなければ、このページの冒頭の tokenizer と `generate` の呼び出しを同じ方法で decode した文字列と完全に同じです。どちらの関数も `str` を 1 つ受け取って 1 つ返します。ほかの型を返すと、その関数の名前を挙げた `TypeError` になります。呼び出しには `generate` の引数(`do_sample`、`temperature`、`top_k`、`top_p`、`eos_token_id`、`seed`)を渡せます。トークン数が同じ prompt は、サーバと同じく 1 つの batch で生成します。
 
 この 2 つの関数は、次のものとは別です。
 

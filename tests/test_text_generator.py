@@ -2,13 +2,15 @@
 decoding."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import numpy as np
 import pytest
 from transformers import AutoTokenizer, BertTokenizer
 
 from staticlm import StaticLMGenerator, StaticLMTextGenerator
-from tests import text_processors
+from staticlm.special_tokens import text_boundary_tokens
+from tests import text_processors, tokenizer_families
 from tests.backend.models import V, save_model
 from tests.text_data import save_tokenizer
 
@@ -34,7 +36,7 @@ def _guide(path: Path, prompt: str, max_new_tokens: int, backend: str = 'torch',
     `staticlm serve` returned as a choice's text before `StaticLMTextGenerator`."""
     tokenizer = AutoTokenizer.from_pretrained(path)
     generator = StaticLMGenerator.from_pretrained(str(path), backend=backend)
-    ids = tokenizer([prompt], add_special_tokens=False, return_tensors='np')['input_ids']
+    ids = np.array([[tokenizer.cls_token_id, *tokenizer(prompt, add_special_tokens=False)['input_ids']]])
     new = generator.generate(ids, max_new_tokens=max_new_tokens, **settings)[0, ids.shape[1] :].tolist()
     ends = set(generator.end_ids(settings.get('eos_token_id')).tolist())
     if any(token in ends for token in new):
@@ -56,7 +58,9 @@ def test_without_processors_the_text_is_that_of_the_guide(model: Path, backend: 
 
     assert texts == [_guide(model, prompt, 12, backend, **settings)[1] for prompt in PROMPTS]
     tokenizer = AutoTokenizer.from_pretrained(model)
-    assert text_generator.encode(PROMPTS) == tokenizer(PROMPTS, add_special_tokens=False)['input_ids']
+    assert text_generator.encode(PROMPTS) == [
+        [2, *ids] for ids in tokenizer(PROMPTS, add_special_tokens=False)['input_ids']
+    ]
 
 
 def test_a_list_of_prompts_gives_one_completion_each_in_order(model: Path) -> None:
@@ -135,3 +139,15 @@ def test_a_processor_that_returns_no_text_is_a_type_error_that_names_it(model: P
 
     with pytest.raises(TypeError, match=match):
         text_generator(PROMPTS[0], max_new_tokens=2)
+
+
+@pytest.mark.parametrize('family', tokenizer_families.FAMILIES)
+def test_a_prompt_begins_as_a_training_text_begins(tmp_path: Path, family: str) -> None:
+    tokenizer = tokenizer_families.save(family, tmp_path)
+    text_generator = StaticLMTextGenerator(cast(StaticLMGenerator, None), tokenizer)
+
+    trained = tokenizer('w1 w2')['input_ids']
+    end = text_boundary_tokens(tokenizer).end
+
+    # The ids of a training text, less the end token: [CLS] or a BOS first where the tokenizer puts one.
+    assert text_generator.encode(['w1 w2']) == [trained if end is None else trained[:-1]]
