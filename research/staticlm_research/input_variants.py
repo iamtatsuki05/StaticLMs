@@ -27,6 +27,8 @@ And the N-gram inputs of the round-3 pilot B (`p1-arch-exploration-3.md`), `Ngra
 
 The subsets are the token ids of `input_subsets.json`, written by `research/tools/input_subsets.py` for
 potion-base-8M and FineWeb `sample/10BT/000_00000.parquet`.
+
+The RWKV-8 inputs `static_rosa`, `static_rosa_learned` and `static_ids` are described in `staticlm_research.rwkv8`.
 """
 
 import json
@@ -46,6 +48,7 @@ from staticlm.models.static_lm.modeling_static_lm import (
     ProjectedInput,
     TableUse,
 )
+from staticlm_research.rwkv8 import IdsInput, RosaInput
 from staticlm_research.scaling import NGRAM_ROWS, NGRAM_WIDTH
 
 SUBSETS_FILE = Path(__file__).with_name('input_subsets.json')
@@ -262,6 +265,9 @@ INPUT_VARIANTS: dict[str, InputSpec] = {
     'static_norm': InputSpec(TableUse.READ, partial(NormedInput, rows='scaled', small=False)),
     'static_small_ngram': InputSpec(TableUse.READ, partial(NgramInput, trained=True)),
     'static_small_ngram_frozen': InputSpec(TableUse.READ, partial(NgramInput, trained=False)),
+    'static_rosa': InputSpec(TableUse.READ, partial(RosaInput, learned=False)),
+    'static_rosa_learned': InputSpec(TableUse.READ, partial(RosaInput, learned=True)),
+    'static_ids': InputSpec(TableUse.READ, IdsInput),
 }
 """The input variants, by the name `config.input_embedding` gives."""
 
