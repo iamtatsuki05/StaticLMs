@@ -308,3 +308,12 @@ def test_the_ordinary_model_at_half_a_trillion_reads_every_flagship_directory_on
     with pytest.raises(SystemExit):
         main(['grid', 'column', '--budget', '1.41', '--lr_fit', str(fit), '--gpus', '1', *recipe])
     assert 'does not take --gpus' in capsys.readouterr().err
+
+
+def test_the_committed_flagship_table_names_only_relative_directories_and_counts() -> None:
+    table = json.loads((ROOT / 'research/config/grid/token_blocks_flagship.json').read_text())
+    assert set(table) == {'manifest_sha256', 'directories'}  # the repository is public: nothing else rides along
+    for entry in table['directories']:
+        assert set(entry) == {'name', 'source', 'excluded', 'blocks', 'directory'}
+        for path in (entry['source'], entry['directory']):
+            assert not Path(path).is_absolute() and '..' not in Path(path).parts and '~' not in path

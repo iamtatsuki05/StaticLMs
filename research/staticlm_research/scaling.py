@@ -1851,6 +1851,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     if ignored:
         parser.error(f'grid {args.kind} does not take {", ".join("--" + name for name in ignored)}')
+    gpus = args.gpus or 2  # the flagship's
     if args.kind == 'lr_sweep':
         out = lr_sweep_grid(args.budget, recipe, families, tuple(args.extend))
     elif args.kind == 'canary':
@@ -1890,9 +1891,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.kind == 'ablation':
             out = ablation_grid(fit, tuple(args.seeds or (0, 1, 2)), recipe)
         elif args.kind == 'flagship':
-            out = flagship_grid(
-                fit, recipe, tuple(args.families or ('static',)), (args.sizes or ['S3'])[0], args.gpus or 2
-            )
+            out = flagship_grid(fit, recipe, tuple(args.families or ('static',)), (args.sizes or ['S3'])[0], gpus)
         else:
             sizes = [SIZE[name] for name in args.sizes] if args.sizes else SIZES
             out = column_grid(
@@ -1911,8 +1910,8 @@ def main(argv: list[str] | None = None) -> None:
     # The arguments, not the command line: --lr_fit names a file of the machine.
     budget = '' if args.kind in ('canary', 'ablation', 'objective', 'flagship') else f' --budget {args.budget}'
     donor = f' --donor {args.donor}' if args.donor else ''
-    gpus = f' --gpus {args.gpus or 2}' if args.kind == 'flagship' else ''
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget}{donor}{gpus} {recipe}')
+    split = f' --gpus {gpus}' if args.kind == 'flagship' else ''
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget}{donor}{split} {recipe}')
     print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
