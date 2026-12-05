@@ -1,6 +1,7 @@
 import itertools
 import json
 import math
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pytest
 import yaml
 from transformers import LlamaConfig, LlamaModel
 
-from staticlm_research import scaling
+from staticlm_research import block_grid, scaling
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
     ABLATION_FAMILIES,
@@ -636,3 +637,118 @@ def test_every_split_keeps_the_step_whatever_the_gpus() -> None:
                     micro = int(flags.split('--per_device_train_batch_size ')[1].split()[0])
                     accumulation = int(flags.split('--gradient_accumulation_steps ')[1].split()[0])
                     assert micro * accumulation * gpus == batch, (context, batch, gpus, size.name)
+
+
+def _flag(flags: str, name: str) -> str:
+    return flags.split(f'--{name} ')[1].split()[0]
+
+
+def test_staticlm_s_input_is_part_of_the_recipe_only_where_it_changes() -> None:
+    long = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    assert long.tag == replace(long, static_input='static_small').tag == 'r979d1d'  # the 2,048 sweep keeps its names
+    assert Recipe(static_input='static_small').tag == 'r78fb0b'
+    tags = {replace(long, static_input=name).tag for name in ('static_small', 'static', 'static_norm')}
+    assert len(tags) == 3
+    with pytest.raises(ValueError, match="StaticLM's inputs"):
+        Recipe(static_input='learned')
+
+
+def test_a_column_of_the_frozen_input_warms_both_families_up_on_its_count() -> None:
+    recipe = Recipe(body='llama', schedule='cosine:0.1', context=2048, static_input='static')
+    fit = {
+        'recipe_tag': 'rc9fd71',  # the sweep of the frozen input
+        'static': {'slope': -0.36, 'intercept': -1.0},
+        'twin': {'slope': -0.5, 'intercept': 0.0},
+    }
+    trained = {'S0': 4_235_608, 'S3': 15_706_648, 'S7': 107_858_264}  # body + 257 d + the output layer
+    warmup = {'S0': 16, 'S3': 60, 'S7': 411}  # 23, 67 and 418 with the learned 64-wide rows
+    runs = {r.name: r.flags for r in expand(column_grid('1.41', fit, recipe=recipe, sizes=[SIZE[s] for s in trained]))}
+    default = Recipe(body='llama', schedule='cosine:0.1', context=2048)
+    assert recipe.tag == 'rc9fd71'
+    old = {**fit, 'recipe_tag': default.tag}
+    before = {
+        r.name: r.flags for r in expand(column_grid('1.41', old, recipe=default, sizes=[SIZE[s] for s in trained]))
+    }
+    assert len(runs) == 6 and runs.keys().isdisjoint(before)
+    for name, flags in runs.items():
+        family, size = name.split('_')[4:6]
+        assert int(_flag(flags, 'warmup_steps')) == warmup[size]
+        if family == 'static':
+            assert _flag(flags, 'config_overrides') == 'input_embedding=static,output_embedding=learned'
+            assert recipe.static.trainable(SIZE[size], 'llama') == trained[size]
+            expected = math.exp(-1.0 - 0.36 * math.log(trained[size]))
+        else:
+            assert _flag(flags, 'config_overrides') == 'input_embedding=learned,output_embedding=learned'
+            expected = math.exp(-0.5 * math.log(FAMILIES['twin'].trainable(SIZE[size], 'llama')))
+            assert flags.replace(f'--warmup_steps {warmup[size]} ', '') == re.sub(
+                r'--warmup_steps \d+ ', '', before[name.replace(recipe.tag, default.tag)]
+            )  # the twin's run changes by its warmup only
+        assert _rate(flags) == pytest.approx(expected, rel=1e-3)
+    with pytest.raises(ValueError, match='fitted on the sweep of recipe r979d1d'):
+        column_grid('1.41', old, recipe=recipe)  # a rate measured with the other input is never read
+
+
+def test_the_command_line_input_reaches_a_column_and_the_longest_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps({law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}))
+    table = {'directories': [{'name': f'flagship_{i:03d}', 'blocks': 1_400_000} for i in range(700)]}
+    (tmp_path / 'table.json').write_text(json.dumps(table))
+    monkeypatch.setattr(scaling, 'FLAGSHIP_TABLE', tmp_path / 'table.json')
+    common = ['--body', 'llama', '--schedule', 'cosine:0.1', '--context', '2048', '--lr_fit', str(fit)]
+    tag = Recipe(body='llama', schedule='cosine:0.1', context=2048, static_input='static').tag
+    for kind in (['flagship'], ['column', '--budget', '1.41', '--sizes', 'S0', '--families', 'static']):
+        main(['grid', *kind, *common, '--static_input', 'static'])
+        (run,) = expand(yaml.safe_load(capsys.readouterr().out))
+        assert f'_{tag}_' in run.name and '--config_overrides input_embedding=static,' in run.flags
+    with pytest.raises(SystemExit):
+        main(['grid', 'column', *common, '--static_input', 'learned'])
+
+
+def test_a_sweep_and_a_canary_centre_on_the_count_of_the_recipes_input() -> None:
+    recipe = Recipe(static_input='static')
+    centre = 3e-3 * (recipe.static.trainable(SIZES[2]) / 12.85e6) ** -0.36
+    assert recipe.static.trainable(SIZES[2]) < FAMILIES['static'].trainable(SIZES[2])  # the 64-wide rows are gone
+    sweep = {r.name: r.flags for r in expand(lr_sweep_grid(recipe=recipe))}
+    canary = {r.name: r.flags for r in expand(canary_grid(['static', 'twin'], recipe=recipe))}
+    for family in ('static', 'twin'):
+        assert _rate(sweep[f'p1lr_d0.353_{recipe.tag}_{family}_S2_x1_s0']) == pytest.approx(centre, rel=1e-3)
+        assert _rate(canary[f'p1canary300_{recipe.tag}_{family}_S2_s0']) == pytest.approx(centre, rel=1e-3)
+
+
+def test_the_normed_input_trains_its_projection_and_the_norms_gain_and_bias() -> None:
+    for size in (SIZES[0], SIZES[7]):
+        d = size.d_model
+        body_and_output = size.body() + d * VOCAB + VOCAB
+        assert Recipe(static_input='static_norm').static.trainable(size) - body_and_output == (256 + 3) * d
+
+
+def test_the_grids_that_compare_with_the_first_input_refuse_another(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recipe = Recipe(body='llama', schedule='cosine:0.1', static_input='static')
+    fit = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
+    message = 'is for lr_sweep, column, flagship, canary'
+    for build in (
+        lambda: ablation_grid(fit, recipe=recipe),
+        lambda: objective_grid(recipe=recipe),
+        lambda: scaling.arch2_grid(['static', 'twin'], recipe=recipe),
+        lambda: scaling.arch3_grid(['static', 'twin'], recipe=recipe),
+        lambda: block_grid.grid('q1', fit, recipe),
+    ):
+        with pytest.raises(ValueError, match=message):
+            build()
+    path = tmp_path / 'fit.json'
+    path.write_text(json.dumps(fit))
+    for kind in (
+        ['ablation', '--lr_fit', str(path)],
+        ['objective'],
+        ['arch2', '--families', 'static'],
+        ['arch3', '--families', 'static'],
+    ):
+        with pytest.raises(SystemExit):
+            main(['grid', *kind, '--static_input', 'static'])
+        assert message in capsys.readouterr().err
+    main(['grid', 'canary', '--families', 'static', '--static_input', 'static'])  # a grid that takes it
+    assert 'input_embedding=static,' in capsys.readouterr().out
