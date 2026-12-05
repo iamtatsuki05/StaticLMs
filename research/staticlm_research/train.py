@@ -323,7 +323,9 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         # Strict: a missing, unexpected or reshaped tensor is an error.
         model.load_state_dict(start.state_dict())
     if args.transplant_from is not None:
-        taken = transplant_first_layer(model, args.transplant_from, bool(args.freeze_transplant))
+        taken = transplant_first_layer(
+            model, args.transplant_from, bool(args.freeze_transplant), bool(args.transplant_layer_only)
+        )
         logger.info(f'took {len(taken)} tensors from {args.transplant_from}, frozen: {args.freeze_transplant}')
     if data_args.packing:
         if args.next_chunk_loss_weight is not None:
