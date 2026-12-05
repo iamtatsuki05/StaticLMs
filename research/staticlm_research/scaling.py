@@ -440,6 +440,9 @@ INPUTS = {
         lambda d, v, w: v * SMALL_DIM + (w + SMALL_DIM + 1) * d,
         f'--static_model_name_or_path {NORMPERM_TABLE}',
     ),
+    'static_normperm': Layer(
+        'input_embedding=static', lambda d, v, w: (w + 1) * d, f'--static_model_name_or_path {NORMPERM_TABLE}'
+    ),
     'small_only': Layer('input_embedding=small_only', lambda d, v, w: v * SMALL_DIM + (SMALL_DIM + 1) * d),
     # The norm after the projection adds a gain and a bias of width d.
     'small_only_norm': Layer('input_embedding=small_only_norm', lambda d, v, w: v * SMALL_DIM + (SMALL_DIM + 3) * d),
@@ -534,6 +537,8 @@ FAMILIES = {
     ),
     'tied': Family('learned', 'tied', law='tied'),  # E2b: the twin with one table for input and output
     'normperm': Family('static_small_normperm', law='static'),  # E3: rows permuted within strata of row length
+    # E3 on the `static` input: StaticLM of a `--static_input static` recipe with the permuted table.
+    'static-normperm': Family('static_normperm', law='static'),
     # The ablations (E7): one part of StaticLM changed at a time.
     'static-init': Family('static_init', law='twin'),
     'small-only': Family('small_only'),
@@ -627,7 +632,7 @@ INIT_FAMILIES = (
 ABLATION_FAMILIES = tuple(
     name
     for name in FAMILIES
-    if name not in ('trained', 'tied', 'normperm', 'llama-twin')
+    if name not in ('trained', 'tied', 'normperm', 'static-normperm', 'llama-twin')
     and name not in OBJECTIVE_FAMILIES
     and name not in ARCH2_FAMILIES
     and name not in ARCH2_PROBES
@@ -1096,6 +1101,8 @@ def _cell_grid(
         raise ValueError(f'{without_donor} start from a donor run: write them with grid column --donor')
     if recipe.static_input != 'static' and set(families) & set(INIT_FAMILIES):
         raise ValueError(f'{INIT_FAMILIES} change the start of StaticLM with the static input: --static_input static')
+    if recipe.static_input != 'static' and 'static-normperm' in families:
+        raise ValueError('static-normperm permutes the table of StaticLM with the static input: --static_input static')
     if recipe.static_input_lr != 1:
         if 'static' not in families:
             # The option would rename the runs without changing one of them.
@@ -1108,6 +1115,9 @@ def _cell_grid(
         if set(families) & set(INIT_FAMILIES):
             # They are StaticLM with another start, held against it: at the body's input rate they would differ twice.
             raise ValueError(f'{INIT_FAMILIES} are compared with static: not with another input rate of static')
+        if 'static-normperm' in families:
+            # It differs from static by its table alone; the input rate goes to static only.
+            raise ValueError('static-normperm is compared with static: not with another input rate of static')
     multipliers: list[tuple[str | None, float]] = list((lr_multipliers or {}).items())
     multipliers = multipliers or [(None, 1.0)]
     rules: list[dict[str, Any]] = []

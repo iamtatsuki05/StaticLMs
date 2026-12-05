@@ -26,9 +26,11 @@ from staticlm_research.scaling import (
     ARCH2_PROBES,
     FAMILIES,
     INIT_FAMILIES,
+    NORMPERM_TABLE,
     SIZE,
     VOCAB,
     Recipe,
+    canary_grid,
     column_grid,
 )
 from staticlm_research.stratified_table import strata, stratified_permutation, write
@@ -40,6 +42,8 @@ from tests.text_data import save_tokenizer
 
 REPOSITORY = Path(__file__).parents[2]
 FIT = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin', 'tied')}
+DEFAULT_RECIPE = Recipe()
+STATIC_INPUT_RECIPE = Recipe(static_input='static')
 
 
 @pytest.fixture
@@ -57,10 +61,11 @@ def _flag(flags: list[str], name: str) -> str | None:
     return values[-1] if values else None
 
 
-def _grid_model(family: str, size: str) -> StaticLMForCausalLM:
-    """The model the grid's flags of `family` at `size` build, on the meta device, as `build_model` builds it from
-    the run's config file and overrides (tables of zeros in place of the static models)."""
-    run = next(run for run in expand(column_grid('0.706', FIT, families=[family])) if f'_{size}_' in run.name)
+def _grid_model(family: str, size: str, recipe: Recipe) -> StaticLMForCausalLM:
+    """The model the grid's flags of `family` at `size` under `recipe` build, on the meta device, as `build_model`
+    builds it from the run's config file and overrides (tables of zeros in place of the static models)."""
+    grid = column_grid('0.706', FIT, recipe=recipe, families=[family])
+    run = next(run for run in expand(grid) if f'_{size}_' in run.name)
     flags = shlex.split(run.flags)
     config_name = _flag(flags, 'config_name')
     assert config_name is not None and config_name.startswith('code/')
@@ -83,6 +88,7 @@ FROZEN = {
     'factored': set(),
     'tied': set(),
     'normperm': {'model.static_table'},
+    'static-normperm': {'model.static_table'},
     'static-init': set(),
     'small-only': set(),
     'static-frozen': {'model.static_table'},
@@ -116,6 +122,7 @@ TRAINED_INPUT = {
     'factored': {'proj.weight', 'proj.bias', 'small.weight', 'norm.weight', 'norm.bias'},
     'static-norm': {'proj.weight', 'proj.bias', 'norm.weight', 'norm.bias'},
     'normperm': {'proj.weight', 'proj.bias', 'small.weight'},
+    'static-normperm': {'proj.weight', 'proj.bias'},
     'tied': {'embedding.weight'},
 }
 """The trained parameters of the new input layers: E trainable in `trained`, no static rows in `factored`."""
@@ -123,10 +130,11 @@ TRAINED_INPUT = {
 
 @pytest.mark.usefixtures('registered')
 @pytest.mark.parametrize('size', ['S0', 'S2'])
-# The start families (INIT_FAMILIES) need StaticLM's static input: tests/test_init_transplant.py counts them.
+# The start families (INIT_FAMILIES) need StaticLM's static input: tests/test_init_transplant.py counts them;
+# static-normperm is built under STATIC_INPUT_RECIPE.
 @pytest.mark.parametrize('family', sorted(set(FAMILIES) - set(INIT_FAMILIES)))
 def test_a_familys_count_and_frozen_tables_are_those_of_the_model_its_flags_build(family: str, size: str) -> None:
-    model = _grid_model(family, size)
+    model = _grid_model(family, size, STATIC_INPUT_RECIPE if family == 'static-normperm' else DEFAULT_RECIPE)
 
     trained = sum(p.numel() for p in model.parameters() if p.requires_grad)
     assert FAMILIES[family].trainable(SIZE[size]) == trained
@@ -146,6 +154,37 @@ def test_the_controls_differ_from_static_lm_by_their_definitions() -> None:
     assert static - FAMILIES['factored'].trainable(s2) == 256 * 256 - 2 * 256
     assert FAMILIES['twin'].trainable(s2) - FAMILIES['tied'].trainable(s2) == VOCAB * 256
     assert FAMILIES['normperm'].trainable(s2) == static
+    assert FAMILIES['static-normperm'].trainable(s2) == FAMILIES['static-frozen'].trainable(s2)
+
+
+def test_static_normperm_is_the_static_input_recipes_static_lm_but_for_the_table_it_reads() -> None:
+    grid = column_grid('0.706', FIT, recipe=STATIC_INPUT_RECIPE, families=['static', 'static-normperm'])
+    runs = {tuple(run.name.split('_')[4:6]): shlex.split(run.flags) for run in expand(grid)}
+
+    for size in ('S0', 'S2', 'S7'):
+        static, normperm = runs[('static', size)], runs[('static-normperm', size)]
+        revision = static.index('--static_model_revision')
+        # The recipe's StaticLM reads potion-base-8M at its revision; the control reads the permuted copy of it.
+        assert static[:revision] + static[revision + 2 :] == [
+            flag for flag in normperm if flag not in ('--static_model_name_or_path', NORMPERM_TABLE)
+        ]
+        assert _flag(normperm, 'static_model_name_or_path') == NORMPERM_TABLE
+        assert _flag(normperm, 'config_overrides') == 'input_embedding=static,output_embedding=learned'
+
+
+@pytest.mark.parametrize('static_input', ['static_small', 'static_norm'])
+def test_static_normperm_is_refused_beside_another_input_of_static_lm(static_input: str) -> None:
+    recipe = Recipe(static_input=static_input)
+    with pytest.raises(ValueError, match='--static_input static'):
+        column_grid('0.706', FIT, recipe=recipe, families=['static-normperm'])
+    with pytest.raises(ValueError, match='--static_input static'):
+        canary_grid(['static-normperm'], recipe=recipe)
+
+
+def test_static_normperm_is_refused_beside_another_input_rate_of_static_lm() -> None:
+    recipe = Recipe(static_input='static', static_input_lr=4)
+    with pytest.raises(ValueError, match='another input rate'):
+        column_grid('0.706', FIT, recipe=recipe, families=['static', 'static-normperm'])
 
 
 def _tiny(input_embedding: str, output_embedding: str = 'learned', text_type: str = 'llama') -> StaticLMForCausalLM:
@@ -390,7 +429,8 @@ def test_the_data_order_seed_and_the_initialisation_seed_act_independently(
 
 
 def test_a_familys_flags_name_its_layers_and_tables() -> None:
-    grid = column_grid('0.706', FIT, families=[f for f in FAMILIES if f not in INIT_FAMILIES], sizes=[SIZE['S0']])
+    families = [f for f in FAMILIES if f not in INIT_FAMILIES and f != 'static-normperm']
+    grid = column_grid('0.706', FIT, families=families, sizes=[SIZE['S0']])
     runs = {run.name.split('_')[4]: run.flags for run in expand(grid)}
     assert '--config_overrides input_embedding=static_small_trained,output_embedding=learned ' in runs['trained']
     assert '--config_overrides input_embedding=learned,output_embedding=tied ' in runs['tied']
