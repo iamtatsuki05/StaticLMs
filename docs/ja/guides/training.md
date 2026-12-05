@@ -23,19 +23,6 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 
 - 空のテキストと空白だけのテキストは飛ばします。`run_clm.py` ならそれぞれを `[CLS] [SEP]` にトークン化します。wikitext-2 の validation の split では、3,760 行のうち 1,299 行が空白です。
 - `add_special_tokens: false` にすると本文のトークンだけを残します。同梱の WikiText-103 の設定はこれを使い、ブロックを予備実験で学習した窓と同じにしています。
-
-### テキストの終わり
-
-因果言語モデルが生成を止めることを学ぶのは、学習データの各テキストが何かのトークンで終わっているときだけです。`staticlm train` はそのトークンを、tokenizer がテキストの前後に実際に付けるものから決めます。特殊トークンの名前からは決めません。名前と実際は一致しないことがあるからです。BERT の tokenizer は EOS を持たず、テキストを `[SEP]` で終えます。GPT-2 の tokenizer は EOS を持っていても何も付けません。Llama の tokenizer が EOS を付けるのは、`add_eos_token=True` で保存したときだけです。
-
-| tokenizer | テキストの前後 | モデルが学ぶ終了トークン |
-|---|---|---|
-| BERT WordPiece(potion) | `[CLS] text [SEP]` | `[SEP]` |
-| `add_eos_token=True` の Llama、T5 | `<s> text </s>`、`text </s>` | `</s>` |
-| GPT-2、既定の Llama | `text`、`<s> text` | なし。下のとおり止めます |
-| GPT-2 か Llama で `append_eos_token: true` | `text <eos>`、`<s> text </s>` | EOS |
-
-`add_special_tokens: true` で、テキストがどのトークンでも終わらない因果言語モデルを学習しようとすると、データを読む前に止めます。エラーには設定方法を書きます。1 つ目は `append_eos_token: true` で、各テキストの後ろに tokenizer の EOS を付けます。2 つ目は `tokenizer.add_eos_token = True` にして tokenizer を保存し直す方法です。これは、その設定で開始トークンを落とさずに EOS を付けられる tokenizer(GPT-2 のもの)のときだけ示します。3 つ目は `add_special_tokens: false` で、終了トークンなしで学習します。その場合、生成は `max_new_tokens` まで続きます。`append_eos_token` は、EOS を持たない tokenizer(potion の tokenizer)と、`add_special_tokens` ですでに各テキストが何かのトークンで終わるときには使えません。この設定はデータと一緒に記録します。token ブロックのディレクトリでは `token_blocks.json`、`train_sources` では学習の記録に書きます。書くのは true のときだけなので、この設定なしで作ったディレクトリのファイルは、以前の版が書き、読めるものと同じです。
 - ブロックに残すのは `input_ids` だけで、tokenizer の `attention_mask` と `token_type_ids` は残しません。どのブロックも埋まっているので mask はすべて 1 になり、GPT-2 の Transformer は `token_type_ids` を渡すと token type の埋め込みを足してしまうためです。`run_clm.py` のブロックは `input_ids` のコピーである `labels` も持ちますが、StaticLM では collator が batch ごとにそのコピーを作るので、キャッシュにはブロックを 1 回だけ書きます。
 - `block_size` の既定値はモデルの Transformer の `max_position_embeddings`(同梱の言語モデルでは 512)で、これを超える値は指定できません。`run_clm.py` は tokenizer の `model_max_length` を使い、1,024 で頭打ちにします。
 - ファイルは `.parquet`(FineWeb)でも構いません。`dataset_name` とファイルを一緒に指定すると、ファイルを無視するのではなくエラーにします。`train_file` と `validation_file` は別々に読むので、評価しない run は validation のファイルを読みません。
@@ -46,6 +33,19 @@ optimizer の 1 step で見るトークン数は `per_device_train_batch_size x 
 捨てる余りの量は、テキストが 1,000 個ずつの batch にどう分かれるかで変わります(`preprocessing_num_workers` もテキストをその数の連続した shard に分けるので影響します)。平均すると 1 batch あたり半ブロックを捨てます。FineWeb の 1,048,581 文書(約 706M トークン)のファイルなら、約 1,049 batch x 256 = 270k トークン、つまりトークンの 0.04% です(見積もり。先頭 20,000 文書の標本では、1 batch あたり平均 320 トークンを捨てました)。以前のパイプラインはファイル全体を 1 本に連結してから切っていたので、捨てるのは 512 トークン未満でした。
 
 以前の `train_windows: random`(一様にランダムな位置から重複を許して窓を取る)はなくなり、代わりの機能もありません。ブロックは各 batch の中で `block_size` の倍数の位置から始まり、1 epoch で各ブロックを 1 回ずつ読みます。
+
+### テキストの終わり
+
+因果言語モデルが生成を止めることを学ぶのは、学習データの各テキストが何かのトークンで終わっているときだけです。`staticlm train` はそのトークンを、tokenizer がテキストの前後に実際に付けるものから決めます。特殊トークンの名前からは決めません。名前と実際は一致しないことがあるからです。BERT の tokenizer は EOS を持たず、テキストを `[SEP]` で終えます。GPT-2 の tokenizer は EOS を持っていても何も付けません。Llama の tokenizer が EOS を付けるのは、`add_eos_token=True` で作ったときだけです。`tokenizer.json` から読んだ tokenizer(保存した Llama の tokenizer はこう読まれます)で `tokenizer.add_eos_token = True` にすると、template を `add_bos_token` から作り直します。読んだ tokenizer ではこれが false なので、BOS が落ちます。
+
+| tokenizer | テキストの前後 | モデルが学ぶ終了トークン |
+|---|---|---|
+| BERT WordPiece(potion) | `[CLS] text [SEP]` | `[SEP]` |
+| `add_eos_token=True` で作った Llama、T5 | `<s> text </s>`、`text </s>` | `</s>` |
+| GPT-2、既定の Llama | `text`、`<s> text` | なし。下のとおり止めます |
+| GPT-2 か Llama で `append_eos_token: true` | `text <eos>`、`<s> text </s>` | EOS |
+
+`add_special_tokens: true` で、テキストがどのトークンでも終わらない因果言語モデルを学習しようとすると、データを読む前に止めます。エラーには設定方法を書きます。1 つ目は `append_eos_token: true` で、各テキストの後ろに tokenizer の EOS を付けます。2 つ目は `tokenizer.add_eos_token = True` にして tokenizer を保存し直す方法です。これは、その設定で開始トークンを落とさずに EOS を付けられる tokenizer(GPT-2 のもの)のときだけ示します。3 つ目は `add_special_tokens: false` で、終了トークンなしで学習します。その場合、生成は `max_new_tokens` まで続きます。`append_eos_token` は、EOS を持たない tokenizer(potion の tokenizer)と、`add_special_tokens` ですでに各テキストが何かのトークンで終わるときには使えません。この設定はデータと一緒に記録します。token ブロックのディレクトリでは `token_blocks.json`、`train_sources` では学習の記録に書きます。書くのは true のときだけなので、この設定なしで作ったディレクトリのファイルは、以前の版が書き、読めるものと同じです。
 
 ### キャッシュとオフラインのノード
 

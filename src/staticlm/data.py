@@ -351,24 +351,35 @@ def tokenize_into_blocks(
     # A stream may learn its columns only from its first row.
     column_names = list(raw.features or next(iter(raw)))
     text_column_name = 'text' if 'text' in column_names else column_names[0]
-    # datasets keys its cache by what the function reads, so it reads these settings alone, not all of `args`.
+    # datasets keys its cache by what the function reads, so it reads this setting alone, not all of `args`.
     add_special_tokens = args.add_special_tokens
-    eos = appended_eos_token(tokenizer, add_special_tokens) if args.append_eos_token else None
 
     def tokenize_function(examples: dict[str, list[str]]) -> dict[str, list[list[int]]]:
         # An empty or blank line would add a block of special tokens only. The model reads input_ids, so the
         # tokenizer's attention_mask and token_type_ids are not kept.
         texts = [text for text in examples[text_column_name] if text.strip()]
-        ids = tokenizer(
-            texts, add_special_tokens=add_special_tokens, return_attention_mask=False, return_token_type_ids=False
-        )['input_ids']
-        return {'input_ids': ids if eos is None else [row + [eos] for row in ids]}
+        return dict(
+            tokenizer(
+                texts,
+                add_special_tokens=add_special_tokens,
+                return_attention_mask=False,
+                return_token_type_ids=False,
+            )
+        )
+
+    function = tokenize_function
+    if args.append_eos_token:
+        # A function of its own, so that without the setting the cache key (the map's fingerprint) is unchanged.
+        eos = appended_eos_token(tokenizer, add_special_tokens)
+
+        def function(examples: dict[str, list[str]]) -> dict[str, list[list[int]]]:
+            return {'input_ids': [row + [eos] for row in tokenize_function(examples)['input_ids']]}
 
     features = Features({'input_ids': List(Value('int32'), length=block_size)})
     map_kwargs: dict[str, Any] = {}
     if not args.streaming:
         map_kwargs = {'num_proc': args.preprocessing_num_workers, 'load_from_cache_file': not args.overwrite_cache}
-    tokenized = raw.map(tokenize_function, batched=True, remove_columns=column_names, **map_kwargs)
+    tokenized = raw.map(function, batched=True, remove_columns=column_names, **map_kwargs)
     if args.packing:
         assert isinstance(tokenized, Dataset)  # packing refuses streaming
         return pack_documents(tokenized, block_size, args.packing_strategy, map_kwargs)

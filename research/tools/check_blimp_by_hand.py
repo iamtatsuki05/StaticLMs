@@ -39,6 +39,8 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
 
     start = text_boundary_tokens(tokenizer).start
+    if start is None:
+        raise SystemExit(f'the tokenizer {type(tokenizer).__name__} puts no token before a text to score after')
     pairs = load_dataset('nyu-mll/blimp', args.paradigm, split='train')
     right = 0
     for pair in pairs:

@@ -249,10 +249,10 @@ def prompts(args: argparse.Namespace) -> None:
     blocks = load_from_disk(args.blocks).with_format('numpy')
     start = args.start if args.start >= 0 else len(blocks) + args.start
     rows = np.asarray(blocks[start:]['input_ids'])
-    start, end = text_boundary_tokens(tokenizer)
-    if start is None:
+    opening, end = text_boundary_tokens(tokenizer)
+    if opening is None:
         raise SystemExit(f'the tokenizer {type(tokenizer).__name__} puts no token before a text to find documents by')
-    windows = document_windows(rows, start, set() if end is None else {end}, args.prompt + args.new)
+    windows = document_windows(rows, opening, set() if end is None else {end}, args.prompt + args.new)
     if len(windows) < args.count:
         raise SystemExit(f'only {len(windows)} windows of {args.prompt + args.new} tokens from block {start} on')
     windows = windows[: args.count]

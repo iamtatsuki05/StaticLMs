@@ -23,19 +23,6 @@ Where StaticLM differs from `run_clm.py` and `run_mlm.py`:
 
 - Empty and blank texts are skipped. `run_clm.py` would tokenize each as `[CLS] [SEP]`; in wikitext-2's validation split, 1,299 of the 3,760 lines are blank.
 - `add_special_tokens: false` keeps the text tokens only. The shipped WikiText-103 configs use it, so that their blocks are the windows the preliminary experiment trained on.
-
-### Where a text ends
-
-A causal language model learns to stop only if every text of its training data ends in a token. `staticlm train` finds that token from what the tokenizer puts around a text, not from the names of its special tokens, which need not agree: a BERT tokenizer has no EOS and ends a text with `[SEP]`, GPT-2's has an EOS and adds nothing, and a Llama tokenizer adds its EOS only when saved with `add_eos_token=True`.
-
-| Tokenizer | Around a text | End token the model learns |
-|---|---|---|
-| BERT WordPiece (potion) | `[CLS] text [SEP]` | `[SEP]` |
-| Llama with `add_eos_token=True`, T5 | `<s> text </s>`, `text </s>` | `</s>` |
-| GPT-2, Llama by default | `text`, `<s> text` | none: refused, see below |
-| `append_eos_token: true` on GPT-2 or Llama | `text <eos>`, `<s> text </s>` | the EOS |
-
-With `add_special_tokens: true`, a causal language model whose texts would end in no token is refused before any data is read, and the error names what to set: `append_eos_token: true`, which puts the tokenizer's EOS after every text; for a tokenizer whose own `add_eos_token` appends the EOS without dropping its start token (GPT-2's), saving the tokenizer with `tokenizer.add_eos_token = True`; or `add_special_tokens: false`, which trains without an end token, so that generation runs to `max_new_tokens`. `append_eos_token` is refused for a tokenizer without an EOS (the potion tokenizers) and where `add_special_tokens` already ends every text with a token. It is recorded with the data: in `token_blocks.json` of a token block directory and in the record of `train_sources`, written only when true, so a directory made without it holds the file that earlier versions wrote and read.
 - The blocks keep `input_ids` only, without the tokenizer's `attention_mask` and `token_type_ids`: every block is full, so the mask would be all ones, and a GPT-2 Transformer would add a token-type embedding for `token_type_ids`. `run_clm.py`'s blocks also hold `labels`, a copy of `input_ids`; StaticLM's collator makes that copy in each batch, so the cache holds the blocks once.
 - `block_size` defaults to the `max_position_embeddings` of the model's Transformer (512 for the shipped language models) and must not exceed it; `run_clm.py` takes the tokenizer's `model_max_length`, capped at 1,024.
 - Files may be `.parquet` (FineWeb), and `dataset_name` together with a file is an error instead of the file being ignored. `train_file` and `validation_file` are read each on its own, so a run that does not evaluate does not read the validation file.
@@ -46,6 +33,19 @@ With `add_special_tokens: true`, a causal language model whose texts would end i
 The dropped remainders depend on how the texts fall into batches of 1,000 (and on `preprocessing_num_workers`, which splits the texts into that many contiguous shards). On average a batch drops half a block. For FineWeb's file of 1,048,581 documents (about 706M tokens) that is about 1,049 batches x 256 = 270k tokens, or 0.04% of the tokens (estimated; a sample of the first 20,000 documents dropped 320 tokens per batch on average). The old pipeline cut one concatenation of the whole file and dropped fewer than 512 tokens.
 
 The old `train_windows: random` (windows at uniformly random offsets, drawn with replacement) is gone, with nothing in its place: the blocks start at multiples of `block_size` within each batch, and an epoch reads each block once.
+
+### Where a text ends
+
+A causal language model learns to stop only if every text of its training data ends in a token. `staticlm train` finds that token from what the tokenizer puts around a text, not from the names of its special tokens, which need not agree: a BERT tokenizer has no EOS and ends a text with `[SEP]`, GPT-2's has an EOS and adds nothing, and a Llama tokenizer adds its EOS only when it was built with `add_eos_token=True`. Setting `tokenizer.add_eos_token = True` on a tokenizer read from its `tokenizer.json`, as a saved Llama tokenizer is read, rebuilds its template from `add_bos_token`, which reads false there, and so drops the BOS.
+
+| Tokenizer | Around a text | End token the model learns |
+|---|---|---|
+| BERT WordPiece (potion) | `[CLS] text [SEP]` | `[SEP]` |
+| Llama built with `add_eos_token=True`, T5 | `<s> text </s>`, `text </s>` | `</s>` |
+| GPT-2, Llama by default | `text`, `<s> text` | none: refused, see below |
+| `append_eos_token: true` on GPT-2 or Llama | `text <eos>`, `<s> text </s>` | the EOS |
+
+With `add_special_tokens: true`, a causal language model whose texts would end in no token is refused before any data is read, and the error names what to set: `append_eos_token: true`, which puts the tokenizer's EOS after every text; for a tokenizer whose own `add_eos_token` appends the EOS without dropping its start token (GPT-2's), saving the tokenizer with `tokenizer.add_eos_token = True`; or `add_special_tokens: false`, which trains without an end token, so that generation runs to `max_new_tokens`. `append_eos_token` is refused for a tokenizer without an EOS (the potion tokenizers) and where `add_special_tokens` already ends every text with a token. It is recorded with the data: in `token_blocks.json` of a token block directory and in the record of `train_sources`, written only when true, so a directory made without it holds the file that earlier versions wrote and read.
 
 ### Cache and offline nodes
 

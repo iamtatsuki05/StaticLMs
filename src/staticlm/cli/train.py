@@ -133,6 +133,9 @@ class TrainingInputs(NamedTuple):
     data_collator: DataCollator
     train_dataset: Dataset | IterableDataset | JoinedBlocks | SourceStream
     eval_dataset: Dataset | IterableDataset | JoinedBlocks | None
+    end_token: int | None
+    """The id every training text ends in (`text_end_token`), for a causal model with `add_special_tokens` or
+    `append_eos_token`; else none."""
 
 
 def log_model(model: PreTrainedModel, log: logging.Logger = logger) -> None:
@@ -160,9 +163,10 @@ def build_training_inputs(
         )
     # Before tokenizing, so that a packed collator stops a tokenizer without a pad token at once.
     data_collator = build_collator(tokenizer, data_args)
+    # Before any data is read, so that texts that would end in no token stop the run at once.
+    end_token = None
     if (data_args.add_special_tokens or data_args.append_eos_token) and model.can_generate():
-        # Every text of the training data ends in this token, so generate stops where the model writes one.
-        model.generation_config.eos_token_id = text_end_token(tokenizer, data_args)
+        end_token = text_end_token(tokenizer, data_args)
     block_size = resolve_block_size(
         data_args.block_size, getattr(model.config.get_text_config(), 'max_position_embeddings', None)
     )
@@ -180,7 +184,7 @@ def build_training_inputs(
     if data_args.packing:
         # The collator reads seq_lengths, which the model's forward does not take and the Trainer would drop.
         args.remove_unused_columns = False
-    return TrainingInputs(tokenizer, data_collator, train_dataset, eval_dataset)
+    return TrainingInputs(tokenizer, data_collator, train_dataset, eval_dataset, end_token)
 
 
 def text_end_token(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingArguments) -> int:
@@ -202,7 +206,8 @@ def text_end_token(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
     if tokenizer.eos_token_id is None:
         raise ValueError(
             f'the tokenizer {name} puts no token after a text and has no EOS token, so the model could not learn '
-            f'where a text ends: give the tokenizer an EOS token, {off}'
+            f'where a text ends: name one of its tokens as its EOS (tokenizer.eos_token = ...; '
+            f'tokenizer.save_pretrained(...)) and set append_eos_token true, {off}'
         )
     fixes = ['set append_eos_token true, which puts the EOS after every text']
     if _appends_eos_when_told(tokenizer):
@@ -254,6 +259,9 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     if args.tensor_parallel_size() > 1:
         model = shard_model(model, args.tensor_parallel_size(), args.device)
     inputs = build_training_inputs(model, model_args, data_args, args)
+    if inputs.end_token is not None:
+        # Every text of the training data ends in this token, so generate stops where the model writes one.
+        model.generation_config.eos_token_id = inputs.end_token
     trainer = StaticLMTrainer(
         model=model,
         args=args,

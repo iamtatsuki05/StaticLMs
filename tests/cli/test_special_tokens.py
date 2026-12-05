@@ -50,16 +50,17 @@ def test_a_model_trained_with_the_appended_eos_stops_there(train_config: dict[st
     assert new == [*tokenizer_families.word_ids(tokenizer, [33, 34]), tokenizer.eos_token_id]
 
 
-FIXES = ('append_eos_token true', 'tokenizer.add_eos_token = True', 'give the tokenizer an EOS token')
+FIXES = ('append_eos_token true', 'tokenizer.add_eos_token = True', 'name one of its tokens as its EOS')
 
 
 @pytest.mark.parametrize(
     ('family', 'offered'),
     [
         ('gpt2', {'append_eos_token true', 'tokenizer.add_eos_token = True'}),
-        # Its add_eos_token would rebuild the template without the BOS, so it is not offered.
+        # Read from tokenizer.json, as every saved Llama tokenizer is, its add_bos_token is false, so add_eos_token
+        # would rebuild the template without the BOS: not offered.
         ('llama', {'append_eos_token true'}),
-        ('none', {'give the tokenizer an EOS token'}),
+        ('none', {'append_eos_token true', 'name one of its tokens as its EOS'}),
     ],
 )
 def test_a_causal_model_whose_texts_would_end_in_no_token_is_refused(
