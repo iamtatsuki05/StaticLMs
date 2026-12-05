@@ -212,7 +212,8 @@ def test_a_multiple_of_the_token_rule_warms_up_longer_under_the_same_cap_and_ano
 
 def test_a_fixed_warmup_ends_within_the_run_and_before_a_decay() -> None:
     """A canary of 300 steps of 128 x 512 runs 75 steps at 2,048 tokens."""
-    canary_grid(['static'], 300, replace(RECIPE, warmup='74'))
+    (run,) = expand(canary_grid(['static'], 300, replace(RECIPE, warmup='74')))
+    assert ' --warmup_steps 74 ' in run.flags
     with pytest.raises(ValueError, match='does not end within the 75 steps'):
         canary_grid(['static'], 300, replace(RECIPE, warmup='75'))
     wsd = replace(RECIPE, schedule='wsd:0.4')  # a decay of 30 steps

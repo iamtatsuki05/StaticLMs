@@ -710,7 +710,8 @@ class Recipe:
     decay to 0 over that share of the run's steps. `static_input` is StaticLM's input layer (one of `STATIC_INPUTS`):
     the family `static` of the recipe's grids, and the count its warmup and sweep centre are read from for every
     family. `warmup` is `WARMUP_RULE`, `tokens:<K>` (K times its tokens, under the same cap) or a number of optimizer
-    steps for every run. `static_input_lr` multiplies the rate of the input layer of the family `static` only
+    steps for every run, refused when as long as the run or longer, and, when not `WARMUP_RULE`, under `wsd:<share>`
+    when it runs into the decay. `static_input_lr` multiplies the rate of the input layer of the family `static` only
     (`--input_lr_multiplier`; with the `static` input, its projection, the frozen rows being no parameters)."""
 
     body: str = 'lfm2'
