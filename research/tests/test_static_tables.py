@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from staticlm_research import scaling
+from staticlm_research import block_grid, scaling
 from staticlm_research.scaling import (
     FAMILIES,
     SIZE,
@@ -151,3 +151,46 @@ def test_the_size_table_counts_the_chosen_table(capsys: pytest.CaptureFixture[st
     rows = {line.split('\t')[0]: line.split('\t') for line in capsys.readouterr().out.splitlines()[1:]}
     assert int(rows['S4'][6]) == llama('32m').static.trainable(SIZE['S4'], 'llama')
     assert int(rows['S4'][6]) == SIZE['S4'].body('llama') + 513 * 384 + 384 * 63091 + 63091
+
+
+def test_the_twin_on_the_whole_32m_vocabulary_learns_both_tables_of_63091_rows() -> None:
+    s4, d = SIZE['S4'], SIZE['S4'].d_model
+    twin = llama('32m').families['twin']
+    assert twin.trainable(s4, 'llama') == s4.body('llama') + 63091 * d + d * 63091 + 63091
+
+
+@pytest.mark.parametrize('kind', ['objective', 'arch2', 'arch3', 'block_grid'])
+def test_every_grid_that_compares_with_potion_8m_refuses_another_table(kind: str) -> None:
+    recipe = Recipe(table='32m-cut')
+    build = {
+        'objective': lambda: scaling.objective_grid(recipe=recipe),
+        'arch2': lambda: scaling.arch2_grid(['static', 'twin'], recipe=recipe),
+        'arch3': lambda: scaling.arch3_grid(['static', 'twin'], recipe=recipe),
+        'block_grid': lambda: block_grid.grid('q1', FIT, recipe),
+    }[kind]
+    with pytest.raises(ValueError, match='another table'):
+        build()
+
+
+def test_a_canary_of_a_family_with_a_table_of_its_own_refuses_another_table() -> None:
+    with pytest.raises(ValueError, match='reads a table of potion-base-8M'):
+        scaling.canary_grid(['normperm'], recipe=Recipe(table='2m'))
+
+
+def test_a_run_refuses_a_family_of_another_tokenisation_than_the_recipes() -> None:
+    with pytest.raises(ValueError, match='the family reads minishlab/potion-base-8M, the recipe the tokens of'):
+        scaling.run_flags(SIZE['S0'], '1.41', 1e-3, llama('32m'), FAMILIES['twin'])
+
+
+def test_the_32m_dev_set_is_the_manifests() -> None:
+    dev = TOKENISATIONS['32m'].directories()['dev']
+    assert (
+        TOKENISATIONS['32m'].dev_blocks == dev['stored_blocks_512']
+        and dev['stored_blocks_512'] // 4 == dev['sequences_2048']
+    )
+
+
+def test_the_rates_grid_refuses_a_size_given_twice(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(['grid', 'rates', '--rates', 'S0=1e-3', 'S0=2e-3'])
+    assert 'gives a size twice' in capsys.readouterr().err

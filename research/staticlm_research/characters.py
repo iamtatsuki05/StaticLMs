@@ -15,7 +15,10 @@ run scored on these blocks, with eval.json's mean block cross-entropy `ce` (nats
 
     bits per character = ce x (block_size - 1) x blocks / (ln 2 x scored_characters)
 
-`staticlm_research.export --characters` adds that column to each run whose tokenizer the file was made with.
+`staticlm_research.export --characters` adds that column to each run whose tokenizer the file was made with. The
+file is read whole, so give the evaluation's own extract (the run roots score `fineweb-007-first3000.parquet`, the
+first 3,000 documents of the held-out file); `token_characters` and `text_characters` then describe all of it, the
+first a check (equal to the second up to trailing whitespace), `scored_characters` the scored part.
 """
 
 import argparse
@@ -92,6 +95,8 @@ def character_counts(
         'validation_file': Path(str(data_args.validation_file)).name,
         'block_size': block_size,
         'blocks': len(blocks),
+        'add_special_tokens': data_args.add_special_tokens,
+        'max_eval_samples': count,
         'scored_tokens': len(blocks) * (block_size - 1),
         'scored_characters': sum(sum(row[1:]) for row in blocks['characters']),
         'token_characters': every_token,
@@ -99,17 +104,30 @@ def character_counts(
     }
 
 
+def scored_on(evaluation: dict[str, Any], counts: dict[str, Any]) -> bool:
+    """Whether a run's `eval.json` (`evaluation`) scored the blocks `counts` describes: cut from the text of the same
+    file (not read from token directories, nor packed) into as many blocks of the same size."""
+    from_text = all(
+        evaluation.get(name) is None for name in ('validation_blocks', 'join_token_blocks', 'packing_strategy')
+    )
+    return (
+        from_text
+        and Path(str(evaluation.get('validation_file'))).name == counts['validation_file']
+        and (evaluation['block_size'], evaluation['num_blocks']) == (counts['block_size'], counts['blocks'])
+    )
+
+
 def bits_per_character(evaluation: dict[str, Any], counts: dict[str, Any]) -> float:
     """Bits per character of a run's `eval.json` (`evaluation`) on the blocks `counts` describes.
 
     Raises:
-        ValueError: The run was scored on other blocks (block size or count).
+        ValueError: The run was scored on other blocks (`scored_on`).
     """
-    scored = (evaluation['block_size'], evaluation['num_blocks'])
-    if scored != (counts['block_size'], counts['blocks']):
+    if not scored_on(evaluation, counts):
         raise ValueError(
-            f'the run scored {scored[1]} blocks of {scored[0]}, the count is of {counts["blocks"]} blocks of '
-            f'{counts["block_size"]}'
+            f'the run scored {evaluation["num_blocks"]} blocks of {evaluation["block_size"]} of '
+            f'{evaluation.get("validation_file") or evaluation.get("validation_blocks")}; the count is of '
+            f'{counts["blocks"]} blocks of {counts["block_size"]} cut from {counts["validation_file"]}'
         )
     nats = evaluation['metrics']['ce']['mean'] * counts['scored_tokens']
     return float(nats / (math.log(2) * counts['scored_characters']))
@@ -124,11 +142,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--validation_file', required=True, help='The texts the evaluation scores.')
     parser.add_argument('--block_size', type=int, required=True)
     parser.add_argument('--max_eval_samples', type=int, help="The evaluation's max_eval_samples.")
-    parser.add_argument('--add_special_tokens', type=lambda text: text == 'true', default=True)
+    parser.add_argument('--add_special_tokens', choices=('true', 'false'), default='true')
     args = parser.parse_args(argv)
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, revision=args.revision)
     data_args = DataArguments(
-        validation_file=args.validation_file, add_special_tokens=args.add_special_tokens, block_size=args.block_size
+        validation_file=args.validation_file,
+        add_special_tokens=args.add_special_tokens == 'true',
+        block_size=args.block_size,
     )
     json.dump(character_counts(tokenizer, data_args, args.block_size, args.max_eval_samples), sys.stdout, indent=2)
     print()

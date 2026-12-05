@@ -20,5 +20,11 @@
       "excluded": false,
       "blocks": 1322456
     }
-  ]
+  ],
+  "dev": {
+    "name": "007",
+    "documents": 3000,
+    "stored_blocks_512": 3866,
+    "sequences_2048": 966
+  }
 }

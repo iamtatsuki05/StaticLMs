@@ -50,6 +50,7 @@ FLAGS = (
     'input_lr_multiplier',
     'static_model_name_or_path',
     'output_static_model_name_or_path',
+    'tokenizer_name_or_path',
 )
 """The flags a run's row carries: with `config_overrides` and `config_name`, they tell the families of the grid apart
 (a table of its own, a separate output table, a rate of the input layer, a data order)."""
@@ -235,26 +236,30 @@ def row(out: Path) -> dict[str, Any]:
 
 
 def characters_columns(out: Path, characters: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """`bits_per_character` and `scored_characters` of a run, from the count (`staticlm_research.characters`) made
-    with the run's tokenizer.
+    """`bits_per_character`, `scored_characters` and `vocab_sha256` of a run, from the one count
+    (`staticlm_research.characters`) made with the run's tokenizer on the blocks its `eval.json` scored.
 
     Raises:
-        ValueError: No count was made with the run's tokenizer, or the run scored other blocks.
+        ValueError: Not exactly one such count.
     """
     # Imported here: they load transformers and datasets, which a table without the column does not need.
     from transformers import AutoTokenizer
 
     from staticlm.data import vocabulary_sha256
-    from staticlm_research.characters import bits_per_character
+    from staticlm_research.characters import bits_per_character, scored_on
 
     vocabulary = vocabulary_sha256(AutoTokenizer.from_pretrained(out))
-    counts = [count for count in characters if count['vocab_sha256'] == vocabulary]
-    if not counts:
-        raise ValueError(f'{out.name}: no character count was made with its tokenizer (vocabulary {vocabulary[:12]})')
     evaluation = json.loads((out / 'eval.json').read_text())
+    counts = [count for count in characters if count['vocab_sha256'] == vocabulary and scored_on(evaluation, count)]
+    if len(counts) != 1:
+        raise ValueError(
+            f'{out.name}: {len(counts)} character counts were made with its tokenizer (vocabulary {vocabulary[:12]}) '
+            'on the blocks it scored; give exactly one'
+        )
     return {
         'bits_per_character': bits_per_character(evaluation, counts[0]),
         'scored_characters': counts[0]['scored_characters'],
+        'vocab_sha256': vocabulary,
     }
 
 

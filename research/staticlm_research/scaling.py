@@ -662,8 +662,8 @@ OPTIMISATION_DEFAULTS = {
 included: a run named x1 is that centre, so another centre is another recipe."""
 STATIC_INPUTS = ('static_small', 'static', 'static_norm')
 """The input layers (`INPUTS`) StaticLM, the family `static`, may take in a recipe (`Recipe.static_input`): the frozen
-256-wide rows with learned 64-wide rows beside them (the first sweep's), alone, or alone with a norm after the
-projection."""
+rows of the recipe's table with learned 64-wide rows beside them (the first sweep's), alone, or alone with a norm after
+the projection."""
 STATIC_INPUT_GRIDS = ('lr_sweep', 'column', 'flagship', 'canary', 'rates')
 """The grids a recipe with another StaticLM input may write. The others (the ablations, the objectives, the round-2 and
 round-3 pilots, P3's) hold StaticLM against families that each change one part of `static_small`; with `static`
@@ -749,9 +749,13 @@ class Recipe:
         return {name: replace(family, table=table) for name, family in FAMILIES.items()} | {'static': self.static}
 
     @property
+    def tokenisation_name(self) -> str:
+        return TABLES[self.table].tokens
+
+    @property
     def tokenisation(self) -> Tokenisation:
         """The token directories the recipe's table reads."""
-        return TOKENISATIONS[TABLES[self.table].tokens]
+        return TOKENISATIONS[self.tokenisation_name]
 
     def require_default_input(self, grid: str) -> None:
         """Refuse the recipe for `grid`, one outside `STATIC_INPUT_GRIDS`, unless StaticLM has the default input and
@@ -879,6 +883,10 @@ def run_flags(
     A run names only the block directories its budget reaches, so that it checks no more blocks than it reads.
     """
     family = recipe.static if family is None else family
+    if family.table.tokens != recipe.tokenisation_name:
+        raise ValueError(
+            f'the family reads {family.table.model}, the recipe the tokens of {TABLES[recipe.table].model}'
+        )
     stored = (steps(budget) if max_steps is None else max_steps) * BATCH  # the budget's blocks of 512
     samples = stored * CONTEXT // recipe.context  # the budget's sequences of the recipe's context, whatever the batch
     total = samples // recipe.batch
@@ -1634,6 +1642,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.kind == 'rates':
         if not args.rates:
             parser.error('rates needs --rates')
+        if len(dict(args.rates)) != len(args.rates):
+            parser.error('rates gives a size twice')
         out = rate_grid(
             args.budget,
             dict(args.rates),
