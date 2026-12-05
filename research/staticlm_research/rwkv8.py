@@ -85,7 +85,7 @@ def rosa(input_ids: torch.Tensor, rows_per_pass: int = 8) -> torch.Tensor:
     For each lag d = i - j, the length of the common suffix of x_0..x_i and x_0..x_j is the run of equal pairs
     x_{i-k} = x_{j-k} that ends at i along that diagonal; the answer is the lag of the longest run, the smallest lag
     on a tie (the largest j). O(T^2) work per row, in `rows_per_pass` rows at a time to bound the memory
-    (several tensors of `rows_per_pass` x T^2 x 4 bytes, 134 MB each at 8 x 2,048).
+    (several tensors of `rows_per_pass` x T^2 x 4 or 8 bytes: about 1 GB at its peak for 8 rows of 2,048).
     """
     length = input_ids.shape[1]
     if length < 2:

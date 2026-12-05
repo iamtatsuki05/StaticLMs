@@ -77,7 +77,8 @@ class MixerBodyConfig(PreTrainedConfig):
         deep_embed: RWKV-8's DeepEmbed on every layer's feed-forward output (`DeepEmbed`): `''` none (the
             default), `static` a multiplier computed from the body's input, `learned` a learned row per token,
             which needs the token ids beside the inputs (`staticlm_research.rwkv8`'s `static_ids` input).
-        deep_embed_vocab: Rows of the `learned` DeepEmbed table, the vocabulary size.
+        deep_embed_vocab: Rows of the `learned` DeepEmbed table: the model's vocabulary size (not checked here; a
+            smaller table fails at the lookup).
     """
 
     model_type = 'mixer_body'
@@ -716,10 +717,13 @@ class DeepEmbed(nn.Module):
         with torch.no_grad():
             self.weight.zero_()
 
-    def forward(self, shared: Shared) -> torch.Tensor:
-        """The multiplier 1 + e of each position, from `shared`'s `ids` (`learned`) or `x0` (`static`)."""
+    def forward(self, out: torch.Tensor, shared: Shared) -> torch.Tensor:
+        """`out * (1 + e)` for the feed-forward output `out`, e from `shared`'s `ids` (`learned`) or `x0` (`static`).
+
+        Written `out + out * e` in `out`'s dtype: the residual stream keeps the dtype it has without DeepEmbed (the
+        learned table is float32 under bf16 autocast), and a small e is not rounded away in a bf16 `1 + e`."""
         e = F.embedding(shared['ids'], self.weight) if self.learned else shared['x0'] @ self.weight
-        return 1 + e
+        return out + out * e.to(out.dtype)
 
 
 class MixerLayer(nn.Module):
@@ -737,7 +741,7 @@ class MixerLayer(nn.Module):
         return (*self.mixer.initial_state(x), *self.ffn.initial_state(x))
 
     def _scaled(self, out: torch.Tensor, shared: Shared) -> torch.Tensor:
-        return out if self.deep_embed is None else out * self.deep_embed(shared)
+        return out if self.deep_embed is None else self.deep_embed(out, shared)
 
     def forward(self, x: torch.Tensor, shared: Shared) -> torch.Tensor:
         x = x + self.mixer(self.mixer_norm(x), shared)

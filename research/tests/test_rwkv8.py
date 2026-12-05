@@ -189,6 +189,19 @@ def test_the_option_is_off_by_default() -> None:
 
 
 @pytest.mark.parametrize('variant', VARIANTS)
+def test_each_layer_keeps_the_reference_dtype_under_bf16_autocast(variant: str) -> None:
+    def layer_dtypes(model: StaticLMForCausalLM) -> list[torch.dtype]:
+        dtypes: list[torch.dtype] = []
+        for layer in model.model.text_model.layers:
+            layer.register_forward_hook(lambda module, args, out: dtypes.append(out.dtype))
+        with torch.no_grad(), torch.autocast('cpu', dtype=torch.bfloat16):
+            model(torch.randint(0, 4, (2, 24)))
+        return dtypes
+
+    assert layer_dtypes(_model(variant, perturb=0.1)) == layer_dtypes(_model(None, perturb=0.1))
+
+
+@pytest.mark.parametrize('variant', VARIANTS)
 def test_logits_do_not_depend_on_later_tokens(variant: str) -> None:
     model = _model(variant, perturb=0.3)
     x = torch.randint(0, 4, (2, 40))  # a small alphabet, so that ROSA finds matches
