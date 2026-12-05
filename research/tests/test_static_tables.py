@@ -1,7 +1,6 @@
 """StaticLM's static table as a recipe choice (`scaling.TABLES`): counts, FLOPs, flags, token directories, the rates
 grid, and the default left as it was."""
 
-import json
 from pathlib import Path
 
 import pytest
@@ -30,17 +29,6 @@ def llama(table: str = '8m') -> Recipe:
 
 
 FIT = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
-
-
-@pytest.fixture
-def potion32m_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Tokenisation:
-    """The 32M tokenisation with three directories listed, as the data worker lists them."""
-    manifest = tmp_path / 'token_blocks_potion32m.json'
-    names = ('000', '001', '002')
-    manifest.write_text(json.dumps({'directories': [{'name': name, 'blocks': 1_300_000} for name in names]}))
-    tokenisation = Tokenisation(TOKENISATIONS['32m'].blocks, manifest)
-    monkeypatch.setitem(scaling.TOKENISATIONS, '32m', tokenisation)
-    return tokenisation
 
 
 def test_the_default_table_is_potion_8m_and_leaves_the_recipe_as_it_was() -> None:
@@ -86,19 +74,31 @@ def test_the_cut_table_reads_potion_32m_with_the_8m_tokenizer_and_data() -> None
     assert '--validation_blocks data/token_blocks/fineweb_007 ' in run.flags
 
 
-def test_the_whole_32m_table_reads_only_its_own_tokens(potion32m_blocks: Tokenisation) -> None:
+def test_the_whole_32m_table_reads_only_its_own_tokens() -> None:
     (run,) = expand(column_grid('1.41', FIT, recipe=llama('32m'), families=['static'], sizes=[SIZE['S0']]))
     assert '--static_model_name_or_path minishlab/potion-base-32M ' in run.flags
     assert '--tokenizer_name_or_path' not in run.flags
     train = run.flags.split('--train_blocks ')[1].split(' --')[0].split()
-    # 1.41B at 2,048 is 689,024 sequences; two directories of 325,000 joined blocks hold fewer, so a third is read.
+    # 1.41B at 2,048 is 689,024 sequences; two directories of about 330,000 joined blocks hold fewer, so a third is read.
     assert train == [f'data/token_blocks_potion32m/fineweb_{name}' for name in ('000', '001', '002')]
+    # The dev set is the first 3,000 documents of the held-out file in both tokenisations: 966 sequences here.
     assert '--validation_blocks data/token_blocks_potion32m/fineweb_007 ' in run.flags
+    assert '--max_eval_samples 966 --per_device_eval_batch_size 46 ' in run.flags
     assert 'data/token_blocks/' not in run.flags
 
 
+def test_the_32m_manifest_holds_the_data_workers_counts() -> None:
+    table = TOKENISATIONS['32m'].directories()
+    assert table['vocab_sha256'].startswith('c1a93758')
+    assert [(entry['name'], entry['blocks']) for entry in table['directories']] == [
+        ('000', 1_321_109),
+        ('001', 1_321_514),
+        ('002', 1_322_456),
+    ]
+
+
 def test_the_whole_32m_table_waits_for_its_token_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(scaling.TOKENISATIONS, '32m', Tokenisation('x/{}', tmp_path / 'missing.json'))
+    monkeypatch.setitem(scaling.TOKENISATIONS, '32m', Tokenisation('x/{}', tmp_path / 'missing.json', 4))
     with pytest.raises(FileNotFoundError, match='not listed yet'):
         column_grid('1.41', FIT, recipe=llama('32m'), families=['static'])
     with pytest.raises(ValueError, match='the longest run has tokens of potion-base-8M only'):

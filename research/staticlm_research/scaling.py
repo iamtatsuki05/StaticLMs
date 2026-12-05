@@ -81,6 +81,10 @@ class Tokenisation:
 
     blocks: str
     manifest: Path
+    dev_blocks: int
+    """The in-training dev set: the first blocks of 512 of the held-out file that its first 3,000 documents fill
+    (`DEV_BLOCKS` for potion-base-8M), read joined at a longer context, so that both tokenisations score the same
+    documents."""
 
     def directories(self) -> dict[str, Any]:
         """The table of the training directories.
@@ -94,10 +98,12 @@ class Tokenisation:
 
 
 TOKENISATIONS = {
-    '8m': Tokenisation(BLOCKS, Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks.json'),
+    '8m': Tokenisation(BLOCKS, Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks.json', 4033),
+    # 3,866 stored blocks: 966 of 2,048 (the data worker's manifest of the 32M directories).
     '32m': Tokenisation(
         'data/token_blocks_potion32m/fineweb_{}',
         Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks_potion32m.json',
+        3866,
     ),
 }
 """The token directories by tokenizer: potion-base-8M's (the grid's, also the tokenizer of potion-base-2M) and
@@ -822,7 +828,7 @@ A100_TOKENS_PER_SECOND = {
 }
 """Steady training throughput on an A100 80GB (medians of the scored lfm2 sweep runs; the Llama body measured within
 6%), which sets how many in-training downstream points a run can afford (`first_step_for`)."""
-DEV_BLOCKS = 4033
+DEV_BLOCKS = TOKENISATIONS['8m'].dev_blocks
 """The dev set: the first 4,033 blocks of 512 of the held-out file; at a longer context, as many of its joined blocks
 as these hold whole (1,008 of 2,048, the first 4,032 stored blocks), so that every context scores the same tokens."""
 
@@ -836,15 +842,15 @@ def eval_batch(dev: int, context: int) -> int:
     return max(b for b in range(1, 65) if dev % b == 0)
 
 
-def common_flags(context: int = CONTEXT, blocks: str = BLOCKS) -> str:
-    """The flags every run of a context and tokenisation (`blocks`, `Tokenisation.blocks`) shares; above 512 the stored
-    blocks are read joined (`join_token_blocks`)."""
+def common_flags(context: int = CONTEXT, tokenisation: Tokenisation = TOKENISATIONS['8m']) -> str:
+    """The flags every run of a context and tokenisation shares; above 512 the stored blocks are read joined
+    (`join_token_blocks`)."""
     if context % CONTEXT:
         raise ValueError(f'context {context} is not a multiple of the stored blocks of {CONTEXT}')
     joined = ' --join_token_blocks true' if context != CONTEXT else ''
-    dev = DEV_BLOCKS * CONTEXT // context
+    dev = tokenisation.dev_blocks * CONTEXT // context
     return (
-        f'--validation_blocks {blocks.format("007")} --block_size {context}{joined} --num_train_epochs 1 '
+        f'--validation_blocks {tokenisation.blocks.format("007")} --block_size {context}{joined} --num_train_epochs 1 '
         '--dataloader_drop_last true --bf16 true --torch_compile true '
         f'--eval_strategy steps --max_eval_samples {dev} --per_device_eval_batch_size {eval_batch(dev, context)} '
         f'{DOWNSTREAM} --logging_steps 32 --dataloader_num_workers 2 --max_train_hours 3.25 --checkpoint_hours 1'
@@ -964,9 +970,9 @@ def _cell_grid(
         'entry': 'research',
         'evals': str(recipe.context),
         'train_config': f'{recipe.checkout}/research/config/grid/base.yaml',
-        'flags': common_flags(recipe.context, recipe.tokenisation.blocks)
+        'flags': common_flags(recipe.context, recipe.tokenisation)
         if downstream
-        else common_flags(recipe.context, recipe.tokenisation.blocks).replace(f' {DOWNSTREAM}', ''),
+        else common_flags(recipe.context, recipe.tokenisation).replace(f' {DOWNSTREAM}', ''),
         'axes': axes,
         'rules': rules,
     }
