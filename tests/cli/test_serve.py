@@ -2,6 +2,7 @@
 test_serve_arguments.py."""
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -465,7 +466,7 @@ class _Gate:
 def test_requests_past_max_concurrent_requests_are_a_503(model: Path) -> None:
     loaded = StaticLMGenerator.from_pretrained(str(model))
     gate = _Gate(loaded.backend)
-    generator = StaticLMGenerator(gate, loaded.generation_config, loaded.max_positions)  # type: ignore[arg-type]
+    generator = StaticLMGenerator(gate, loaded.generation_config, loaded.max_positions, loaded.config)  # type: ignore[arg-type]
     app = _app(model, generator=generator, max_running_requests=1, max_concurrent_requests=2)
 
     async def run() -> list[httpx.Response]:
@@ -537,3 +538,22 @@ def test_a_text_processor_that_returns_no_text_is_a_500(model: Path) -> None:
     client = TestClient(app, base_url='http://localhost', raise_server_exceptions=False)
 
     assert client.post('/v1/completions', json={'prompt': PROMPTS[0], 'max_tokens': 2}).status_code == 500
+
+
+def _without_record(model: Path) -> None:
+    config = json.loads((model / 'config.json').read_text())
+    del config['text_start_token_id']
+    (model / 'config.json').write_text(json.dumps(config))
+
+
+def test_a_model_without_the_start_record_needs_add_start_token(model: Path) -> None:
+    _without_record(model)
+
+    with pytest.raises(ValueError, match='pass add_start_token true if the model was trained with add_special_tokens'):
+        _app(model)
+
+    body = {'prompt': PROMPTS[0], 'max_tokens': 2}
+    with_cls = _client(_app(model, add_start_token=True)).post('/v1/completions', json=body).json()
+    without = _client(_app(model, add_start_token=False)).post('/v1/completions', json=body).json()
+    assert (with_cls['usage']['prompt_tokens'], without['usage']['prompt_tokens']) == (4, 3)
+    assert with_cls['choices'][0]['text'] == _expected(model, PROMPTS[0], 2)

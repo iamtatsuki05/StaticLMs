@@ -204,7 +204,9 @@ class Engine:
             # A shallow copy of the backend shares the weights (the torch module, the ONNX Runtime session, whose
             # run is thread-safe) and keeps its own cache, which the backend replaces at each reset.
             loaded = self.generator
-            generator = StaticLMGenerator(copy.copy(loaded.backend), loaded.generation_config, loaded.max_positions)
+            generator = StaticLMGenerator(
+                copy.copy(loaded.backend), loaded.generation_config, loaded.max_positions, loaded.config
+            )
             self._local.generator = generator
         return generator.continuations(
             generation.rows,
@@ -479,7 +481,9 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
             The arguments of `staticlm serve`. `/v1/models` lists `model_name_or_path` as the model's id, which a
             request's `model` must equal when it is set. `preprocess` and `postprocess` are imported here.
     """
-    text_generator = StaticLMTextGenerator(generator, tokenizer, **args.text_processors())
+    text_generator = StaticLMTextGenerator(
+        generator, tokenizer, **args.text_processors(), add_start_token=args.add_start_token
+    )
     model_id = args.model_name_or_path
     max_client_batch_size = args.max_client_batch_size
     engine = (

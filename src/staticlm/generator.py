@@ -7,11 +7,18 @@ from typing import Any, Protocol, Self
 
 import numpy as np
 import torch
-from transformers import AutoConfig, AutoTokenizer, DynamicCache, GenerationConfig, PreTrainedTokenizerBase
+from transformers import (
+    AutoConfig,
+    AutoTokenizer,
+    DynamicCache,
+    GenerationConfig,
+    PreTrainedConfig,
+    PreTrainedTokenizerBase,
+)
 
 from staticlm.backend.onnx import OnnxBackend
 from staticlm.models.static_lm import StaticLMForCausalLM
-from staticlm.special_tokens import text_boundary_tokens
+from staticlm.special_tokens import prompt_start_ids
 
 
 class GenerationBackend(Protocol):
@@ -142,14 +149,21 @@ class StaticLMGenerator:
             The checkpoint's generation config, for its `eos_token_id`, `pad_token_id` and sampling settings.
         max_positions (`int`, *optional*):
             The Transformer's `max_position_embeddings`; `None` for a Transformer without one, which has no limit.
+        config (`PreTrainedConfig`, *optional*):
+            The checkpoint's config, for what `StaticLMTextGenerator` puts before a prompt (`text_start_token_id`).
     """
 
     def __init__(
-        self, backend: GenerationBackend, generation_config: GenerationConfig, max_positions: int | None
+        self,
+        backend: GenerationBackend,
+        generation_config: GenerationConfig,
+        max_positions: int | None,
+        config: PreTrainedConfig | None = None,
     ) -> None:
         self.backend = backend
         self.generation_config = generation_config
         self.max_positions = max_positions
+        self.config = config
 
     @classmethod
     def from_pretrained(
@@ -210,7 +224,9 @@ class StaticLMGenerator:
         loaded = GENERATION_BACKENDS[backend].from_pretrained(
             model_name_or_path, revision=revision, token=token, **(model_kwargs or {})
         )
-        return cls(loaded, generation_config, getattr(config.get_text_config(), 'max_position_embeddings', None))
+        return cls(
+            loaded, generation_config, getattr(config.get_text_config(), 'max_position_embeddings', None), config
+        )
 
     def _setting(self, name: str, value: Any) -> Any:
         """`value`, else the checkpoint's generation config's, else transformers' default."""
@@ -402,6 +418,13 @@ class StaticLMTextGenerator:
         postprocess (`Callable[[str, str], str]`, *optional*):
             Called as `postprocess(prompt, completion)` on each completion, with the prompt as given; returns the
             completion.
+        add_start_token (`bool`, *optional*):
+            Whether to put the token the tokenizer puts before a text before every prompt. Unset, the model's
+            config decides (`text_start_token_id`, which `staticlm train` records); a model without that record is
+            refused, and needs `True` if it was trained with `add_special_tokens` true, `False` otherwise.
+
+    Raises:
+        ValueError: As `staticlm.special_tokens.prompt_start_ids`.
     """
 
     def __init__(
@@ -411,13 +434,13 @@ class StaticLMTextGenerator:
         *,
         preprocess: Preprocess | None = None,
         postprocess: Postprocess | None = None,
+        add_start_token: bool | None = None,
     ) -> None:
         self.generator, self.tokenizer = generator, tokenizer
         self.preprocess, self.postprocess = preprocess, postprocess
-        start = text_boundary_tokens(tokenizer).start
-        self.start_ids: list[int] = [] if start is None else [start]
-        """What `encode` puts before every prompt: the token the tokenizer puts before a text in training
-        (`[CLS]` for the potion tokenizers, the BOS of a Llama one), or nothing."""
+        self.start_ids = prompt_start_ids(generator.config, tokenizer, add_start_token)
+        """What `encode` puts before every prompt (`staticlm.special_tokens.prompt_start_ids`): the token every
+        training text began with, `[CLS]` for the potion tokenizers, or nothing."""
 
     @classmethod
     def from_pretrained(
@@ -430,6 +453,7 @@ class StaticLMTextGenerator:
         token: str | bool | None = None,
         preprocess: Preprocess | None = None,
         postprocess: Postprocess | None = None,
+        add_start_token: bool | None = None,
     ) -> Self:
         """Load the model with `StaticLMGenerator.from_pretrained`, which takes the arguments of the same names, and
         its tokenizer with `AutoTokenizer.from_pretrained`."""
@@ -437,7 +461,9 @@ class StaticLMTextGenerator:
             model_name_or_path, backend=backend, model_kwargs=model_kwargs, revision=revision, token=token
         )
         tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, revision=revision, token=token)
-        return cls(generator, tokenizer, preprocess=preprocess, postprocess=postprocess)
+        return cls(
+            generator, tokenizer, preprocess=preprocess, postprocess=postprocess, add_start_token=add_start_token
+        )
 
     def encode(self, prompts: list[str]) -> list[list[int]]:
         """The token ids of each prompt after `preprocess`, as a training text begins: `start_ids`, then the prompt's
