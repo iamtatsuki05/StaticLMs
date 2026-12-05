@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import torch
 from huggingface_hub import hf_hub_download
+from safetensors import safe_open
 from safetensors.numpy import load_file
 
 if TYPE_CHECKING:
@@ -62,7 +63,15 @@ def static_model_file(model_name_or_path: str | Path, revision: str | None = Non
     return StaticModelFile(Path(cached.local_path), model_id, cached.commit_hash)
 
 
-def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tensor:
+def static_table_rows(file: Path) -> int:
+    """The tokens a model2vec `model.safetensors` has a row for (the length of `mapping` when it has one), read from
+    the file's header without its values."""
+    with safe_open(file, 'np') as tensors:
+        name = 'mapping' if 'mapping' in tensors.keys() else 'embeddings'  # noqa: SIM118  safe_open is not a mapping
+        return int(tensors.get_slice(name).get_shape()[0])
+
+
+def read_static_table(file: Path, random_seed: int | None = None, rows: int | None = None) -> torch.Tensor:
     """Read the token vectors of a model2vec `model.safetensors` and scale them so that the median row norm is 1.
 
     Row `t` is the vector model2vec gives token `t` alone: `embeddings[mapping[t]] * weights[t]`, where a file without
@@ -73,13 +82,14 @@ def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tenso
         file: The `model.safetensors` (`static_model_file(...).path`).
         random_seed: If set, replace the values with standard normal noise of the same shape, drawn from this seed.
             This is the random-table control.
+        rows: If set, keep only the first `rows` tokens' rows; the median is that of the rows kept.
 
     Returns:
         `(V, D)` float32 table, one row per token id.
 
     Raises:
         ValueError: The file holds a tensor other than `embeddings`, `weights` and `mapping`, or a `mapping` or
-            `weights` that does not give each token one row and one weight.
+            `weights` that does not give each token one row and one weight, or fewer tokens than `rows`.
     """
     tensors = load_file(file)
     others = sorted(tensors.keys() - {'embeddings', 'weights', 'mapping'})
@@ -88,24 +98,28 @@ def read_static_table(file: Path, random_seed: int | None = None) -> torch.Tenso
             f'{file} holds {others}, which StaticLM does not read; it reads a model2vec table from embeddings, '
             'weights and mapping'
         )
-    rows = tensors['embeddings'].astype(np.float32)
+    vectors = tensors['embeddings'].astype(np.float32)
     mapping = tensors.get('mapping')
     if mapping is not None:
-        if mapping.ndim != 1 or mapping.dtype.kind not in 'iu' or ((mapping < 0) | (mapping >= len(rows))).any():
+        if mapping.ndim != 1 or mapping.dtype.kind not in 'iu' or ((mapping < 0) | (mapping >= len(vectors))).any():
             raise ValueError(
-                f'mapping in {file} must give each token a row of the {len(rows)} embeddings, got {mapping.dtype} of '
+                f'mapping in {file} must give each token a row of the {len(vectors)} embeddings, got {mapping.dtype} of '
                 f'shape {mapping.shape}'
             )
-        rows = rows[mapping]
+        vectors = vectors[mapping]
     weights = tensors.get('weights')
     if weights is not None:
-        if weights.shape != (len(rows),) or weights.dtype.kind != 'f':
+        if weights.shape != (len(vectors),) or weights.dtype.kind != 'f':
             raise ValueError(
-                f'weights in {file} must give each of the {len(rows)} tokens a float weight, got {weights.dtype} of '
+                f'weights in {file} must give each of the {len(vectors)} tokens a float weight, got {weights.dtype} of '
                 f'shape {weights.shape}'
             )
-        rows *= weights.astype(np.float32)[:, None]  # rows is a copy: astype and indexing copy
-    table = torch.from_numpy(rows)
+        vectors *= weights.astype(np.float32)[:, None]  # vectors is a copy: astype and indexing copy
+    if rows is not None:
+        if rows > len(vectors):
+            raise ValueError(f'{file} has {len(vectors)} rows, fewer than the {rows} asked for')
+        vectors = vectors[:rows]
+    table = torch.from_numpy(vectors)
     if random_seed is not None:
         table = torch.randn(table.shape, generator=torch.Generator().manual_seed(random_seed))
     return table.div_(table.norm(dim=1).median())

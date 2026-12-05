@@ -18,7 +18,11 @@ import torch
 from transformers import AutoTokenizer
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.scaling import BODIES, FAMILIES, GRID_FAMILIES, INPUTS, SIZE, Size
+from staticlm_research.scaling import FAMILIES, GRID_FAMILIES, INPUTS, SIZE, Size
+
+BODIES = ('lfm2', 'llama')
+"""The bodies the analyses export to ONNX (`staticlm.export_onnx_model`); not the recipe's `rwkv7`, whose mixer body
+the export refuses."""
 
 LLAMA_CONFIG = Path(__file__).parents[1] / 'config' / 'model' / 'lm_llama.json'
 
