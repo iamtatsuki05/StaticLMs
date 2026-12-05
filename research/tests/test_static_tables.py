@@ -194,3 +194,11 @@ def test_the_rates_grid_refuses_a_size_given_twice(capsys: pytest.CaptureFixture
     with pytest.raises(SystemExit):
         main(['grid', 'rates', '--rates', 'S0=1e-3', 'S0=2e-3'])
     assert 'gives a size twice' in capsys.readouterr().err
+
+
+def test_the_table_choice_holds_on_the_rwkv7_body() -> None:
+    recipe = Recipe(body='rwkv7', schedule='cosine:0.1', context=2048, static_input='static', table='32m')
+    s4, d = SIZE['S4'], SIZE['S4'].d_model
+    assert recipe.static.trainable(s4, 'rwkv7') == s4.body('rwkv7') + 513 * d + d * 63091 + 63091
+    (run,) = expand(rate_grid('1.41', {'S4': 2e-3}, recipe))
+    assert 'lm_rwkv7_S4.json' in run.flags and '--train_blocks data/token_blocks_potion32m/fineweb_000 ' in run.flags
