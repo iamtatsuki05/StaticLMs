@@ -585,6 +585,10 @@ def _check_flash_attention_2(config: PreTrainedConfig) -> None:
         )
 
 
+OWN_CACHE_MODEL_TYPES = frozenset({'minimax', 'reformer', 'rwkv', 'xlnet', 'xlstm'})
+"""Transformers that keep their state in a cache class of their own: `generate` builds a `DynamicCache`, which they
+cannot use. transformers 5.26 names the same models in `GenerationMixin._supports_default_dynamic_cache`."""
+
 FULL_BLOCK_LAYER_TYPES = frozenset({'full_attention', 'conv'})
 """Layer types for which a full block needs no mask: full attention, and LFM2's convolutions, which call no attention.
 A Transformer with other `layer_types`, or with a `sliding_window`, keeps the mask."""
@@ -1150,12 +1154,12 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 without one has no limit). Unchecked, a position embedding lookup would fail with an index error, or a
                 device-side assert on CUDA. With `document_ids`, also with a cache, `attention_mask` or
                 `position_ids`, or a Transformer that `check_packing` refuses. With a cache, also a Transformer that
-                keeps a recurrent state (Mamba, xLSTM).
+                keeps its state in a cache of its own (`OWN_CACHE_MODEL_TYPES`, such as xLSTM).
         """
-        if cache is not None and self.text_model._is_stateful:
+        if cache is not None and self.text_model.config.model_type in OWN_CACHE_MODEL_TYPES:
             raise ValueError(
-                f'{type(self.text_model).__name__} keeps a recurrent state, not keys and values, in a cache of its '
-                'own that generate does not build: it cannot generate here, but it can be trained and scored'
+                f'{type(self.text_model).__name__} keeps its state in a cache of its own, which generate does not '
+                'build: it cannot generate here, but it can be trained and scored'
             )
         # The longest sequence of a padded batch has no padding, so its positions run up to this count.
         positions = (cache.get_seq_length() if cache is not None else 0) + input_ids.shape[1]

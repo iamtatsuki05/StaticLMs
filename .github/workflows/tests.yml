@@ -89,3 +89,32 @@ jobs:
         run: >-
           uv run $EXTRAS tox -e ${{ matrix.toxenv }}
           ${{ matrix.tests && format('-- {0}', matrix.tests) || '' }}
+
+  # The jobs above install the versions of uv.lock. A user's install takes the newest versions that pyproject.toml
+  # allows, which can break StaticLM before the lock moves (transformers 5.25 did). This job installs the built wheel
+  # that way, in an environment without the repository's sources, and runs the library's tests against it.
+  newest-dependencies:
+    name: py (Python 3.12, the wheel with the newest dependencies, extras onnx)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the wheel with the newest dependencies
+        run: |
+          uv build --wheel --out-dir dist
+          uv venv --python 3.12 .wheel-venv
+          uv pip install --python .wheel-venv/bin/python "$(ls dist/staticlm-*.whl)[onnx]" --group dev
+          uv pip list --python .wheel-venv/bin/python | grep -E '^(staticlm|torch|transformers|huggingface-hub|onnxruntime) '
+
+      # The package must come from the wheel, not from src/, which is not on the path.
+      - name: Run the library's tests against the wheel
+        run: |
+          .wheel-venv/bin/python -c "import staticlm, sys; assert '.wheel-venv' in staticlm.__file__, staticlm.__file__"
+          .wheel-venv/bin/python -m pytest tests -n auto

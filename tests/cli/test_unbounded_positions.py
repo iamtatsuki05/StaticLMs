@@ -30,7 +30,8 @@ BODIES: dict[str, dict[str, Any]] = {
     },
     'mpt': {'d_model': 32, 'n_layers': 1, 'n_heads': 4},
 }
-STATEFUL = ('mamba', 'xlstm')
+# Keeps its state in a cache class of its own, not in the DynamicCache that generate builds.
+OWN_CACHE = ('xlstm',)
 
 
 def _text_config(body: str) -> dict[str, Any]:
@@ -102,11 +103,15 @@ def test_the_forward_of_a_body_without_a_position_limit_checks_no_length(body: s
 
 
 @pytest.mark.parametrize('body', BODIES)
-def test_generate_works_where_the_body_has_a_key_value_cache_and_says_why_not_where_it_has_not(body: str) -> None:
+def test_generate_with_a_cache_works_where_the_body_takes_a_dynamic_cache_and_says_why_not_where_it_does_not(
+    body: str,
+) -> None:
     model, prompt = _model(body), torch.tensor([[5, 6, 7]])
 
-    if body in STATEFUL:
-        with pytest.raises(ValueError, match='keeps a recurrent state.*cannot generate'):
+    if body in OWN_CACHE:
+        with pytest.raises(ValueError, match='cache of its own.*cannot generate'):
             model.generate(prompt, max_new_tokens=4, do_sample=False)
     else:
-        assert model.generate(prompt, max_new_tokens=4, do_sample=False).shape == (1, 7)
+        cached = model.generate(prompt, max_new_tokens=4, do_sample=False)
+        assert cached.shape == (1, 7)
+        assert torch.equal(cached, model.generate(prompt, max_new_tokens=4, do_sample=False, use_cache=False))
