@@ -66,25 +66,26 @@ def _extension(path: str) -> str:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class DataArguments:
-    """The text a model is scored on, and how it is cut into blocks. `staticlm train` adds the training data."""
+    """Validation dataset, tokenization, packing, and pre-tokenized block arguments (`staticlm eval` and base for
+    `DataTrainingArguments`)."""
 
     _argument_group_name: ClassVar[str] = 'data'
 
     dataset_name: Annotated[
         str | None,
         Field(
-            description='Dataset passed to datasets.load_dataset: a Hub id such as Salesforce/wikitext, or a local '
-            'directory. Not combined with train_file or validation_file.'
+            description='Dataset name or path passed to datasets.load_dataset (such as Salesforce/wikitext or a local '
+            'dataset directory). Mutually exclusive with train_file and validation_file.'
         ),
     ] = None
     dataset_config_name: Annotated[
-        str | None, Field(description='Configuration of dataset_name, such as wikitext-103-raw-v1.')
+        str | None, Field(description='Dataset configuration name, such as wikitext-103-raw-v1.')
     ] = None
     validation_file: Annotated[
         str | None,
         Field(
-            description=f'Text file to score on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// '
-            'path. The column text is read, or the first column if there is none.'
+            description=f'Validation text file with extension in {sorted(FILE_BUILDERS)} (local path or hf:// URI). '
+            'Reads the text column, or the first column when no text column exists.'
         ),
     ] = None
     validation_split_percentage: Annotated[
@@ -92,104 +93,103 @@ class DataArguments:
         Field(
             gt=0,
             lt=100,
-            description='When the data has no validation split, the first this many percent of the train split are '
-            'scored on and the rest is trained on.',
+            description='Percentage of the train split held out from the start for validation when the dataset has no '
+            'validation split.',
         ),
     ] = 5
-    keep_linebreaks: Annotated[bool, Field(description='Keep the line breaks of .txt files (one text per line).')] = (
-        True
-    )
+    keep_linebreaks: Annotated[
+        bool, Field(description='Preserve line breaks when reading .txt files (one document per line).')
+    ] = True
     add_special_tokens: Annotated[
         bool,
         Field(
-            description='Put the special tokens of the tokenizer around every text ([CLS] and [SEP] for the potion '
-            'tokenizers), so that a model sees where a text starts and ends, as run_clm.py does. false keeps the '
-            'text tokens only. Score a model with the setting it was trained with.'
+            description='Insert tokenizer boundary tokens around each document (such as [CLS] and [SEP] for potion '
+            'tokenizers) before grouping into blocks. Set false to keep content tokens only; match the setting used '
+            'during training when evaluating.'
         ),
     ] = True
     append_eos_token: Annotated[
         bool,
         Field(
-            description="Put the tokenizer's EOS token after every text, for a tokenizer that has one but does not "
-            "append it itself (GPT-2's; Llama's without add_eos_token), so that a causal language model learns to "
-            'stop. Refused when the tokenizer has no EOS, or when add_special_tokens already ends every text with a '
-            'token. Recorded with the data: in token_blocks.json of a token block directory and in the record of '
-            'train_sources.'
+            description='Append tokenizer.eos_token_id after each document for tokenizers that define an EOS token '
+            'without adding it in their template (such as GPT-2 or Llama with add_eos_token=False). Rejected if the '
+            'tokenizer has no EOS token or if add_special_tokens already appends an end token. Recorded in '
+            'token_blocks.json and train_sources metadata.'
         ),
     ] = False
     block_size: Annotated[
         int | None,
         Field(
             ge=1,
-            description='Tokens per block. Defaults to, and must not exceed, the max_position_embeddings of the '
-            "model's Transformer; a Transformer without one (Bloom, Mamba) has no limit and needs this set.",
+            description='Tokens per block. Defaults to and cannot exceed max_position_embeddings of the backbone; '
+            'required when the backbone defines no max_position_embeddings (such as Bloom or Mamba).',
         ),
     ] = None
     max_eval_samples: Annotated[
         int | None,
         Field(
             ge=1,
-            description='Score only this many blocks, the first ones of the validation data. With packing, the first '
-            'rows, which hold the longest texts of the first batches of 1,000 texts.',
+            description='Truncate the validation data to this many blocks (or the first packed rows when packing is '
+            'enabled, which BFD fills with the longest texts of the first 1,000-text batches).',
         ),
     ] = None
     streaming: Annotated[
         bool,
         Field(
-            description='Read and tokenize the texts while iterating, without writing the datasets cache. Training '
-            'then reads the blocks in file order and needs max_steps.'
+            description='Stream and tokenize texts on the fly without writing to the datasets cache. Reads blocks in '
+            'file order and requires max_steps during training.'
         ),
     ] = False
     preprocessing_num_workers: Annotated[
         int | None,
-        Field(ge=1, description='Processes that tokenize and group the texts (datasets.map num_proc).'),
+        Field(
+            ge=1, description='Number of worker processes for tokenizing and grouping texts (datasets.map num_proc).'
+        ),
     ] = None
     overwrite_cache: Annotated[
-        bool, Field(description='Tokenize and group again instead of reading the datasets cache.')
+        bool, Field(description='Recompute tokenization and grouping instead of loading cached datasets Arrow files.')
     ] = False
     packing: Annotated[
         bool,
         Field(
-            description='Pack whole texts into rows of at most block_size tokens instead of cutting their '
-            'concatenation into blocks, and let a token attend only to the tokens of its own text. Needs trl '
-            "1.19 or later (pip install 'staticlm[packing]') and a static_lm model whose Transformer attends to the "
-            'whole sequence in every layer (GPT-2, BERT; not ModernBERT).'
+            description='Pack complete documents into rows of up to block_size tokens with intra-document attention '
+            'masking instead of concatenating across document boundaries. Requires trl>=1.19.0 (pip install '
+            "'staticlm[packing]') and a static_lm model with full attention in every layer (such as GPT-2 or BERT, "
+            'not windowed ModernBERT).'
         ),
     ] = False
     packing_strategy: Annotated[
         str,
         Field(
-            description=f'Packing strategy of trl.data_utils.pack_dataset, from {list(PACKING_STRATEGIES)}: '
-            'bfd_split packs the rest of a text longer than block_size as further texts, bfd cuts it off (48 percent '
-            'of the tokens of FineWeb at block_size 512).'
+            description=f'Document packing strategy for trl.data_utils.pack_dataset ({list(PACKING_STRATEGIES)}): '
+            'bfd_split splits documents longer than block_size into chunks before packing, while bfd truncates them.'
         ),
     ] = 'bfd_split'
     packing_mask_document_starts: Annotated[
         bool,
         Field(
-            description='With packing, leave the first token of every text out of the causal language model loss, '
-            'instead of scoring the last token of the text before it on predicting it.'
+            description='When packing causal LM inputs, set labels to -100 at the start of each packed document so '
+            'the preceding document is not scored on predicting it.'
         ),
     ] = True
     validation_blocks: Annotated[
         list[str] | None,
         Field(
             min_length=1,
-            description='Token block directories written by staticlm tokenize to score on, read in the order given '
-            'in place of text. Not combined with the arguments that read or cut text (dataset_name, '
-            'validation_file, streaming, packing and the others of TEXT_ARGUMENTS).',
+            description='Pre-tokenized block directories created by staticlm tokenize for evaluation, read in the '
+            'given order instead of raw text. Incompatible with text-processing options (dataset_name, '
+            'validation_file, streaming, packing).',
         ),
     ] = None
     join_token_blocks: Annotated[
         bool,
         Field(
-            description='Read each block of block_size tokens as consecutive blocks of the token block directories '
-            'of train_blocks and validation_blocks joined (not of train_sources), block_size being a multiple of '
-            'their block size (2048 from blocks of 512). A directory of n blocks gives n // k blocks of k = '
-            'block_size / its block size; nothing is copied. A joined block is a run of the text tokens except '
-            'where it spans the end of a batch of 1,000 texts (or of a share of preprocessing_num_workers): the '
-            'tokens after the last full stored block of the batch (fewer than one stored block) were dropped, so a '
-            'text is cut short there and the next one starts without the end token between them.'
+            description='Combine k = block_size // stored_block_size consecutive stored blocks from train_blocks or '
+            'validation_blocks into single blocks of block_size tokens without copying on disk (for example forming '
+            '2,048-token blocks from 512-token directories). Trailing stored blocks that do not fill a complete group '
+            'of k are skipped. Note that original tokenization dropped sub-block remainders at the end of each '
+            '1,000-text map batch (or worker shard), so joined blocks spanning those boundaries bridge a truncated '
+            'document.'
         ),
     ] = False
 
@@ -401,30 +401,30 @@ TOKEN_BLOCKS_INFO = 'token_blocks.json'
 
 
 class TokenBlocksInfo(BaseModel):
-    """How the blocks of a token block directory were made, from `text_file` by `tokenize_into_blocks` with these
-    settings. `read_token_blocks` checks the vocabulary, `block_size`, `add_special_tokens`, `append_eos_token` and the
-    number of blocks against the run that reads them; the rest says where they came from."""
+    """Metadata written to `token_blocks.json` describing how a token block directory was built.
+
+    `read_token_blocks` verifies vocabulary, `block_size`, `add_special_tokens`, `append_eos_token`, and `blocks`
+    against the reading run.
+    """
 
     model_config = ConfigDict(extra='forbid', frozen=True)
 
-    text_file: str = Field(description='The text file, as given.')
-    tokenizer: str = Field(description='The static model whose tokenizer cut the text.')
-    tokenizer_revision: str | None = Field(description='The revision of the static model, if one was given.')
-    vocab_size: int = Field(description='Tokens of the tokenizer, len(tokenizer).')
-    vocab_sha256: str = Field(description="SHA-256 of the tokenizer's tokens in the order of their ids.")
+    text_file: str = Field(description='Source text file path or URI.')
+    tokenizer: str = Field(description='Static model whose tokenizer segmented the text.')
+    tokenizer_revision: str | None = Field(description='Hub revision of the static model, if specified.')
+    vocab_size: int = Field(description='Tokenizer vocabulary size, len(tokenizer).')
+    vocab_sha256: str = Field(description='Hex SHA-256 of tokenizer tokens ordered by token ID.')
     block_size: int = Field(description='Tokens per block.')
-    add_special_tokens: bool = Field(description='Whether the special tokens were put around every text.')
+    add_special_tokens: bool = Field(description='Whether tokenizer boundary tokens were added around each document.')
     append_eos_token: bool = Field(
         default=False,
-        description="Whether the tokenizer's EOS token was put after every text. Written only when true, so that the "
-        'file of a directory without it is the one earlier versions wrote and read.',
+        description='Whether tokenizer.eos_token_id was appended after each document (omitted from JSON when false).',
     )
-    keep_linebreaks: bool = Field(description='Whether the line breaks of a .txt file were kept.')
+    keep_linebreaks: bool = Field(description='Whether line breaks were preserved when reading a .txt file.')
     preprocessing_num_workers: int | None = Field(
-        description='Processes that tokenized and grouped the texts; each cuts its own contiguous share of them, so '
-        'the dropped remainders depend on it.'
+        description='Worker process count used during tokenization and grouping (affects dropped shard remainders).'
     )
-    blocks: int = Field(description='Blocks in the directory.')
+    blocks: int = Field(description='Total number of blocks stored in the directory.')
 
 
 def vocabulary_sha256(tokenizer: PreTrainedTokenizerBase) -> str:
@@ -495,13 +495,13 @@ def _rewrite_in_large_batches(path: Path, keep_old: bool) -> bool:
 
 
 def compact_token_blocks(directory: str) -> list[str]:
-    """Write the Arrow files of a token block directory of an earlier version again in record batches of
-    `BATCH_ROWS` rows, so that it opens fast; the rows do not change. A valid `TOKEN_BLOCKS_VERIFIED` is written again
-    after each file with the new file's size and time (a run starting meanwhile is not stopped); without one, the
-    directory is verified at the end (`verify_token_blocks`).
+    """Rewrite Arrow data files in `directory` using `BATCH_ROWS`-row record batches for faster startup.
+
+    Updates an existing valid `TOKEN_BLOCKS_VERIFIED` file after rewriting each shard, or runs `verify_token_blocks`
+    at completion if none was present.
 
     Returns:
-        The old files kept beside the new ones (`<name>.uncompacted`), to delete once no run reads them.
+        Paths to the hard-linked `<name>.uncompacted` originals, safe to delete once no active process maps them.
     """
     root = Path(directory)
     record = _valid_record(directory)

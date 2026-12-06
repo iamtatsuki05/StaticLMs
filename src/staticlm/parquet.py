@@ -1,13 +1,11 @@
-"""Stream a parquet file as `datasets` does, reading it on the thread that iterates.
+"""Synchronous single-threaded Parquet reader for `datasets` streaming (`data_files` only).
 
-`datasets` scans each file with `pyarrow.dataset.Fragment.to_batches` on the Python file object it opened (fsspec's
-for `hf://`). pyarrow then reads the coming part of the file and decodes it on its own threads, and a stream that
-stops part way (`take`, as `max_eval_samples` and `max_train_samples` do) leaves them running: closing the scan does
-not wait for all of them. One still in a read, or dropping the last reference to the file, when the interpreter
-finalizes calls into Python then; CPython ends the thread inside pyarrow's C++ and the process aborts
-(`Fatal Python error: PyGILState_Release`, or `terminate called without an active exception`), or, from Python
-3.13, hangs. `SynchronousParquet` reads with `pyarrow.parquet.ParquetFile` without pre-buffering or threads, so every
-read happens while the stream is iterated, and the file is closed when it stops.
+`datasets` streams Parquet files via `pyarrow.dataset.Fragment.to_batches` over a Python file object (`fsspec` for
+`hf://`), which spawns background C++ read-ahead and decode threads. Stopping an iterator early (`take`, as in
+`max_train_samples` and `max_eval_samples`) does not join those threads; if one touches the Python file object during
+interpreter finalization, CPython aborts (`Fatal Python error: PyGILState_Release` or `terminate called without an
+active exception`) or hangs on Python 3.13+. `SynchronousParquet` reads row groups on the iterating thread via
+`pyarrow.parquet.ParquetFile(..., pre_buffer=False)` with `use_threads=False` and closes the file deterministically.
 """
 
 from collections.abc import Iterator

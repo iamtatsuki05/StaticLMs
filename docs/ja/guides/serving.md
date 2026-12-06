@@ -1,12 +1,12 @@
 # HTTP での公開
 
-`staticlm serve` は、因果言語モデルを 1 つ `StaticLMGenerator` で読み込み、OpenAI の completions API に HTTP で答えます。transformers のモデルに対する `transformers serve` と同じ役割です。FastAPI と Uvicorn が必要です。
+`staticlm serve` は保存済みの因果言語モデルを `StaticLMGenerator` で読み込み、OpenAI 互換の `/v1/completions` API を HTTP で公開するコマンドです(transformers のモデルに対する `transformers serve` に相当します)。実行には FastAPI と Uvicorn を含む `serve` extra が必要です。
 
 ```bash
 pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'
 ```
 
-学習したモデルで起動し、completion を 1 つ求める例です。ここでは出力層を int8 にした `onnx` の backend を使います([CPU での速い生成](generation.md) を参照)。
+学習済みモデルを指定して起動し、completion を 1 件取得する例を示します。ここでは出力層を int8 に量子化した `onnx` backend を使います([CPU での速い生成](generation.md) を参照)。
 
 ```bash
 staticlm serve outputs/lm_static --backend onnx --quantize output --port 8000
@@ -25,36 +25,38 @@ curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
 }
 ```
 
-OpenAI の Python クライアントは、`base_url='http://localhost:8000/v1'` と任意の `api_key` で使えます。引数は `staticlm serve --help` が一覧にします。`staticlm train` と同じく設定ファイルでも渡せます(`staticlm schema serve` がその JSON Schema を出力します)。backend の引数は `staticlm eval --backend` と同じです。
+OpenAI の Python クライアントからは `base_url='http://localhost:8000/v1'` と任意の `api_key` を指定して呼び出せます。全引数の一覧は `staticlm serve --help` で確認でき、`staticlm train` と同じく設定ファイルでも渡せます(JSON Schema は `staticlm schema serve` で出力できます)。backend 関係の引数は `staticlm eval --backend` と共通です。
 
 ## API
 
-- `POST /v1/completions` は prompt の続きを生成します。リクエストとレスポンスは FastAPI が `/docs` に載せます。
-- `GET /v1/models` は、起動時の `model_name_or_path` を id としてモデル 1 つを返します。リクエストの `model` を指定するなら、この id と一致させます(違えば 404)。
-- `GET /health` は `{"status": "ok"}` を返します。
+- `POST /v1/completions`: prompt の続きを生成します。リクエストとレスポンスの仕様は FastAPI が `/docs` に表示します。
+- `GET /v1/models`: 起動時の `model_name_or_path` を ID としてモデル 1 件を返します。リクエスト側で `model` を指定する場合はこの ID と一致させる必要があり、異なると 404 になります。
+- `GET /health`: `{"status": "ok"}` を返します。
 
-chat の endpoint はありません。対象は chat template を持たないベースの言語モデルだからです。streaming もありません。数百トークンの completion は 1 秒もかからずに返ります。
+chat template を持たないベース言語モデルを対象としているため、chat 用のエンドポイントはありません。数百トークンの生成は 1 秒未満で完了するため、streaming にも対応していません。
 
-リクエストは、OpenAI の completions API の次の field と `top_k` を受け付けます。
+リクエストでは OpenAI completions API の以下の field と `top_k` を指定できます。
 
 | field | 既定値 | 意味 |
 |---|---|---|
-| `prompt` | 必須 | 文字列、または文字列のリスト。[CPU での速い生成](generation.md) と同じく、特殊トークンを付けずにトークン化します。トークン id は受け付けません。 |
-| `max_tokens` | 16 | 追加するトークン数の上限。prompt のトークン数に `max_tokens` を足して 1 を引いた数が、モデルの `max_position_embeddings` に収まる必要があります。収まらなければ数値を添えて 400 を返します。 |
-| `temperature` | なし | 0 は greedy、0.01〜2 は sampling です。0 と 0.01 の間の値は、greedy とみなさずに 400 を返します。 |
-| `top_p`、`top_k` | なし | `StaticLMGenerator.generate` と同じ意味です。`temperature` なしで指定すると、checkpoint の temperature(generation config が指定しなければ 1)で sampling します。 |
-| `seed` | なし | sampling の seed。同じリクエストを同じ seed で送れば同じ文が返ります。 |
-| `n` | 1 | prompt ごとの completion の数。 |
+| `prompt` | 必須 | 文字列または文字列のリスト。[CPU での速い生成](generation.md) と同じく特殊トークンなしでトークン化します。トークン ID の配列は受け付けません。 |
+| `max_tokens` | 16 | 追加で生成するトークン数の上限。`prompt のトークン数 + max_tokens - 1` がモデルの `max_position_embeddings` 以下である必要があり、超えると各数値を添えて 400 を返します。 |
+| `temperature` | なし | `0` で greedy、`0.01`〜`2` で sampling になります。`0` より大きく `0.01` 未満の値は greedy とみなさず 400 を返します。 |
+| `top_p`、`top_k` | なし | `StaticLMGenerator.generate` と同じサンプリング条件です。`temperature` を省いて指定すると、checkpoint の temperature(generation config に設定がなければ `1`)で sampling します。 |
+| `seed` | なし | sampling の乱数シード。同じリクエストを同じ seed で送ると同じ文字列が返ります。 |
+| `n` | 1 | prompt ごとに生成する completion の数。 |
 
-`temperature`、`top_p`、`top_k` をどれも指定しなければ、`generate` と同じく checkpoint の generation config に従います。`do_sample` を指定していなければ greedy です。既定で temperature 1 の sampling をする OpenAI の API とはここが違います。
+`temperature`、`top_p`、`top_k` をすべて省略した場合は、`generate` と同じく checkpoint の generation config に従います(`do_sample` が有効でなければ greedy です)。既定で `temperature=1` の sampling を行う本家 OpenAI API とはこの点が異なります。
 
-各 choice の `text` は、新しいトークンが decode した prompt に加える文字列です。特殊トークンを除くので、終了トークンも含みません。prompt を decode した文字列に `text` を続けると全体を decode した文字列になり、WordPiece の tokenizer でも空白や単語の断片のつながりが保たれます。`finish_reason` は、終了トークン(`generation_config.eos_token_id`)が出たら `stop`、`max_tokens` に達したら `length` です。モデルは各 prompt を、学習の各テキストの先頭にあったトークン(特殊トークン付きで学習した potion のモデルでは `[CLS]`)に続けて読みます。どのトークンかはモデルの `config.json` の記録に従います。記録がないモデルには `--add_start_token true` か `false` を指定してください([生成のガイド](generation.md#前処理と後処理を入れた文字列の生成)を参照)。`usage` は prompt のトークンをそのトークンも含めて prompt ごとに 1 回数え、新しいトークンは全 choice の分を終了トークンも含めて数えます。prompt のリストや 2 以上の `n` では、`choices[i * n + j]` が `i` 番目の prompt の `j` 番目の completion です。トークン数が同じ行は 1 つの batch として `generate` に渡します。
+各 choice の `text` には decode した prompt に新しく加わる文字列が入ります(特殊トークンや終了トークンは除かれます)。prompt の decode 結果に `text` を連結すると全体の decode 結果と一致し、WordPiece tokenizer での空白やサブワードの結合もそのまま保たれます。`finish_reason` は終了トークン(`generation_config.eos_token_id`)に到達すると `stop`、`max_tokens` に達すると `length` になります。
 
-サーバが実装していない field は、無視せず、名前を挙げて 400 で拒否します。`stream`、`logprobs`、`stop`、`echo`、`suffix`、`best_of`、`logit_bias`、`presence_penalty`、`frequency_penalty`、`stream_options`、`user` と、OpenAI にない field です。ただし、何も変えない値(`null`、`false`、`0`、`best_of` の `1`、`logit_bias` の `{}`)なら受け付けます。すべての field を送るクライアントがあるからです。エラーは OpenAI と同じ形 `{"error": {"message": ..., "type": ...}}` です。
+各 prompt の先頭には学習時に各テキストの先頭へ置かれた開始トークン(特殊トークン付きで学習した potion モデルでは `[CLS]`)がモデルの `config.json` の記録に従って付与されます。記録がない古いモデルでは起動時に `--add_start_token true` または `false` を指定してください([前処理と後処理を入れた文字列の生成](generation.md#前処理と後処理を入れた文字列の生成) を参照)。`usage` は開始トークンを含む prompt のトークン数を prompt ごとに 1 回数え、生成トークン数は終了トークンを含めて全 choice の合計を数えます。prompt のリストや `n >= 2` を渡した場合、`choices[i * n + j]` が `i` 番目の prompt の `j` 番目の completion です。トークン数が等しい行は 1 つの batch にまとめて `generate` で処理されます。
+
+未対応の field(`stream`、`logprobs`、`stop`、`echo`、`suffix`、`best_of`、`logit_bias`、`presence_penalty`、`frequency_penalty`、`stream_options`、`user`、および OpenAI にない field)が送られた場合、サーバは無視せず field 名を添えて 400 を返します。ただし全 field を常に送信するクライアントとの互換性のため、挙動を変えない既定値(`null`、`false`、`0`、`best_of` の `1`、`logit_bias` の `{}`)であれば受け付けます。エラー応答は OpenAI と同じ `{"error": {"message": ..., "type": ...}}` 形式です。
 
 ## 前処理と後処理
 
-`--preprocess` と `--postprocess` には、サーバが tokenizer の前後で呼ぶ自分の関数を指定します。Python の `StaticLMTextGenerator` と同じ処理です([CPU での速い生成](generation.md#前処理と後処理を入れた文字列の生成)を参照)。`preprocess(prompt)` はリクエストの各 prompt に対してトークン化の前に、`postprocess(prompt, completion)` は各 choice の文字列に対して decode の後に、リクエストの prompt と一緒に呼ばれます。関数はモジュールに書きます。
+`--preprocess` と `--postprocess` を指定すると、Python の `StaticLMTextGenerator` と同じ仕組みで tokenizer の前後に自作の関数を挟めます([CPU での速い生成](generation.md#前処理と後処理を入れた文字列の生成) を参照)。`preprocess(prompt)` はリクエスト内の各 prompt に対してトークン化の前に呼ばれ、`postprocess(prompt, completion)` は各 choice の decode 後に元の prompt とあわせて呼ばれます。まずモジュールに関数を定義します。
 
 ```python
 # my_processors.py
@@ -70,18 +72,18 @@ def sentence_case(prompt: str, completion: str) -> str:
     return text[len(prompt) :]
 ```
 
-そして、コマンドラインか設定ファイルで、それぞれを `module:function` の形で指定します。
+コマンドラインまたは設定ファイルで、それぞれ `module:function` の形式で渡します。
 
 ```bash
 export PYTHONPATH=.
 staticlm serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
 ```
 
-サーバは引数を読む時点で、モデルを読み込む前に、これらを import します。値が `module:function` の形でない(function はモジュール直下の名前で、モジュール内のクラスの属性は指定できません)、モジュールが見つからないか import の途中で失敗する、指定した名前が関数でない、のいずれかなら、その引数の名前を挙げたエラーで止まります。モジュールが見つからないときは、そのディレクトリを `PYTHONPATH` に入れてください(サーバは作業ディレクトリを自分では探しません)。関数は、既定の `max_running_requests` でも複数のスレッドから同時に呼ばれるので、そうした呼び方に耐える作りにしてください。
+サーバはモデルの読み込みより前、引数を解析する段階でこれらを import します。指定が `module:function` の形式でない場合(モジュール直下の関数名のみ指定でき、クラスの属性は指定できません)、モジュールの検索や import に失敗した場合、または対象が関数でない場合は、引数名を示して起動を中止します。サーバはカレントディレクトリを自動では検索しないため、モジュールの置き場所を `PYTHONPATH` に追加してください。既定の `max_running_requests` でも複数スレッドから同時に呼ばれるため、スレッドセーフに実装する必要があります。
 
-import したモジュールのコードは、サーバのプロセスでサーバと同じ権限で動くので、ほかのプログラムを起動するときと同じく、信頼できるコードだけを指定してください。リクエストから関数を指定したり変えたりはできません。`usage.prompt_tokens` が数えるのは、前処理した prompt のトークンと、その前に置くトークンです。関数が例外を出すか `str` 以外を返すと、そのリクエストは 500 になり、原因はサーバのログに出ます。指定しなければ(既定)、トークン化と返す文字列は上で説明したとおりです。
+import されたモジュールはサーバと同じプロセス・同じ権限で実行されるため、信頼できるコードだけを指定してください(リクエスト側から関数は指定・変更できません)。`usage.prompt_tokens` が数えるのは前処理後の prompt トークン数と開始トークンです。関数が例外を送出するか `str` 以外を返すと、そのリクエストは 500 になりサーバのログに原因が出力されます。未指定(既定)の場合は前節のとおりトークン化と decode のみを行います。
 
-ライブラリには、大文字を戻す後処理 `staticlm.truecasing:restore_case` が 1 つ付いています(費用と戻せるものは[大文字を戻す](generation.md#大文字を戻す)を参照)。サーバは引数を読むときにこれを import し、その時点で、言語モデルより先に、最初のリクエストが来る前にモデル(約 0.9 秒、520 MB)を読み込みます。`truecase` の extra がなければ、`postprocess` の名前と入れるべきパッケージを示すエラーで起動が止まります。
+大文字・小文字を区別しないモデル向けに、大文字を復元する後処理 `staticlm.truecasing:restore_case` が同梱されています(メモリ使用量・処理時間・復元範囲は [大文字を戻す](generation.md#大文字を戻す) を参照)。引数解析時に import されるため、言語モデルの読み込みや最初のリクエストより前に統計モデル(約 0.9 秒、約 520 MB)が読み込まれます。`truecase` extra が入っていない場合は、`postprocess` と必要なパッケージ名を示すエラーを出して起動を止めます。
 
 ```bash
 staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
@@ -89,22 +91,23 @@ staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
 
 ## 同時のリクエスト
 
-読み込んだモデル 1 つがすべてのリクエストに答えます。`continuous_batching`(後述)を使わない場合、同時に動かすリクエストは最大 `max_running_requests` 個(既定 1)で、それぞれが自分のスレッドで共有の重みを読み、キャッシュだけを自分で持つ形です。それを超えるリクエストは到着順に待ちます。動いているものと待っているものを合わせて `max_concurrent_requests` 個(既定 512。text-embeddings-inference の名前と既定値)を超えると、503 を返します。1 つのリクエストが求められる completion は、prompt の数と `n` の積で最大 `max_client_batch_size` 個(既定 32)で、超えれば 400 です。
+読み込んだ 1 つのモデルが全リクエストを処理します。後述の `continuous_batching` を使わない場合、同時に実行するリクエスト数は最大 `max_running_requests` 件(既定 1)で、各リクエストが専用スレッド上で重みを共有しつつ独自のキャッシュを持つ構成です。上限を超えたリクエストは到着順に待機します。実行中と待機中の合計が `max_concurrent_requests` 件(既定 512、名前と既定値は `text-embeddings-inference` と共通)を超えたときの応答は 503 です。1 リクエストあたりの completion 数(`prompt 数 × n`)は最大 `max_client_batch_size` 件(既定 32)で、超えると 400 になります。
 
-`onnx` の backend のスレッド数は `num_threads` で、既定は 4 とプロセスが使える CPU 数の小さい方です。意味のある設定は 2 つです。
+`onnx` backend のスレッド数 `num_threads` は既定では「4」と「プロセスが使用可能な CPU 数」の小さい方です。負荷に応じて次の構成を使い分けます。
 
-- 利用者が 1 人ずつ: 既定のままにします。各リクエストがすべてのスレッドを使い、遅延が最も小さくなります。
-- 利用者が多い: `--num_threads 1 --max_running_requests <コア数>` にして、動いているリクエストごとに 1 スレッドを割り当てます。1 つのリクエストは遅くなりますが、CPU 全体でこなす量が増えます。
+- 1 リクエストずつ処理する場面: 既定のままにします。1 リクエストが全スレッドを使うため応答遅延が最小になります。
+- 複数クライアントを並列処理する場面: `--num_threads 1 --max_running_requests <コア数>` とし、実行中の各リクエストに 1 スレッドずつ割り当てます。単発の応答は遅くなりますが、CPU 全体のスループットが伸びます。
+- ONNX で多数の同時リクエストを処理する場面: `--backend onnx --continuous_batching` を使い、実行中の行を 1 つの batch にまとめて進めます(次節を参照)。
 
-Intel Xeon Gold 6226R(4 コア、論理 CPU 8)で `StaticLMGenerator` だけを測った結果です。条件は、学習済みのモデル(幅 256 の GPT-2 の 4 層、出力層は int8)、greedy、生成ごとに新しいトークン 256 で、値は全生成を合わせた 1 秒あたりのトークン数です。
+まず Intel Xeon Gold 6226R(4 コア、論理 CPU 8)で `StaticLMGenerator` 単体を計測した結果です。幅 256・4 層の学習済み GPT-2(出力層 int8)で greedy に 256 トークンずつ生成したときの、全並列実行を合計した秒間トークン数を示します。
 
 | | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
 | 1 つずつ生成、4 スレッド | 857 | | | | |
 | 1 つずつ生成、1 スレッド | 543 | | | | |
-| 同時に生成。それぞれ自分のスレッドとキャッシュを持ち、1 スレッドの session 1 つを共有 | | 938 | 1,533 | 2,232 | 2,314 |
+| 同時に生成(1 スレッドの session 1 つを共有し、スレッドとキャッシュは個別) | | 938 | 1,533 | 2,232 | 2,314 |
 
-8 個の生成を 1 スレッドの session 1 つで並べて動かすと、4 スレッドで 1 つずつ生成するときの 2.6 倍のトークン数を 1 秒あたりに出しました。サーバそのものを Apple M1 Max(性能コア 8、効率コア 2)で測った結果が次の表です。条件は、同じ種類のモデル、`--backend onnx --quantize output`、greedy、リクエストごとに新しいトークン 64、クライアントごとに 32 リクエストを順に送るもので、値は全クライアントを合わせた 1 秒あたりのリクエスト数とトークン数です。
+1 スレッドの session 1 つで 8 件を並列実行すると、4 スレッドで 1 件ずつ実行する場合の 2.6 倍の秒間トークン数が出ました。次に Apple M1 Max(性能コア 8、効率コア 2)で HTTP サーバ全体を計測した結果を示します。同じ構成のモデルに `--backend onnx --quantize output` を指定し、1 リクエストあたり greedy で 64 トークン生成、各クライアントから 32 リクエストを連続送信したときの合計スループットです。
 
 | クライアント数 | 既定(4 スレッド、同時実行 1) | `--num_threads 1 --max_running_requests 8` |
 |---|---|---|
@@ -112,17 +115,19 @@ Intel Xeon Gold 6226R(4 コア、論理 CPU 8)で `StaticLMGenerator` だけを�
 | 4 | 3.8 リクエスト/秒、245 トークン/秒 | 17.6 リクエスト/秒、1,126 トークン/秒 |
 | 16 | 4.2 リクエスト/秒、268 トークン/秒 | 26.5 リクエスト/秒、1,698 トークン/秒 |
 
-計測中はほかの作業でマシンの load average が 150〜270 あり、4 スレッドはそれと競合して、クライアント 1 つでも 1 スレッドより遅くなりました。空いたマシンでは、上の Xeon と同じく、クライアント 1 つの遅延は既定の設定が最も小さくなります。モデルのディレクトリに `onnx/model_qint8_output.onnx` を保存した状態で、コマンドの開始から `/health` が答えるまでは 8.3 秒と 12.7 秒でした。
+この計測中は別処理によりマシンの load average が 150〜270 だったため、4 スレッド設定では競合が起き、クライアント数 1 でも 1 スレッド設定より遅くなりました。アイドル状態の環境では上の Xeon の結果どおり、クライアント 1 件の遅延は既定設定が最小になります。モデルのディレクトリに `onnx/model_qint8_output.onnx` を保存済みの場合、起動コマンドから `/health` が応答するまでの時間は 8.3 秒と 12.7 秒でした。
 
-ONNX Runtime は 1 つの session を複数のスレッドから同時に動かせます。各スレッドは自分の key と value を持つので、同時のリクエストも 1 つだけのリクエストと同じトークン列を受け取ります。`torch` の backend も同じ仕組みで、共有のモジュールの forward を inference mode で動かします。そのスレッド数は `num_threads` ではなく PyTorch のもの(`torch.set_num_threads`、`OMP_NUM_THREADS`)なので、2 つ以上のリクエストを同時に動かすなら 1 にします。
+ONNX Runtime は 1 つの session を複数スレッドから同時に実行でき、各スレッドが独自の key / value キャッシュを持つため、同時実行でも単独実行と同じトークン列が得られます。`torch` backend も同様に共有モジュールの `forward` を inference mode で実行しますが、スレッド数は `--num_threads` ではなく PyTorch 側の設定(`torch.set_num_threads` や `OMP_NUM_THREADS`)に従うため、複数リクエストを同時実行する際は 1 に設定してください。
 
 ### Continuous batching
 
-`--backend onnx --continuous_batching` にすると、リクエストごとのスレッドの代わりに 1 つのスレッドが、動いているすべてのリクエストの行を 1 つの batch にまとめ、1 step に 1 トークンずつ decode します。リクエストの prompt は、同じスレッドで step と step の間にそれだけで計算します。そのため長い prompt は、動いている行の次の step を遅らせます。その後、行は batch に加わり、終わった行から抜けます。短いリクエストが長いリクエストの終わりを待つことはありません。同時に動かす行は最大 `max_batch_size` 個(既定 32。`max_client_batch_size` 以上)で、入りきらないリクエストは到着順に待ちます。何も動いていないとき、最初のリクエストはほかのリクエストと一緒に始めるために最大 `max_batch_wait_ms` ミリ秒(既定 0)待ちます。`max_running_requests` は使わないので 1 のままにします。`torch` の backend と、`--continuous_batching` なしでの `max_batch_size`・`max_batch_wait_ms` の指定はエラーです。長いリクエストが抜けるとキャッシュの領域は縮むので、長い prompt が 1 つ来ても、以後の step がずっと広くなることはありません。
+`--backend onnx --continuous_batching` を指定すると、リクエストごとにスレッドを分ける代わりに 1 つのスレッドが実行中の全リクエストの行を 1 つの batch に束ね、1 step ごとに 1 トークンずつ decode します。新規リクエストの prompt は同じスレッド上で decode step の合間に単独で計算されるため、長い prompt が来ると実行中の行の次 step はその分だけ後ろにずれます。その後は batch に合流し、生成が終わった行から順に完了して外れるため、短いリクエストが長いリクエストの完了を待つことはありません。
 
-各行は自分の履歴だけを、自分の位置で参照します。そのため float の graph では、score は単独のときと丸め誤差の分しか違わず、候補の score がそこまで近くない限り、同じトークンを受け取ります。テストでは、prompt の長さ・`n`・seed つきの sampling の設定が異なるリクエストを同時に送り、すべての行が入る場合と行が待つ場合の両方で、batch にしない engine とすべての choice を比べています。`--quantize` では ONNX Runtime が batch 全体の活性値に 1 つの scale を使うので、リクエストの score は、まれにトークンも、同じ batch のほかのリクエストに左右されます。
+同時に decode する行数は最大 `max_batch_size` 個(既定 32、`max_client_batch_size` 以上)で、収まらないリクエストは到着順に待機します。実行中の行がないときに届いた最初のリクエストは、後続リクエストと合流するため最大 `max_batch_wait_ms` ミリ秒(既定 0)待機します。このモードでは `max_running_requests` は使わないため 1 のままにしてください。`torch` backend との併用や、`--continuous_batching` なしでの `max_batch_size`・`max_batch_wait_ms` の指定はエラーになります。長いリクエストが完了するとキャッシュバッファも縮小するため、一度長い prompt が来ても以降の step が広がったままにはなりません。
 
-計測の条件: Apple M1 Max(10 CPU)。HTTP を通さず engine を直接動かしました。モデルは `lfm2` の本体(4 層、幅 256)、入力 `static_small`、29,528 トークンの learned 出力の形で、重みは乱数です(1 step の時間は形で決まります)。float の graph、prompt 16 トークン、新しいトークン 32 個、greedy、1 回の run は 96 リクエスト(1 行目は 1 つずつ 12 リクエスト)、到着はポアソン過程、`max_batch_size` は 32 です。2 回、engine を順に回しました(ほかの作業で load average は 7〜100)。
+各行は自身の位置と履歴だけを参照するため、float の graph では単独実行とのスコア差は浮動小数点の丸め誤差にとどまり、上位候補が僅差でない限り同じトークンが選ばれます。テストでは prompt 長・`n`・seed 付き sampling 設定が異なる複数リクエストを同時投入し、全行が収まる条件と待機が発生する条件の両方で batch なし engine と全 choice の一致を検証済みです。一方 `--quantize` では ONNX Runtime が batch 全体の活性化値に対して 1 つの scale を計算します。そのため同じ batch に同居した他リクエストによってスコアがわずかに変化し、僅差の場面では選ばれるトークンが変わることがあります。
+
+Apple M1 Max(10 CPU)で HTTP を介さずサーバ内部の engine を直接駆動した計測結果です。モデルは `lfm2` 本体(4 層、幅 256)・入力 `static_small`・語彙 29,528 トークンの `learned` 出力と同じ形状を持つ乱数重みモデルです(1 step の計算時間は形状だけで決まります)。float の graph を使い、prompt 16 トークン・新規生成 32 トークン・greedy・`max_batch_size` 32 で、ポアソン到着の 96 リクエスト(1 行目のみ 1 件ずつ逐次 12 リクエスト)を各 engine 交互に 2 ラウンド計測しました(別処理による load average は 7〜100)。
 
 | 1 秒あたりの到着 | 既定(4 スレッド、同時 1 リクエスト) | `--num_threads 1 --max_running_requests 4` | `--continuous_batching`(4 スレッド) |
 |---|---|---|---|
@@ -132,10 +137,12 @@ ONNX Runtime は 1 つの session を複数のスレッドから同時に動か�
 | 128 | 1,036 / 947, 1,030 / 1,161 ms | 1,982 / 1,851, 350 / 408 ms | 3,591 / 3,164, 102 / 155 ms |
 | 512 | 1,025 / 1,076, 1,359 / 1,314 ms | 1,900 / 1,996, 704 / 665 ms | 4,522 / 4,603, 322 / 345 ms |
 
-各セルは、run 全体での 1 秒あたりの新しいトークン数と、リクエストの遅延の中央値です(2 回分)。8 と 32 では、どの engine も到着に追いつき、32 では遅延の中央値が batching で最も小さくなりました。512 では、batching は既定の 4.3 倍、リクエストごとに 1 スレッドの設定の 2.3 倍のトークン数を出し、遅延の中央値はそれらの 0.24〜0.52 倍でした。単独のリクエストは batching でも遅くなりませんでした(`max_batch_wait_ms` 0)。`--quantize output`(同じ条件)では、512 で batching が 4,738 / 5,847 トークン/秒、既定が 1,257 / 1,583、リクエストごとに 1 スレッドが 2,739 / 3,081 で、単独のリクエストは 20 ms と 21 ms でした。
+各セルは 2 ラウンド分の「run 全体の秒間新規トークン数」と「リクエスト遅延の中央値」です。到着率 8 と 32 では全 engine が到着に追いつき、32 では continuous batching の遅延中央値が最小でした。到着率 512 の高負荷下では continuous batching が既定の 4.3 倍、リクエストあたり 1 スレッド設定の 2.3 倍のスループットを出し、遅延中央値も 0.24〜0.52 倍に抑えました。`max_batch_wait_ms` が 0 のため単独リクエストでも遅延は増えません。同条件で `--quantize output` を付けた到着率 512 の計測では、continuous batching が 4,738 / 5,847 トークン/秒、既定が 1,257 / 1,583、リクエストあたり 1 スレッドが 2,739 / 3,081 でした。単独リクエストの遅延は 20 ms 対 21 ms でした。
 
 ## 運用
 
-サーバには認証も TLS もなく、既定では `127.0.0.1` で待ち受けます。ほかのマシンに公開するなら、この 2 つを加える reverse proxy(nginx、Caddy、クラウドの load balancer など)を前に置き、`--host` には proxy からしか届かないアドレスを指定します。loopback のアドレスで待ち受けるとき、サーバは `Host` ヘッダが `localhost` か、`127.0.0.1` や `[::1]` のような loopback のアドレス(port は任意)のリクエストにだけ答えるので、Web ページが DNS rebinding で届くことはありません。ほかのアドレスでは、利用者が意図して公開したものとみなし、`Host` を検査しません。`0.0.0.0` もこれに当たります。コンテナの port をホストの loopback だけに公開した場合も同じで、同じマシンの Web ページが DNS rebinding でサーバに届くので、proxy で `Host` を検査してください。`Content-Type` が `application/json` でない `POST` には 415 を返します。Web ページは、そういう body なら確認なしで別のサイトに送れますが、JSON の body は preflight のリクエストの後でしか送れず、サーバは preflight に答えないためです。
+サーバ単体には認証も TLS もなく、既定では `127.0.0.1` で待ち受けます。外部マシンに公開する場合は、前段に認証と TLS を担う reverse proxy(nginx、Caddy、クラウドの load balancer など)を置き、`--host` には proxy からしか到達できないアドレスを指定してください。
 
-それでも、認証のないクライアントはサーバに仕事をさせられます。リクエストの body が `payload_limit` バイト(既定 2,000,000。text-embeddings-inference の名前と既定値)を超えると、解析する前に 413 を返します。`Content-Length` があればそれで判定し、なければ上限を超えて届いた時点で読むのをやめます。これで、1 つのリクエストがトークン化に使わせる時間とメモリが抑えられます。既定値のままだと、その大きさのリクエスト 1 つが、モデルに対して長すぎると断られるまでに数秒と数百 MB を使うことがあります。`payload_limit` は、使う prompt に必要な大きさまで下げてください。1 つのリクエストが使う CPU は、prompt の数と `n` と `max_tokens` の積に比例し、`max_client_batch_size` とモデルの位置数がこれを抑えます。メモリに保持するリクエストの数は `max_concurrent_requests` が抑えます。クライアントが切断しても、リクエストは最後まで実行されます。
+loopback アドレスで待ち受ける場合、サーバは `Host` ヘッダが `localhost` または `127.0.0.1`・`[::1]` などの loopback アドレス(port は任意)であるリクエストだけを受け付け、ブラウザ経由の DNS rebinding 攻撃を防ぎます。それ以外のアドレスを指定した場合は意図的な公開とみなして `Host` を検査しません。`--host 0.0.0.0` も検査対象外になるため、コンテナの port をホスト側の loopback のみに公開している構成でも同一マシン上の Web ページから DNS rebinding で到達し得ます。その構成では proxy 側で `Host` を検査してください。また `Content-Type` が `application/json` 以外の `POST` には 415 を返します。ブラウザはフォーム形式の body を事前確認なしで別サイトへ送信できますが、JSON の送信にはサーバが応答しない preflight のリクエストが必要になるためです。
+
+正規の JSON リクエストであっても、未認証のクライアントに公開すれば計算負荷やメモリ消費は発生します。リクエスト body が `payload_limit` バイト(既定 2,000,000、名前と既定値は `text-embeddings-inference` と共通)を超えると、JSON 解析の前に `Content-Length` または受信バイト数で打ち切って 413 を返し、1 リクエストがトークン化で消費する時間とメモリを抑えます。ただし既定値の 2 MB でも、モデルの長さ上限で弾かれるまでに数秒と数百 MB を消費し得るため、`payload_limit` は実際の prompt 長に合わせて下げてください。1 リクエストの CPU 負荷は `prompt 数 × n × max_tokens` に比例し、`max_client_batch_size` と `max_position_embeddings` が上限になります。メモリ上の保持リクエスト数は `max_concurrent_requests` で制限され、一度始まったリクエストはクライアント切断後も最後まで実行されます。

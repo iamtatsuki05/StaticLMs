@@ -1,17 +1,10 @@
-"""The RWKV-7 body for `StaticLMForCausalLM`'s `text_config`: `{"model_type": "mixer_body", "mixers": ["rwkv7", ...],
-"ffn": "rwkv", ...}`.
+"""Recurrent RWKV-7 backbone (`mixer_body`) for `StaticLMForCausalLM` (`{"model_type": "mixer_body",
+"mixers": ["rwkv7", ...], "ffn": "rwkv", ...}`).
 
-A pre-norm residual stack: per layer `x + mixer(norm(x))`, then `x + ffn(norm(x))`, then a final RMSNorm. The mixer
-keeps a state of fixed size, so a decode step costs the same at every position. It has two forms written from the
-paper's equations: `forward` over a whole block (the state starts at zero for each sequence) and `step`, one position
-from a state, which `MixerStep` strings into a decode step. The tests hold the two equal.
-
-The block's recurrence is `dplr_chunked`, a chunked form of the diagonal-plus-low-rank recurrence in plain PyTorch, so
-that it runs without a compiled kernel. On CUDA, `rwkv7_kernel='fla'` computes it with flash-linear-attention's chunked
-kernel instead (`fla_rwkv7`; the optional `fla-core`).
-
-`MIXERS` and `FFNS` map the names a config gives to the modules. staticlm holds `rwkv7`; the repository's research
-models (`import staticlm_research`) add the mixers of their architecture exploration.
+Builds a pre-norm residual stack (`x + mixer(norm(x))`, `x + ffn(norm(x))`, and a final RMSNorm) whose fixed-size
+recurrent state gives constant-cost single-token decoding at any sequence position. Provides both `forward` over full
+blocks (with `dplr_chunked` in pure PyTorch, or `fla_rwkv7` on CUDA when `rwkv7_kernel='fla'`) and `step` for single-
+token recurrent updates (`MixerStep` / `MixerCache`).
 """
 
 from collections.abc import Callable
@@ -56,23 +49,21 @@ the decay inverted within a chunk stays below exp(16 x 0.61) = 1.6e4, safe in fl
 
 @strict
 class MixerBodyConfig(PreTrainedConfig):
-    """Configuration of a `MixerBody`.
+    """Configuration class for `MixerBody`.
 
     Attributes:
-        mixers: The mixer of each layer, a key of `MIXERS`.
-        hidden_size: Width of the residual stream.
-        intermediate_size: Width of each layer's feed-forward block.
-        ffn: `swiglu`, or `rwkv` (RWKV's token-shifted squared-ReLU channel mix).
-        head_dim: Width of a head of the matrix-state mixers.
-        conv_kernel: Kernel of the short convolutions (of the research mixers).
-        lora_rank: Rank of the low-rank projections of RWKV-7's decay, in-context rate and value residual; RWKV-7's
-            gate takes twice this rank.
-        max_position_embeddings: Longest sequence accepted; it sets the block size of `staticlm train`.
-        rwkv7_kernel: How the `rwkv7` mixers compute their recurrence over a block on a CUDA device, in training and
-            in evaluation alike: `dplr_chunked` (plain PyTorch, float32) or `fla` (flash-linear-attention's chunked
-            Triton kernel `chunk_rwkv7`, in the inputs' dtype: bfloat16 under autocast). Off CUDA, and in the
-            decode step, the mixers use the plain PyTorch forms, which compute the same recurrence, so a model
-            trained with `fla` scores on a CPU within the kernels' rounding of its CUDA scores.
+        mixers: Sequence mixer name per layer (keys in `MIXERS`, such as `'rwkv7'`).
+        hidden_size: Residual stream width.
+        intermediate_size: Feed-forward hidden dimension per layer.
+        ffn: Feed-forward block type: `'swiglu'` or `'rwkv'` (token-shifted squared-ReLU channel mix).
+        head_dim: Per-head dimension of matrix-state mixers (must divide `hidden_size`).
+        conv_kernel: Kernel width for short-convolution mixers.
+        lora_rank: Low-rank projection width for RWKV-7 decay, in-context rate, and value residual (gate uses twice
+            this rank).
+        max_position_embeddings: Maximum sequence length accepted (also sets default `block_size` in `staticlm train`).
+        rwkv7_kernel: Recurrence kernel for `rwkv7` over full blocks on CUDA: `'dplr_chunked'` (pure PyTorch float32)
+            or `'fla'` (`fla.ops.rwkv7.chunk_rwkv7` Triton kernel in input dtype, requiring `fla-core`). CPU execution
+            and single-token decoding use pure PyTorch in both modes.
     """
 
     model_type = 'mixer_body'
@@ -484,10 +475,11 @@ class MixerLayer(nn.Module):
 
 
 class MixerCache:
-    """The state of a `MixerBody` after the tokens it has read: per layer, the last input and the matrix state of the
-    time mix and the last input of the channel mix. Pass it as `cache` with `use_cache=True`; each call continues
-    from it and leaves the state after its tokens in it (the output does not return it). `get_seq_length()` gives
-    the tokens read, as transformers' caches do, for the position limit."""
+    """Recurrent state cache for `MixerBody`: stores per-layer token-shift inputs and time-mix matrix states.
+
+    Pass as `cache` with `use_cache=True` to advance the state in place across calls; `get_seq_length()` returns total
+    tokens processed so far.
+    """
 
     def __init__(self) -> None:
         self.states: list[State] | None = None

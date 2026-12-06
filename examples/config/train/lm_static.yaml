@@ -1,12 +1,15 @@
-# Experiment C: the baseline language model with the input embedding fixed to the static table.
-# Same model and token budget as the preliminary experiment's `sd.py --mode direct --in_table static` (ds_L1);
-# The schedule differs, and the default recipe's AdamW skips weight decay on biases and LayerNorm weights; the research
-# entry point (research/README.md) adds --decay_all_parameters true for the prototype's decay on every parameter.
-# input_embedding picks the variant (for example --config_overrides input_embedding=static_unit): static (fixed rows), static_unit (fixed rows scaled to length 1), static_small (fixed rows + a learned 64-wide table), small_only (the 64-wide table alone), static_init (a trained copy of the rows, starting from the static table).
-# For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
+# Causal language model with input embeddings fixed to the frozen static table of potion-base-8M (`static`).
+# Matches the model size and token budget of the preliminary prototype (`sd.py --mode direct --in_table static`),
+# except for the WSD schedule and Trainer AdamW skipping weight decay on biases and LayerNorm weights (pass
+# `--decay_all_parameters true` via `staticlm_research.train` to decay every parameter; see research/README.md).
+# Override `input_embedding` to switch variants (e.g., `--config_overrides input_embedding=static_unit`):
+# `static` (frozen rows), `static_unit` (L2-normalized frozen rows), `static_small` (frozen rows + 64-dim learned
+# table), `small_only` (64-dim learned table only), or `static_init` (trainable table initialized from the static
+# rows).
+# To train longer, scale `max_steps` and `lr_scheduler_kwargs.num_decay_steps` together.
 config_name: examples/config/model/lm_static.json
 static_model_name_or_path: minishlab/potion-base-8M
-# WikiText-103 without special tokens, as in the preliminary experiment.
+# WikiText-103 without special tokens, matching the preliminary prototype.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
@@ -14,15 +17,15 @@ add_special_tokens: false
 output_dir: outputs/lm_static
 seed: 0
 max_steps: 10000
-# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+# Tokens per step = per_device_train_batch_size * world_size * gradient_accumulation_steps * block_size
+# = 64 * 1 * 1 * 512 = 32,768 tokens on one GPU.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (linear to 0). The stable length is what is left over.
+# Warmup 3%, stable 67% (inferred from remaining steps), linear decay to 0 over the final 30% (3,000 steps).
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -31,7 +34,8 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250
-# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
+# Disable the Trainer's per-step NaN/Inf loss check to avoid a host-device sync on every step
+# (see docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

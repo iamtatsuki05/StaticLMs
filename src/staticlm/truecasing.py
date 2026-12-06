@@ -1,8 +1,8 @@
-"""`restore_case`, a `postprocess` that puts back the capital letters a lower-casing tokenizer takes away.
+"""`restore_case`: `postprocess` hook restoring capitalization to completions from lower-casing tokenizers.
 
-It needs the `truecase` extra (`pip install 'staticlm[truecase]'`). Importing this module loads the truecaser's model
-(about 0.9 s and about 520 MB of memory), so that `staticlm serve --postprocess staticlm.truecasing:restore_case`
-loads it when it reads its arguments, and a missing package or model stops the start with the argument's name.
+Requires the `truecase` extra (`pip install 'staticlm[truecase]'`). Importing this module loads the statistical
+truecaser model (around 0.9 s and 520 MB RAM) so `staticlm serve --postprocess staticlm.truecasing:restore_case`
+validates availability at argument-parsing time.
 """
 
 import re
@@ -30,15 +30,12 @@ _SENTENCE_ENDS = frozenset('.!?')
 
 
 def restore_case(prompt: str, completion: str) -> str:
-    """Restore the capital letters of an English `completion` that a lower-casing tokenizer took away, as a
-    `postprocess` of `StaticLMTextGenerator` or `staticlm serve`.
+    """Restore English capitalization in `completion` as a `postprocess` hook for `StaticLMTextGenerator` or `serve`.
 
-    Each word takes the casing that the statistical truecaser of the `truecase` package (after Lita et al., 2003,
-    with the model the package ships) finds most likely from the words around it. The first word of each sentence
-    is capitalized; the first word of the completion only when `prompt` ends a sentence (with `.`, `!` or `?`) or is
-    blank, and otherwise the last word of `prompt` is the context of the first sentence. Only the case of letters
-    changes: spaces, punctuation and the accents the tokenizer removed stay as they are. Calls from several threads
-    at once are safe: they only read the model.
+    Applies the statistical truecaser from `truecase` (Lita et al., 2003) sentence by sentence. Capitalizes the first
+    alphabetic token of each sentence, treating the start of `completion` as a new sentence only when `prompt` is empty
+    or ends with `.`, `!`, or `?` (otherwise passing the final word of `prompt` as left context). Preserves whitespace,
+    punctuation, and character lengths, and is thread-safe across concurrent calls.
     """
     words = _TOKEN.findall(prompt)
     context = [] if not words or words[-1] in _SENTENCE_ENDS else [words[-1].lower()]

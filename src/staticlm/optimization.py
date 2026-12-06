@@ -55,17 +55,15 @@ class ChainedOptimizer(torch.optim.Optimizer):
 
 
 class LinearOrientedMuon(torch.optim.Muon):
-    """`torch.optim.Muon` that updates a weight stored transposed, `(in, out)` as GPT-2's `Conv1D` stores it, as the
-    `(out, in)` matrix `nn.Linear` stores.
+    """`torch.optim.Muon` subclass that transposes `(in, out)` weights (such as GPT-2 `Conv1D`) to `(out, in)` views.
 
-    Muon scales each update by `sqrt(max(1, rows / cols))` of the matrix it is given. The orthogonalization, the
-    momentum and the weight decay do not depend on the orientation.
+    Muon scales updates by `sqrt(max(1, rows / cols))`, so transposing `(in, out)` views matches `nn.Linear` scaling.
 
     Args:
-        params: The weight matrices.
-        transposed: Those of `params` stored `(in, out)`.
-        lr: Learning rate.
-        momentum: Momentum.
+        params: Trainable 2D weight matrices.
+        transposed: Subset of `params` stored in `(in, out)` layout.
+        lr: Peak learning rate.
+        momentum: Momentum coefficient.
         weight_decay: Decoupled weight decay.
     """
 

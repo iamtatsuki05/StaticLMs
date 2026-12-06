@@ -5,25 +5,25 @@ Use the same alt text for both.
 
 ## overview
 
-- en: A token, "cat", is looked up as one row of the frozen static table (`static_table`). The row becomes the input embedding, passes through the trained Transformer (`text_model`), and the output layer (`lm_head`) scores every token against the table to choose the next token, "sat". Shown with `input_embedding` and `output_embedding` set to `static`.
-- ja: トークン「cat」を、凍結した静的な表(`static_table`)の 1 行として引きます。その行が入力の埋め込みになり、学習する Transformer(`text_model`)を通ったあと、出力層(`lm_head`)が表の各行との内積で語彙全体を採点し、次のトークン「sat」を選びます。`input_embedding` と `output_embedding` を `static` にした場合の図です。
+- en: Lookup of the token "cat" as one row in the frozen static table (`static_table`). That row becomes the input embedding for the trainable Transformer (`text_model`), and the output layer (`lm_head`) computes inner products against the table to score the vocabulary and choose the next token, "sat". Shown with `input_embedding` and `output_embedding` set to `static`.
+- ja: トークン「cat」を凍結した静的な表(`static_table`)の 1 行から引き、入力埋め込みとして学習可能な Transformer(`text_model`)に渡す流れの図です。出力層(`lm_head`)は表の各行との内積で語彙全体のスコアを求め、次のトークン「sat」を選びます(`input_embedding` と `output_embedding` がともに `static` の場合)。
 
 ## embeddings
 
-- en: The modes of `input_embedding` and `output_embedding`, with frozen parts in grey and trained parts in dark. Input: `learned` trains a row per token; `static` reads the frozen table E through a learned projection P; `static_small` puts a small learned table S next to E. Output: `learned` trains a V x H matrix W; `small_only` is low rank, a learned map Q followed by a narrow learned table S; `static` scores against the frozen table E through Q; `static_small` adds a small learned correction S to E.
-- ja: `input_embedding` と `output_embedding` の各方式で、凍結する部分(灰色)と学習する部分(濃色)を示した図です。入力では、`learned` はトークンごとの行を学習し、`static` は凍結した表 E を学習する射影 P で読み、`static_small` は E の隣に小さな学習する表 S を置きます。出力では、`learned` は V x H の行列 W を学習し、`small_only` は学習する写像 Q と幅の狭い学習する表 S による低ランクの出力、`static` は Q を通して凍結した表 E と照合し、`static_small` は E に小さな学習する補正 S を加えます。
+- en: Input and output embedding modes, showing frozen parts in grey and trainable parts in dark ink. Input: `learned` trains one row per token; `static` projects the frozen table E through a trainable matrix P; `static_small` concatenates E with a narrow trainable table S. Output: `learned` trains a V x H matrix W; `small_only` forms a low-rank head from a trainable map Q and a narrow trainable table S; `static` scores states against the frozen table E via Q; `static_small` pairs E with a narrow trainable table S.
+- ja: `input_embedding` と `output_embedding` の各方式における凍結部分(灰色)と学習対象(濃色)の比較図です。入力側では、`learned` がトークンごとの行を学習し、`static` が凍結した表 E に学習可能な射影 P を掛け、`static_small` が E の横に小さな学習可能な表 S を並べます。出力側では、`learned` が V x H の行列 W を学習し、`small_only` が学習可能な写像 Q と幅の狭い表 S で低ランク出力を構成し、`static` が Q で写したベクトルと凍結した表 E の内積をとり、`static_small` が E に幅の狭い学習可能な表 S を組み合わせます。
 
 ## objectives
 
-- en: Two models on the same static input embedding. `StaticLMForCausalLM` reads "the cat sat on" and predicts each next token, "cat sat on mat"; its attention is causal (lower triangular), and its Transformer is GPT-2 by default. `StaticLMForMaskedLM` reads "the [MASK] sat on" in both directions and predicts the masked token, "cat"; its trained body is a sentence encoder.
-- ja: 同じ静的な入力の埋め込みの上に作る 2 つのモデルです。`StaticLMForCausalLM` は「the cat sat on」を読んで各位置の次のトークン「cat sat on mat」を予測し、attention は因果的(下三角)で、Transformer は既定で GPT-2 です。`StaticLMForMaskedLM` は「the [MASK] sat on」を両方向に読んで、隠したトークン「cat」を予測します。学習した本体は文の埋め込みのモデルとして使えます。
+- en: Two models sharing the same static input embedding. `StaticLMForCausalLM` reads "the cat sat on" with causal (lower-triangular) attention and a GPT-2 Transformer by default to predict each next token, "cat sat on mat". `StaticLMForMaskedLM` reads "the [MASK] sat on" in both directions to predict the masked token "cat", and its trained body serves as a sentence encoder.
+- ja: 共通の静的な入力埋め込みを用いる 2 種類のモデルです。`StaticLMForCausalLM` は下三角の因果的 attention を持つ Transformer(既定は GPT-2)で「the cat sat on」を読み、各位置の次のトークン「cat sat on mat」を予測します。`StaticLMForMaskedLM` は「the [MASK] sat on」を双方向に読んでマスク位置のトークン「cat」を予測し、学習後の本体は文埋め込みモデルとして利用できます。
 
 ## ecosystem
 
-- en: StaticLM in the middle. It loads its static table from model2vec (`load_static_table`) and can export the token rows back as a model2vec model (`to_static_model`). sentence-transformers loads the body of a masked language model (`StaticLMModel`) as a sentence encoder. Everything builds on Transformers: PreTrainedModel, AutoModel, Trainer, and the GPT-2 and BERT bodies.
-- ja: 中央が StaticLM です。静的な表を model2vec から読み込み(`load_static_table`)、トークンごとの行を model2vec のモデルとして書き出せます(`to_static_model`)。sentence-transformers は、masked LM の本体(`StaticLMModel`)を文の埋め込みのモデルとして読み込みます。全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2 と BERT の本体)の上に作られています。
+- en: StaticLM between model2vec, sentence-transformers, and Transformers. StaticLM loads its static table from model2vec (`load_static_table`) and exports token vectors back as a model2vec model (`to_static_model`). sentence-transformers loads the trained body of a masked language model (`StaticLMModel`) as a sentence encoder, and Hugging Face Transformers provides PreTrainedModel, AutoModel, Trainer, and the GPT-2 and BERT bodies.
+- ja: StaticLM と周辺ライブラリの関係図です。StaticLM は静的な表を model2vec から読み込み(`load_static_table`)、各トークンの行を model2vec モデルの形式で書き出せます(`to_static_model`)。sentence-transformers は masked LM の学習済み本体(`StaticLMModel`)を文埋め込みモデルとして読み込み、全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2・BERT の本体)を基盤としています。
 
 ## packing
 
-- en: Three texts of 6, 5 and 4 tokens and one padding token are packed into one row of 16 tokens. `document_ids` gives each token's text (-1 for the padding), and `position_ids` restart at 0 with each text. The attention masks are block diagonal: under a causal Transformer (GPT-2) each block is lower triangular, under a bidirectional one (BERT) each block is full, and no token attends across a text boundary.
-- ja: 6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。`document_ids` は各トークンが属する文書(padding は -1)を、`position_ids` は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。
+- en: Three texts of 6, 5, and 4 tokens plus 1 padding token packed into one 16-token row. `document_ids` identifies each token's text (-1 for padding), and `position_ids` restarts at 0 for each text. Block-diagonal attention masks keep tokens from attending across text boundaries, with lower-triangular blocks for a causal Transformer (GPT-2) and full blocks for a bidirectional Transformer (BERT).
+- ja: 6、5、4 トークンの 3 つの文書と 1 トークンの padding を 16 トークンの 1 行に詰めた図です。`document_ids` は各トークンが属する文書(padding は -1)を表し、`position_ids` は文書ごとに 0 から振り直されます。ブロック対角の attention mask により文書境界をまたぐ参照を防ぎ、各ブロック内は因果的 Transformer(GPT-2)では下三角、双方向 Transformer(BERT)では全面になります。

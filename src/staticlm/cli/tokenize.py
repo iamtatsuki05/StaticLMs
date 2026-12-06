@@ -1,5 +1,5 @@
-"""`staticlm tokenize`: cut a text file into blocks once and store them compactly, for `train_blocks` and
-`validation_blocks` of `staticlm train` and `staticlm eval`."""
+"""`staticlm tokenize`: pre-tokenize a text file into fixed-length Arrow token blocks for `train_blocks` and
+`validation_blocks` in `staticlm train` and `staticlm eval`."""
 
 import logging
 from pathlib import Path
@@ -38,13 +38,14 @@ def _local_file(text_file: str, cache_dir: str) -> str:
 
 
 def tokenize(args: TokenizeArguments) -> TokenBlocksInfo:
-    """Cut the whole of `args.text_file` into blocks, as `staticlm train` cuts a `validation_file` (or a
-    `train_file` next to one) with the same settings, and write them to `args.output_dir` (`save_token_blocks`).
+    """Tokenize all of `args.text_file` into fixed-length blocks and save them to `args.output_dir`
+    (`save_token_blocks`).
 
-    Every intermediate file, the tokenizer's download included, goes to `args.cache_dir`.
+    Uses the same whole-file tokenization pipeline as `validation_file` in `staticlm train`, storing all intermediate
+    and Hub downloads under `args.cache_dir`.
 
     Returns:
-        What `output_dir` holds, as written to its `TOKEN_BLOCKS_INFO`.
+        `TokenBlocksInfo` metadata written to `TOKEN_BLOCKS_INFO` inside `output_dir`.
     """
     output_dir = Path(args.output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):

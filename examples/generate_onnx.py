@@ -4,12 +4,12 @@
 #     "staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm",
 # ]
 # ///
-"""Export a saved causal language model to ONNX, and generate from one prompt with PyTorch and with ONNX Runtime.
+"""Export a saved causal language model to ONNX and compare greedy generation between PyTorch and ONNX Runtime.
 
-`export_onnx_model` writes `onnx/model.onnx` into the model's directory. `StaticLMGenerator` then generates greedily
-on the `torch` and the `onnx` backend; the script prints the time of each and whether their tokens are equal, which
-they are for a float32 model. One run on your machine is not a benchmark: see docs/en/guides/generation.md for measured
-decode steps and the thread counts to try. onnxruntime has no wheel for Python 3.15 yet.
+`export_onnx_model` writes `onnx/model.onnx` inside the model directory. `StaticLMGenerator` then runs greedy
+decoding on both the `torch` and `onnx` backends, printing elapsed time and checking whether both backends emit
+identical token IDs (expected for float32 models). For multi-round CPU benchmarks and thread-count tuning, see
+`docs/en/guides/generation.md`. Note that `onnxruntime` does not yet publish wheels for Python 3.15.
 
     uv run examples/generate_onnx.py outputs/causal_lm
     uv run examples/generate_onnx.py outputs/causal_lm --prompt 'The river' --max_new_tokens 128 --num_threads 2
@@ -36,13 +36,13 @@ args = parser.parse_args()
 
 export_onnx_model(args.model)
 tokenizer = AutoTokenizer.from_pretrained(args.model)
-# Without add_special_tokens=False the prompt would end in [SEP], which ends a text.
+# Omit special tokens so the tokenizer does not append [SEP] to the prompt.
 input_ids = tokenizer([args.prompt], add_special_tokens=False, return_tensors='np')['input_ids']
 
 tokens = {}
 for backend, model_kwargs in [('torch', {}), ('onnx', {'num_threads': args.num_threads})]:
     generator = StaticLMGenerator.from_pretrained(args.model, backend=backend, model_kwargs=model_kwargs)
-    generator.generate(input_ids, max_new_tokens=4)  # warm up: the first run of each backend is slower
+    generator.generate(input_ids, max_new_tokens=4)  # warm up each backend before timing
     start = time.perf_counter()
     tokens[backend] = generator.generate(input_ids, max_new_tokens=args.max_new_tokens)
     seconds = time.perf_counter() - start

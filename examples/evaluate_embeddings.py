@@ -5,17 +5,18 @@
 #     "sentence-transformers>=6.3.0",
 # ]
 # ///
-"""Score the sentence embeddings of a sentence-transformers model on STS-B, with sentence-transformers' evaluator.
+"""Evaluate a sentence-transformers model on STS-B with `EmbeddingSimilarityEvaluator`.
 
-`EmbeddingSimilarityEvaluator` embeds both sentences of each pair, takes their cosine similarity and reports its
-Spearman correlation with the human scores of the pairs (higher is better, at most 1). Any sentence-transformers
-model works; a StaticLM encoder (saved by examples/train_masked_lm.py) needs `import staticlm` before it loads.
+`EmbeddingSimilarityEvaluator` embeds both sentences in each pair, computes their cosine similarity, and reports
+the Spearman correlation against the human similarity scores (higher is better, up to 1.0). Any
+sentence-transformers model works; loading a StaticLM encoder saved by `examples/train_masked_lm.py` requires
+`import staticlm` first.
 
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder --split validation
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder --eval_file pairs.jsonl
 
-An `--eval_file` holds `sentence1`, `sentence2` and `score` (0 to 1) in each row, as JSON lines or CSV.
+A custom `--eval_file` (JSON Lines or CSV) must contain `sentence1`, `sentence2`, and `score` (0 to 1) columns.
 """
 
 import argparse

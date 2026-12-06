@@ -5,20 +5,20 @@
 #     "sentence-transformers>=6.3.0",
 # ]
 # ///
-"""Train a small masked language model on the static table of a model2vec model, and save its body as a
-sentence-transformers model.
+"""Train a small masked language model on a frozen model2vec table and export a sentence-transformers encoder.
 
-The model reads the fixed embedding table of potion-base-8M plus a small learned table (`static_small`) into a
-one-layer BERT and learns to fill in masked tokens of WikiText-2 with `StaticLMTrainer`. The masked language model,
-with its tokenizer and model card, goes to `--output_dir`. Its body with mean pooling goes to `--encoder_dir` in the
-sentence-transformers format (`modules.json`, `1_Pooling/`, `config_sentence_transformers.json`), which
-`SentenceTransformer(encoder_dir)` loads after `import staticlm`. The defaults train for 500 steps, a few minutes on a
-laptop CPU.
+This script feeds the frozen embedding table of `potion-base-8M` plus a narrow learned table (`static_small`) into
+a one-layer BERT backbone and trains on WikiText-2 masked tokens with `StaticLMTrainer`. It saves the masked LM,
+tokenizer, and model card to `--output_dir`, and exports the encoder body with mean pooling to `--encoder_dir` in
+sentence-transformers format (`modules.json`, `1_Pooling/`, `config_sentence_transformers.json`), loadable via
+`SentenceTransformer(encoder_dir)` after `import staticlm`. The default 500-step run finishes in a few minutes on
+a laptop CPU.
 
     uv run examples/train_masked_lm.py
     uv run examples/train_masked_lm.py --max_steps 20 --encoder_dir outputs/encoder_short
 
-Then score the embeddings on STS-B: uv run examples/evaluate_embeddings.py outputs/sentence_encoder
+To evaluate the exported encoder on STS-B:
+    uv run examples/evaluate_embeddings.py outputs/sentence_encoder
 """
 
 import argparse
@@ -49,11 +49,11 @@ bert = {
     'num_hidden_layers': 1,
     'num_attention_heads': 4,
     'intermediate_size': 1024,
-    'vocab_size': 1,  # staticlm removes BERT's token table
-    # BERT's default dropout is 0.1; staticlm asks for every rate to be stated.
+    'vocab_size': 1,  # StaticLM replaces BERT's token embedding table
+    # BERT defaults to 0.1 dropout; StaticLM requires every dropout rate to be set explicitly.
     'hidden_dropout_prob': 0.0,
     'attention_probs_dropout_prob': 0.0,
-    # staticlm does not read token_type_ids, so a second token-type row would never be trained.
+    # StaticLM ignores token_type_ids, so a second token-type row would remain untrained.
     'type_vocab_size': 1,
 }
 model = StaticLMForMaskedLM.from_model2vec(args.model_name_or_path, input_embedding='static_small', text_config=bert)
@@ -87,11 +87,11 @@ trainer = StaticLMTrainer(
     data_collator=DataCollatorForLanguageModeling(tokenizer, mlm_probability=0.15),
 )
 trainer.train()
-trainer.save_model()  # the weights, the tokenizer and the model card, into output_dir
+trainer.save_model()  # writes weights, tokenizer, and model card to output_dir
 
-# Transformer reads the body (StaticLMModel) of the saved masked language model through transformers' AutoModel,
-# and logs the head's weights it leaves out as UNEXPECTED. It cannot tell the body's length limit, so give it: the
-# tokenizer of potion-base-8M allows a million tokens, and a text longer than the positions of BERT raises.
+# sentence-transformers' Transformer module loads StaticLMModel via AutoModel (logging the unused MLM head weights
+# as UNEXPECTED). Pass max_seq_length explicitly because the potion-base-8M tokenizer sets model_max_length to 1M,
+# which exceeds BERT's position embeddings.
 body = Transformer(args.output_dir, max_seq_length=args.max_length)
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 encoder.save_pretrained(args.encoder_dir)

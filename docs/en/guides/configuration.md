@@ -1,6 +1,6 @@
 # Configuration
 
-`staticlm train` takes its arguments the way transformers' example script `run_clm.py` does: three dataclasses read by `HfArgumentParser`, with the names of `TrainingArguments` and `run_clm.py`. `staticlm eval` reads its own the same way, into two dataclasses, one of which is the data arguments shared with `staticlm train`.
+`staticlm train` and `staticlm eval` accept a config file and command-line flags parsed by `HfArgumentParser`, using the same argument names as Hugging Face `TrainingArguments` and `transformers`' `run_clm.py` example script. `staticlm train` groups its arguments into three dataclasses (model, data, and training), while `staticlm eval` uses two dataclasses (evaluation settings plus the data arguments shared with `staticlm train`).
 
 ## Training (`staticlm train`)
 
@@ -8,14 +8,14 @@
 staticlm train [CONFIG] [--flag value ...]
 ```
 
-`CONFIG` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`) or TOML (`.toml`) file that maps argument names to values; its suffix picks the parser. Flags on the command line override its values. A key or flag that is no argument is an error that names it, and so is a file its parser rejects. Flags are converted to the argument's type by argparse. Values in the file are converted by pydantic (in its lax mode): the string `"false"` is the bool `false`, the string `"1e-3"` the float 0.001, and an int is accepted where a float is expected. A value that cannot be converted, a bool given for a number, or a value outside the argument's range is an error that names the argument; the command prints the errors of the first failing check (reading the file, its unknown keys, the checks across arguments, then the values) and exits with status 1. `staticlm train --help` lists every argument with its default.
+`CONFIG` is an optional flat YAML (`.yaml`, `.yml`), JSON (`.json`), or TOML (`.toml`) file mapping argument names to values; the file extension selects the parser. Command-line flags override values from the file. Unknown keys, unknown flags, and syntax errors in the config file raise an error naming the offending key, flag, or file. `argparse` converts command-line flags to each argument's target type, while Pydantic (in lax mode) converts values read from the config file: `"false"` becomes `false`, `"1e-3"` becomes `0.001`, and an integer is accepted where a float is expected. Unconvertible values, booleans given for numeric arguments, and out-of-range values fail with an error naming the argument. Validation runs in four stages (reading the file, checking for unknown keys, checking cross-argument rules, and validating values); the command prints all errors from the first failing stage and exits with status 1. Run `staticlm train --help` to list every argument and its default.
 
-The three formats give the same arguments for the same content, as these three files do. They differ in a few values:
+YAML, JSON, and TOML produce identical parsed arguments for equivalent content, as in the three examples below, with four format-specific differences:
 
-- YAML reads a number with an exponent as a float only with a decimal point and a signed exponent; it reads `1e-3` and `1.0e3` as strings, which a float argument then converts. JSON and TOML read `1e-3` as a number.
-- TOML has no null. Leave a key out to keep its default.
-- YAML and TOML read an unquoted date such as `2026-12-02` as a date, which is an error for a string argument. Quote it.
-- A dict argument such as `lr_scheduler_kwargs` is a mapping in YAML, an object in JSON, and a table or an inline table in TOML.
+- YAML parses exponential notation as a float only when both a decimal point and a signed exponent are present (`1.0e-3`). It reads `1e-3` and `1.0e3` as strings, which Pydantic then converts for float arguments; JSON and TOML parse `1e-3` as a number.
+- TOML has no `null` literal. Omit a key to keep its default value.
+- YAML and TOML parse unquoted dates such as `2026-12-02` as date objects, which fail validation for string arguments. Wrap dates in quotes.
+- Dictionary arguments such as `lr_scheduler_kwargs` take a mapping in YAML, an object in JSON, and a table or inline table in TOML.
 
 ```yaml
 static_model_name_or_path: minishlab/potion-base-8M
@@ -61,112 +61,112 @@ decay_type = "linear"
 staticlm train examples/config/train/lm_static.yaml --max_steps 100 --config_overrides input_embedding=static_unit
 ```
 
-Logging follows `run_clm.py`: INFO from StaticLM and transformers on the main process (set `--log_level` to change it), WARNING on the other processes. Importing `staticlm` as a library does not change your logging configuration.
+Logging matches `run_clm.py`: the main process logs StaticLM and `transformers` messages at INFO (change this with `--log_level`), and worker processes log at WARNING. Importing `staticlm` as a Python library leaves your logging configuration untouched.
 
-The shipped files are under `examples/config/train/`: `lm_baseline.yaml`, `lm_static.yaml` and `lm_static_tied.yaml` for the language models; `mlm_static.yaml` for the masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for packing; `lm_static_distributed.yaml` for multi-GPU runs. The configs of the research models are in `research/config/` (see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md)).
+Sample training configs live under `examples/config/train/`: `lm_baseline.yaml`, `lm_static.yaml`, and `lm_static_tied.yaml` for causal language models; `mlm_static.yaml` for a masked language model; `lm_baseline_fineweb_packed.yaml` and `mlm_static_fineweb_packed.yaml` for sequence packing; and `lm_static_distributed.yaml` for multi-GPU runs. Configs for the experimental models in `research/` live under `research/config/` (see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md)).
 
 ### Where each argument is described
 
-`staticlm train --help` lists every argument with its default and what it does, in three groups:
+`staticlm train --help` prints all arguments and defaults in three groups:
 
-- Model (`ModelArguments`): the static model, the model config and the overrides
-- Data (`DataTrainingArguments`): the arguments of transformers' `run_clm.py` and `run_mlm.py` (v4.55.0), with their names and defaults
-- Training (`StaticLMTrainingArguments`): `transformers.TrainingArguments` plus `global_batch_size`, `use_muon`, `muon_learning_rate` and `muon_momentum`
+- Model (`ModelArguments`): the static embedding model, model config file, and config overrides
+- Data (`DataTrainingArguments`): arguments matching `transformers`' `run_clm.py` and `run_mlm.py` (v4.55.0) in both name and default
+- Training (`StaticLMTrainingArguments`): `transformers.TrainingArguments` plus `global_batch_size`, `use_muon`, `muon_learning_rate`, and `muon_momentum`
 
-`staticlm schema train` gives the same arguments as a JSON Schema ([below](#config-file-schema-staticlm-schema)). The rest is described where it is used:
+`staticlm schema train` exports the same argument definitions as a JSON Schema (see [below](#config-file-schema-staticlm-schema)). Detailed behavior is documented in each feature's guide:
 
-| Topic | Where |
+| Topic | Guide |
 |---|---|
-| The fields of a model config file (`config_name`): `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size`, `output_static_unit`, `text_config` | [`StaticLMConfig`](../api/models.md#staticlmconfig) in the API reference, and [architecture.md](../conceptual/architecture.md#language-model) for what each mode computes |
-| How the text becomes blocks, and where StaticLM differs from `run_clm.py` | [training.md](training.md#data) |
-| The datasets cache and nodes without internet access, the static model included | [training.md](training.md#cache-and-offline-nodes) |
-| `train_blocks`, `validation_blocks`, and `staticlm tokenize`, which writes the directories they read | [training.md](training.md#token-block-directories) |
+| Model config fields (`config_name`): `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size`, `output_static_unit`, `text_config` | [`StaticLMConfig`](../api/models.md#staticlmconfig) in the API reference, and [architecture.md](../conceptual/architecture.md#language-model) |
+| Tokenization into fixed-length blocks and differences from `run_clm.py` | [training.md](training.md#data) |
+| `datasets` cache and running on offline nodes (including static models) | [training.md](training.md#cache-and-offline-nodes) |
+| `train_blocks`, `validation_blocks`, and pre-tokenizing with `staticlm tokenize` | [training.md](training.md#token-block-directories) |
 | `mlm`, `mlm_probability` | [training.md](training.md#masked-language-model) |
-| `packing` and its options | [training.md](training.md#packing) |
+| `packing` and packing options | [training.md](training.md#packing) |
 | `logging_nan_inf_filter` | [training.md](training.md#steps-that-wait-for-the-gpu) |
-| `use_muon` and the Muon arguments | [training.md](training.md#optimizer) |
-| What the saved model holds, and its record of where the tables came from | [training.md](training.md#saving-and-sharing), [architecture.md](../conceptual/architecture.md#hugging-face-integration) |
+| `use_muon` and Muon arguments | [training.md](training.md#optimizer) |
+| Saved checkpoint contents and provenance metadata | [training.md](training.md#saving-and-sharing), [architecture.md](../conceptual/architecture.md#hugging-face-integration) |
 | `global_batch_size`, `deepspeed` | [distributed.md](distributed.md) |
-| `report_to` and the trackers' environment variables | [tracking.md](tracking.md) |
+| `report_to` and tracker environment variables | [tracking.md](tracking.md) |
 
 ### Rules that the help does not state
 
-- `dataset_name`, `train_file` or `train_blocks` is required.
-- `config_overrides` applies its `key=value` pairs to the model config after it is read, also on top of `config_name` (unlike `run_clm.py`). It cannot reach into `text_config`; use `text_config_overrides` with the Transformer's own names (`n_layer=4` for GPT-2). A flag replaces the whole string from the file, so repeat the pairs you want to keep.
-- A model config file with a key its config class lacks, and a value the model rejects (an unknown `input_embedding`, for example), are errors before training starts. A model config that states `output_embedding_size` needs `output_static_model_name_or_path`, and that model's table must have this width.
-- A list argument such as `label_names` takes several values after one flag: `--label_names start_positions end_positions`. `report_to` is the exception: on the command line it takes one integration or `all` (`--report_to wandb tensorboard` is an error, and `--report_to wandb,tensorboard` is read as one name). Give several in the config file as a list, `report_to: [wandb, tensorboard]` (see [tracking.md](tracking.md#turn-it-on)).
-- These combinations are refused while the arguments are read, under `invalid arguments`, with a message that names the arguments:
-  - `dataset_name` with `train_file` or `validation_file`
-  - `train_blocks` or `validation_blocks` with an argument that reads or cuts text: `dataset_name`, `dataset_config_name`, `train_file`, `validation_file`, `validation_split_percentage`, `keep_linebreaks`, `streaming`, `preprocessing_num_workers`, `overwrite_cache` or `packing`
+- You must set one of `dataset_name`, `train_file`, or `train_blocks`.
+- `config_overrides` applies `key=value` pairs after loading the model config, including configs loaded via `config_name` (unlike `run_clm.py`). To modify inner `text_config` fields, use `text_config_overrides` with the backbone's own field names (for example `n_layer=4` for GPT-2). Passing `--config_overrides` on the command line replaces the entire string from the config file rather than merging with it, so repeat any pairs you want to keep.
+- Unknown keys in a model config file or unsupported field values (such as an unknown `input_embedding`) raise an error before training starts. Setting `output_embedding_size` in a model config requires `output_static_model_name_or_path`, whose embedding table width must equal `output_embedding_size`.
+- List arguments such as `label_names` accept space-separated values after a single flag: `--label_names start_positions end_positions`. `report_to` is an exception: on the command line it accepts a single integration name or `all` (`--report_to wandb tensorboard` is an error, and `--report_to wandb,tensorboard` is parsed as one integration name). To enable multiple trackers, pass a list in the config file: `report_to: [wandb, tensorboard]` (see [tracking.md](tracking.md#turn-it-on)).
+- Argument parsing rejects the following combinations under `invalid arguments`, naming the conflicting arguments:
+  - `dataset_name` together with `train_file` or `validation_file`
+  - `train_blocks` or `validation_blocks` together with any raw-text or packing option (`dataset_name`, `dataset_config_name`, `train_file`, `validation_file`, `validation_split_percentage`, `keep_linebreaks`, `streaming`, `preprocessing_num_workers`, `overwrite_cache`, or `packing`)
   - `mlm_probability` other than 0.15 without `mlm: true`
-  - `packing_strategy` other than its default `bfd_split`, or `packing_mask_document_starts: false`, without `packing: true`
-  - `packing` with `streaming`
-  - `packing_mask_document_starts: false` with `mlm`
-  - `streaming` with `preprocessing_num_workers` or `overwrite_cache`
-  - `global_batch_size` with `per_device_train_batch_size` or `auto_find_batch_size`
-  - `use_muon` with `deepspeed`
-- `train_file` and `validation_file` with different extensions are refused too, but the message names the files, not the arguments: `the data files are read by one datasets builder, so need one extension: {'train': 'a.txt', 'validation': 'b.json'}`.
-- `static_model_revision` or `output_static_model_revision` with a local directory passes the argument check. The command stops when it builds the model, with a message that names the directory and not the argument, the same for the input and the output model: `<directory> is a local directory, so revision='main' cannot apply to it`. `output_static_model_revision` without `output_static_model_name_or_path` stops there as well: `output_static_model_revision needs output_static_model_name_or_path`.
-- `tokenizer_name_or_path` trains with another tokenizer than the static model's own, and saves it with the model. Its tokens must be the first tokens of the static model's tokenizer, id for id; a table with more rows keeps only the first `len(tokenizer)` (the config records the table's full count as `static_table_rows`) and is scaled on the rows it keeps. A tokenizer with more tokens than the table has rows stops the command when it builds the model; so does one whose tokens differ, with the first id that differs. `tokenizer_revision` with a local directory stops there too, and a cut table takes no `output_static_model_name_or_path`. The token block directories a run reads must be cut by that tokenizer (`staticlm tokenize --static_model_name_or_path` naming the tokenizer's model, not the table's: with `static_model_name_or_path: minishlab/potion-base-32M` and `tokenizer_name_or_path: minishlab/potion-base-8M`, tokenize with potion-base-8M), or the run stops at their vocabulary check.
-- `streaming` needs data with a validation split and `max_steps`. The validation split is read only when the Trainer evaluates (`eval_strategy`).
+  - `packing_strategy` other than `bfd_split`, or `packing_mask_document_starts: false`, without `packing: true`
+  - `packing` together with `streaming`
+  - `packing_mask_document_starts: false` together with `mlm`
+  - `streaming` together with `preprocessing_num_workers` or `overwrite_cache`
+  - `global_batch_size` together with `per_device_train_batch_size` or `auto_find_batch_size`
+  - `use_muon` together with `deepspeed`
+- Passing `train_file` and `validation_file` with different file extensions also fails, naming the files rather than the argument names: `the data files are read by one datasets builder, so need one extension: {'train': 'a.txt', 'validation': 'b.json'}`.
+- Setting `static_model_revision` or `output_static_model_revision` alongside a local directory passes initial argument parsing and fails during model construction, naming the directory: `<directory> is a local directory, so revision='main' cannot apply to it`. Setting `output_static_model_revision` without `output_static_model_name_or_path` also fails during model construction: `output_static_model_revision needs output_static_model_name_or_path`.
+- `tokenizer_name_or_path` trains with an alternate tokenizer instead of the static model's bundled tokenizer and saves it with the trained model. Every token in the alternate tokenizer must match the prefix of the static model's vocabulary ID for ID. When the static table has extra rows beyond `len(tokenizer)`, StaticLM slices the first `len(tokenizer)` rows, records the full original row count in `config.static_table_rows`, and computes embedding scaling over the kept rows. Model construction stops with an error if the tokenizer has more tokens than the table has rows, if any token ID disagrees (reporting the first mismatched ID), if `tokenizer_revision` points to a local directory, or if a truncated table is paired with `output_static_model_name_or_path`. Pre-tokenized block directories must be built with the same alternate tokenizer (`staticlm tokenize --static_model_name_or_path` must name the tokenizer's model, such as `minishlab/potion-base-8M` when training `static_model_name_or_path: minishlab/potion-base-32M` with `tokenizer_name_or_path: minishlab/potion-base-8M`), or the vocabulary check stops the run.
+- `streaming` requires `max_steps` and a dataset with a validation split (read only when `eval_strategy` runs evaluation).
 
 ## Defaults taken from transformers and torch
 
-An argument named after one of transformers or torch takes that one's default, so that it behaves as a user of the original expects. These defaults differ from the original on purpose:
+Arguments shared with `transformers` or PyTorch keep their upstream defaults unless listed below:
 
-| Setting | StaticLM | Original | Why |
+| Setting | StaticLM | Upstream default | Reason |
 |---|---|---|---|
-| `lr_scheduler_type` | `warmup_stable_decay` | `linear` (`TrainingArguments`) | The author's choice for training from scratch ([training.md](training.md#learning-rate-schedules)) |
-| WSD `decay_type` | `linear` | `cosine` (`get_wsd_schedule`) | The author's choice |
-| WSD `num_decay_steps` | 0.3 of the training steps | none, it must be given (`get_wsd_schedule`) | Chosen with the default schedule |
-| Attention | full blocks without a mask run SDPA's flash path (`staticlm_sdpa`) | `sdpa` | Faster training, the same results |
-| `num_threads` (ONNX) | the smaller of 4 and the CPUs the process may use | 0: ONNX Runtime decides (one thread per physical core, each pinned) | Under a restricted CPU set, ONNX Runtime's default took 1.6 to 9.7 times as long to decode as the fastest thread count |
-| `packing_strategy` | `bfd_split` | `bfd` (trl's `pack_dataset`) | `bfd` drops 48% of the tokens of the first 20,000 FineWeb documents at a block of 512 |
-| `block_size` left unset | the model's `max_position_embeddings` | capped at 1024 (`run_clm.py`) | A model of 2,048 positions would train at 1,024 without a word |
-| `model_type` | `static_lm` | none (`run_clm.py`) | The library trains `static_lm` models |
-| `max_new_tokens` (`staticlm eval`) | 64 | `generate`'s `max_length`, 20 | A prompt of 256 tokens would leave nothing to generate |
-| `classifier_pooling` | `mean` | `cls` (`ModernBertConfig`) | The default Transformer is causal, so its first token has seen only itself; on bidirectional bodies `mean` also scored higher in a GLUE pilot (GLUE-L4 81.5 against 80.8, one seed) |
-| `provider` (ONNX) | `CPUExecutionProvider` | the first available one (sentence-transformers' ONNX backend) | A CPU library: the decode step is checked on CPU only |
-| `temperature`, `top_p` (`staticlm serve`) | unset: the model's generation config (greedy by default) | 1 and 1 (OpenAI's completions API) | As transformers' `generate` |
-| Muon's weight decay | the Trainer's `weight_decay` (0.0) | 0.1 (`torch.optim.Muon`) | One setting for both optimizers |
-| `vocab_size`, `bos_token_id`, `eos_token_id` of the default `text_config` | 1, none, none | 50257, 50256, 50256 (`GPT2Config`) | The static table replaces GPT-2's token table |
+| `lr_scheduler_type` | `warmup_stable_decay` | `linear` (`TrainingArguments`) | Default choice for training from scratch ([training.md](training.md#learning-rate-schedules)) |
+| WSD `decay_type` | `linear` | `cosine` (`get_wsd_schedule`) | Paired with the default WSD schedule |
+| WSD `num_decay_steps` | 0.3 of training steps | required (`get_wsd_schedule`) | Works out of the box with the default schedule |
+| Attention | flash SDPA path on unmasked full blocks (`staticlm_sdpa`) | `sdpa` | Faster training with matching outputs |
+| `num_threads` (ONNX) | `min(4, usable CPUs)` | 0 (ONNX Runtime pins one thread per physical core) | Under restricted CPU quotas, ONNX Runtime's default was 1.6x to 9.7x slower at decoding than the fastest thread count |
+| `packing_strategy` | `bfd_split` | `bfd` (`trl`'s `pack_dataset`) | `bfd` drops 48% of tokens on the first 20,000 FineWeb documents at `block_size: 512` |
+| Unset `block_size` | model's `max_position_embeddings` | capped at 1024 (`run_clm.py`) | Prevents a 2,048-token model from training at 1,024 without warning |
+| `model_type` | `static_lm` | unset (`run_clm.py`) | StaticLM trains `static_lm` models |
+| `max_new_tokens` (`staticlm eval`) | 64 | `generate`'s `max_length: 20` | Leaves room to generate after a 256-token prompt |
+| `classifier_pooling` | `mean` | `cls` (`ModernBertConfig`) | Causal backbones restrict token 0 to attending to itself; on bidirectional backbones `mean` also scored higher across the four largest GLUE tasks (GLUE-L4: 81.5 vs. 80.8, one seed) |
+| `provider` (ONNX) | `CPUExecutionProvider` | first available provider (`sentence-transformers` ONNX backend) | StaticLM targets CPU inference and validates decode steps on CPU |
+| `temperature`, `top_p` (`staticlm serve`) | unset (uses model `generation_config`, greedy by default) | 1 and 1 (OpenAI Completions API) | Matches `transformers` `generate` |
+| Muon weight decay | Trainer's `weight_decay` (0.0) | 0.1 (`torch.optim.Muon`) | Controls both optimizers with one argument |
+| Default `text_config` `vocab_size`, `bos_token_id`, `eos_token_id` | 1, none, none | 50257, 50256, 50256 (`GPT2Config`) | Static embedding table replaces GPT-2's token table |
 
-The five below took other defaults before; state the old value to keep the old behaviour. `--no_bf16` of `staticlm eval` is gone with the new default; write `--bf16 false`.
+Earlier versions of StaticLM used different defaults for the five arguments below; specify the previous value explicitly to match older runs. Because `bf16` now defaults to `false` in `staticlm eval`, `--no_bf16` has been removed; pass `--bf16 false`.
 
-| Argument | Before | Now | Taken from |
+| Argument | Previous default | Current default | Upstream source |
 |---|---|---|---|
-| `muon_learning_rate` (`staticlm train`) | 0.02 | 1e-3 | `lr` of `torch.optim.Muon` |
+| `muon_learning_rate` (`staticlm train`) | 0.02 | 1e-3 | `lr` in `torch.optim.Muon` |
 | `per_device_eval_batch_size` (`staticlm eval`) | 256 | 8 | `TrainingArguments` |
 | `bf16` (`staticlm eval`) | true | false | `TrainingArguments` |
 | `seed` (`staticlm eval`) | 0 | 42 | `TrainingArguments` |
 | `logging_nan_inf_filter` (`staticlm train`) | false | true | `TrainingArguments` |
 
-`seed` decides the noise, the sampling and the bootstrap resamples, so the confidence intervals, and with generation (`evaluator_name_or_path`) the sampled scores, of a config that leaves it out change; `bf16` changes `ce` on CUDA. `per_device_eval_batch_size` changes the time of an evaluation, `decode_step_ms` with `backend`, and the `ce` of an int8 graph (`quantize`), which depends on the batch (see [generation.md](generation.md)). The shipped evaluation configs state all three, so their results do not change. `logging_nan_inf_filter: true` makes every step wait for the GPU to check its loss ([training.md](training.md#steps-that-wait-for-the-gpu)); the shipped training configs and the research grids set it to false, so their runs do not change.
+Leaving `seed` unset changes random noise, generation sampling (`evaluator_name_or_path`), and bootstrap resamples (which shifts confidence intervals). Changing `bf16` alters `ce` on CUDA. Changing `per_device_eval_batch_size` affects evaluation runtime, `decode_step_ms` when `backend` is set, and `ce` on int8-quantized ONNX graphs (`quantize`), where dynamic quantization depends on the batch (see [generation.md](generation.md)). All shipped evaluation configs set `seed`, `bf16`, and `per_device_eval_batch_size` explicitly, so their outputs remain unchanged. Setting `logging_nan_inf_filter: true` synchronizes with the GPU at every step to inspect the loss ([training.md](training.md#steps-that-wait-for-the-gpu)); the shipped training configs and the sweep configs in `research/config/` set `logging_nan_inf_filter: false`.
 
 ## Evaluation (`staticlm eval`)
 
-`staticlm eval` takes `[CONFIG] [--flag value ...]` as `staticlm train` does: an optional flat YAML, JSON or TOML file, flags that override it, and an error for a key or flag that is no argument. It logs as `staticlm train` does, at INFO or the level of `--log_level`: StaticLM's messages to standard output, transformers' to standard error.
+`staticlm eval` accepts `[CONFIG] [--flag value ...]` with the same YAML, JSON, and TOML parsing and flag-override rules as `staticlm train`. It logs StaticLM messages to stdout and `transformers` messages to stderr at INFO (or `--log_level`).
 
-See `examples/config/eval/lm.yaml` for the language models, `examples/config/eval/lm_generation.yaml` for generation quality and `examples/config/eval/lm_fineweb.yaml` for a model trained on FineWeb. The command reads the model type from the saved `config.json` and tokenizes with the tokenizer saved next to it.
+See `examples/config/eval/lm.yaml` for causal language model perplexity/cross-entropy, `examples/config/eval/lm_generation.yaml` for continuation generation quality, and `examples/config/eval/lm_fineweb.yaml` for models trained on FineWeb. `staticlm eval` reads the model architecture from `config.json` in `model_name_or_path` and loads the tokenizer saved alongside it.
 
-`staticlm eval --help` lists the arguments in two groups: Eval (`model_name_or_path` and `output_file`, which are required, the batch size, the bootstrap, generation, and the backend with its settings) and Data, the data arguments of `staticlm train` without `train_file`, `train_blocks`, `max_train_samples`, `mlm` and `mlm_probability`. `staticlm schema eval` gives the same as a JSON Schema. What the help does not state:
+`staticlm eval --help` lists arguments in two groups: Eval (required `model_name_or_path` and `output_file`, plus batch size, bootstrap, continuation generation, and inference backend options) and Data (the `staticlm train` data arguments excluding `train_file`, `train_blocks`, `max_train_samples`, `mlm`, and `mlm_probability`). `staticlm schema eval` prints the corresponding JSON Schema. Additional validation rules:
 
-- `dataset_name`, `validation_file` or `validation_blocks` is required.
-- A language model also generates when `evaluator_name_or_path` names a saved `static_lm` model that scores the continuations (see [training.md](training.md#generation-quality)). `prefix_length`, `max_new_tokens` and `temperatures` without it are an error.
-- With `packing`, `ce` is the mean of the packed rows' means and is not comparable with the `ce` of blocks; `packing` does not combine with `streaming` or generation (see [training.md](training.md#packing)).
-- `temperatures` takes several values after one flag (`--temperatures 1.0 0.7`), and they must be distinct.
-- `prefix_length + max_new_tokens` must fit in the blocks and in the evaluator's positions. Otherwise the command stops after loading the evaluator: `prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`.
-- `backend` scores the blocks through a generation backend (see [generation.md](generation.md#measure-a-backend-from-the-command-line)). `num_threads`, `quantize`, `file_name`, `provider` and `export` are settings of `backend: onnx`, and an error without it; `backend: torch` takes none. A setting given at its default value is accepted without `backend`. `packing` and `evaluator_name_or_path` are an error with `backend`, even at their defaults; `bf16` is ignored with it, as on a CPU.
+- You must set one of `dataset_name`, `validation_file`, or `validation_blocks`.
+- Setting `evaluator_name_or_path` to a saved `static_lm` checkpoint enables continuation generation and reference-model scoring (see [training.md](training.md#generation-quality)). Passing `prefix_length`, `max_new_tokens`, or `temperatures` without `evaluator_name_or_path` raises an error.
+- With `packing: true`, `ce` averages the per-row mean cross-entropies and is not comparable to fixed-block `ce`. `packing` cannot be combined with `streaming` or generation evaluation (see [training.md](training.md#packing)).
+- `temperatures` accepts space-separated values after one flag (`--temperatures 1.0 0.7`), and all values must be distinct.
+- `prefix_length + max_new_tokens` cannot exceed `block_size` or the evaluator's `max_position_embeddings`; otherwise `staticlm eval` stops after loading the evaluator with `prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`.
+- `backend` scores blocks through an inference backend (see [generation.md](generation.md#measure-a-backend-from-the-command-line)). `num_threads`, `quantize`, `file_name`, `provider`, and `export` apply only to `backend: onnx` and raise an error without it unless left at their defaults; `backend: torch` takes no extra settings. `packing` and `evaluator_name_or_path` are rejected when `backend` is set, and `bf16` is ignored (as on CPU).
 
-The research models' arguments and metrics (`noise_ratios`, `greedy`, `flow_steps`) belong to the research entry point; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
+Arguments and metrics specific to the experimental models in `research/` (`noise_ratios`, `greedy`, `flow_steps`) belong to the `research/` evaluation script; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
 
 ## Token blocks (`staticlm tokenize`)
 
-`staticlm tokenize [CONFIG] [--flag value ...]` reads its arguments as `staticlm train` does. `text_file`, `static_model_name_or_path`, `block_size`, `output_dir` and `cache_dir` are required; `add_special_tokens`, `append_eos_token`, `keep_linebreaks` and `preprocessing_num_workers` are those of `staticlm train`, and the run that reads the blocks must use the same `add_special_tokens`, `append_eos_token` and `block_size`. See `examples/config/tokenize/fineweb.yaml`, `staticlm tokenize --help`, and [training.md](training.md#token-block-directories) for what the directory holds and how `train_blocks` and `validation_blocks` read it.
+`staticlm tokenize [CONFIG] [--flag value ...]` uses the same config and flag parser as `staticlm train`. `text_file`, `static_model_name_or_path`, `block_size`, `output_dir`, and `cache_dir` are required. `add_special_tokens`, `append_eos_token`, `keep_linebreaks`, and `preprocessing_num_workers` behave just as in `staticlm train`, and any training or evaluation run reading the resulting directory must match `add_special_tokens`, `append_eos_token`, and `block_size`. See `examples/config/tokenize/fineweb.yaml`, `staticlm tokenize --help`, and [training.md](training.md#token-block-directories) for directory layout and usage with `train_blocks` and `validation_blocks`.
 
 ## Config file schema (`staticlm schema`)
 
-`staticlm schema tokenize`, `staticlm schema train`, `staticlm schema eval` and `staticlm schema serve` print the JSON Schema of a config file of that command: every argument with its type, default and description, and no other key. No argument is required in the file, since flags can give the rest. `staticlm schema result` prints the schema of the JSON that `staticlm eval` writes. An editor that reads JSON Schema completes and checks a config file with it, for example the YAML extension of VS Code through a comment on the first line of the file:
+`staticlm schema tokenize`, `staticlm schema train`, `staticlm schema eval`, and `staticlm schema serve` print the JSON Schema for each command's config file, listing every argument's type, default, and description while disallowing unknown keys. Because required arguments can be supplied on the command line, no key is marked required in the schema. `staticlm schema result` prints the JSON Schema for `staticlm eval` output files. Schema-aware editors provide autocomplete and inline validation; for example, the VS Code YAML extension reads a modeline comment on line 1:
 
 ```bash
 staticlm schema train > train.schema.json
@@ -177,4 +177,4 @@ staticlm schema train > train.schema.json
 static_model_name_or_path: minishlab/potion-base-8M
 ```
 
-The schema checks the types strictly. A value that the command converts, such as YAML's string `1e-3` for a float argument, is flagged by the editor and still accepted by the command; write `1.0e-3`. The other way round, an argument that takes a name or any string, such as `lr_scheduler_type` or `optim`, passes the schema with any string, and the command rejects a name it does not know. The schemas cover StaticLM's arguments; a research entry point's own arguments are unknown keys to them.
+The JSON Schema enforces strict JSON/YAML types: writing `1e-3` in YAML (parsed by YAML 1.2 as a string unless written `1.0e-3`) triggers an editor warning even though `staticlm` converts it at runtime, so prefer `1.0e-3`. Conversely, open string arguments such as `lr_scheduler_type` or `optim` accept any string in the schema, while the CLI rejects unrecognized names at startup. Generated schemas cover `staticlm` CLI arguments only and flag `research/`-only arguments as unknown keys.

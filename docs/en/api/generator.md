@@ -1,5 +1,7 @@
 # Generator
 
+`StaticLMGenerator` generates token IDs from a saved causal language model on a pluggable backend from `GENERATION_BACKENDS` (`'torch'` or `'onnx'`), while `StaticLMTextGenerator` wraps it with a tokenizer and optional string preprocessing and postprocessing hooks (see [Fast generation on a CPU](../guides/generation.md)). Use `export_onnx_model` and `export_dynamic_quantized_onnx_model` to ahead-of-time export float32 and dynamic int8 ONNX graphs into a model directory.
+
 ## StaticLMGenerator
 
 ```{eval-rst}
