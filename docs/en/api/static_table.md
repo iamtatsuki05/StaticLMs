@@ -1,5 +1,7 @@
 # Static tables and embedding modes
 
+`load_static_table` reads token vectors from a local or Hugging Face Hub model2vec checkpoint and scales them so the median row norm equals 1. `INPUT_EMBEDDINGS` and `OUTPUT_EMBEDDINGS` map config mode names to `InputSpec` and `OutputSpec` entries whose `TableUse` value controls whether the model stores, initializes from, or omits a static table (see [Architecture](../conceptual/architecture.md#registries) and [Extending StaticLM](../guides/extending.md)).
+
 ## load_static_table
 
 ```{eval-rst}

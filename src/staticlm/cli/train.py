@@ -103,15 +103,14 @@ def build_model(model_args: ModelArguments, mlm: bool) -> PreTrainedModel:
 
 
 def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingArguments) -> DataCollator:
-    """The collator of the blocks, or of the packed rows with `packing`."""
+    """Return the block or document-packed data collator matching `data_args`."""
     if data_args.packing:
         if data_args.mlm:
             return PackedMaskedLMCollator(tokenizer, data_args.mlm_probability)
         return PackedCausalLMCollator(tokenizer, data_args.packing_mask_document_starts)
     if data_args.mlm:
-        # The blocks hold no special_tokens_mask, so the collator finds [CLS], [SEP], [UNK] and the other special
-        # tokens through the tokenizer and never masks them. run_mlm.py keeps the tokenizer's special_tokens_mask,
-        # which marks only the [CLS] and [SEP] it adds, so [UNK] and a [MASK] written in the text could be masked.
+        # Pre-cut blocks omit special_tokens_mask, so BlockMaskedLMCollator resolves [CLS], [SEP], [UNK], and [MASK]
+        # via the tokenizer on every batch instead of masking literal special tokens found inside documents.
         return BlockMaskedLMCollator(tokenizer, mlm=True, mlm_probability=data_args.mlm_probability)
     return causal_lm_collator
 
@@ -357,15 +356,13 @@ def card_datasets(data_args: DataTrainingArguments) -> list[str] | None:
 
 
 def save_final_model(trainer: StaticLMTrainer) -> Path:
-    """Save the trained model and its tokenizer at the root of `output_dir`, as `run_clm.py` does, with the model
-    card of a StaticLM model (`StaticLMTrainer.create_model_card`).
+    """Save the trained model, tokenizer, and (for `StaticLMPreTrainedModel`) model card to `output_dir`.
 
-    With `push_to_hub`, `save_model` uploads `output_dir` after `Trainer.push_to_hub` writes the card, the same card
-    as the one written here. A research model gets no card: the Trainer's card for it would name its config file, a
-    local path, as the base model.
+    When `push_to_hub=True`, `save_model` uploads `output_dir` after `Trainer.push_to_hub` generates the same card.
+    Non-StaticLM research models skip card generation so local config paths are not recorded as Hub base models.
 
     Returns:
-        `output_dir`.
+        Path to `output_dir`.
     """
     trainer.save_model()
     if isinstance(trainer.model, StaticLMPreTrainedModel):
@@ -377,13 +374,11 @@ def save_final_model(trainer: StaticLMTrainer) -> Path:
 
 
 def end_distributed() -> None:
-    """Wait for every process of a distributed run, then end its process group; nothing in a single process.
+    """Synchronize all ranks at a barrier and destroy the process group when `torch.distributed` is initialized.
 
-    Repeated two-process gloo runs of the DDP tests of research/tests/test_time_limit.py on Linux aborted while
-    exiting (SIGABRT, "terminate called without an active exception", no Python frame), after their work was done, in
-    3 of 60 that left without ending the group and 6 of 240 that ended it without the wait; with the wait, 0 of 220.
-    Which native thread aborts was not found, and NCCL was not measured. The other processes wait here while the main
-    process saves the final model and removes the checkpoints, up to the process group's timeout.
+    Without a barrier before `destroy_process_group()` (or exiting without destroying the group), multi-process Gloo
+    DDP runs on Linux intermittently abort at interpreter teardown (`SIGABRT: terminate called without an active
+    exception`). Non-main ranks wait at the barrier while rank 0 saves the final checkpoint and prunes old ones.
     """
     if torch.distributed.is_available() and torch.distributed.is_initialized():
         torch.distributed.barrier()

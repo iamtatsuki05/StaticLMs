@@ -4,18 +4,16 @@
 #     "staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm",
 # ]
 # ///
-"""Export a saved causal language model with the RWKV-7 body (`mixer_body`) to ONNX, and generate text from text
-greedily on a CPU with ONNX Runtime.
+"""Export a saved RWKV-7 (`mixer_body`) causal language model to ONNX and run greedy CPU generation.
 
-`export_onnx_model` writes four graphs over one shared `onnx/weights.bin` into the model's directory, and
-`export_dynamic_quantized_onnx_model(..., layers='output')`, with `--quantize output`, the same graphs with the
-output layer in int8. `StaticLMTextGenerator` with `backend='onnx'` reads the prompt by chunks of 64 and 16 tokens and
-then generates one token per call from the carried state. The script prints the text, the time, and whether the
-tokens equal those of the `torch` backend, which they do in float32. One run on your machine is not a benchmark.
+`export_onnx_model` writes four ONNX graphs sharing `onnx/weights.bin` into the model directory. Passing
+`--quantize output` also calls `export_dynamic_quantized_onnx_model(..., layers='output')` to quantize the output
+head to int8. On the `onnx` backend, `StaticLMTextGenerator` prefills the prompt in 64- and 16-token chunks and
+then decodes one token per step from the recurrent state. The script prints elapsed time, the generated text, and
+whether the `torch` and `onnx` outputs match (expected in float32).
 
-`--add_start_token true` puts the start token (`[CLS]` for the potion tokenizers) before the prompt, as training put
-it before every text with `add_special_tokens: true`; `false` for a model trained without it. The flag is required:
-the script does not guess how the training texts began.
+Pass `--add_start_token true` if the model was trained with `add_special_tokens: true` (which prepends `[CLS]` for
+potion tokenizers), or `false` otherwise. This flag is required so the script never guesses how training texts began.
 
     uv run examples/generate_rwkv7_cpu.py path/to/model --add_start_token true
     uv run examples/generate_rwkv7_cpu.py path/to/model --add_start_token true --quantize output --num_threads 1

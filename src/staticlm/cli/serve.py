@@ -55,29 +55,29 @@ MIN_TEMPERATURE = 0.01
 
 
 class CompletionRequest(BaseModel):
-    """The body of `POST /v1/completions`: the fields of OpenAI's completions API that apply to a base language
-    model, and `top_k`. Any other field is refused, as is a field of `UNSUPPORTED_FIELDS` set to change the output."""
+    """Request body for `POST /v1/completions` (OpenAI-compatible base completion fields plus `top_k`).
+
+    Rejects unknown fields and any field in `UNSUPPORTED_FIELDS` set to a non-default value.
+    """
 
     model_config = ConfigDict(extra='forbid')
 
-    model: str | None = Field(None, description='The id of the served model, as GET /v1/models lists it.')
-    prompt: str | list[str] = Field(
-        description='The text to continue, or a list of texts, each tokenized without special tokens.'
-    )
-    max_tokens: int = Field(16, ge=1, description='The most tokens to add to each prompt.')
+    model: str | None = Field(None, description='Served model identifier listed by GET /v1/models.')
+    prompt: str | list[str] = Field(description='Prompt string or non-empty list of prompt strings to complete.')
+    max_tokens: int = Field(16, ge=1, description='Maximum number of tokens to generate per completion.')
     temperature: float | None = Field(
         None,
         ge=0,
         le=2,
-        description=f'Sample at this temperature, {MIN_TEMPERATURE} to 2; 0 is greedy. Unset, with top_p and top_k '
-        "unset too, the checkpoint's generation config decides, which is greedy unless it sets do_sample.",
+        description=f'Sampling temperature in [{MIN_TEMPERATURE}, 2], or 0 for greedy decoding. When omitted along '
+        'with top_p and top_k, falls back to the checkpoint generation config (greedy unless do_sample is set).',
     )
     top_p: float | None = Field(
-        None, gt=0, le=1, description='Sample among the fewest tokens whose probabilities sum to at least this.'
+        None, gt=0, le=1, description='Nucleus sampling threshold: keep top tokens summing to at least top_p.'
     )
-    top_k: int | None = Field(None, ge=0, description='Sample among this many highest scores; 0 for all.')
-    seed: int | None = Field(None, ge=0, description='Seed of the sampling, for the same tokens again.')
-    n: int = Field(1, ge=1, description='Completions per prompt.')
+    top_k: int | None = Field(None, ge=0, description='Sample from this many highest-scoring tokens (0 keeps all).')
+    seed: int | None = Field(None, ge=0, description='Random seed for reproducible sampling.')
+    n: int = Field(1, ge=1, description='Number of completions generated per prompt.')
 
     @field_validator('prompt', mode='before')
     @classmethod
@@ -535,7 +535,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
             if len(row) == len(text_generator.start_ids):
                 after = ' after preprocess' if args.preprocess is not None else ''
                 raise _RequestError(400, f'prompt {number} has no tokens{after}')
-            # The last new token is returned, not fed back, so it takes no position.
+            # The final generated token requires no extra forward pass, so limit covers prompt + max_tokens - 1.
             limit = generator.max_positions
             if limit is not None and len(row) + request.max_tokens - 1 > limit:
                 raise _RequestError(

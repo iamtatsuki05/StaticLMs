@@ -149,36 +149,35 @@ def export_dynamic_quantized_onnx_model(
     push_to_hub: bool = False,
     create_pr: bool = False,
 ) -> None:
-    """Write `onnx/model_qint8_<layers>.onnx`, the exported graph of a saved `StaticLMForCausalLM` with the weights of
-    some matrices in int8 (ONNX Runtime's dynamic quantization, signed int8 per tensor), exporting `onnx/model.onnx`
-    first if it is missing. Load it with `StaticLMGenerator.from_pretrained(path, backend='onnx',
-    model_kwargs={'quantize': layers})`, which makes the same graph in memory when the file is missing.
+    """Export a dynamically quantized int8 ONNX graph (`onnx/model_qint8_<layers>.onnx`) for a saved
+    `StaticLMForCausalLM` checkpoint, exporting `onnx/model.onnx` first if absent.
 
-    The quantized graph does not give the greedy tokens of PyTorch; check its loss on your own data first (see
-    docs/en/guides/generation.md).
+    Applies ONNX Runtime per-tensor signed int8 dynamic quantization to the selected weight matrices while keeping
+    embedding tables in float32. Load the saved graph via `StaticLMGenerator.from_pretrained(path, backend='onnx',
+    model_kwargs={'quantize': layers})`. Because int8 quantization alters logits, evaluate cross-entropy on validation
+    data before deployment (`staticlm eval --backend onnx --quantize <layers>`).
 
     Args:
         model_name_or_path (`str`):
-            A directory written by `save_pretrained`, where the file is written; or, with `push_to_hub`, a Hugging
-            Face Hub repository id, to which it is uploaded.
+            Local `save_pretrained` directory where the quantized graph is written, or (when `push_to_hub=True`) a
+            Hugging Face Hub repository ID to upload into.
         layers (`Literal['output', 'linear']`, *optional*, defaults to `'output'`):
-            `'output'`: only the output layer's matrices, those whose products reach the scores through no other
-            layer. `'linear'`: every linear layer: the input projection, the Transformer's and the output layer's.
-            The embedding tables stay float32 in both. A model of the RWKV-7 body (`mixer_body`) takes `'output'`
-            only, and gets the int8 set of its four graphs (`*_qint8_output.onnx` over `weights_qint8_output.bin`).
+            Weight matrices to quantize to int8. `'output'` quantizes only the vocabulary output projection matrices;
+            `'linear'` quantizes every linear projection across the input layer, backbone, and output head. RWKV-7
+            (`mixer_body`) checkpoints support `'output'` only, writing `*_qint8_output.onnx` and
+            `weights_qint8_output.bin`.
         push_to_hub (`bool`, *optional*, defaults to `False`):
-            Upload the file to the Hub repository `model_name_or_path`, with `onnx/model.onnx` and
-            `onnx/export_config.json` when the repository has no ONNX export.
+            Upload the quantized files to `model_name_or_path` on Hugging Face Hub (along with `onnx/model.onnx` and
+            `onnx/export_config.json` when the repository has no prior ONNX export).
         create_pr (`bool`, *optional*, defaults to `False`):
-            Upload as a pull request on the Hub repository.
+            Open a pull request on `model_name_or_path` when `push_to_hub=True`.
 
     Raises:
-        ValueError: `layers` is not `'output'` or `'linear'`; without `push_to_hub`, `model_name_or_path` is not a
-            local directory, or `create_pr` is set; `onnx/model.onnx` was exported from other weights than the
-            model's `model.safetensors`, or is of another graph format; its output layer is not found; the quantizer
-            made other matrices int8 than those selected; or `onnx/model.onnx` is missing and `export_onnx_model`
-            refuses the model.
-        ImportError: onnx or onnxruntime is not installed, or, to export, onnxscript.
+        ValueError: If `layers` is invalid; if `model_name_or_path` is not a local directory when `push_to_hub=False`,
+            or `create_pr=True` without `push_to_hub=True`; if an existing `onnx/model.onnx` has a mismatched weight
+            hash or format version; if the output projection nodes cannot be located or quantized; or if float ONNX
+            export fails when `onnx/model.onnx` is missing.
+        ImportError: If `onnx` or `onnxruntime` (or `onnxscript` when exporting float ONNX first) is not installed.
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")

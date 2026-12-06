@@ -1,54 +1,54 @@
 # Distributed training
 
-StaticLM trains on several GPUs through the Trainer and its integrations. DDP comes from `torchrun` or `accelerate launch`, DeepSpeed ZeRO from `TrainingArguments.deepspeed`, and compilation from `torch_compile`. Tensor parallelism comes from transformers' tensor-parallel plans, with `parallelism_config.tp_size` (see [Tensor parallelism](#tensor-parallelism)). StaticLM adds the `global_batch_size` key, the plans of its models, and checks that reject settings which would silently change a run. StaticLM refuses DeepSpeed AutoTP (`tensor_parallel.autotp_size` other than 1); the research code uses it, see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#deepspeed-autotp).
+StaticLM runs multi-GPU training through the Hugging Face Trainer and its integrations: `torchrun` or `accelerate launch` for DDP, `TrainingArguments.deepspeed` for DeepSpeed ZeRO, `torch_compile` for model compilation, and `parallelism_config.tp_size` for tensor parallelism (see [Tensor parallelism](#tensor-parallelism)). StaticLM adds the `global_batch_size` option, tensor-parallel sharding plans for its models, and startup checks that reject misconfigurations before training begins. StaticLM rejects DeepSpeed AutoTP (`tensor_parallel.autotp_size` other than 1); only the experimental models in `research/` use AutoTP (see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#deepspeed-autotp)).
 
 ## Keep the batch, add GPUs
 
-Past the critical batch size, a larger batch no longer buys fewer steps. To train faster without growing the batch, fix the blocks per optimizer step over all processes and let each GPU take a share:
+Past the critical batch size, increasing the batch size no longer reduces the number of steps needed to converge. To train faster with more GPUs while keeping a fixed batch size, set the total blocks per optimizer step across all processes and let each GPU take an equal share:
 
 ```yaml
 global_batch_size: 1024          # in place of per_device_train_batch_size
 gradient_accumulation_steps: 1
 ```
 
-StaticLM sets `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, 256 on four. A value that does not divide is an error, and so is setting `per_device_train_batch_size` as well (leave it at its default, 8). `examples/config/train/lm_static_distributed.yaml` is `lm_static.yaml` with `global_batch_size: 64`.
+StaticLM computes `per_device_train_batch_size = global_batch_size / (data-parallel processes x gradient_accumulation_steps)`: 1,024 on one GPU, 512 on two, and 256 on four. StaticLM raises an error if `global_batch_size` is not divisible by `data-parallel processes x gradient_accumulation_steps`, or if you also set `per_device_train_batch_size` to anything other than its default of 8. `examples/config/train/lm_static_distributed.yaml` uses the same settings as `lm_static.yaml` with `global_batch_size: 64`.
 
-The data-parallel processes are the processes that read different batches. StaticLM reads the count from `WORLD_SIZE`, which `torchrun`, `accelerate launch` and the `deepspeed` launcher set in every process; a plain `staticlm train` run is one process. After building the Trainer, StaticLM checks that the Trainer's own total batch (`get_total_train_batch_size`) equals `global_batch_size`; one process that sees several GPUs (the Trainer then wraps the model in `nn.DataParallel`) fails this check.
+Data-parallel processes are processes that read distinct batches. StaticLM reads the process count from `WORLD_SIZE`, which `torchrun`, `accelerate launch`, and the `deepspeed` launcher set in every process; running `staticlm train` without a launcher uses one process. After building the Trainer, StaticLM verifies that the Trainer's total batch (`get_total_train_batch_size`) matches `global_batch_size`. Running a single process when multiple GPUs are visible causes the Trainer to wrap the model in `nn.DataParallel` and fails this check.
 
-Tokens per optimizer step = `global_batch_size x block_size` = 32,768 with the shipped configs, on any number of GPUs.
+Each optimizer step processes `global_batch_size x block_size` tokens (32,768 tokens in the shipped configs), regardless of the GPU count.
 
 ## Launching
 
-One process per GPU:
+Launch one process per GPU:
 
 ```bash
 torchrun --standalone --nproc_per_node=4 --no-python staticlm train examples/config/train/lm_static_distributed.yaml
 accelerate launch --num_processes=4 --no_python staticlm train examples/config/train/lm_static_distributed.yaml
 ```
 
-`--no-python` (`--no_python` for accelerate) runs the `staticlm train` command itself instead of a Python script.
+`--no-python` (`--no_python` for `accelerate`) executes the `staticlm train` CLI binary rather than a Python script file.
 
 ## Data loading
 
-Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`), and the other ranks of the node then read the cache, so every rank holds the same blocks (see [training.md](training.md#data)). The training set is a map-style dataset: accelerate shards one seeded shuffle of the blocks, so each rank reads its own share of every batch. With `streaming: true` it is one iterable stream instead, and accelerate offers two ways to hand it to several processes, chosen with `accelerator_config.dispatch_batches`:
+Rank 0 tokenizes the text into the `datasets` cache first (`main_process_first`), and the remaining ranks on the node then open the cached dataset so every rank sees the same blocks (see [training.md](training.md#data)). By default, the training set is a map-style dataset: `accelerate` shards a single seeded shuffle of the blocks across ranks so each rank reads its own slice of every batch. With `streaming: true`, the dataset becomes an iterable stream, and `accelerator_config.dispatch_batches` selects between two distribution modes in `accelerate`:
 
-- `true` (accelerate's default for an iterable dataset): rank 0 reads the blocks of every rank and sends each rank its slice.
-- `false`: every rank reads the whole stream through `IterableDatasetShard` and keeps only its slice.
+- `true` (`accelerate`'s default for iterable datasets): rank 0 reads blocks for all ranks and dispatches each rank's slice.
+- `false`: every rank reads the full stream via `IterableDatasetShard` and keeps only its assigned slice.
 
-Either way every rank gets different blocks and no block goes to two ranks; a test runs two processes and checks this against a one-process run, and checks that the loss history matches it. For a map-style dataset `false` is accelerate's default. `examples/config/train/lm_static_distributed.yaml` sets `dispatch_batches: false` for streaming too: with a stream, `false` was the faster of the two in paired runs of the research ReScan decoder, by 4 to 6 percent of the step time, and an earlier short run showed the opposite order (the runs and their conditions are in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#dispatch_batches-with-a-stream)).
+Under both modes, ranks receive disjoint blocks with no duplicates; a two-process test verifies block assignment and loss parity against a single-process run. For map-style datasets, `accelerate` defaults to `false`. `examples/config/train/lm_static_distributed.yaml` sets `dispatch_batches: false` for streaming as well: in paired multi-GPU runs of the experimental ReScan decoder in `research/`, `false` reduced step time by 4% to 6%, although an earlier shorter run favored `true` (see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#dispatch_batches-with-a-stream) for run conditions).
 
 ## DDP or ZeRO
 
-| | What is split | Use when |
+| Mode | Sharded across GPUs | Recommended when |
 |---|---|---|
-| DDP | The batch. Every GPU holds the whole model and optimizer state | The model fits on one GPU. The default choice |
-| DeepSpeed ZeRO-1 / 2 | The batch, plus the optimizer state (1) and the gradients (2) | The optimizer state does not fit |
+| DDP | Batch only; each GPU holds a full copy of the model and optimizer state | The model and optimizer fit on one GPU (default choice) |
+| DeepSpeed ZeRO-1 / 2 | Batch plus optimizer state (ZeRO-1) and gradients (ZeRO-2) | Optimizer state exceeds single-GPU memory |
 
-This repository has no speed measurements of StaticLM's own models on several GPUs. The multi-GPU runs it has were made with the research ReScan decoder, whose step is dominated by its output layer; they compare DDP, ZeRO-1, AutoTP and `torch_compile` under stated conditions in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements). Measure your own model before you choose.
+This repository does not include multi-GPU speed benchmarks for StaticLM's own `static_lm` models. Existing multi-GPU benchmarks in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements) measured the experimental ReScan decoder in `research/`, where the output layer dominates step time, comparing DDP, ZeRO-1, AutoTP, and `torch_compile`. Benchmark your own model on your hardware before choosing.
 
 ## Tensor parallelism
 
-DDP gets faster at a fixed global batch only while each GPU's share of the batch keeps it busy. Tensor parallelism splits each layer instead: the processes of a group read the same batch, and each computes a slice of every attention and feed-forward layer. Set the Trainer's `parallelism_config` (accelerate's `ParallelismConfig`) with `tp_size` equal to the number of processes:
+At a fixed `global_batch_size`, adding DDP ranks stops speeding up training once the per-GPU micro-batch becomes too small to saturate each GPU. Tensor parallelism shards individual layers instead: all processes in a tensor-parallel group read the same batch, and each computes a slice of every attention and feed-forward layer. Configure `parallelism_config` (`accelerate`'s `ParallelismConfig`) with `tp_size` equal to the process count:
 
 ```yaml
 parallelism_config:
@@ -60,69 +60,69 @@ global_batch_size: 64
 torchrun --standalone --nproc_per_node=2 --no-python staticlm train path/to/tensor_parallel.yaml
 ```
 
-`staticlm.tensor_parallel.shard_model` splits the model after it is built, with the plans in `BODY_PLANS`:
+After building the model, `staticlm.tensor_parallel.shard_model` partitions layers according to `BODY_PLANS`:
 
-| Part | Split |
+| Component | Sharding scheme |
 |---|---|
-| Attention (`llama`, `lfm2`) | query, key and value projections by head, output projection by input; `lfm2`'s per-head query and key norms stay whole, their gradient summed over the group |
-| Feed-forward | gate and up projections by column, down projection by row |
-| `lfm2` short convolution | the B, C and x parts of its input projection and the convolution's channels, output projection by row |
-| `learned` output layer and its loss | by vocabulary; the loss reduces the softmax over the slices without gathering the logits |
-| Everything else (input layer, norms, rotary tables, other output layers) | whole on every process |
+| Attention (`llama`, `lfm2`) | Query, key, and value projections split by head; output projection split by input dimension; `lfm2` per-head query/key norms stay unsharded with gradients summed across the group |
+| Feed-forward | Gate and up projections split by column; down projection split by row |
+| `lfm2` short convolution | B, C, and x slices of the input projection plus convolution channels; output projection split by row |
+| `learned` output layer and loss | Split across vocabulary; the loss computes vocabulary-parallel softmax across slices without gathering full logits |
+| Remaining modules (input layer, norms, rotary tables, other output modes) | Replicated in full on every process |
 
-The run equals a run on one process at the same `global_batch_size`, up to rounding: a test trains both body types, with a split and an unsplit output layer, gradient accumulation, clipping and evaluation, on two CPU processes and one, and compares the losses, the gradient norms, the optimizer statistics, the token count and the saved weights. The saved model is whole and loads on one process.
+Training matches a single-process run at the same `global_batch_size` up to floating-point rounding. Tests train both `llama` and `lfm2` backbones (with sharded and unsharded output layers, gradient accumulation, gradient clipping, and evaluation) across one and two CPU processes, verifying losses, gradient norms, optimizer statistics, token counts, and saved weights. Saving merges shards into a standard unsharded checkpoint that loads on a single process.
 
-Constraints (each an error otherwise):
+StaticLM enforces these constraints at startup and raises an error if any is violated:
 
-- The model is a `StaticLMForCausalLM` with a `llama` or `lfm2` Transformer; attention heads and key/value heads (and for `lfm2` the hidden size) divisible by `tp_size`.
-- `tp_size` equals the number of processes: one group reads one batch, and data parallelism beside it is not supported. `dp_replicate_size`, `dp_shard_size`, `cp_size` and `sp_size` stay 1.
-- Not with `use_muon` (Muon orthogonalizes whole weight matrices), `deepspeed` or `torch_compile` (not checked with the split model); accelerate 1.12 or later.
-- No resuming: transformers saves the split weights but cannot load them back into a split model. Set `save_strategy: 'no'`, or `save_only_model: true` for checkpoints of the weights alone; `resume_from_checkpoint` is refused.
-- `vocab_size` large enough that every process holds rows of a `learned` output layer.
-- Training only: the split model returns each process's slice of the logits, so generate and score with the saved model.
+- Model must be `StaticLMForCausalLM` with a `llama` or `lfm2` Transformer, and attention heads plus key/value heads (and `hidden_size` for `lfm2`) must be divisible by `tp_size`.
+- `tp_size` must equal the total process count: a single tensor-parallel group reads one batch, and hybrid data + tensor parallelism is not supported (`dp_replicate_size`, `dp_shard_size`, `cp_size`, and `sp_size` must remain 1).
+- Incompatible with `use_muon` (Muon orthogonalizes full weight matrices), `deepspeed`, and `torch_compile` (untested on sharded models). Requires `accelerate` 1.12 or later.
+- Checkpoint resumption is unsupported because `transformers` saves sharded weights that it cannot reload into a sharded model. Set `save_strategy: 'no'`, or set `save_only_model: true` to save model weights alone; `resume_from_checkpoint` is rejected.
+- For a `learned` output layer, `vocab_size` must be large enough for every process to hold at least one row.
+- Training only: forward returns each process's vocabulary slice of logits, so run generation and evaluation on the saved checkpoint from a single process.
 
-accelerate takes a `parallelism_config` only on GPUs; on CPU processes it is an error from accelerate.
+`accelerate` accepts `parallelism_config` only on GPUs and raises an error on CPU processes.
 
-On GPUs it has been measured at 2 processes only, on one node of two NVIDIA RTX PRO 6000 Blackwell GPUs with an `lfm2` body of width 384 and 6 layers. With a global batch of 128 blocks of 512 tokens, bf16, 120 steps and two rounds, tensor parallelism trained 0.25M tokens per second, 0.77 times one GPU, and DDP trained 0.65M, 2.0 times one GPU; none of these three runs was compiled. DDP with `torch_compile` trained 1.12M, but a compiled single GPU was not measured, so that rate does not say how DDP scales. At this size DDP is the faster choice. The comparison at 4 processes and at the largest sizes waits for free GPUs. In float32 (TF32 off, global batch 64, 200 steps), the loss followed the one-GPU run. For the `lfm2` body it stayed within a relative 1.3e-5 at every step, with a dev loss of 5.68111 against 5.68119. For a Llama body of the same width and depth it agreed within 3e-7 for 30 steps. After that the two runs drifted apart by up to 2.4e-3 at steps where the gradient norm jumped, with a dev loss of 6.21822 against 6.22266. This drift is attributed to rounding amplified at those steps, not shown: the same setting was not rerun on one GPU.
+GPU benchmarks so far cover two processes on a single node with two NVIDIA RTX PRO 6000 Blackwell GPUs, using a 6-layer `lfm2` backbone of width 384 (global batch of 128 blocks of 512 tokens, bf16, 120 steps, two runs). Without `torch_compile`, tensor parallelism reached 0.25M tokens/s (0.77x single-GPU throughput) while DDP reached 0.65M tokens/s (2.0x single-GPU throughput). DDP with `torch_compile` reached 1.12M tokens/s, though single-GPU compiled throughput was not measured in that test. At this model size DDP is faster; 4-GPU runs and larger models have not been benchmarked yet. In float32 accuracy checks (TF32 disabled, global batch 64, 200 steps), `lfm2` matched single-GPU loss within a relative difference of 1.3e-5 at every step (dev loss 5.68111 vs. 5.68119). A Llama backbone of the same width and depth matched within 3e-7 for the first 30 steps, then diverged by up to 2.4e-3 at steps where the gradient norm spiked (dev loss 6.21822 vs. 6.22266); this drift is likely rounding error amplified at those gradient spikes, though the single-GPU run was not repeated to confirm.
 
 ## DeepSpeed
 
-Install the extra (Linux with CUDA; DeepSpeed does not install on macOS):
+Install the `distributed` extra on Linux with CUDA (DeepSpeed is not available on macOS):
 
 ```bash
 pip install 'staticlm[distributed]'
 ```
 
-Pass a config with `deepspeed`. The examples in `examples/config/train/ds_config/` are `ds_zero1.json` and `ds_zero2.json`:
+Pass a DeepSpeed JSON config via `deepspeed`. Sample configs live in `examples/config/train/ds_config/` (`ds_zero1.json` and `ds_zero2.json`):
 
 ```bash
 torchrun --standalone --nproc_per_node=2 --no-python staticlm train examples/config/train/lm_static_distributed.yaml \
     --deepspeed examples/config/train/ds_config/ds_zero1.json
 ```
 
-- **Precision.** The example configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}`, so DeepSpeed follows `fp16` and `bf16`. With `bf16: true`, DeepSpeed's `bf16` mode casts the whole model to bfloat16, the static table included; the Trainer's own `bf16: true` without DeepSpeed keeps the weights and the table in float32 and only runs the matrix products in bfloat16. To get that behaviour under DeepSpeed, set `bf16: false` and replace the two entries with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. The `"auto"` configs have not been timed.
-- **Optimizer and schedule stay the Trainer's.** A config with an `optimizer` or `scheduler` section is an error: DeepSpeed would build its own and ignore `optim` and `lr_scheduler_type`. Batch sizes and clipping are `"auto"`, so the Trainer fills them in.
-- **Without DeepSpeed installed**, a `deepspeed` setting is an error that names the extra.
-- **Pass the config with `deepspeed`.** Choosing DeepSpeed through accelerate (`accelerate config`, `accelerate launch --use_deepspeed`) is an error, because the Trainer then never sees the config and none of these checks run.
+- The sample configs set `"fp16": {"enabled": "auto"}` and `"bf16": {"enabled": "auto"}` so DeepSpeed follows the Trainer's `fp16` and `bf16` flags. With `bf16: true`, DeepSpeed casts the entire model (including the static embedding table) to bfloat16, whereas the Trainer without DeepSpeed keeps weights and the table in float32 and runs matrix multiplications under bfloat16 autocast. To match autocast behavior under DeepSpeed, set `bf16: false` and replace those entries in the DeepSpeed JSON with `"bf16": {"enabled": false}` and `"torch_autocast": {"enabled": true, "dtype": "bfloat16"}`. Throughput under the `"auto"` configs has not been benchmarked.
+- StaticLM rejects any DeepSpeed config containing an `optimizer` or `scheduler` section, because DeepSpeed would instantiate its own optimizer or scheduler and ignore `optim` and `lr_scheduler_type`. Batch sizes and gradient clipping use `"auto"` so the Trainer populates them.
+- Passing `deepspeed` when DeepSpeed is not installed raises an error naming the `distributed` extra.
+- Enabling DeepSpeed through `accelerate` (`accelerate config` or `accelerate launch --use_deepspeed`) is rejected because the Trainer cannot inspect the DeepSpeed config or run the validation checks above. Pass the config via `deepspeed` instead.
 
 ## torch.compile
 
-`torch_compile: true` is the Trainer's option: it compiles the model with `torch.compile` before training. The first steps are slower while it compiles. How much it gains afterwards depends on the model; the repository's measurements of it were made with the research ReScan decoder on 1, 2 and 4 GPUs, in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements).
+Setting `torch_compile: true` compiles the model with `torch.compile` through the Trainer before step 1. Initial steps take longer while PyTorch compiles graphs, and steady-state speedup depends on the model architecture; multi-GPU `torch_compile` measurements on 1, 2, and 4 GPUs for the experimental ReScan decoder are documented in [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#measurements).
 
 ## Constraints
 
-- The DeepSpeed tests (`tests/cli/test_deepspeed.py`) need Linux, two CUDA GPUs and the extra; elsewhere they are skipped. Run them on a GPU node.
+- Running the DeepSpeed test suite (`tests/cli/test_deepspeed.py`) requires Linux, at least two CUDA GPUs, and `staticlm[distributed]`; on other machines pytest skips those tests.
 
-## The libraries' part and StaticLM's
+## Division of work between libraries and StaticLM
 
-| Part | Where |
+| Responsibility | Handled by |
 |---|---|
-| Process launch, DDP, gradient all-reduce | `torchrun` / `accelerate launch`, the Trainer |
-| Tokenizing once per node, splitting the blocks over ranks | transformers (`main_process_first`), accelerate (sampler sharding; `DataLoaderDispatcher` or `IterableDatasetShard` with `streaming`) |
-| ZeRO, gathering weights on save | DeepSpeed through `TrainingArguments.deepspeed` |
-| Compilation | the Trainer's `torch_compile` |
-| `global_batch_size` | StaticLM: the Trainer has no global batch setting |
-| Tensor-parallel layers and the device mesh | transformers' tensor-parallel plans and styles, accelerate's `ParallelismConfig` |
-| The plans of the `llama` and `lfm2` bodies, the vocabulary-parallel loss, evaluating once per group | StaticLM (`staticlm.tensor_parallel`, `StaticLMTrainer.evaluation_loop`): transformers' plan for `lfm2` splits only the token table, and accelerate's `gather_for_metrics` would count each block once per process of a group |
-| Rejecting DeepSpeed `optimizer` / `scheduler` sections, missing DeepSpeed | StaticLM: these would otherwise be silently ignored or fail late |
-| Throughput metrics that count the tensor-parallel ranks of one batch once | StaticLM: the Trainer's token count adds every rank |
+| Process launch, DDP, gradient all-reduce | `torchrun` / `accelerate launch`, Trainer |
+| Single-process tokenization per node and rank sharding | `transformers` (`main_process_first`), `accelerate` (sampler sharding; `DataLoaderDispatcher` or `IterableDatasetShard` for `streaming`) |
+| ZeRO sharding and weight gathering on save | DeepSpeed via `TrainingArguments.deepspeed` |
+| Graph compilation | Trainer (`torch_compile`) |
+| `global_batch_size` calculation and validation | StaticLM (the Trainer has no global batch option) |
+| Tensor-parallel layer primitives and device mesh | `transformers` tensor-parallel plans/styles and `accelerate`'s `ParallelismConfig` |
+| `llama` and `lfm2` sharding plans, vocab-parallel loss, deduplicated group evaluation | StaticLM (`staticlm.tensor_parallel`, `StaticLMTrainer.evaluation_loop`): `transformers` only shards the token table for `lfm2`, and `accelerate`'s `gather_for_metrics` would otherwise count each block once per rank in a TP group |
+| Rejecting DeepSpeed `optimizer` / `scheduler` sections and missing DeepSpeed | StaticLM (prevents ignored flags or late runtime failures) |
+| Counting shared tensor-parallel batches once in throughput metrics | StaticLM (the Trainer's default token counter sums across all ranks) |

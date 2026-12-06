@@ -62,9 +62,9 @@ UNIT_ROWS = 1000
 UNIT_BLOCKS = 1024
 """Blocks of a token block directory per unit."""
 WINDOW_UNITS = 16
-"""The default number of units whose blocks are shuffled together (`window_units`): about 21,000 blocks of 512 for
-FineWeb, where each row group of about 1,000 texts holds one crawl, so a window mixes 16 crawls or so. Each source
-reads two windows ahead, so a mixture of many sources, which mixes crawls block by block anyway, takes a smaller one."""
+"""Default number of units shuffled together per window (`window_units`): roughly 21,000 blocks of 512 tokens on
+FineWeb (~1,000 documents per crawl row group, mixing ~16 crawls per window). Each source prefetches two windows ahead,
+so multi-source mixtures that already interleave sources block by block can use a smaller value."""
 PREFETCH_FILES = 2
 """Remote files downloaded ahead of the one being read; the cache holds at most this many plus that one."""
 CHUNK_BLOCKS = 256
@@ -187,10 +187,11 @@ def tokenize_rows(
     *,
     append_eos_token: bool = False,
 ) -> np.ndarray:
-    """The blocks of unit `unit` of the local Parquet file `path`: its rows `unit * unit_rows` to `(unit + 1) *
-    unit_rows`, every non-blank text of the column `text` (else the first column) tokenized, concatenated, and cut
-    into blocks, the tokens after the last full block dropped. Rows whose column `id` is in `exclude` are left out
-    first. With `append_eos_token`, the tokenizer's EOS follows every text (`staticlm.special_tokens.appended_eos_token`)."""
+    """Return tokenized blocks for unit `unit` (`[unit * unit_rows, (unit + 1) * unit_rows)`) of local Parquet `path`.
+
+    Filters out rows whose `id` is in `exclude`, tokenizes non-blank texts from column `'text'` (or column 0),
+    appends EOS per text when `append_eos_token=True` (`staticlm.special_tokens.appended_eos_token`), concatenates
+    tokens, and drops any trailing partial block."""
     eos = appended_eos_token(tokenizer, add_special_tokens) if append_eos_token else None
     return _tokenized_unit(path, unit, tokenizer, block_size, add_special_tokens, eos, unit_rows, exclude)[0]
 
@@ -224,7 +225,7 @@ def _tokenized_unit(
             or not pa.types.is_string(parquet.schema_arrow.field('id').type)
             and not pa.types.is_large_string(parquet.schema_arrow.field('id').type)
         ):
-            # Ids of another type would match none of the list's strings, and leave everything in without a word.
+            # Non-string IDs would never match string entries in `exclude` and would silently retain every row.
             raise SourceDataError(f'{path} has no string column id, so documents cannot be excluded by id')
         columns = [column, 'id'] if exclude else [column]
         table = parquet.read_row_groups(groups, columns=columns).slice(offset, last - first)
@@ -545,8 +546,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             the row groups of each unit over the network (fsspec), with no disk, as many sources need.
         on_exhausted: When all the files of a source are read: `error` fails the run; `repeat` reads them again, as
             the next epoch, whose windows are shuffled anew.
-        append_eos_token: Put the tokenizer's EOS after every text of the Parquet files
-            (`staticlm.special_tokens.appended_eos_token`); token block directories must have been made with the same setting.
+        append_eos_token: Append the tokenizer's EOS token after every Parquet text
+            (`staticlm.special_tokens.appended_eos_token`); token block directories must match this setting.
 
     Read it in one process, with `num_workers=0`: it runs processes of its own.
     """

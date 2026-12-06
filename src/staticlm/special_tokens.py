@@ -1,5 +1,5 @@
-"""The tokens a tokenizer puts around a text, read from what it adds to one: where a text starts and ends for training,
-generation and evaluation."""
+"""Inspect and apply tokenizer boundary tokens (start-of-text and end-of-text IDs) across training, evaluation, and
+generation."""
 
 from typing import NamedTuple
 

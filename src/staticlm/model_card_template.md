@@ -6,7 +6,7 @@
 
 # {{ model_name }}
 
-A [StaticLM](https://github.com/iamtatsuki05/staticlm) model (`{{ architecture }}`): a small Transformer built on the vocabulary and the static embedding table of a [model2vec](https://github.com/MinishLab/model2vec) model, for fast inference on CPU.
+A [StaticLM](https://github.com/iamtatsuki05/staticlm) model (`{{ architecture }}`) built on the vocabulary and static embedding table of a [model2vec](https://github.com/MinishLab/model2vec) model for fast CPU inference.
 
 ## Installation
 
@@ -16,7 +16,7 @@ A [StaticLM](https://github.com/iamtatsuki05/staticlm) model (`{{ architecture }
 
 ## Usage
 
-`import staticlm` registers the model with transformers' Auto classes; without it, transformers does not recognize the architecture. Name the task when you build a pipeline: the Hub lists this model under the `staticlm` library, so `pipeline(model=...)` without a task stops. The model's directory must also hold its tokenizer: `staticlm train` saves it there, and after `model.save_pretrained(directory)` save it with `tokenizer.save_pretrained(directory)`.{% if model_id == placeholder %} Replace `{{ placeholder }}` with the model's Hub id or its directory.{% endif %}
+Import `staticlm` before calling `transformers` so the `Auto*` classes recognize the architecture, and pass the task name to `pipeline(...)` (Hub metadata sets `library_name: staticlm`, so `pipeline(model=...)` cannot infer the task). The model directory must also contain the tokenizer files; `staticlm train` saves them alongside the weights, or call `tokenizer.save_pretrained(directory)` after `model.save_pretrained(directory)`.{% if model_id == placeholder %} Replace `{{ placeholder }}` with a Hub repository ID or local directory.{% endif %}
 
 ```python
 import staticlm
@@ -24,7 +24,7 @@ from transformers import pipeline
 
 {% if pipeline_tag == 'text-generation' -%}
 generator = pipeline('text-generation', model='{{ model_id }}')
-# Without add_special_tokens=False the prompt would end in [SEP], which ends a text.
+# Pass add_special_tokens=False so the tokenizer does not append [SEP] to the prompt.
 print(generator('The history of', max_new_tokens=32, add_special_tokens=False))
 {%- elif pipeline_tag == 'fill-mask' -%}
 fill = pipeline('fill-mask', model='{{ model_id }}')
@@ -38,7 +38,7 @@ print(extractor('The cat sat on the mat.'))
 {%- endif %}
 ```
 {% if pipeline_tag == 'text-generation' and onnx_exports %}
-To generate faster on a CPU, run the model in ONNX Runtime with `StaticLMGenerator`, which needs the `onnx` extra (`{{ install_onnx }}`). When the model's files hold no ONNX export, the first load exports it in memory; `staticlm.export_onnx_model(directory)` saves it beside the weights. `staticlm.export_dynamic_quantized_onnx_model(directory)` writes a copy with int8 weights, which generates faster but gives other tokens; check its loss before you use it. See [fast generation on a CPU](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/generation.md).
+For faster CPU generation, install the `onnx` extra (`{{ install_onnx }}`) and run the model on ONNX Runtime with `StaticLMGenerator`. When the model files include no saved ONNX graph, the first load exports one in memory; call `staticlm.export_onnx_model(directory)` to save it under `onnx/`. `staticlm.export_dynamic_quantized_onnx_model(directory)` writes an int8-quantized graph for higher throughput at some accuracy cost (check its cross-entropy on your data before deployment). See the [CPU generation guide](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/generation.md).
 
 ```python
 from transformers import AutoTokenizer
@@ -52,14 +52,14 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=32)))
 ```
 {% endif %}
 {%- if pipeline_tag == 'fill-mask' %}
-The body is a sentence encoder for [sentence-transformers](https://sbert.net):
+Use the trained encoder body with [sentence-transformers](https://sbert.net):
 
 ```python
 import staticlm
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
-# sentence-transformers takes the length limit from the tokenizer, not from the model: give it the model's.
+# Pass the model's sequence length limit; sentence-transformers otherwise reads it from the tokenizer.
 body = Transformer('{{ model_id }}', max_seq_length={{config.get_text_config().max_position_embeddings}})
 encoder = SentenceTransformer(modules=[body, Pooling(body.get_embedding_dimension(), 'mean')])
 embeddings = encoder.encode(['The cat sat on the mat.'])
@@ -67,13 +67,13 @@ embeddings = encoder.encode(['The cat sat on the mat.'])
 {% endif %}
 ## Model
 
-- Static table: {{ table_source or 'not recorded' }}{% if config.static_table_random_seed is not none %}, replaced by standard normal noise from seed {{ config.static_table_random_seed }} (the random-table control){% endif %}. {{ '{:,}'.format(config.vocab_size) }} rows of width {{ config.embedding_size }}{% if config.static_table_rows is not none %} (the first of its {{ '{:,}'.format(config.static_table_rows) }}: the tokenizer is the first part of the table's own){% endif %}{% if table_values != '0' %}, held fixed: training does not change them{% else %}; the model holds none of them: its layers learn their own rows{% if 'static_init' in [config.input_embedding, config.output_embedding] %}, which start from the table{% endif %}{% endif %}.
+- Static table: {{ table_source or 'not recorded' }}{% if config.static_table_random_seed is not none %}, replaced with standard normal noise from seed {{ config.static_table_random_seed }}{% endif %}. {{ '{:,}'.format(config.vocab_size) }} rows of width {{ config.embedding_size }}{% if config.static_table_rows is not none %} (the first of its {{ '{:,}'.format(config.static_table_rows) }} rows, matching the tokenizer vocabulary){% endif %}{% if table_values != '0' %}, frozen during training{% else %}; omitted from the weight files because the layers learn their own weights{% if 'static_init' in [config.input_embedding, config.output_embedding] %} initialized from this table{% endif %}{% endif %}.
 {%- if output_table_source %}
 - Separate output table: {{ output_table_source }}, width {{ config.output_embedding_size }}.
 {%- endif %}
-- Input embedding: `{{ config.input_embedding }}`{% if pipeline_tag in ['text-generation', 'fill-mask'] %}; output layer: `{{ config.output_embedding }}`{% if config.output_static_unit %} with rows of length 1{% endif %}{% endif %}.
+- Input embedding: `{{ config.input_embedding }}`{% if pipeline_tag in ['text-generation', 'fill-mask'] %}; output layer: `{{ config.output_embedding }}`{% if config.output_static_unit %} (unit-norm static rows){% endif %}{% endif %}.
 - Transformer: {{ transformer }}.
-- Trained parameters: {{ trained_parameters }}. Values in the weight files: {{ saved_values }}, the size the Hub shows, which includes the fixed static tables ({{ table_values }} values).
+- Trained parameters: {{ trained_parameters }}. Values in the weight files: {{ saved_values }}, the tensor count shown on the Hub including frozen static tables ({{ table_values }} values).
 {% if hyperparameters %}
 ## Training
 
@@ -85,7 +85,7 @@ embeddings = encoder.encode(['The cat sat on the mat.'])
 ## Results
 
 {% if best_step is not none -%}
-The saved weights are those of step {{ best_step }}, the best evaluation (`load_best_model_at_end`).
+The saved weights are those of step {{ best_step }}, selected by `load_best_model_at_end`.
 
 {% endif -%}
 {% for name, (value, step) in results.items() -%}

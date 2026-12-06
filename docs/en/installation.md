@@ -12,7 +12,7 @@ pip install 'staticlm[truecase] @ git+https://github.com/iamtatsuki05/staticlm.g
 pip install --no-build-isolation 'staticlm[flash-attn] @ git+https://github.com/iamtatsuki05/staticlm.git'   # flash-attn, compiled for attn_implementation='flash_attention_2' (needs nvcc)
 ```
 
-For development:
+To set up a local development environment:
 
 ```bash
 git clone https://github.com/iamtatsuki05/staticlm.git
@@ -20,4 +20,4 @@ cd staticlm
 uv sync
 ```
 
-Python 3.12 or later is required.
+StaticLM requires Python 3.12 or later.

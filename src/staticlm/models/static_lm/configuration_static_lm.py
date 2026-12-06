@@ -13,13 +13,14 @@ DEFAULT_TEXT_CONFIG: dict[str, Any] = {
     'bos_token_id': None,
     'eos_token_id': None,
 }
-"""`GPT2Config` fields of the default Transformer that differ from GPT-2's defaults; the others are GPT-2's own (12
-layers of width 768 with 12 heads, `gelu_new`, dropout 0.1, 1,024 positions). The static table takes the place of
-GPT-2's token table, so the default keeps one row of it and names no BOS or EOS id, which GPT-2 sets to 50,256, a
-token the static model's tokenizer need not have."""
+"""Default `GPT2Config` overrides when `text_config` is `None`.
+
+Uses standard 12-layer GPT-2 dimensions (width 768, 12 heads, `gelu_new`, dropout 0.1, 1,024 positions) while
+setting `vocab_size=1` because `StaticLMModel` discards the backbone token table, and clearing `bos_token_id` and
+`eos_token_id` so they do not default to GPT-2 token ID 50,256."""
 
 CLASSIFIER_POOLING = ('mean', 'cls')
-"""The values of `StaticLMConfig.classifier_pooling`."""
+"""Supported pooling modes for `StaticLMConfig.classifier_pooling`."""
 
 TEXT_CONFIG_FIELDS = ('hidden_size', 'num_hidden_layers', 'num_attention_heads', 'max_position_embeddings')
 
@@ -32,7 +33,7 @@ RETIRED_FIELDS = {
     'static_model_name_or_path': f'static_model_id, which {_RECORDED}',
     'output_static_model_name_or_path': f'output_static_model_id, which {_RECORDED}',
 }
-"""Fields of earlier configs, each with what replaced it: no alias is kept, so a config that names one is refused."""
+"""Retired config field names mapped to their replacements, rejected on load so stale keys cannot be ignored."""
 
 
 def _is_dropout_field(name: str) -> bool:
@@ -42,87 +43,78 @@ def _is_dropout_field(name: str) -> bool:
 
 @strict
 class StaticLMConfig(PreTrainedConfig):
-    """Configuration of `StaticLMModel` and `StaticLMForCausalLM`.
+    """Configuration class for `StaticLMModel` and its task heads.
 
-    The Transformer is any transformers model that accepts `inputs_embeds`, described by `text_config`. Its type
-    decides whether attention is causal (`gpt2`, `llama`, ...) or bidirectional (`bert`, `modernbert`, ...). The other
-    fields describe what StaticLM adds around it. Defaults match the `minishlab/potion-base-8M` table.
+    Wraps a sequence backbone configuration (`text_config`) for any Hugging Face `AutoModel` that accepts
+    `inputs_embeds` (or `mixer_body` for RWKV-7). The backbone `model_type` determines whether attention is causal
+    (`gpt2`, `llama`, `lfm2`, ...) or bidirectional (`bert`, `modernbert`, ...). Top-level fields configure the static
+    and learned input/output embedding layers. Default dimensions match `minishlab/potion-base-8M`.
 
     Args:
         text_config (`dict` or `PreTrainedConfig`, *optional*):
-            The Transformer's config, or a dict with its `model_type` and fields. `None` gives
-            `GPT2Config(**DEFAULT_TEXT_CONFIG)`. A dict without `model_type` is an error, and so is a dict that leaves
-            out a dropout field (`*dropout*` or `*_pdrop`) whose default for that `model_type` is not 0: GPT-2 and BERT
-            default to dropout 0.1, so their dicts must state each rate (0.0 for none).
+            Backbone configuration or a dictionary containing `model_type` and backbone fields. Defaults to
+            `GPT2Config(**DEFAULT_TEXT_CONFIG)` when `None`. Passing a dictionary requires `model_type` and every
+            dropout field (`*dropout*` or `*_pdrop`) whose backbone default is non-zero (for example, GPT-2 and BERT
+            default to `0.1`, so pass `0.0` explicitly to disable dropout).
         vocab_size (`int`, *optional*, defaults to `29528`):
-            Number of rows in the static table and of output classes.
+            Number of vocabulary tokens and static table rows.
         embedding_size (`int`, *optional*, defaults to `256`):
-            Width of the static table.
+            Column width of the input static embedding table.
         input_embedding (`str`, *optional*, defaults to `'learned'`):
-            A key of `INPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (the ordinary language model), or `static`,
-            `static_small`, `static_unit`, `small_only`, which read the fixed static rows, a small learned table, or
-            both, or `static_init`, which reads a trained copy of the static rows.
+            Key in `INPUT_EMBEDDINGS`: `'learned'` (standard trainable embedding table), `'static'` (frozen static
+            rows projected to `hidden_size`), `'static_small'` (frozen static rows concatenated with a 64-dim learned
+            table), `'static_unit'` (unit-normalized frozen static rows), `'small_only'` (64-dim learned table
+            projected to `hidden_size`), or `'static_init'` (trainable copy initialized from the static table).
         output_embedding (`str`, *optional*, defaults to `'learned'`):
-            A key of `OUTPUT_EMBEDDINGS` (`modeling_static_lm`): `learned` (a learned matrix), or a learned map of the
-            hidden state scored against the rows its `input_embedding` namesake reads: `static` (the fixed static
-            rows), `static_small` (the fixed rows and a small learned table), `static_init` (a trained copy of the
-            rows) or `small_only` (a small learned table alone: a learned low-rank output of rank `output_small_size`);
-            or `tied`, the learned input table itself with a bias (tied weights; needs `input_embedding='learned'`).
+            Key in `OUTPUT_EMBEDDINGS`: `'learned'` (trainable linear head), `'static'` (linear projection scored
+            against frozen static rows), `'static_small'` (scored against frozen static rows plus a learned table of
+            width `output_small_size`), `'static_init'` (scored against a trainable copy initialized from the static
+            rows), `'small_only'` (low-rank head of width `output_small_size` without static rows), or `'tied'` (shares
+            the trainable matrix of `input_embedding='learned'` plus a learned bias).
         static_model_id (`str`, *optional*):
-            The Hub repository the static table was read from, or `None` when it was read from a local directory, whose
-            path is not recorded: a saved config, and the Hub, would otherwise show a path of the machine that built
-            the model. A record only, like `static_model_revision`, `static_model_sha256`, `static_table_random_seed`
-            and the `output_static_model_*` fields: loading a saved model reads the table from its weights.
-            `from_model2vec` (and so `staticlm train`) sets them.
+            Hugging Face Hub repository ID of the source model2vec table, or `None` when loaded from a local directory
+            (local paths are omitted so checkpoints never leak host paths). Provenance metadata only, set by
+            `from_model2vec`; `from_pretrained` loads static tables directly from the checkpoint weights.
         static_model_revision (`str`, *optional*):
-            The commit of `static_model_id` the table was read at: the requested branch or tag resolved, so that the
-            record pins the table. `None` for a local directory.
+            Resolved Git commit hash of `static_model_id`, or `None` for a local directory.
         static_model_sha256 (`str`, *optional*):
-            SHA-256 of the `model.safetensors` the table was read from, the digest the Hub shows for the file. It
-            identifies a table read from a local directory.
+            Hex SHA-256 digest of the source `model.safetensors` file.
         static_table_random_seed (`int`, *optional*):
-            The seed of the random-table control: the static table is standard normal noise of the shape of the rows
-            kept (`vocab_size` of them; see `static_table_rows` and `read_static_table`), not the read rows.
+            Seed used when replacing the input static table with standard normal noise for random-table baselines.
         static_table_rows (`int`, *optional*):
-            The rows of the read table when the model holds only its first `vocab_size`: the model was trained with a
-            tokenizer whose tokens are the first `vocab_size` of the table's own (`from_model2vec`'s
-            `tokenizer_name_or_path`). `None` when the model holds every row. A record only.
+            Original row count of the source static table when truncated to its first `vocab_size` rows to match a
+            prefix tokenizer (`tokenizer_name_or_path` in `from_model2vec`). `None` when the full table is used.
         output_small_size (`int`, *optional*, defaults to `0`):
-            Width of the small learned output table of `static_small` and `small_only`. Required by those two, 0 for
-            the others.
+            Width of the learned output table for `output_embedding='static_small'` and `'small_only'`. Must be
+            positive for those two modes and `0` for all others.
         output_embedding_size (`int`, *optional*):
-            Width of a separate static table for the output. `None` (the default) scores against the input's table.
-            Only for the output layers that use static rows: `static` and `static_small` read it, held as the buffer
-            `output_static_table` beside the input's `static_table`, and `static_init` copies its rows when the model
-            is built.
+            Column width of a separate output static table. When `None` (default), static output modes reuse the input
+            static table. When set, `'static'` and `'static_small'` store the separate table in the
+            `output_static_table` buffer, and `'static_init'` copies it into `lm_head.rows_table` at initialization.
         output_static_unit (`bool`, *optional*, defaults to `False`):
-            Score against the fixed static rows scaled to length 1 (the rows the input `static_unit` reads) instead of
-            the stored rows. For `static`, `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`, with the learned map
-            `Q` (`lm_head.proj`) and the bias `b` (`lm_head.bias`); `static_small` then scales these rows by
-            `1 / sqrt(2)` as it does the stored ones. Only for the output layers that score against the fixed rows
-            (`static`, `static_small`). The head models scale the rows when they are built, loaded with
-            `from_pretrained` or given weights with `load_state_dict`, and hold them as the buffer `output_unit_table`,
-            which is not saved. Changing a table in place, or loading weights into the body `model.model` alone, leaves
-            the scaled rows as they were.
+            Normalize frozen output static rows to unit L2 norm before scoring (`output_embedding='static'` or
+            `'static_small'` only). For `'static'`, computes `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`;
+            for `'static_small'`, further scales the unit rows by `1 / sqrt(2)`. Cached in the non-persistent buffer
+            `output_unit_table` on model creation, `from_pretrained`, and `load_state_dict` (mutating the static table
+            buffer in place or loading into `model.model` alone does not refresh `output_unit_table`).
         output_static_model_id (`str`, *optional*):
-            `static_model_id` of the separate output table.
+            Hub repository ID of the separate output static table.
         output_static_model_revision (`str`, *optional*):
-            `static_model_revision` of the separate output table.
+            Resolved Git commit hash of `output_static_model_id`.
         output_static_model_sha256 (`str`, *optional*):
-            `static_model_sha256` of the separate output table.
+            Hex SHA-256 digest of the separate output `model.safetensors` file.
         score_masked_only (`bool`, *optional*, defaults to `False`):
-            `StaticLMForMaskedLM` in training mode with `labels` runs its transform and output layer on the masked
-            positions alone (the labels that are not -100) and returns their `(N, V)` logits, in place of
-            `(B, T, V)`. The loss is the same, and a training step skips the output layer at the positions the loss
-            ignores (85% of them at `mlm_probability` 0.15). In eval mode, or without `labels`, every position is
-            scored, so evaluation and `Trainer.predict` see the usual `(B, T, V)` logits. The other models ignore it.
+            When `True` and `StaticLMForMaskedLM` runs in training mode with `labels`, apply `transform` and `lm_head`
+            only at positions where `labels != -100`, returning `(N, V)` logits instead of `(B, T, V)`. Produces the
+            exact same loss while skipping output projections on unmasked tokens. Evaluation mode and calls without
+            `labels` still return full `(B, T, V)` logits. Ignored by other model classes.
         classifier_pooling (`str`, *optional*, defaults to `'mean'`):
-            How `StaticLMForSequenceClassification` reads a text from the hidden states: `mean` over the tokens that
-            are not padding, or `cls`, the first token's (`[CLS]` in a BERT tokenizer's output). `mean` rather than
-            ModernBERT's `cls`, because in the default Transformer, which is causal, the first token has seen only
-            itself.
+            Sequence pooling mode for `StaticLMForSequenceClassification`: `'mean'` averages hidden states across
+            non-padding tokens, and `'cls'` takes the first token state. Defaults to `'mean'` because causal backbones
+            attend leftward only, leaving the first token state independent of the rest of the sequence.
         classifier_dropout (`float`, *optional*, defaults to `0.0`):
-            Dropout on the pooled state before the classifier of `StaticLMForSequenceClassification`.
+            Dropout probability applied to the pooled representation before the linear classifier in
+            `StaticLMForSequenceClassification`.
     """
 
     model_type = 'static_lm'
@@ -181,7 +173,7 @@ class StaticLMConfig(PreTrainedConfig):
             )
 
     def validate_staticlm(self) -> None:
-        """Reject values the model cannot be built from."""
+        """Validate StaticLM-specific configuration invariants."""
         # The registries hold the modules of modeling_static_lm, which imports this module.
         from staticlm.models.static_lm.modeling_static_lm import (
             INPUT_EMBEDDINGS,
@@ -245,16 +237,16 @@ class StaticLMConfig(PreTrainedConfig):
 
 
 def check_known_keys(config_class: type[PreTrainedConfig], keys: Iterable[str], source: str) -> None:
-    """Raise `ValueError` if a key is not a field of `config_class`, naming a close field when there is one.
+    """Raise `ValueError` if `keys` contains names absent from `config_class`, suggesting close matches.
 
-    transformers keeps any key as an attribute, so a misspelled field would silently keep its default. The fields are
-    those `config_class().to_dict()` holds. For `StaticLMConfig`, a field of the default Transformer (`n_layer`,
-    say) is pointed to `text_config`.
+    `PreTrainedConfig` attaches unknown keys as attributes without warning, which would leave misspelled fields at
+    their defaults. Compares `keys` against `config_class().to_dict()`, and directs backbone fields such as `n_layer`
+    toward `text_config` when checking `StaticLMConfig`.
 
     Args:
-        config_class: The config class the keys are meant for.
-        keys: The keys given.
-        source: What gave the keys, for the message.
+        config_class: Target configuration class.
+        keys: Field names to check.
+        source: Label identifying where `keys` came from in error messages.
     """
     known = config_class().to_dict().keys()
     unknown = sorted(set(keys) - known)

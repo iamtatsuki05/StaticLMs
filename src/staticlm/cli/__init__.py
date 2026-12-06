@@ -1,11 +1,10 @@
-"""The `staticlm` command: `staticlm tokenize`, `staticlm train`, `staticlm eval`, `staticlm serve` and
-`staticlm schema`.
+"""CLI entry point for `staticlm` (`tokenize`, `train`, `eval`, `serve`, and `schema`).
 
 `staticlm tokenize [CONFIG] [--flag value ...]`, `staticlm train [CONFIG] [--flag value ...]`,
-`staticlm eval [CONFIG] [--flag value ...]` and `staticlm serve [MODEL | CONFIG] [--flag value ...]` read a flat YAML,
-JSON or TOML file plus flags (`staticlm.cli.arguments.read_arguments`).
-`staticlm schema tokenize|train|eval|serve|result` prints the JSON Schema of a config file of one of these commands, or
-of the JSON that `staticlm eval` writes.
+`staticlm eval [CONFIG] [--flag value ...]`, and `staticlm serve [MODEL | CONFIG] [--flag value ...]` merge an optional
+flat YAML, JSON, or TOML config file with command-line flags (`staticlm.cli.arguments.read_arguments`).
+`staticlm schema tokenize|train|eval|serve|result` prints the JSON Schema for a command config file or for the JSON
+output of `staticlm eval`.
 """
 
 import argparse
@@ -108,10 +107,10 @@ def _schema(of: str) -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """`staticlm tokenize|train|eval|serve|schema`, the entry point of the `staticlm` command."""
+    """Entry point for `staticlm tokenize|train|eval|serve|schema`."""
     parser = argparse.ArgumentParser(
         prog='staticlm',
-        description='Train, evaluate and serve language models whose embeddings read a static table.',
+        description='Train, evaluate, tokenize data for, and serve language models built on static embedding tables.',
         formatter_class=RichHelpFormatter,
     )
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -119,32 +118,35 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser(
         'tokenize',
         add_help=False,
-        help='Cut a text file into blocks once and store them compactly for train and eval; see staticlm tokenize '
-        '--help.',
+        help='Pre-tokenize a text file into fixed-length blocks for train and eval; see staticlm tokenize --help.',
     )
     commands.add_parser(
-        'train', add_help=False, help='Train a model from a config file and flags; see staticlm train --help.'
+        'train',
+        add_help=False,
+        help='Train a causal or masked language model from a config file and flags; see staticlm train --help.',
     )
     commands.add_parser(
-        'eval', add_help=False, help='Score a trained model from a config file and flags; see staticlm eval --help.'
+        'eval',
+        add_help=False,
+        help='Evaluate a trained language model and write metrics as JSON; see staticlm eval --help.',
     )
     commands.add_parser(
         'serve',
         add_help=False,
-        help='Serve a causal language model over an OpenAI-compatible completions API; see staticlm serve --help.',
+        help='Serve a causal language model over an OpenAI-compatible HTTP API; see staticlm serve --help.',
     )
     schema = commands.add_parser(
         'schema',
-        help='Print a JSON Schema, for editor completion and checks of config files.',
-        description='Print the JSON Schema of a config file of staticlm tokenize, staticlm train, staticlm eval or '
-        'staticlm serve, or of the result JSON of staticlm eval.',
+        help='Print a JSON Schema for editor completion and validation of config files.',
+        description='Print the JSON Schema for a staticlm tokenize, train, eval, or serve config file, or for the '
+        'JSON output of staticlm eval.',
         formatter_class=RichHelpFormatter,
     )
     schema.add_argument(
         'of',
         choices=SCHEMAS,
         metavar='{' + ','.join(SCHEMAS) + '}',
-        help='The config file of tokenize, train, eval or serve, or the evaluation result.',
+        help='Target schema: a command config file (tokenize, train, eval, serve) or the evaluation result JSON.',
     )
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0].startswith('-') and argv[0] not in ('-h', '--help'):

@@ -4,17 +4,18 @@
 #     "staticlm @ git+https://github.com/iamtatsuki05/staticlm",
 # ]
 # ///
-"""Train a small causal language model on the static table of a model2vec model, save it and generate a little.
+"""Train a small causal language model on a frozen model2vec embedding table, save it, and sample a continuation.
 
-The model reads the fixed embedding table of potion-base-8M plus a small learned table (`static_small`) into a
-one-layer GPT-2, trains with `StaticLMTrainer` on WikiText-2, and saves into `--output_dir` its weights, the tokenizer
-and a model card. The defaults train for 500 steps, a few minutes on a laptop CPU.
+This script combines the frozen embedding table of `potion-base-8M` with a narrow learned table (`static_small`)
+in front of a one-layer GPT-2 backbone, trains on WikiText-2 with `StaticLMTrainer`, and saves the weights,
+tokenizer, and model card to `--output_dir`. The default 500-step run finishes in a few minutes on a laptop CPU.
 
     uv run examples/train_causal_lm.py
     uv run examples/train_causal_lm.py --max_steps 50 --output_dir outputs/causal_lm_short
     uv run examples/train_causal_lm.py --train_file my_texts.txt   # one text per line
 
-Then generate with ONNX Runtime: uv run examples/generate_onnx.py outputs/causal_lm
+To export and run with ONNX Runtime afterwards:
+    uv run examples/generate_onnx.py outputs/causal_lm
 """
 
 import argparse
@@ -44,13 +45,13 @@ gpt2 = {
     'n_head': 4,
     'n_positions': 512,
     'activation_function': 'gelu',
-    # GPT-2's default dropout is 0.1; staticlm asks for every rate to be stated.
+    # GPT-2 defaults to 0.1 dropout; StaticLM requires every dropout rate to be set explicitly.
     'resid_pdrop': 0.0,
     'embd_pdrop': 0.0,
     'attn_pdrop': 0.0,
     'summary_first_dropout': 0.0,
-    'vocab_size': 1,  # staticlm removes GPT-2's token table
-    # GPT-2's token 50,256 is not a token of this tokenizer.
+    'vocab_size': 1,  # StaticLM replaces GPT-2's token embedding table
+    # GPT-2's default token ID 50,256 is outside the potion-base-8M vocabulary.
     'bos_token_id': None,
     'eos_token_id': None,
 }
@@ -85,9 +86,9 @@ trainer = StaticLMTrainer(
     data_collator=DataCollatorForLanguageModeling(tokenizer, mlm=False),
 )
 trainer.train()
-trainer.save_model()  # the weights, the tokenizer and the model card, into output_dir
+trainer.save_model()  # writes weights, tokenizer, and model card to output_dir
 
-# Without add_special_tokens=False the prompt would end in [SEP], which ends a text.
+# Omit special tokens so the tokenizer does not append [SEP] to the prompt.
 inputs = tokenizer(args.prompt, add_special_tokens=False, return_tensors='pt').to(model.device)
 generated = model.generate(**inputs, max_new_tokens=20)
 print(tokenizer.decode(generated[0]))

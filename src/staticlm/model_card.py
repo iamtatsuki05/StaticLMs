@@ -23,14 +23,14 @@ INSTALL_ONNX = "pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki0
 
 MARKER = '<!-- Written by staticlm, which rewrites this card when it saves the model here. Remove this line to keep '
 MARKER += 'your edits. -->'
-"""The first line of a card StaticLM wrote. StaticLM replaces only such a card; a `README.md` without it is kept."""
+"""HTML comment marking a StaticLM-generated model card; `README.md` files without this marker are preserved."""
 
 PLACEHOLDER = '<hub id or directory>'
-"""The model id in the usage examples when the card does not know the Hub id."""
+"""Placeholder model identifier shown in usage examples when no Hub repository ID is known."""
 
 
 def _saved_values(directory: Path) -> int:
-    """Values in the `*.safetensors` files of `directory`, which is what the Hub shows as the model's size."""
+    """Count total tensor elements across `*.safetensors` in `directory` (the model size shown on Hugging Face Hub)."""
     total = 0
     for file in sorted(directory.glob('*.safetensors')):
         with safe_open(file, 'pt') as weights:
@@ -40,7 +40,7 @@ def _saved_values(directory: Path) -> int:
 
 
 def _table_source(config: PreTrainedConfig, slot: 'TableSlot') -> str | None:
-    """Where a table came from, as the config records it, or `None` for a model built without `from_model2vec`."""
+    """Format the provenance string for `slot` from `config`, or return `None` if unrecorded."""
     sha256 = slot.recorded(config, 'sha256')
     if sha256 is None:
         return None
@@ -54,8 +54,7 @@ def _table_source(config: PreTrainedConfig, slot: 'TableSlot') -> str | None:
 
 
 def _hub_tables(config: 'StaticLMConfig') -> list[str]:
-    """The Hub ids of the tables the model reads or starts rows from: not the input table of a model whose layers use
-    none (only its tokenizer), nor one replaced by noise (`static_table_random_seed`)."""
+    """Return Hub repository IDs of static tables used or copied by `config`, omitting unused or noise-filled tables."""
     # modeling_static_lm imports this module.
     from staticlm.models.static_lm.modeling_static_lm import TablePlan
 
@@ -81,27 +80,25 @@ def write_model_card(
     results: dict[str, tuple[float, int]] | None = None,
     best_step: int | None = None,
 ) -> None:
-    """Write `README.md`, the Hub model card, of a saved StaticLM model into `directory`, which holds its weights.
+    """Write a Hugging Face Hub model card (`README.md`) for `model` into `directory`.
 
-    The metadata names `staticlm` as the library and the task, so that the Hub shows the library and the usage. The
-    card states the trained parameters (`num_parameters()`) and the values in the weight files, which the Hub shows
-    as the model's size and which also count the fixed static tables. A `README.md` that StaticLM did not write (one
-    without `MARKER`) is kept, and the card is not written.
+    Sets `library_name: staticlm` and `pipeline_tag` in YAML frontmatter, and reports both trainable parameter counts
+    (`model.num_parameters()`) and total saved tensor values (including frozen static tables). If `directory/README.md`
+    exists without `MARKER`, leaves it untouched.
 
     Args:
-        model: The saved model.
-        directory: Where the model was saved. Its last name is the card's title; neither it nor its full path goes
-            into the card.
-        model_id: The Hub id (with its namespace) in the usage examples. `None` writes `PLACEHOLDER` and says to
+        model: Saved StaticLM model.
+        directory: Directory holding the saved weights. Its basename provides the fallback card title; local filesystem
+            paths are omitted from the card.
+        model_id: Hub repository ID (`namespace/name`) for usage snippets. Defaults to `PLACEHOLDER` with a note to
             replace it.
-        language: The `language` metadata.
-        license: The `license` metadata.
-        tags: Tags besides `staticlm`, `static-embeddings` and the task.
-        datasets: Hub ids of the training datasets, for the `datasets` metadata.
-        hyperparameters: Training arguments to list, by name.
-        results: Training and evaluation results to list, by name, each with the step it was logged at.
-        best_step: The step whose weights were saved, when they are the best evaluation's
-            (`load_best_model_at_end`).
+        language: Language code(s) for Hub YAML metadata.
+        license: License identifier for Hub YAML metadata.
+        tags: Additional Hub tags appended after `staticlm`, `static-embeddings`, and the task tag.
+        datasets: Hub dataset IDs recorded in YAML metadata.
+        hyperparameters: Training hyperparameters to list under `## Training`.
+        results: Metric `(value, step)` pairs to list under `## Results`.
+        best_step: Checkpoint step of the saved weights when `load_best_model_at_end` is enabled.
     """
     from staticlm.models.static_lm.modeling_static_lm import TableSlot
 

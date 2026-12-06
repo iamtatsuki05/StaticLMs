@@ -15,41 +15,41 @@ if TYPE_CHECKING:
 
 
 def file_sha256(path: Path) -> str:
-    """SHA-256 of the file, the digest the Hub shows for it."""
+    """Compute the hex SHA-256 digest of `path`."""
     with path.open('rb') as file:
         return hashlib.file_digest(file, 'sha256').hexdigest()
 
 
 class StaticModelFile(NamedTuple):
-    """The `model.safetensors` of a model2vec model, and where it came from."""
+    """Resolved `model.safetensors` path and Hub provenance of a model2vec model."""
 
     path: Path
     model_id: str | None
-    """The Hub repository, or `None` for a local directory."""
+    """Hub repository ID, or `None` for a local directory."""
     revision: str | None
-    """The commit that the requested Hub revision resolved to, or `None` for a local directory."""
+    """Resolved commit hash for a Hub repository, or `None` for a local directory."""
 
     def sha256(self) -> str:
-        """SHA-256 of the file, the digest the Hub shows for it."""
+        """Compute the hex SHA-256 digest of `self.path`."""
         return file_sha256(self.path)
 
     def record(self, config: 'PreTrainedConfig', slot: 'TableSlot') -> None:
-        """Write where the file came from into the fields of `config` that record the table of `slot`."""
+        """Write Hub ID, commit hash, and SHA-256 digest into the provenance fields for `slot` on `config`."""
         setattr(config, slot.field('id'), self.model_id)
         setattr(config, slot.field('revision'), self.revision)
         setattr(config, slot.field('sha256'), self.sha256())
 
 
 def static_model_file(model_name_or_path: str | Path, revision: str | None = None) -> StaticModelFile:
-    """Find the `model.safetensors` of a model2vec model, downloading it from the Hub if needed.
+    """Resolve `model.safetensors` of a model2vec model, downloading it from Hugging Face Hub if needed.
 
     Args:
-        model_name_or_path: Local directory or Hub repository (such as `minishlab/potion-base-8M`) holding
+        model_name_or_path: Local directory or Hub repository ID (such as `minishlab/potion-base-8M`) containing
             `model.safetensors`.
-        revision: Branch, tag or commit of the Hub repository. `None` reads the default branch.
+        revision: Hub branch, tag, or commit hash. `None` uses the default branch.
 
     Raises:
-        ValueError: When `revision` is given with a local directory, which has no revisions.
+        ValueError: If `revision` is set when `model_name_or_path` is a local directory.
     """
     local = Path(model_name_or_path)
     if local.is_dir():
@@ -64,32 +64,30 @@ def static_model_file(model_name_or_path: str | Path, revision: str | None = Non
 
 
 def static_table_rows(file: Path) -> int:
-    """The tokens a model2vec `model.safetensors` has a row for (the length of `mapping` when it has one), read from
-    the file's header without its values."""
+    """Read the vocabulary row count of a model2vec `model.safetensors` file from its tensor headers."""
     with safe_open(file, 'np') as tensors:
         name = 'mapping' if 'mapping' in tensors.keys() else 'embeddings'  # noqa: SIM118  safe_open is not a mapping
         return int(tensors.get_slice(name).get_shape()[0])
 
 
 def read_static_table(file: Path, random_seed: int | None = None, rows: int | None = None) -> torch.Tensor:
-    """Read the token vectors of a model2vec `model.safetensors` and scale them so that the median row norm is 1.
+    """Load token vectors from a model2vec `model.safetensors` file and normalize them to median L2 norm 1.
 
-    Row `t` is the vector model2vec gives token `t` alone: `embeddings[mapping[t]] * weights[t]`, where a file without
-    `mapping` (model2vec's vocabulary quantization) has one row of `embeddings` per token, and one without `weights`
-    weighs every token 1.
+    Reconstructs per-token vectors as `embeddings[mapping[t]] * weights[t]` when vocabulary quantization (`mapping`)
+    or per-token scaling (`weights`) tensors are present.
 
     Args:
-        file: The `model.safetensors` (`static_model_file(...).path`).
-        random_seed: If set, replace the values with standard normal noise of the same shape, drawn from this seed.
-            This is the random-table control.
-        rows: If set, keep only the first `rows` tokens' rows; the median is that of the rows kept.
+        file: Path to `model.safetensors`.
+        random_seed: Replace the loaded vectors with standard normal noise drawn from this seed before median-norm
+            scaling.
+        rows: Keep the first `rows` vocabulary entries before computing the median norm.
 
     Returns:
-        `(V, D)` float32 table, one row per token id.
+        `(V, D)` float32 tensor with one row per token ID.
 
     Raises:
-        ValueError: The file holds a tensor other than `embeddings`, `weights` and `mapping`, or a `mapping` or
-            `weights` that does not give each token one row and one weight, or fewer tokens than `rows`.
+        ValueError: If the file contains unexpected tensor keys, invalid `mapping` or `weights` shapes/dtypes, or
+            fewer than `rows` entries.
     """
     tensors = load_file(file)
     others = sorted(tensors.keys() - {'embeddings', 'weights', 'mapping'})
@@ -128,25 +126,26 @@ def read_static_table(file: Path, random_seed: int | None = None, rows: int | No
 def load_static_table(
     model_name_or_path: str | Path, revision: str | None = None, random_seed: int | None = None
 ) -> torch.Tensor:
-    """Load the token vectors of a model2vec model and scale them so that the median row norm is 1.
+    """Load a model2vec token embedding table and scale it so the median row L2 norm is 1.
 
-    Row `t` is the vector model2vec gives token `t` alone, with the model's `weights` and vocabulary `mapping` when
-    it has them (see `read_static_table`).
+    Expands model2vec vocabulary quantization (`mapping`) and per-token weights (`weights`) into one float32 vector per
+    token ID (`embeddings[mapping[t]] * weights[t]`), then divides all rows by the median row norm.
 
     Args:
         model_name_or_path (`str` or `os.PathLike`):
-            Local directory or Hub repository (such as `minishlab/potion-base-8M`) holding `model.safetensors`.
+            Local directory or Hugging Face Hub repository ID (such as `minishlab/potion-base-8M`) containing
+            `model.safetensors`.
         revision (`str`, *optional*):
-            Branch, tag or commit of the Hub repository. `None` reads the default branch.
+            Hub branch, tag, or commit hash. `None` reads the default branch.
         random_seed (`int`, *optional*):
-            If set, replace the values with standard normal noise of the same shape, drawn from this seed. This is the
-            random-table control.
+            Replace the loaded vectors with standard normal noise of the same shape drawn from this seed before
+            median-norm scaling, for random-table baseline experiments.
 
     Returns:
-        `torch.Tensor`: `(V, D)` float32 table, one row per token id.
+        `torch.Tensor`: `(V, D)` float32 tensor with one row per token ID.
 
     Raises:
-        ValueError: When `revision` is given with a local directory, which has no revisions, or the file holds
-            tensors `read_static_table` refuses.
+        ValueError: If `revision` is passed with a local directory, or if `model.safetensors` contains invalid tensor
+            keys, shapes, or dtypes.
     """
     return read_static_table(static_model_file(model_name_or_path, revision).path, random_seed)

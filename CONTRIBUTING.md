@@ -8,7 +8,7 @@ cd staticlm
 uv sync
 ```
 
-Python 3.12 or later and [uv](https://docs.astral.sh/uv/) are required.
+Development requires Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
 
 ## Check a change
 
@@ -18,27 +18,27 @@ uv run ruff format .        # format
 sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
 
-CI runs the same tox environments, one job each: `py` on Python 3.12, 3.13, 3.14 and 3.15, and `lint`, `lint-research` and `docs` on 3.12. `uv run tox -e lint` runs one of them locally. The sdist leaves `research/` out, so check it with `uv run tox -e py,lint,docs`. One more job, `newest-dependencies`, does not use tox or the lock: it installs the built wheel with the `onnx` extra at the newest versions that `pyproject.toml` allows, as a user's install does, and runs `tests/` against it. It can turn red on a new release of a dependency without any change here; that is what it is for, so fix StaticLM (and move the lock) rather than pin the dependency below the release.
+CI runs each tox environment as a separate job: `py` on Python 3.12, 3.13, 3.14, and 3.15, plus `lint`, `lint-research`, and `docs` on Python 3.12. Pass `-e` to run one environment on your machine, such as `uv run tox -e lint`. Because the source distribution (`sdist`) excludes `research/`, run `uv run tox -e py,lint,docs` to verify package checks without `research/`. One more job, `newest-dependencies`, uses neither tox nor the lock: it installs the built wheel with the `onnx` extra at the newest versions that `pyproject.toml` allows, as a user's install does, and runs `tests/` against it. It can turn red when a dependency releases a new version, with no change in this repository; that is its purpose, so fix StaticLM (and move the lock) rather than pin the dependency below the release.
 
-The docs build fails on any Sphinx warning. A change to a research model (`research/staticlm_research`) must keep the match with the preliminary prototype within 1e-5 (`research/tests/test_prelim_parity.py`, which reads stored references). The prototype is kept at the tag `archive/prelim-2026-12-04`, not on `main`; `research/README.md` gives the command that runs `research/tools/check_prelim_parity.py` against it and regenerates the references.
+Sphinx treats any documentation warning as a build failure. Changes to research models (`research/staticlm_research`) must keep numerical parity with the preliminary prototype within `1e-5`, verified against stored reference outputs by `research/tests/test_prelim_parity.py`. That prototype code lives on the git tag `archive/prelim-2026-12-04` rather than `main`; see `research/README.md` for the command that runs `research/tools/check_prelim_parity.py` against the tag and regenerates the reference outputs.
 
-The DeepSpeed tests need Linux, two CUDA GPUs and the `distributed` extra, and are skipped elsewhere.
+DeepSpeed tests require Linux, two CUDA GPUs, and the `distributed` extra; `pytest` skips them on other setups.
 
 ## Pull requests
 
-- One pull request per change that makes sense on its own and passes `uv run tox`.
-- Title in the form `type(scope): subject`, for example `fix(eval): keep one-window intervals`.
-- In the description, say why, what changed, how you checked it (commands and numbers), and what you did not check.
-- Update the English and Japanese docs together (`docs/en/` and `docs/ja/`, `README.md` and `README_JA.md`).
+- Keep each pull request focused on one self-contained change that passes `uv run tox`.
+- Format the title as `type(scope): subject`, for example `fix(eval): keep one-window intervals`.
+- State the motivation, what changed, how you verified it (commands and numbers), and what you did not test.
+- Update English and Japanese documentation together (`docs/en/` and `docs/ja/`, `README.md` and `README_JA.md`).
 - Add an entry under the next version in `CHANGELOG.md`.
 
 ## Docs site and releases
 
-The repository has two publishing workflows. `deploy-pages.yml` publishes the documentation to GitHub Pages and is switched on: the site is at `https://iamtatsuki05.github.io/staticlm/`. `publish-pypi.yml` uploads the package to PyPI and has not run yet. This section lists what is set up by hand before a workflow's first run, and how a release goes after that.
+Two GitHub Actions workflows handle publishing. `deploy-pages.yml` is active and deploys the documentation site to `https://iamtatsuki05.github.io/staticlm/`. `publish-pypi.yml` uploads releases to PyPI and has not run yet. The sections below cover one-time manual setup before the first run and the release workflow that follows.
 
 ### Before the first PyPI release: the package name
 
-The name `staticlm` was free on PyPI when the project took it (checked 2026-11-30). PyPI reserves a name only at the first upload, so check again before you publish. If the name is taken by then, set another distribution name as `[project].name` in `pyproject.toml`. The import name (`import staticlm`) can stay. The name also appears in `importlib.metadata.version('staticlm')` in `src/staticlm/__init__.py`, in the `pip install` commands of the READMEs, and in the PyPI settings below. `publish-pypi.yml` reads the name from `pyproject.toml`, so the workflow itself needs no change.
+The distribution name `staticlm` was free on PyPI when checked on 2026-11-30. Because PyPI reserves a name only at the first upload, check availability again before publishing. If another project has claimed `staticlm` by then, set a new distribution name in `[project].name` in `pyproject.toml`; the Python import name (`import staticlm`) can stay unchanged. Update the distribution name in `importlib.metadata.version('staticlm')` in `src/staticlm/__init__.py`, in the `pip install` commands of the READMEs, and in the PyPI settings below. `publish-pypi.yml` reads the name from `pyproject.toml` and needs no changes.
 
 ### Build and check locally
 
@@ -48,40 +48,40 @@ uv build                          # dist/*.whl and dist/*.tar.gz
 uvx twine check dist/*            # the metadata check PyPI applies
 ```
 
-`scripts/build_docs.sh` builds `docs/en` and `docs/ja` as two Sphinx projects into `docs/_build/html/en/` and `docs/_build/html/ja/`, copies the diagrams to `docs/_build/html/_static/`, and writes a `docs/_build/html/index.html` that sends the site's root to `en/`. `deploy-pages.yml` runs the same script and publishes `docs/_build/html` as it is. `uv run tox` also builds the docs (the `docs` environment), so a warning fails the same check as a failing test.
+`scripts/build_docs.sh` builds `docs/en` and `docs/ja` as separate Sphinx projects into `docs/_build/html/en/` and `docs/_build/html/ja/`, copies the brand diagrams into `docs/_build/html/_static/`, and writes a root `docs/_build/html/index.html` that redirects to `en/`. `deploy-pages.yml` runs the same script and deploys `docs/_build/html`. `uv run tox` also runs the `docs` environment, so any Sphinx warning fails the test suite.
 
 ### One-time setup
 
 #### GitHub Actions
 
-Both workflows need GitHub Actions to run on this repository. Check the Actions settings and the billing of the account first.
+Ensure GitHub Actions can run on this repository and check account billing settings before starting either workflow.
 
 #### GitHub Pages
 
-1. In the repository settings, open **Pages** and set **Source** to **GitHub Actions**. This also creates the `github-pages` environment the workflow deploys to.
-2. Run the workflow by hand: on the **Actions** tab, choose **Deploy docs to GitHub Pages** and **Run workflow**, or run `gh workflow run deploy-pages.yml`.
-3. The site appears at `https://iamtatsuki05.github.io/staticlm/`, the `Documentation` URL in `pyproject.toml`, which opens the English site at `en/`; the Japanese one is at `ja/`.
+1. In the repository settings, open **Pages** and set **Source** to **GitHub Actions**. Saving this setting also creates the `github-pages` environment used by the workflow.
+2. Trigger the first deployment: open the **Actions** tab, select **Deploy docs to GitHub Pages**, and click **Run workflow**, or run `gh workflow run deploy-pages.yml`.
+3. Verify the site at `https://iamtatsuki05.github.io/staticlm/` (the `Documentation` URL in `pyproject.toml`), which redirects to the English docs at `en/`; the Japanese docs are at `ja/`.
 
-The workflow then runs on every push to `main`, so a merge rebuilds the site, and it can still be started by hand.
+After setup, every push to `main` rebuilds and deploys the site, and you can still trigger the workflow by hand.
 
 #### PyPI Trusted Publishing
 
-`publish-pypi.yml` uploads with [Trusted Publishing](https://docs.pypi.org/trusted-publishers/): PyPI trusts this repository's workflow through OIDC, and no API token is stored in GitHub.
+`publish-pypi.yml` authenticates with [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) over OIDC, so GitHub stores no PyPI API token.
 
-1. On PyPI, under [your account's publishing settings](https://pypi.org/manage/account/publishing/), add a **pending publisher** for the new project name with:
+1. On PyPI, open [your account's publishing settings](https://pypi.org/manage/account/publishing/) and add a **pending publisher** for the project name:
    - Owner: `iamtatsuki05`
    - Repository name: `staticlm`
    - Workflow name: `publish-pypi.yml`
    - Environment name: `pypi`
-2. In the repository settings, open **Environments** and create `pypi`. A job that names a missing environment creates it on its first run, but creating it first lets you add protection rules before anything is uploaded, such as required reviewers and a deployment rule that allows only `main` and tags `v*`.
+2. In the repository settings, open **Environments** and create `pypi`. Although a job referencing a missing environment creates it on first run, creating `pypi` ahead of time lets you configure protection rules before any upload occurs, such as required reviewers and a branch/tag rule allowing `main` and `v*` tags only.
 
-The first successful run creates the project on PyPI under your account.
+The first successful workflow run creates the PyPI project under your account.
 
 ### Releasing a version
 
-1. In `CHANGELOG.md`, replace `Unreleased` in the heading of the version with the release date. Later changes go under a new `## [Unreleased]` heading.
-2. Set the same version in `[project].version` of `pyproject.toml`. It is the only place the version is written: `staticlm.__version__` reads it from the installed metadata, and `tests/test_version.py` checks that the two agree.
-3. Merge to `main`.
+1. In `CHANGELOG.md`, replace `Unreleased` in the version heading with the release date, and add a new `## [Unreleased]` heading above it for subsequent changes.
+2. Set the matching version in `[project].version` in `pyproject.toml`. `pyproject.toml` is the single source of truth for the version: `staticlm.__version__` reads installed package metadata, and `tests/test_version.py` verifies that both match.
+3. Merge the release commit to `main`.
 4. Publish a GitHub release with the tag `v<version>`.
 
-Publishing the release runs `publish-pypi.yml`. It runs the test suite (the same `tests.yml` as CI), then builds and uploads only if that version is not on PyPI yet, and skips the upload otherwise. You can also start it by hand from the **Actions** tab. A manual run uploads only from `main` or a tag, never from another branch.
+Publishing the GitHub release starts `publish-pypi.yml`. The workflow runs the full CI test suite (`tests.yml`), builds the package, and uploads it to PyPI if that version is not published yet (skipping the upload if the version already exists). You can also run `publish-pypi.yml` from the **Actions** tab; manual runs upload from `main` or a tag and reject other branches.

@@ -1,15 +1,15 @@
-# The output layer scored against a separate, narrower static table: the 64-wide rows of potion-base-2M, while the
-# input keeps the 256-wide rows of potion-base-8M (the two share one tokenizer). The output costs 256 x 64 + 64 x
-# 29,528 multiply-accumulates per token, a quarter of the learned output's 256 x 29,528.
-# examples/config/model/lm_output_*.json hold the other output layers, for example --config_name
-# examples/config/model/lm_output_small_only.json (a learned rank-64 output) or lm_output_static_small.json (the
-# fixed rows and a 64-wide learned table); output_static_model_name_or_path applies to static, static_small and
-# static_init.
-# For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
+# Causal language model whose output head scores tokens against a narrower frozen static table: input embeddings
+# read the 256-dim rows of potion-base-8M, while logits are computed via a learned projection to the 64-dim rows
+# of potion-base-2M (which shares the same 29,528-token vocabulary). Computing logits costs 256 * 64 + 64 * 29,528
+# multiply-adds per token, one quarter of a standard 256 * 29,528 learned output head.
+# Other output-head configs live in examples/config/model/lm_output_*.json, such as lm_output_small_only.json
+# (rank-64 learned bottleneck) and lm_output_static_small.json (frozen static rows plus a 64-dim learned table).
+# `output_static_model_name_or_path` applies when output_embedding is `static`, `static_small`, or `static_init`.
+# To train longer, scale `max_steps` and `lr_scheduler_kwargs.num_decay_steps` together.
 config_name: examples/config/model/lm_output_static.json
 static_model_name_or_path: minishlab/potion-base-8M
 output_static_model_name_or_path: minishlab/potion-base-2M
-# WikiText-103 without special tokens, as in the preliminary experiment.
+# WikiText-103 without special tokens, matching the preliminary prototype.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
@@ -17,15 +17,15 @@ add_special_tokens: false
 output_dir: outputs/lm_output_static_2m
 seed: 0
 max_steps: 10000
-# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+# Tokens per step = per_device_train_batch_size * world_size * gradient_accumulation_steps * block_size
+# = 64 * 1 * 1 * 512 = 32,768 tokens on one GPU.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (linear to 0). The stable length is what is left over.
+# Warmup 3%, stable 67% (inferred from remaining steps), linear decay to 0 over the final 30% (3,000 steps).
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -34,7 +34,8 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250
-# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
+# Disable the Trainer's per-step NaN/Inf loss check to avoid a host-device sync on every step
+# (see docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

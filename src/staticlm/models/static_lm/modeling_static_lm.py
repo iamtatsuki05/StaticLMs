@@ -48,60 +48,61 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 EXPORT_ROWS = 4096
-"""Token ids per input embedding call in `to_static_model`, which bounds its memory at large vocabularies."""
+"""Batch size of token IDs evaluated per input-embedding call in `to_static_model` to bound peak memory."""
 
 SMALL_EMBEDDING_DIM = 64
-"""Width of the small learned table of `static_small` and `small_only`, as in the preliminary experiment."""
+"""Width of the small trainable input embedding table in `static_small` and `small_only`."""
 
 
 class TableUse(StrEnum):
-    """How an input or output mode uses its static table. The model holds, freezes and saves only the tables that a
-    mode reads."""
+    """How an input or output embedding mode uses its static embedding table.
+
+    Models register, freeze, and save static table buffers only for modes with `TableUse.READ`.
+    """
 
     READ = 'read'
-    """`forward` reads the table's rows. The model holds the table as a buffer and saves it."""
+    """Read frozen rows from the static table buffer during `forward` and save the buffer in checkpoints."""
     INIT = 'init'
-    """The mode trains its own copy of the rows, the module's `rows_table` parameter, which the model fills from the
-    table when it is built. The model does not hold the table."""
+    """Copy the static table into a trainable `rows_table` parameter at initialization without keeping the buffer."""
     NONE = 'none'
-    """The mode reads no static rows."""
+    """Ignore the static table."""
 
 
 class TableSlot(Enum):
-    """Which of the two static tables of a config: the input's, or the separate output table of a head model."""
+    """Static table slot in `StaticLMConfig`: the primary input table or a separate output table."""
 
     INPUT = ''
     OUTPUT = 'output_'
 
     @property
     def buffer_name(self) -> str:
-        """Name of the buffer (or research's frozen parameter) that holds the table."""
+        """Buffer name (`static_table` or `output_static_table`)."""
         return f'{self.value}static_table'
 
     def width(self, config: PreTrainedConfig) -> int:
-        """The width of the table, `embedding_size` or `output_embedding_size`."""
+        """Column width configured for this slot (`embedding_size` or `output_embedding_size`)."""
         return cast(int, getattr(config, f'{self.value}embedding_size'))
 
     def field(self, name: Literal['id', 'revision', 'sha256']) -> str:
-        """Name of the config field that records where the table came from."""
+        """Provenance field name on `StaticLMConfig` for this slot."""
         return f'{self.value}static_model_{name}'
 
     def recorded(self, config: PreTrainedConfig, name: Literal['id', 'revision', 'sha256']) -> str | None:
-        """What the config records for the table under `static_model_<name>`."""
+        """Read the provenance field `name` for this slot from `config`."""
         return cast(str | None, getattr(config, self.field(name)))
 
 
 @dataclass(frozen=True)
 class TablePlan:
-    """Which static tables a config makes the model hold and read, from the registries as they are when built.
+    """Static table storage and lookup plan resolved from `StaticLMConfig` and the embedding registries.
 
     Args:
         input (`TableUse`):
-            How the input mode uses the static table.
+            How `config.input_embedding` uses the input static table.
         output (`TableUse`):
-            How the output mode uses the output table.
+            How `config.output_embedding` uses the output static table.
         separate_output (`bool`):
-            The config names a separate output table (`output_embedding_size`) in place of the input's.
+            Whether `config.output_embedding_size` configures a dedicated output static table.
     """
 
     input: TableUse
@@ -118,38 +119,37 @@ class TablePlan:
 
     @property
     def body_holds_table(self) -> bool:
-        """Whether the body holds `static_table`: its input reads it, or the output reads it for want of a table of
-        its own. The body holds the output's table so that a head checkpoint keeps it under `model.static_table`,
-        which `AutoModel` reads into the body alone."""
+        """Whether `StaticLMModel` stores `static_table` (for input lookup, or shared output lookup without a separate
+        output table so `AutoModel` can load head checkpoints)."""
         return self.input is TableUse.READ or (self.output is TableUse.READ and not self.separate_output)
 
     @property
     def head_holds_output_table(self) -> bool:
-        """Whether the head holds the separate `output_static_table`."""
+        """Whether `StaticLMHeadModel` stores a dedicated `output_static_table` buffer."""
         return self.separate_output and self.output is TableUse.READ
 
     @property
     def output_slot(self) -> TableSlot:
-        """The table the output mode reads or copies rows from."""
+        """Slot (`OUTPUT` or `INPUT`) from which the output layer reads or initializes static rows."""
         return TableSlot.OUTPUT if self.separate_output else TableSlot.INPUT
 
     @property
     def input_table_used(self) -> bool:
-        """Whether the input's table is read or copied from, by the input or by an output without a table of its own."""
+        """Whether the input static table is read or copied by either the input or output layer."""
         return self.input is not TableUse.NONE or (self.output is not TableUse.NONE and not self.separate_output)
 
 
 @dataclass(frozen=True)
 class InputSpec:
-    """An input mode: how it uses the static table, and how to build its module.
+    """Specification of an input embedding mode in `INPUT_EMBEDDINGS`.
 
     Args:
         table (`TableUse`):
-            How the mode uses the static table.
+            How the mode uses `static_table`.
         build (`Callable[[int, int, int], nn.Module]`):
-            Builds the module from `(vocab_size, embedding_size, hidden_size)`. Its `forward(input_ids, table)` maps
-            `(B, T)` token ids to the Transformer's `(B, T, H)` `inputs_embeds`; `table` is the `(V, D)` static table
-            under `TableUse.READ`, else `None`.
+            Factory `(vocab_size, embedding_size, hidden_size) -> nn.Module`. The module's `forward(input_ids, table)`
+            maps `(B, T)` token IDs to `(B, T, H)` `inputs_embeds`, receiving the `(V, D)` static table when
+            `table is TableUse.READ` and `None` otherwise.
     """
 
     table: TableUse
@@ -158,21 +158,21 @@ class InputSpec:
 
 @dataclass(frozen=True)
 class OutputSpec:
-    """An output mode: how it uses the output table, whether it takes `output_small_size`, and how to build its module.
+    """Specification of an output layer mode in `OUTPUT_EMBEDDINGS`.
 
     Args:
         table (`TableUse`):
-            How the mode uses the output table: the separate one when `config.output_embedding_size` is set, else the
-            input's static table.
+            How the mode uses the output static table (`output_static_table` when `config.output_embedding_size` is
+            set, or `static_table` otherwise).
         small (`bool`):
-            The mode has a small learned table, whose width `config.output_small_size` sets.
+            Whether the mode includes a trainable table of width `config.output_small_size`.
         build (`Callable[[int, int, int, int], nn.Module]`):
-            Builds the module from `(vocab_size, embedding_size, hidden_size, small_size)`, where `embedding_size` is
-            the width of the output table. Its `forward(hidden, table)` maps `(B, T, H)` hidden states to `(B, T, V)`
-            logits; `table` is the `(V, D)` output table under `TableUse.READ`, the input's `(V, H)` learned table
-            when `tied`, else `None`.
+            Factory `(vocab_size, embedding_size, hidden_size, small_size) -> nn.Module`, where `embedding_size` is the
+            output table width. The module's `forward(hidden, table)` maps `(B, T, H)` hidden states to `(B, T, V)`
+            logits, receiving the `(V, D)` static table when `table is TableUse.READ`, the `(V, H)` learned input
+            matrix when `tied` is `True`, and `None` otherwise.
         tied (`bool`, *optional*, defaults to `False`):
-            The mode scores against the learned table of the `learned` input, the one tensor of both layers.
+            Whether the mode shares the trainable embedding matrix of `input_embedding='learned'`.
     """
 
     table: TableUse
@@ -257,13 +257,13 @@ class ProjectedInput(nn.Module):
 
 
 class OutputCost(NamedTuple):
-    """What an output layer costs, for experiment reports.
+    """Parameter counts and per-token compute of an output layer.
 
     Attributes:
-        trained: Trained parameters of the output layer.
-        frozen: Values of the frozen static rows it scores against (the input's table when they are shared).
-        macs_per_token: Multiply-accumulates per position: the projection of the hidden state, then one inner product
-            per vocabulary row. Bias additions are not counted.
+        trained: Trainable parameters in the output layer.
+        frozen: Elements in the frozen static table scored against (including when shared with the input layer).
+        macs_per_token: Multiply-accumulates per token position (hidden-state projection plus inner products over the
+            vocabulary, excluding bias additions).
     """
 
     trained: int
@@ -311,7 +311,7 @@ class ProjectedOutput(nn.Module):
     """Scores against static rows, a small learned table, or both: `logits = [E | S] P h + b`.
 
     `E` `(V, D)` are the static rows of the output table, fixed (read from the model) or, with `trainable_rows`, a
-    trained copy that the model fills from them when it is built. `S` `(V, small_size)` is a learned table. `P` maps the
+    trained copy filled from them when the model is built. `S` `(V, small_size)` is a learned table. `P` maps the
     model width to the width of the rows, `D + small_size`, and `b` is a per-token bias. `[E | S] z` is computed as
     `E z_E + S z_S`, so no `(V, D + small_size)` table is built at every step, and the second product is added in
     place, so the sum takes no third `(B, T, V)` tensor.
@@ -370,7 +370,7 @@ class ProjectedOutput(nn.Module):
         if self.small is None:
             return F.linear(z, rows, self.bias)
         z_rows, z_small = z.split([rows.shape[1], self.small.shape[1]], dim=-1)
-        # Scaling the (B, T, D) states rather than the (V, D) rows leaves the frozen table as it is and costs D per token.
+        # Scaling the (B, T, D) states instead of the (V, D) rows keeps the frozen table intact at D ops per token.
         logits = F.linear(z_rows * self.row_scale, rows, self.bias)
         logits += F.linear(z_small, self.small)
         return logits
@@ -392,7 +392,7 @@ INPUT_EMBEDDINGS: dict[str, InputSpec] = {
     'static_init': InputSpec(TableUse.INIT, partial(ProjectedInput, rows='scaled', small=False, trainable_rows=True)),
     'small_only': InputSpec(TableUse.NONE, partial(ProjectedInput, rows=None, small=True)),
 }
-"""The input modes, by the name `config.input_embedding` gives. Adding a mode is one entry."""
+"""Registry mapping `StaticLMConfig.input_embedding` names to `InputSpec` definitions."""
 
 OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
     'learned': OutputSpec(TableUse.NONE, small=False, build=LearnedOutput),
@@ -402,14 +402,10 @@ OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
     'small_only': OutputSpec(TableUse.NONE, small=True, build=partial(ProjectedOutput, rows=False)),
     'tied': OutputSpec(TableUse.NONE, small=False, build=TiedOutput, tied=True),
 }
-"""The output modes, by the name `config.output_embedding` gives. The names mirror the input modes: an output mode
-scores against the rows its input namesake reads; `tied` scores against the `learned` input's table. Adding a mode is
-one entry."""
+"""Registry mapping `StaticLMConfig.output_embedding` names to `OutputSpec` definitions."""
 
 BODY_LAYER_KINDS: dict[str, str] = {}
-"""For a Transformer (by `model_type`) whose config lists the kind of each of its `layers` under another name than
-transformers' `layer_types`, that name. Adding a body is one entry; `StaticLMPreTrainedModel.component_modules`
-reads it."""
+"""Maps `text_config.model_type` to the config attribute listing per-layer block kinds when not `layer_types`."""
 
 
 def check_table_shape(config: PreTrainedConfig, static_table: torch.Tensor | None, slot: TableSlot) -> torch.Tensor:
@@ -652,12 +648,13 @@ def _packed_attention(
 
 
 class StaticLMPreTrainedModel(PreTrainedModel):
-    """Base of `StaticLMModel` and the models that put a head on it.
+    """Base class for `StaticLMModel` and its task-specific head models.
 
-    A head model holds a `StaticLMModel` as `model`, so a checkpoint of any head loads into `StaticLMModel` as well.
-    The Transformer keeps its own initialization; the modules StaticLM adds get the transformers default. The static
-    tables that the modes read are persistent buffers whose names end in `static_table`: saved with the weights,
-    never trained, and not counted by `num_parameters()`.
+    Head models store a `StaticLMModel` under `self.model`, so `StaticLMModel.from_pretrained` can load checkpoints
+    saved from any head. Backbone layers keep their native `transformers` initialization while StaticLM projection and
+    head layers use standard `PreTrainedModel` initialization. Static tables used in `TableUse.READ` modes are stored
+    as persistent buffers ending in `static_table`: saved in checkpoints, frozen during training, and excluded from
+    `num_parameters()`.
     """
 
     config_class = StaticLMConfig
@@ -669,19 +666,15 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     _supports_sdpa = True
     _supports_flash_attn = True
     card_pipeline_tag: ClassVar[str]
-    """The Hub task of the model, which its card (`staticlm.model_card`) states."""
+    """Hugging Face Hub `pipeline_tag` written into the generated model card."""
     components: ClassVar[dict[str, tuple[str, ...]]]
-    """The parts of the model a training setting can name (`learning_rate_multipliers`), each the modules that hold
-    its parameters. Every trained parameter lies in exactly one; a tied output table lies in `input`, which holds
-    it. `component_modules` adds the kinds of blocks inside `body`."""
+    """Top-level parameter component map (`input`, `body`, `output` or `classifier`) for `learning_rate_multipliers`.
+    Every trainable parameter belongs to one top-level component (tied output weights belong to `input`)."""
 
     def _check_and_adjust_attn_implementation(
         self, attn_implementation: str | None, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
-        """transformers' check of `attn_implementation`, with StaticLM's limits: `eager`, `sdpa` (the default) or
-        `flash_attention_2`, the last only over a Transformer whose transformers class supports it and with the
-        `flash-attn` package installed, never a silent substitute (transformers would take a Hub kernel instead).
-        """
+        """Validate `attn_implementation` against `'eager'`, `'sdpa'`, and `'flash_attention_2'`."""
         # A dict names one per sub-config; transformers hands this method only the parent's value.
         named = attn_implementation.values() if isinstance(attn_implementation, dict) else [attn_implementation]
         text = self.config.get_text_config()
@@ -699,10 +692,12 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         self.model_tags = ['staticlm']
 
     def component_modules(self) -> dict[str, tuple[str, ...]]:
-        """`components`, with `body.<kind>` after `body` for each kind of block of a Transformer whose config lists
-        the kind of each of its `layers` (`layer_types`, or the field `BODY_LAYER_KINDS` names): for lfm2
-        `body.conv` and `body.full_attention`. Each kind holds its whole blocks, norms and feed-forward included;
-        what lies outside the blocks (the final norm) is only in `body`.
+        """Return named parameter components for `learning_rate_multipliers`, including `body.<kind>` subcomponents.
+
+        When the backbone config defines per-layer block kinds (`layer_types`, or the field registered in
+        `BODY_LAYER_KINDS`), adds `body.<kind>` entries (such as `body.conv` and `body.full_attention` on LFM2, or
+        `body.rwkv7` on `mixer_body`) covering each layer block's norms, mixer/attention, and feed-forward modules.
+        Backbone parameters outside `layers` (such as the final norm) remain under `body`.
         """
         modules: dict[str, tuple[str, ...]] = {}
         for name, paths in self.components.items():
@@ -728,15 +723,14 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         *args: Any,
         **kwargs: Any,
     ) -> None:
-        """`PreTrainedModel.save_pretrained`, then the model card, `README.md`.
+        """Save model weights and configuration to `save_directory`, and write a StaticLM `README.md` model card.
 
-        The card names `staticlm` as the library (`staticlm.model_card.write_model_card`). It replaces only a card
-        StaticLM wrote: a `README.md` of your own stays. `StaticLMTrainer.create_model_card` writes a card that adds
-        the training arguments; saving the model again in its directory goes back to the card without them. A Trainer
-        checkpoint (a directory named `checkpoint-*`) gets no card. With `push_to_hub=True`, the card is chosen as by
-        `push_to_hub`: the StaticLM card naming the repository when the repository has no card, else the
-        repository's card with the tags transformers adds. The directory's `README.md` is then the uploaded card,
-        also in place of a `README.md` of your own.
+        When `push_to_hub=False`, preserves any existing `README.md` that lacks the StaticLM marker comment, and skips
+        writing a card inside Trainer `checkpoint-*` directories. Saving again into a directory where `StaticLMTrainer`
+        wrote a training card overwrites it with a card without training metrics unless the marker comment was removed.
+        When `push_to_hub=True`, generates a StaticLM card only if the target Hub repository's default branch has no
+        `README.md`, and writes the uploaded or remote Hub card to `save_directory/README.md` (replacing any existing
+        local `README.md`).
         """
         super().save_pretrained(save_directory, is_main_process, state_dict, push_to_hub, *args, **kwargs)
         # With push_to_hub, _upload_modified_files has already written the card it uploaded.
@@ -747,14 +741,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def _upload_modified_files(
         self, working_dir: str | os.PathLike[str], repo_id: str, *args: Any, **kwargs: Any
     ) -> Any:
-        """The upload of `push_to_hub` and `save_pretrained(..., push_to_hub=True)`, with the StaticLM card.
-
-        transformers has written `README.md` into `working_dir`: the card of the Hub repository with `model_tags`
-        added, or for a repository without a card its own. In the second case this writes the StaticLM card in its
-        place, with the tags `model_tags` and `repo_id` in the usage examples. A card the repository holds, StaticLM's
-        or another, is uploaded as transformers wrote it, as transformers and sentence-transformers keep a card they
-        find. Like transformers, this reads the card of the default branch, also for a push to another `revision`.
-        """
+        """Replace transformers' default `README.md` in `working_dir` when `repo_id`'s default branch has none."""
         readme = Path(working_dir) / 'README.md'
         if not HfApi().file_exists(repo_id, 'README.md', token=kwargs.get('token')):
             readme.unlink()  # write_model_card keeps a card without MARKER, such as transformers' own
@@ -776,56 +763,48 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         config: StaticLMConfig | None = None,
         **config_kwargs: Any,
     ) -> Self:
-        """A new model whose static table is the embedding matrix of a model2vec model.
+        """Initialize a fresh StaticLM model from a model2vec static embedding table.
 
-        The table sets `vocab_size` and `embedding_size`, and the config records where it came from: the Hub
-        repository and the commit its revision resolved to (`static_model_id`, `static_model_revision`; no path for a
-        local directory), the SHA-256 of its `model.safetensors` and `random_seed`. The Transformer and the rest of
-        the model start from their initialization, as with `cls(config, table)`.
+        Loads the static table, sets `vocab_size` and `embedding_size` on the configuration, records table provenance
+        (`static_model_id`, resolved `static_model_revision`, `static_model_sha256`, and `static_table_random_seed`),
+        and randomly initializes all trainable layers.
 
         Args:
             model_name_or_path (`str` or `os.PathLike`):
-                model2vec model (Hub id such as `minishlab/potion-base-8M`, or a local directory with
-                `model.safetensors`) whose table `load_static_table` reads.
+                model2vec Hub repository ID (such as `minishlab/potion-base-8M`) or local directory containing
+                `model.safetensors`.
             revision (`str`, *optional*):
-                Branch, tag or commit of `model_name_or_path` on the Hub.
+                Hub branch, tag, or commit hash of `model_name_or_path`.
             output_model_name_or_path (`str` or `os.PathLike`, *optional*):
-                model2vec model whose table is a separate output table, of the same vocabulary; it sets
-                `output_embedding_size`. Only for the head models whose output layer uses static rows.
+                model2vec Hub repository ID or local directory for a separate output static table with an identical
+                vocabulary. Sets `output_embedding_size` on head models whose `output_embedding` uses static rows.
             output_revision (`str`, *optional*):
-                Branch, tag or commit of `output_model_name_or_path` on the Hub.
+                Hub branch, tag, or commit hash of `output_model_name_or_path`.
             tokenizer_name_or_path (`str` or `os.PathLike`, *optional*):
-                The tokenizer the model will be trained with, when it is not the table's own. Its tokens must be the
-                first tokens of the table's own tokenizer, id for id; a table with more rows is cut to the first
-                `len(tokenizer)`, recorded as `static_table_rows`, and scaled on the rows it keeps. `None` reads every
-                row, one per token of the table's own tokenizer.
+                Alternative tokenizer whose tokens match a prefix of `model_name_or_path`'s vocabulary ID for ID.
+                Truncates a larger static table to the first `len(tokenizer)` rows before median-norm scaling and
+                records the original table length in `static_table_rows`.
             tokenizer_revision (`str`, *optional*):
-                Branch, tag or commit of `tokenizer_name_or_path` on the Hub.
+                Hub branch, tag, or commit hash of `tokenizer_name_or_path`.
             random_seed (`int`, *optional*):
-                Replace the input table with standard normal noise drawn from this seed (see `load_static_table`).
+                Replace the input static table with standard normal noise drawn from this seed (see
+                `load_static_table`).
             config (`StaticLMConfig`, *optional*):
-                The model config. `None` builds `StaticLMConfig(**config_kwargs)`, which with no keywords is GPT-2
-                with `GPT2Config`'s defaults and the `learned` input and output. The model gets a copy; this one is
-                not changed.
+                Base model configuration (deep-copied before setting table fields). When `None`, builds
+                `StaticLMConfig(**config_kwargs)`.
             **config_kwargs (`dict[str, Any]`, *optional*):
-                `StaticLMConfig` fields, such as `input_embedding='static'` or `text_config`, when `config` is `None`.
-                Other keywords are refused: loading options such as `device_map` or `token` do not apply. Move the
-                built model with `.to(...)`; the Hub reads its credentials from the Hugging Face environment variables
-                (`HF_TOKEN`).
+                `StaticLMConfig` keyword arguments (such as `input_embedding='static'` or `text_config=...`) used when
+                `config` is `None`. `from_pretrained` options such as `device_map` or `token` are rejected; move the
+                returned model with `.to(...)` and configure Hub authentication via `HF_TOKEN`.
 
         Returns:
-            `Self`: The model.
+            `Self`: Newly initialized model holding the static table(s).
 
         Raises:
-            TypeError: Both `config` and `config_kwargs` are given, `config` is not a `StaticLMConfig`, or the class
-                is a base class (`StaticLMPreTrainedModel`, `StaticLMHeadModel`).
-            ValueError: A keyword is not a `StaticLMConfig` field, the output table's vocabulary differs from the
-                input's (rows or token ids), its width differs from the `output_embedding_size` the config states, the
-                config states one without an output table, `output_revision` is given without
-                `output_model_name_or_path`, `output_model_name_or_path` is given to a model without an output layer
-                (`StaticLMModel`), `tokenizer_revision` is given without `tokenizer_name_or_path` or with a local
-                directory, the tokenizer's tokens are not the first of the table's own or outnumber its rows, a table
-                cut to the tokenizer is given a separate output table, or the config is invalid.
+            TypeError: If called on an abstract base class (`StaticLMPreTrainedModel` or `StaticLMHeadModel`), if
+                `config` is not a `StaticLMConfig`, or if both `config` and `config_kwargs` are passed.
+            ValueError: If `config_kwargs` contains unknown fields, if the configuration is invalid, if revision or
+                separate-output arguments are inconsistent, or if tokenizer/vocabulary checks fail.
         """
         if cls in (StaticLMPreTrainedModel, StaticLMHeadModel):
             raise TypeError(
@@ -885,27 +864,26 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         return cast(Self, cls._from_config(config, **tables))
 
     def to_static_model(self, tokenizer: PreTrainedTokenizerFast, normalize: bool = False) -> 'StaticModel':
-        """The model's token rows as a model2vec `StaticModel`, which embeds a text as the mean of its rows.
+        """Export the model's input token representations as a model2vec `StaticModel`.
 
-        One row per token id, `vocab_size` rows of width `hidden_size`: the vector each token contributes to the
-        Transformer's input, the output of the input embedding for that token alone. For `learned` that is the
-        learned row; for the other modes, the projection of the token's static row, small row or both. The
-        Transformer adds positions after that, so no position is in the rows. Save the result with
-        `save_pretrained` in a directory of its own: its `config.json` is model2vec's, not the model's.
+        Evaluates `input_embedding` on each token ID `0 .. vocab_size - 1` to produce a `(vocab_size, hidden_size)`
+        table (prior to positional encoding or Transformer layers) that embeds text by averaging token vectors. Save
+        the returned `StaticModel` to its own directory, because `StaticModel.save_pretrained` writes a model2vec
+        `config.json`.
 
         Args:
             tokenizer (`PreTrainedTokenizerFast`):
-                The model's tokenizer, with one token per row.
+                Fast tokenizer matching the model's `vocab_size`.
             normalize (`bool`, *optional*, defaults to `False`):
-                model2vec's `normalize`: scale each text embedding to length 1.
+                Passed to `StaticModel(..., normalize=normalize)` to L2-normalize output text embeddings.
 
         Returns:
-            `StaticModel`: The model2vec model.
+            `StaticModel`: Exported model2vec static embedding model.
 
         Raises:
-            TypeError: The tokenizer is not a transformers fast tokenizer (a `tokenizers.Tokenizer` alone, say).
-            ValueError: The tokenizer's vocabulary is not `vocab_size` tokens.
-            ImportError: model2vec is not installed.
+            TypeError: If `tokenizer` is not a `PreTrainedTokenizerFast`.
+            ValueError: If the tokenizer vocabulary size does not equal `self.config.vocab_size`.
+            ImportError: If `model2vec` is not installed (`pip install 'staticlm[model2vec]'`).
         """
         if not isinstance(tokenizer, PreTrainedTokenizerFast):
             raise TypeError(
@@ -933,10 +911,10 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def resize_token_embeddings(
         self, new_num_tokens: int | None = None, pad_to_multiple_of: int | None = None, mean_resizing: bool = True
     ) -> nn.Embedding:
-        """Not supported: the rows of the static table fix the vocabulary.
+        """Unsupported: vocabulary size is fixed by the static embedding table.
 
         Raises:
-            NotImplementedError: Always.
+            NotImplementedError: Always raised.
         """
         raise NotImplementedError(
             f'{type(self).__name__} cannot resize its token embeddings: its vocabulary is the '
@@ -945,10 +923,10 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         )
 
     def set_input_embeddings(self, value: nn.Module) -> None:
-        """Not supported: `forward` passes the static table to the input embedding.
+        """Unsupported: `StaticLMModel.forward` passes `static_table` to the configured input embedding module.
 
         Raises:
-            NotImplementedError: Always.
+            NotImplementedError: Always raised.
         """
         raise NotImplementedError(
             f'{type(self).__name__} cannot take another input embedding: its forward passes the static table to the '
@@ -958,18 +936,13 @@ class StaticLMPreTrainedModel(PreTrainedModel):
 
     @classmethod
     def from_pretrained(cls, *args: Any, output_loading_info: bool = False, **kwargs: Any) -> Any:
-        """`PreTrainedModel.from_pretrained`, refusing a checkpoint of the other head, or without a table or trained
-        rows the model needs.
+        """Load a saved StaticLM model while rejecting incompatible heads or missing static tables.
 
         Raises:
-            ValueError: A head model is given a checkpoint of the other head, told apart by its weights (see
-                `_refuse_other_head`): transformers would drop the masked head's transform, or put a new one before
-                the causal head's trained output layer. `StaticLMModel` reads a checkpoint of either head, and a head
-                reads a checkpoint of the body alone. Or the checkpoint lacks a static table the model holds, or holds
-                it in another shape (loaded with `ignore_mismatched_sizes=True`). transformers would report it as newly
-                initialized, but a static table is read, not trained, so it would stay all zero. Or it lacks the
-                trained copy of the rows (`rows_table`) of a `static_init` mode, which the model fills from the table
-                only when built with it.
+            ValueError: If a causal or masked LM class loads a checkpoint saved from the other LM head (`StaticLMModel`
+                can load any head checkpoint, and head classes can load a body-only checkpoint); if a required
+                `static_table` buffer is missing or shape-mismatched (which `transformers` would otherwise leave
+                zero-filled); or if a `static_init` `rows_table` parameter is missing or shape-mismatched.
         """
         # transformers annotates the return as the model alone, also with output_loading_info.
         model, loading_info = cast(
@@ -992,28 +965,27 @@ class StaticLMPreTrainedModel(PreTrainedModel):
 
 
 class StaticLMModel(StaticLMPreTrainedModel):
-    """The model without a head: an input embedding that reads the static table, then the Transformer of
-    `config.text_config`, fed through `inputs_embeds`. The Transformer's own token table is removed.
+    """Encoder/decoder body without a task head: maps `input_ids` through `input_embedding` and `text_model`.
 
-    `config.input_embedding` decides what the token ids become: a learned table (`learned`), the fixed static rows,
-    alone or with a small learned table, or a trained copy of the static rows (`static_init`).
+    Replaces the backbone's native token embedding table with the mode selected by `config.input_embedding` (`learned`,
+    `static`, `static_small`, `static_unit`, `static_init`, or `small_only`) and feeds the resulting embeddings into
+    the `config.text_config` backbone via `inputs_embeds`.
 
     Args:
         config (`StaticLMConfig`):
             Model configuration.
         static_table (`torch.Tensor`, *optional*):
-            `(vocab_size, embedding_size)` preprocessed static table. Stored as the buffer `static_table` and saved
-            with the weights when the input reads it (`TableUse.READ`), or when the output layer reads it and
-            `config.output_embedding_size` is `None`. A `static_init` input copies it into its trained rows; the other
-            modes ignore it. Leave as `None` when the weights will be loaded afterwards.
+            `(vocab_size, embedding_size)` preprocessed static table. Registered as the `static_table` buffer and saved
+            in checkpoints when read by the input layer (`TableUse.READ`) or shared by the output layer
+            (`config.output_embedding_size` is `None`). Copied into `rows_table` for `static_init`, and ignored by
+            other modes. Omit (`None`) when loading weights afterwards via `from_pretrained`.
 
     Raises:
-        ValueError: The config breaks a rule of `StaticLMConfig.validate_staticlm`, which `from_pretrained` keyword
-            arguments and attribute assignments skip.
+        ValueError: If `config` violates any `StaticLMConfig.validate_staticlm` constraint.
     """
 
     static_table: torch.Tensor | None
-    """The static table the modes read, `None` when no mode reads it."""
+    """Frozen `(vocab_size, embedding_size)` static table buffer, or `None` when no layer reads it."""
     table_plan: TablePlan
     # Every rank holds the same frozen table, so DDP need not broadcast its V x D values at every step.
     _ddp_params_and_buffers_to_ignore: ClassVar[tuple[str, ...]] = ('static_table',)
@@ -1059,19 +1031,19 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
     @property
     def input_table(self) -> torch.Tensor | None:
-        """`torch.Tensor` or `None`: The static table the input embedding reads, `static_table` under
-        `TableUse.READ`."""
+        """`torch.Tensor` or `None`: Static table passed to `input_embedding` (`static_table` under `TableUse.READ`,
+        else `None`)."""
         if self.table_plan.input is TableUse.READ:
             return self.static_table
         return None
 
     def check_packing(self) -> None:
-        """Refuse a Transformer whose attention the mask of packed rows (`document_ids`) cannot describe.
+        """Verify that the backbone supports 4D intra-document attention masks for sequence packing.
 
         Raises:
-            ValueError: A layer attends within a window (ModernBERT's `local_attention`, a `sliding_window`), which
-                a full mask per document would widen; or no attention module declares `is_causal`
-                (`attends_causally`).
+            ValueError: If any layer uses windowed/non-full attention (such as `sliding_window` or ModernBERT
+                `local_attention`), if `attn_implementation='flash_attention_2'` is active, or if causal vs.
+                bidirectional attention cannot be determined.
         """
         text_config = self.config.get_text_config()
         layer_types = getattr(text_config, 'layer_types', None)
@@ -1094,10 +1066,10 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
     @cached_property
     def attends_causally(self) -> bool:
-        """Whether the Transformer attends causally, read once from its config and its attention modules.
+        """Whether the backbone applies causal attention, inspected from `text_config.is_causal` and attention modules.
 
         Raises:
-            ValueError: The config does not set `is_causal` false and no module declares `is_causal`.
+            ValueError: If `text_config.is_causal` is not `False` and no submodule defines a boolean `is_causal`.
         """
         text_config = self.config.get_text_config()
         # transformers' create_causal_mask builds a bidirectional mask for a config with is_causal false, whatever
@@ -1123,39 +1095,37 @@ class StaticLMModel(StaticLMPreTrainedModel):
         document_ids: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> BaseModelOutputWithPast:
-        """Hidden states of every position.
+        """Compute contextual hidden states for `input_ids`.
 
         Args:
             input_ids (`torch.Tensor`):
-                `(B, T)` token ids.
+                `(B, T)` token IDs.
             attention_mask (`torch.Tensor`, *optional*):
-                `(B, T)`, 0 at padding. Passed to the Transformer.
+                `(B, T)` padding mask (`1` for tokens, `0` for padding), forwarded to `text_model`.
             position_ids (`torch.Tensor`, *optional*):
-                `(B, T)` positions, passed to the Transformer. `generate` derives them from `attention_mask`, so a
-                left-padded prompt starts at position 0.
+                `(B, T)` position indices forwarded to `text_model`.
             cache (`Cache`, *optional*):
-                The Transformer's key and value cache, when it has one.
+                Key-value or `MixerCache` state from prior decoding steps.
             use_cache (`bool`, *optional*):
-                Return the cache.
+                Whether to return or update `cache`.
             token_type_ids (`torch.Tensor`, *optional*):
-                Not read: the input embedding is the only token input. sentence-transformers passes the tokenizer's
-                `token_type_ids`, and a GPT-2 Transformer would look them up in its removed token table.
+                Accepted and ignored so callers such as `sentence-transformers` can unpack full tokenizer outputs
+                without triggering lookups on the removed backbone token table.
             document_ids (`torch.Tensor`, *optional*):
-                `(B, T)` document of each token of packed rows (`staticlm.data_collator`). In place of `attention_mask`
-                and `position_ids`: each token attends only to its own document, as the Transformer would attend to
-                that document alone, at positions that start at 0 with each document. Not with a cache.
+                `(B, T)` per-token document indices for packed sequences (`-1` at padding). Builds a 4D intra-document
+                attention mask and resets `position_ids` to `0` at each document boundary. Mutually exclusive with
+                `cache`, `attention_mask`, and `position_ids`.
             **kwargs (`dict[str, Any]`, *optional*):
-                Passed to the Transformer.
+                Additional keyword arguments forwarded to `text_model`.
 
         Returns:
-            `BaseModelOutputWithPast`: The output, whose `last_hidden_state` is `(B, T, H)`.
+            `BaseModelOutputWithPast`: Backbone outputs with `(B, T, H)` `last_hidden_state`.
 
         Raises:
-            ValueError: When a token would sit at or past the Transformer's `max_position_embeddings` (a Transformer
-                without one has no limit). Unchecked, a position embedding lookup would fail with an index error, or a
-                device-side assert on CUDA. With `document_ids`, also with a cache, `attention_mask` or
-                `position_ids`, or a Transformer that `check_packing` refuses. With a cache, also a Transformer that
-                keeps its state in a cache of its own (`OWN_CACHE_MODEL_TYPES`, such as xLSTM).
+            ValueError: If sequence length plus cached tokens exceeds `max_position_embeddings`; if `document_ids` is
+                combined with `cache`, `attention_mask`, `position_ids`, or an incompatible backbone (`check_packing`);
+                or if `cache` is passed to a backbone that keeps its state in a cache of its own
+                (`OWN_CACHE_MODEL_TYPES`, such as xLSTM).
         """
         if cache is not None and self.text_model.config.model_type in OWN_CACHE_MODEL_TYPES:
             raise ValueError(
@@ -1233,7 +1203,7 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
 
     @property
     def static_table(self) -> torch.Tensor | None:
-        """The body's `static_table`, `None` when no mode reads it."""
+        """`torch.Tensor` or `None`: Frozen static table buffer on `self.model`, or `None` when unused."""
         return self.model.static_table
 
     def _add_lm_head(
@@ -1294,9 +1264,8 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
 
     @property
     def output_table(self) -> torch.Tensor | None:
-        """The `(V, D)` table the output layer scores against: the separate output table, else the input's table,
-        with its rows scaled to length 1 under `config.output_static_unit`; for `tied`, the `(V, H)` learned table of
-        the input. `None` for another layer that reads no static rows (`TableUse.INIT` or `NONE`)."""
+        """`torch.Tensor` or `None`: Table passed to `lm_head` (`output_static_table` or `static_table`, unit-scaled
+        when `output_static_unit` is set; the learned `(V, H)` input matrix for `'tied'`; or `None` otherwise)."""
         if self.output_tied:
             return cast(LearnedInput, self.model.input_embedding).embedding.weight
         if self.model.table_plan.output is not TableUse.READ:
@@ -1306,10 +1275,10 @@ class StaticLMHeadModel(StaticLMPreTrainedModel):
         return self._stored_output_table
 
     def output_cost(self) -> OutputCost:
-        """Trained parameters, frozen values and per-token multiply-accumulates of the output layer `lm_head`.
+        """Return trainable parameter count, frozen element count, and per-token MACs of `lm_head`.
 
         Raises:
-            NotImplementedError: The output layer has no `cost()`.
+            NotImplementedError: If `lm_head` does not implement `cost()`.
         """
         cost = getattr(self.lm_head, 'cost', None)
         if cost is None:
@@ -1340,13 +1309,12 @@ def _scale_output_rows(model: nn.Module, incompatible_keys: object = None) -> No
 
 
 class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
-    """Causal language model: `StaticLMModel` and an output layer. `logits[:, t]` predicts token `t + 1`.
+    """Causal language model combining `StaticLMModel` with a vocabulary output head (`logits[:, t]` predicts `t + 1`).
 
-    `config.output_embedding` decides the output layer: a learned matrix (`learned`) or a learned map scored against
-    static rows, a small learned table or both (see `StaticLMConfig`). Attention is causal only if the Transformer of
-    `config.text_config` is: a bidirectional one (`bert`, `modernbert`, ...) sees the tokens it is asked to predict,
-    so its loss falls toward 0 without learning a language model. `StaticLMForMaskedLM` is the model for a
-    bidirectional Transformer.
+    `config.output_embedding` selects the output head (`'learned'`, `'static'`, `'static_small'`, `'static_init'`,
+    `'small_only'`, or `'tied'`). Use a causal backbone in `config.text_config` (`gpt2`, `llama`, `lfm2`,
+    `mixer_body`, ...); bidirectional backbones (`bert`, `modernbert`, ...) attend to future tokens and should use
+    `StaticLMForMaskedLM` instead.
 
     Args:
         config (`StaticLMConfig`):
@@ -1354,10 +1322,9 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
         static_table (`torch.Tensor`, *optional*):
             `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
         output_static_table (`torch.Tensor`, *optional*):
-            `(vocab_size, output_embedding_size)` preprocessed table the output layer scores against in place of
-            `static_table`, when `config.output_embedding_size` is set. Stored as the buffer `output_static_table` when
-            the output layer reads it (`TableUse.READ`); a `static_init` layer copies it into its trained rows. Leave
-            as `None` when the weights will be loaded afterwards.
+            `(vocab_size, output_embedding_size)` preprocessed output static table when `config.output_embedding_size`
+            is set. Registered as `output_static_table` under `TableUse.READ`, or copied into `lm_head.rows_table` for
+            `static_init`. Omit (`None`) when loading weights afterwards via `from_pretrained`.
     """
 
     # The Trainer takes a `forward` with `**kwargs` as one that normalizes its loss by `num_items_in_batch`, and then
@@ -1400,36 +1367,34 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
         return_logits: bool = True,
         **kwargs: Any,
     ) -> CausalLMOutputWithPast:
-        """Score the next token at every position.
+        """Compute next-token logits and optional causal cross-entropy loss.
 
         Args:
             input_ids (`torch.Tensor`):
-                `(B, T)` token ids.
+                `(B, T)` token IDs.
             attention_mask (`torch.Tensor`, *optional*):
-                `(B, T)`, 0 at padding.
+                `(B, T)` padding mask (`1` for tokens, `0` for padding).
             position_ids (`torch.Tensor`, *optional*):
-                `(B, T)` positions; see `StaticLMModel.forward`.
+                `(B, T)` position indices; see `StaticLMModel.forward`.
             cache (`Cache`, *optional*):
-                The Transformer's key and value cache, when it has one.
+                Key-value or `MixerCache` state from prior decoding steps.
             use_cache (`bool`, *optional*):
-                Return the cache. Unset, the Transformer's `use_cache` decides, except with `labels`: a training or
-                scoring step builds no cache unless `use_cache=True` asks for it.
+                Whether to return or update `cache`. Defaults to `False` when `labels` is provided, and otherwise
+                follows the backbone's `use_cache` setting.
             labels (`torch.Tensor`, *optional*):
-                `(B, T)` ids, usually `input_ids`. The loss shifts them: `logits[:, t]` is scored against
-                `labels[:, t + 1]`. `-100` is ignored.
+                `(B, T)` target token IDs (shifted internally so `logits[:, t]` predicts `labels[:, t + 1]`; `-100` is
+                ignored).
             token_type_ids (`torch.Tensor`, *optional*):
-                Not read (see `StaticLMModel.forward`). Named here so that `generate` accepts the tokenizer's full
-                output, as in `model.generate(**tokenizer(text, return_tensors='pt'))`.
+                Accepted and ignored so `model.generate(**tokenizer(text, return_tensors='pt'))` works directly.
             return_logits (`bool`, *optional*, defaults to `True`):
-                Return the logits. `StaticLMTrainer` sets it false in training, where only the loss is read:
-                accelerate converts every returned tensor to float32 under mixed precision, which for the
-                `(B, T, V)` logits costs as much as a third of a step.
+                Whether to include `logits` in the returned output. `StaticLMTrainer` passes `False` during mixed-
+                precision training when only `loss` is needed, avoiding an fp32 cast of the `(B, T, V)` tensor.
             **kwargs (`dict[str, Any]`, *optional*):
-                Passed to `StaticLMModel`.
+                Additional keyword arguments forwarded to `StaticLMModel`.
 
         Returns:
-            `CausalLMOutputWithPast`: `(B, T, V)` `logits` (`None` with `return_logits=False`) and, if `labels` is
-            given, the mean token cross-entropy `loss`.
+            `CausalLMOutputWithPast`: Output containing `(B, T, V)` `logits` (`None` when `return_logits=False`) and
+            mean next-token cross-entropy `loss` when `labels` is provided.
         """
         if labels is not None and use_cache is None:
             use_cache = False
@@ -1456,13 +1421,12 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
 
 
 class StaticLMForMaskedLM(StaticLMHeadModel):
-    """Masked language model: `StaticLMModel`, a transform and an output layer. `logits[:, t]` predicts token `t`.
+    """Masked language model combining `StaticLMModel`, a nonlinear head transform, and a vocabulary output layer.
 
-    The model for a bidirectional Transformer (`bert`, `modernbert`, ...) in `config.text_config`; its trained
-    `StaticLMModel` is a sentence encoder. As in the masked language model heads of transformers (BERT, RoBERTa,
-    ModernBERT), a dense layer, GELU and LayerNorm sit between the Transformer and the output layer, so the hidden
-    states that sentence-transformers pools need not be scores over the vocabulary themselves.
-    `config.output_embedding` decides the output layer, as in `StaticLMForCausalLM`.
+    Designed for bidirectional backbones (`bert`, `modernbert`, ...) in `config.text_config`; the trained
+    `StaticLMModel` body serves as a sentence encoder for `sentence-transformers`. Applies
+    `Linear -> GELU -> LayerNorm` between `last_hidden_state` and `lm_head` (configured by `config.output_embedding`),
+    predicting token `t` at `logits[:, t]`.
 
     Args:
         config (`StaticLMConfig`):
@@ -1470,7 +1434,7 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         static_table (`torch.Tensor`, *optional*):
             `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
         output_static_table (`torch.Tensor`, *optional*):
-            Separate table of the output layer; see `StaticLMForCausalLM`.
+            Separate output static table; see `StaticLMForCausalLM`.
     """
 
     # See StaticLMForCausalLM: the loss is a plain mean over the masked tokens of the batch.
@@ -1483,8 +1447,7 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         'output': ('transform', 'lm_head'),
     }
     masked_head_modules: ClassVar[tuple[str, ...]] = ('transform',)
-    """The modules this head holds beside `model` and `lm_head`, which `StaticLMForCausalLM` lacks. `from_pretrained`
-    tells the two heads' checkpoints apart by their weights."""
+    """Submodule names unique to the masked LM head, checked by `from_pretrained` to reject causal LM checkpoints."""
 
     def __init__(
         self,
@@ -1508,26 +1471,26 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         return_logits: bool = True,
         **kwargs: Any,
     ) -> MaskedLMOutput:
-        """Score every position's own token.
+        """Compute masked-token logits and optional cross-entropy loss.
 
         Args:
             input_ids (`torch.Tensor`):
-                `(B, T)` token ids, with some replaced by `[MASK]` (`DataCollatorForLanguageModeling`).
+                `(B, T)` token IDs with masked positions replaced (see `DataCollatorForLanguageModeling`).
             attention_mask (`torch.Tensor`, *optional*):
-                `(B, T)`, 0 at padding.
+                `(B, T)` padding mask (`1` for tokens, `0` for padding).
             position_ids (`torch.Tensor`, *optional*):
-                `(B, T)` positions; see `StaticLMModel.forward`.
+                `(B, T)` position indices; see `StaticLMModel.forward`.
             labels (`torch.Tensor`, *optional*):
-                `(B, T)` original ids at the masked positions and `-100` elsewhere. Not shifted.
+                `(B, T)` target token IDs at masked positions and `-100` elsewhere (unshifted).
             return_logits (`bool`, *optional*, defaults to `True`):
-                Return the logits; see `StaticLMForCausalLM.forward`.
+                Whether to include `logits` in the returned output; see `StaticLMForCausalLM.forward`.
             **kwargs (`dict[str, Any]`, *optional*):
-                Passed to `StaticLMModel`, which also takes the tokenizer's `token_type_ids`.
+                Additional keyword arguments forwarded to `StaticLMModel` (including `token_type_ids`).
 
         Returns:
-            `MaskedLMOutput`: `(B, T, V)` `logits` and, if `labels` is given, the mean cross-entropy `loss` over the
-            positions whose label is not `-100`. In training mode with `labels` and `config.score_masked_only`, the
-            `(N, V)` logits of those `N` positions alone, in row-major order.
+            `MaskedLMOutput`: Output containing `(B, T, V)` `logits` (or `(N, V)` at the `N` positions where
+            `labels != -100` when `self.training` and `config.score_masked_only` are `True`, or `None` when
+            `return_logits=False`) and mean cross-entropy `loss` when `labels` is provided.
         """
         out = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
         hidden = out.last_hidden_state
@@ -1547,19 +1510,17 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
 
 
 class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
-    """Text classification and regression: `StaticLMModel`, a pooled state, dropout and one linear layer.
+    """Sequence classification and regression model built on `StaticLMModel` with pooling, dropout, and a linear head.
 
-    The model to fine-tune a trained encoder (the body of `StaticLMForMaskedLM`) on a task such as GLUE.
-    `config.classifier_pooling` reads the text as the mean of its states over the tokens that are not padding, or as
-    the state of its first token; `config.classifier_dropout` is the dropout before the linear layer. The loss is
-    transformers' (`ForSequenceClassificationLoss`): with `config.num_labels` 1 a regression (mean squared error),
-    else cross-entropy over the classes, or binary cross-entropy for multi-label float labels, as
-    `config.problem_type` says. `from_pretrained` of a masked language model's checkpoint (or of the body alone) reads
-    its body and starts the classifier at random; transformers reports the masked head as unexpected weights.
+    Pools sequence hidden states via `config.classifier_pooling` (`'mean'` over non-padding tokens or `'cls'` at index
+    0), applies `config.classifier_dropout`, and projects to `config.num_labels`. Computes MSE regression loss when
+    `num_labels == 1` and single- or multi-label cross-entropy otherwise (`config.problem_type`). Calling
+    `from_pretrained` on a `StaticLMForMaskedLM` or `StaticLMModel` checkpoint loads the pretrained body and
+    initializes `classifier` randomly.
 
     Args:
         config (`StaticLMConfig`):
-            Model configuration, with `num_labels`.
+            Model configuration, including `num_labels`.
         static_table (`torch.Tensor`, *optional*):
             `(vocab_size, embedding_size)` preprocessed static table; see `StaticLMModel`.
     """
@@ -1591,22 +1552,24 @@ class StaticLMForSequenceClassification(StaticLMPreTrainedModel):
         labels: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> SequenceClassifierOutput:
-        """Score each text.
+        """Compute sequence classification or regression logits and optional loss.
 
         Args:
             input_ids (`torch.Tensor`):
-                `(B, T)` token ids of one text, or a pair, per row.
+                `(B, T)` token IDs for single sequences or sequence pairs.
             attention_mask (`torch.Tensor`, *optional*):
-                `(B, T)`, 0 at padding. Mean pooling leaves the padding out.
+                `(B, T)` padding mask (`1` for tokens, `0` for padding), used to exclude padding from `'mean'` pooling.
             position_ids (`torch.Tensor`, *optional*):
-                `(B, T)` positions; see `StaticLMModel.forward`.
+                `(B, T)` position indices; see `StaticLMModel.forward`.
             labels (`torch.Tensor`, *optional*):
-                `(B,)` class ids, or `(B,)` float targets with `num_labels` 1.
+                `(B,)` class indices, `(B,)` float regression targets (`num_labels == 1`), or `(B, num_labels)` multi-
+                label targets.
             **kwargs (`dict[str, Any]`, *optional*):
-                Passed to `StaticLMModel`, which also takes the tokenizer's `token_type_ids`.
+                Additional keyword arguments forwarded to `StaticLMModel` (including `token_type_ids`).
 
         Returns:
-            `SequenceClassifierOutput`: `(B, num_labels)` `logits` and, if `labels` is given, the `loss`.
+            `SequenceClassifierOutput`: Output containing `(B, num_labels)` `logits` and `loss` when `labels` is
+            provided.
         """
         out = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids, **kwargs)
         hidden = out.last_hidden_state

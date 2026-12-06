@@ -1,13 +1,12 @@
-# The lightest language model: the static table fixed at the input and at the output.
-# The output layer scores against the fixed static rows through a learned map, so only that map, the per-token
-# bias, the input projection and the Transformer are trained (1,082,456 values for this config, against
-# 16,069,208 for lm_baseline.yaml).
-# --config_overrides input_embedding=static_init trains a copy of the rows instead (8,641,624 trained values).
-# --config_overrides output_embedding=learned gives back the ordinary output layer.
-# For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
+# Compact causal language model with the static embedding table frozen at both the input and output layers.
+# Logits are computed against the frozen static rows through a learned linear projection and per-token bias,
+# leaving only 1,082,456 trainable parameters in this config (compared with 16,069,208 in lm_baseline.yaml).
+# Pass `--config_overrides input_embedding=static_init` to unfreeze a trainable copy of the table (8,641,624
+# trainable parameters), or `--config_overrides output_embedding=learned` to use a standard untied output head.
+# To train longer, scale `max_steps` and `lr_scheduler_kwargs.num_decay_steps` together.
 config_name: examples/config/model/lm_static_tied.json
 static_model_name_or_path: minishlab/potion-base-8M
-# WikiText-103 without special tokens, as in the preliminary experiment.
+# WikiText-103 without special tokens, matching the preliminary prototype.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
@@ -15,15 +14,15 @@ add_special_tokens: false
 output_dir: outputs/lm_static_tied
 seed: 0
 max_steps: 10000
-# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, as in the prototype.
+# Tokens per step = per_device_train_batch_size * world_size * gradient_accumulation_steps * block_size
+# = 64 * 1 * 1 * 512 = 32,768 tokens on one GPU.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (linear to 0). The stable length is what is left over.
+# Warmup 3%, stable 67% (inferred from remaining steps), linear decay to 0 over the final 30% (3,000 steps).
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -32,7 +31,8 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250
-# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
+# Disable the Trainer's per-step NaN/Inf loss check to avoid a host-device sync on every step
+# (see docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

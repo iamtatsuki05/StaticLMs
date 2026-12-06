@@ -1,12 +1,11 @@
-# Dev-set scoring of a language model trained on FineWeb
-# (examples/config/train/lm_baseline_fineweb.yaml): the first 4,033
-# blocks of 512 tokens of a held-out FineWeb file, which are its first 3,000 documents (the 3 batches of 1,000 that
-# group_texts cuts, each without its last partial block). streaming reads only those documents instead of
-# tokenizing the whole 2 GB file into the datasets cache.
+# Evaluate a FineWeb-trained causal language model (examples/config/train/lm_baseline_fineweb.yaml) on the first
+# 4,033 blocks of 512 tokens from a held-out FineWeb shard (the first 3,000 documents, grouped in three 1,000-doc
+# batches with trailing partial blocks dropped). Streaming reads only those documents instead of downloading and
+# caching the full 2 GB Parquet file.
 model_name_or_path: outputs/lm_baseline_fineweb
 validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
 streaming: true
-add_special_tokens: true  # as the model was trained (examples/config/train/)
+add_special_tokens: true  # match FineWeb training (wraps each document in [CLS] and [SEP])
 output_file: outputs/lm_baseline_fineweb/eval.json
 max_eval_samples: 4033
 per_device_eval_batch_size: 16

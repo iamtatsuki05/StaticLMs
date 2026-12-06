@@ -1,25 +1,25 @@
-# lm_baseline_fineweb.yaml on token block directories written by staticlm tokenize
-# (examples/config/tokenize/fineweb.yaml) instead of the text: the same blocks, read memory-mapped, so no datasets
-# cache is written. Several directories are read in the order given, as one stream; max_train_samples keeps its
-# first blocks.
+# Same run as lm_baseline_fineweb.yaml, reading pre-tokenized memory-mapped block directories written by
+# `staticlm tokenize` (examples/config/tokenize/fineweb.yaml) instead of raw Parquet text, avoiding any datasets
+# Arrow cache. Multiple directories are read sequentially as a single stream; max_train_samples slices from the
+# start of that stream.
 config_name: examples/config/model/lm_baseline.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_blocks: [data/token_blocks/fineweb_000]
-# Read only to evaluate during training (eval_strategy).
+# Read only when eval_strategy is enabled.
 validation_blocks: [data/token_blocks/fineweb_007]
 
 output_dir: outputs/lm_baseline_fineweb_blocks
 seed: 0
 num_train_epochs: 1
-# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU, about 21,500 steps.
+# Tokens per step = per_device_train_batch_size * world_size * gradient_accumulation_steps * block_size
+# = 64 * 1 * 1 * 512 = 32,768 tokens on one GPU (~21,500 steps per epoch).
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (linear to 0) of the epoch. The stable length is what is left over.
+# Warmup 3%, stable 67% (inferred from remaining steps), linear decay to 0 over the final 30% (~6,500 steps).
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -28,7 +28,8 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250
-# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
+# Disable the Trainer's per-step NaN/Inf loss check to avoid a host-device sync on every step
+# (see docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

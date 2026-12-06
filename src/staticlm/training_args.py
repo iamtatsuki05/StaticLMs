@@ -1,10 +1,5 @@
-"""`StaticLMTrainingArguments`: transformers' `TrainingArguments` with StaticLM's batch and optimizer options, and
-the batch-size arithmetic and DeepSpeed checks for multi-GPU training.
-
-The parallelism itself is the Trainer's: DDP when the script is started by `torchrun` or `accelerate launch`, and
-DeepSpeed ZeRO through `TrainingArguments.deepspeed`. This module only turns a global batch size into the per-device
-size and rejects DeepSpeed settings that would silently change the run.
-"""
+"""`StaticLMTrainingArguments`: extends `transformers.TrainingArguments` with global batch-size arithmetic, Muon and
+per-component learning-rate options, and DeepSpeed / tensor-parallel validation."""
 
 import math
 import os
@@ -97,36 +92,35 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`TrainingArguments` with StaticLM's batch and optimizer options.
-
-    `use_muon` trains the weight matrices with Muon (`muon_learning_rate`, `muon_momentum`) and the rest with `optim`.
+    """`transformers.TrainingArguments` with StaticLM's batch, schedule, and optimizer options.
 
     Args:
         lr_scheduler_type (`str` or `SchedulerType`, *optional*, defaults to `'warmup_stable_decay'`):
-            The Trainer's option, WSD by default in staticlm (`linear` in the Trainer); any transformers schedule
-            (`cosine`, `cosine_with_min_lr`, `linear`, ...) can be chosen. Without them in `lr_scheduler_kwargs`, WSD
-            decays linearly (`decay_type: linear`) over the last 30% of the steps (`num_decay_steps: 0.3`). Its
-            `num_decay_steps` is a number of steps, or, as a float below 1, a share of the training steps.
+            Learning-rate schedule name. Defaults to `'warmup_stable_decay'` (WSD) with linear decay over the final
+            30% of training steps (`decay_type='linear'`, `num_decay_steps=0.3` when omitted from
+            `lr_scheduler_kwargs`); `num_decay_steps` accepts either an integer step count or a float in `(0, 1)`
+            giving a fraction of total steps. Accepts any `transformers` schedule (`'cosine'`, `'cosine_with_min_lr'`,
+            `'linear'`, ...).
         global_batch_size (`int`, *optional*):
-            Blocks per optimizer step over all processes. Sets `per_device_train_batch_size` to
-            `global_batch_size / (data-parallel processes x gradient_accumulation_steps)`; leave
-            `per_device_train_batch_size` at its default when you set this.
+            Total blocks per optimizer step across all data-parallel processes. Sets `per_device_train_batch_size` to
+            `global_batch_size // (data_parallel_processes * gradient_accumulation_steps)`. Leave
+            `per_device_train_batch_size` unset when using `global_batch_size`.
         use_muon (`bool`, *optional*, defaults to `False`):
-            Update the `nn.Linear` and GPT-2 `Conv1D` weight matrices (all but the vocabulary projection) with
-            `torch.optim.Muon` and every other parameter with `optim`.
+            Optimize trainable 2D `nn.Linear` and GPT-2 `Conv1D` weight matrices (excluding vocabulary-sized
+            projections such as a `learned` `lm_head`) with `torch.optim.Muon`, while optimizing all remaining
+            parameters with `optim`.
         muon_learning_rate (`float`, *optional*, defaults to `1e-3`):
-            Peak learning rate of Muon (`lr` of `torch.optim.Muon`, whose default it takes); the schedule scales it like
-            `learning_rate`.
+            Peak learning rate for `torch.optim.Muon`, scaled by the same schedule factor as `learning_rate`.
         muon_momentum (`float`, *optional*, defaults to `0.95`):
-            Momentum of Muon.
+            Momentum coefficient for `torch.optim.Muon` in `[0, 1)`.
         learning_rate_multipliers (`dict[str, float]`, *optional*):
-            Train the parameters of each named component of the model (`input`, `body`, `output`; `classifier` in
-            place of `output` for sequence classification; kinds of the body's layers such as lfm2's `body.conv`)
-            at `learning_rate` times its multiplier, and under `use_muon` its matrices at `muon_learning_rate` times
-            it. The most specific name wins; the schedule scales every rate alike. A parameter no name covers keeps
-            the rate; an unknown name is an error.
+            Per-component learning-rate multipliers keyed by component name (`'input'`, `'body'`, `'output'`,
+            `'classifier'`, or per-layer subcomponents such as `'body.conv'` and `'body.rwkv7'`). Scales each matching
+            parameter's peak rate (`learning_rate`, or `muon_learning_rate` for Muon matrices) by the most specific
+            matching multiplier while keeping one shared schedule shape. Unknown or empty components raise
+            `ValueError`.
 
-    The other arguments are those of `transformers.TrainingArguments`.
+    All other arguments are inherited from `transformers.TrainingArguments`.
     """
 
     _argument_group_name: ClassVar[str] = 'training'
@@ -134,44 +128,44 @@ class StaticLMTrainingArguments(TrainingArguments):
     lr_scheduler_type: SchedulerType | str = field(
         default='warmup_stable_decay',
         metadata={
-            'help': "The Trainer's option, WSD by default in staticlm (linear in the Trainer); any transformers "
-            'schedule (cosine, cosine_with_min_lr, linear, ...) can be chosen. Without them in lr_scheduler_kwargs, '
-            'WSD decays linearly (decay_type: linear) over the last 30%% of the steps (num_decay_steps: 0.3). Its '
-            'num_decay_steps is a number of steps, or, as a float below 1, a share of the training steps.'
+            'help': 'Learning-rate schedule name. Defaults to warmup_stable_decay (WSD) with linear decay over the '
+            'final 30%% of training steps (decay_type: linear, num_decay_steps: 0.3 when omitted from '
+            'lr_scheduler_kwargs); num_decay_steps accepts an integer step count or a float in (0, 1) giving a '
+            'fraction of total steps. Any transformers schedule (cosine, cosine_with_min_lr, linear, ...) is accepted.'
         },
     )
 
     global_batch_size: int | None = field(
         default=None,
         metadata={
-            'help': 'Blocks per optimizer step over all processes. Sets per_device_train_batch_size to '
-            'global_batch_size / (data-parallel processes x gradient_accumulation_steps); leave '
-            'per_device_train_batch_size at its default when you set this.'
+            'help': 'Total blocks per optimizer step across all data-parallel processes. Sets '
+            'per_device_train_batch_size to global_batch_size / (data-parallel processes x '
+            'gradient_accumulation_steps); leave per_device_train_batch_size unset when setting this.'
         },
     )
     use_muon: bool = field(
         default=False,
         metadata={
-            'help': 'Update the nn.Linear and GPT-2 Conv1D weight matrices (all but the vocabulary projection) with '
-            'torch.optim.Muon and every other parameter with `optim`.'
+            'help': 'Optimize trainable 2D nn.Linear and GPT-2 Conv1D weight matrices (excluding vocabulary-sized '
+            'projections such as a learned lm_head) with torch.optim.Muon, and all remaining parameters with optim.'
         },
     )
     muon_learning_rate: float = field(
         default=1e-3,
         metadata={
-            'help': "Peak learning rate of Muon (torch.optim.Muon's lr, whose default it takes); the schedule scales it "
-            'like learning_rate.'
+            'help': 'Peak learning rate for torch.optim.Muon, scaled by the same schedule factor as learning_rate.'
         },
     )
-    muon_momentum: float = field(default=0.95, metadata={'help': 'Momentum of Muon.'})
+    muon_momentum: float = field(
+        default=0.95, metadata={'help': 'Momentum coefficient for torch.optim.Muon in [0, 1).'}
+    )
     learning_rate_multipliers: dict[str, float] | str | None = field(
         default=None,
         metadata={
-            'help': 'Train the parameters of each named component of the model (input, body, output; classifier in '
-            "place of output for sequence classification; kinds of the body's layers such as lfm2's body.conv) at "
-            'learning_rate times its multiplier, and under use_muon its matrices at muon_learning_rate times it, for '
-            'example {"input": 3}. The most specific name wins; the schedule scales every rate alike. A parameter no '
-            'name covers keeps the rate; an unknown name is an error.'
+            'help': 'Per-component learning-rate multipliers (such as {"input": 3.0}) keyed by component name '
+            '(input, body, output, classifier, or layer-kind subcomponents such as body.conv and body.rwkv7). Scales '
+            'learning_rate (and muon_learning_rate under use_muon) by the most specific matching multiplier while '
+            'sharing the same schedule.'
         },
     )
 
@@ -242,12 +236,12 @@ class StaticLMTrainingArguments(TrainingArguments):
         self.learning_rate_multipliers = {name: float(value) for name, value in multipliers.items()}
 
     def tensor_parallel_size(self) -> int:
-        """Processes that read one batch together, by which the world size is divided to get the data-parallel
-        processes for `global_batch_size`: `parallelism_config.tp_size`, 1 without it (see `staticlm.tensor_parallel`).
+        """Return the tensor-parallel group size (`parallelism_config.tp_size`, or `1` when unset).
+
+        Divides `world_size()` when computing data-parallel process count for `global_batch_size`.
 
         Raises:
-            ValueError: The DeepSpeed config sets `tensor_parallel.autotp_size` to anything but 1: StaticLM's tensor
-                parallelism is `parallelism_config.tp_size`, not DeepSpeed AutoTP.
+            ValueError: If the DeepSpeed config sets `tensor_parallel.autotp_size` to a value other than `1`.
         """
         tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
         if tensor_parallel != 1:

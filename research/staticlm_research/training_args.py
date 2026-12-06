@@ -1,5 +1,5 @@
-"""Training arguments of the research runs: the preliminary experiment's schedule and weight decay, and DeepSpeed
-AutoTP tensor parallelism."""
+"""Training arguments for research runs: custom learning-rate schedules, full-parameter weight decay, time-limited
+job resumption, auxiliary objectives, layer transplantation, and DeepSpeed AutoTP tensor parallelism."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -40,20 +40,19 @@ def check_autotp_config(deepspeed_config: dict[str, Any]) -> None:
 
 @dataclass
 class ResearchTrainingArguments(StaticLMTrainingArguments):
-    """`StaticLMTrainingArguments` with the options of the preliminary experiment and DeepSpeed AutoTP.
+    """`StaticLMTrainingArguments` extended with research training, evaluation, and DeepSpeed AutoTP options.
 
     `custom_lr_scheduler` selects a schedule from `staticlm_research.schedulers.CUSTOM_SCHEDULERS` (for example
-    `prelim_cosine`) in place of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
-    parameter instead of skipping biases and LayerNorm weights. `input_lr_multiplier` scales the rate of the input
-    layer's parameters. `downstream_eval_suite` scores a suite of
-    `staticlm_research.downstream` at the evaluation steps (every `downstream_eval_steps`-th step when set), and
-    `encoder_probe_steps` runs the probes of `staticlm_research.probes` on a masked language model.
-    `next_chunk_loss_weight` and `input_mask_rate` add the training-only objectives of `staticlm_research.objectives`.
-    `block_diffusion_size` trains a block-diffusion denoiser (`staticlm_research.block_diffusion`) in place of
-    next-token prediction.
-    `max_train_hours` splits a run into jobs of a time limit (`staticlm_research.train.train`), with a checkpoint
-    every `checkpoint_hours` against a job killed without warning. A DeepSpeed config with `tensor_parallel.autotp_size`
-    above 1 splits the Transformer blocks over that many processes, which then read one batch.
+    `prelim_cosine`) instead of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
+    parameter instead of skipping biases and LayerNorm weights. `input_lr_multiplier` scales the learning rate of the
+    input layer's parameters. `downstream_eval_suite` scores a benchmark suite from `staticlm_research.downstream` at
+    evaluation steps (every `downstream_eval_steps` steps when set), and `encoder_probe_steps` runs the probes in
+    `staticlm_research.probes` on a masked language model. `next_chunk_loss_weight` and `input_mask_rate` add the
+    auxiliary training objectives from `staticlm_research.objectives`. `block_diffusion_size` trains a block-diffusion
+    denoiser (`staticlm_research.block_diffusion`) instead of next-token prediction. `max_train_hours` splits a long
+    run across time-limited jobs (`staticlm_research.train.train`) and saves a checkpoint every `checkpoint_hours` so
+    an interrupted job can resume cleanly. A DeepSpeed config with `tensor_parallel.autotp_size` above 1 shards the
+    Transformer blocks across that many processes over a shared batch.
     """
 
     custom_lr_scheduler: str | None = field(
@@ -205,15 +204,17 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     # None rather than False, so that the recorded arguments of every other run stay as they were.
     freeze_transplant: bool | None = field(
         default=None,
-        metadata={'help': 'true: keep the layers taken with transplant_from as they are, out of the optimizer.'},
+        metadata={
+            'help': 'When true, freeze the layers copied by transplant_from and exclude them from the optimizer.'
+        },
     )
 
     # None rather than False, as freeze_transplant.
     transplant_layer_only: bool | None = field(
         default=None,
         metadata={
-            'help': 'true: take the first body layer alone from transplant_from, a donor whose input may be another '
-            '(its table and map are not taken; the map starts afresh).'
+            'help': 'When true, copy only the first body layer from transplant_from (allowing a donor with a different '
+            'input layer) and initialize the input map from scratch.'
         },
     )
 

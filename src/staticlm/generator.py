@@ -1,5 +1,5 @@
-"""Text generation with a selectable inference backend: `StaticLMGenerator` and the `GENERATION_BACKENDS` registry, and
-`StaticLMTextGenerator`, text in and text out with processing of your own around the tokenizer."""
+"""Text generation with selectable inference backends: `StaticLMGenerator`, the `GENERATION_BACKENDS` registry, and
+`StaticLMTextGenerator` for string-in/string-out generation with optional pre- and post-processing hooks."""
 
 import itertools
 from collections.abc import Callable
@@ -96,7 +96,7 @@ class TorchBackend:
 
 
 GENERATION_BACKENDS: dict[str, type[GenerationBackend]] = {'torch': TorchBackend, 'onnx': OnnxBackend}
-"""The backends `StaticLMGenerator.from_pretrained` accepts, by the name `backend` gives. Adding one is one entry."""
+"""Registry mapping backend names (`'torch'`, `'onnx'`) to `GenerationBackend` classes for `StaticLMGenerator`."""
 
 SAMPLING_DEFAULTS = {'do_sample': False, 'temperature': 1.0, 'top_k': 50, 'top_p': 1.0}
 """What `StaticLMForCausalLM.generate` uses for a sampling setting that neither the call nor the checkpoint's
@@ -143,20 +143,20 @@ refused rather than generated from differently."""
 
 
 class StaticLMGenerator:
-    """Generates text with a `StaticLMForCausalLM` checkpoint on a backend picked by name.
+    """Generate token sequences from a `StaticLMForCausalLM` checkpoint using a selectable inference backend.
 
-    The backend computes the next-token scores; the generator picks the tokens with numpy, so every backend picks
-    the same way for the same scores. Build it with `from_pretrained`.
+    Delegates next-token logit computation to `backend` and performs greedy or top-k/top-p sampling in NumPy so token
+    selection is identical across backends for equal logits. Instantiate via `from_pretrained`.
 
     Args:
         backend (`GenerationBackend`):
-            The backend that scores the next token.
+            Inference backend computing next-token logits.
         generation_config (`GenerationConfig`):
-            The checkpoint's generation config, for its `eos_token_id`, `pad_token_id` and sampling settings.
-        max_positions (`int`, *optional*):
-            The Transformer's `max_position_embeddings`; `None` for a Transformer without one, which has no limit.
+            Model generation configuration providing `eos_token_id`, `pad_token_id`, and default sampling parameters.
+        max_positions (`int` or `None`):
+            Backbone `max_position_embeddings`, or `None` when unbounded.
         config (`PreTrainedConfig`, *optional*):
-            The checkpoint's config, for what `StaticLMTextGenerator` puts before a prompt (`text_start_token_id`).
+            Model configuration read by `StaticLMTextGenerator` for `text_start_token_id`.
     """
 
     def __init__(
@@ -181,33 +181,30 @@ class StaticLMGenerator:
         revision: str | None = None,
         token: str | bool | None = None,
     ) -> Self:
-        """Load a saved `StaticLMForCausalLM` from a local directory or a Hugging Face Hub repository.
+        """Load a saved `StaticLMForCausalLM` checkpoint from a local directory or Hugging Face Hub repository.
 
         Args:
             model_name_or_path (`str`):
-                A directory written by `save_pretrained`, or a Hub repository id.
+                Local directory written by `save_pretrained`, or Hub repository ID.
             backend (`str`, *optional*, defaults to `'torch'`):
-                A key of `GENERATION_BACKENDS`: `torch` (the default) runs the model in PyTorch, `onnx` runs the model
-                exported to ONNX in ONNX Runtime (`pip install 'staticlm[onnx]'`).
+                Key in `GENERATION_BACKENDS`: `'torch'` runs PyTorch eager inference, and `'onnx'` runs ONNX Runtime
+                (`pip install 'staticlm[onnx]'`).
             model_kwargs (`dict[str, Any]`, *optional*):
-                Keyword arguments of the backend's `from_pretrained`. For `torch`, those of
-                `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `quantize`, `provider`,
-                `provider_options`, `session_options`, `export` and `num_threads` (see `OnnxBackend.from_pretrained`),
-                and for a model of the RWKV-7 body (`mixer_body`), which `onnx` runs on `RecurrentOnnxBackend`, the
-                same without `file_name`, `quantize` being `'output'` only.
-                `quantize` (`'output'` or `'linear'`) runs the int8 graph of `export_dynamic_quantized_onnx_model`,
-                quantizing in memory when the file is missing. `num_threads` defaults to the smaller of 4 and the CPUs
-                the process may use; `0` takes ONNX Runtime's default. `session_options`, an
-                `onnxruntime.SessionOptions`, are used as given, in place of `num_threads` and its default.
+                Keyword arguments forwarded to the backend's `from_pretrained`. For `'torch'`, accepts
+                `StaticLMForCausalLM.from_pretrained` kwargs; for `'onnx'`, accepts `file_name`, `quantize`
+                (`'output'` or `'linear'`), `provider`, `provider_options`, `session_options`, `export`, and
+                `num_threads` (defaults to `min(4, usable_cpus)`; `0` uses ONNX Runtime default threading, and passing
+                `session_options` uses those options verbatim). RWKV-7 (`mixer_body`) checkpoints automatically load
+                via `RecurrentOnnxBackend`, which accepts the same options except `file_name` and restricts `quantize`
+                to `'output'`.
             revision (`str`, *optional*):
-                The Hub revision (branch, tag or commit).
+                Hub branch, tag, or commit hash.
             token (`str` or `bool`, *optional*):
-                The Hub token.
+                Hub authentication token.
 
         Raises:
-            ValueError: `backend` is not a key of `GENERATION_BACKENDS`, or the checkpoint's generation config sets
-                something the generator does not apply (`UNSUPPORTED_GENERATION_SETTINGS`), such as
-                `repetition_penalty`.
+            ValueError: If `backend` is unknown, or if the checkpoint's `generation_config.json` enables unsupported
+                decoding options (`UNSUPPORTED_GENERATION_SETTINGS`, such as `repetition_penalty` or `num_beams`).
         """
         if backend not in GENERATION_BACKENDS:
             raise ValueError(f'backend must be one of {sorted(GENERATION_BACKENDS)}, got {backend!r}')
@@ -258,45 +255,43 @@ class StaticLMGenerator:
         seed: int | None = None,
         attention_mask: Any = None,
     ) -> np.ndarray:
-        """Continue each row of `input_ids` by up to `max_new_tokens` tokens.
+        """Append up to `max_new_tokens` generated tokens to each sequence in `input_ids`.
 
-        A sampling setting left `None` comes from the checkpoint's generation config, else from transformers'
-        default (`SAMPLING_DEFAULTS`), as in `StaticLMForCausalLM.generate`: greedy unless `do_sample`, and
-        `top_k=50` when sampling. With `do_sample`, the scores are divided by `temperature`, cut to the `top_k` highest
-        (0 keeps all; ties with the `top_k`-th are kept) and to the fewest whose probabilities sum to at least `top_p`
-        (ties with the last one kept are kept too), then sampled with numpy's generator seeded by `seed`. The
-        samples differ from those of `generate`, which draws with torch.
+        Unset sampling parameters fall back to `self.generation_config` and then `SAMPLING_DEFAULTS`
+        (`do_sample=False`, `temperature=1.0`, `top_k=50`, `top_p=1.0`). When `do_sample=True`, logits are scaled by
+        `temperature`, filtered to the top `top_k` values (`0` keeps all; ties at the boundary are retained) and
+        nucleus `top_p` cumulative probability (ties at the boundary are retained), and sampled with a NumPy RNG
+        seeded by `seed`. Sampled sequences differ from `StaticLMForCausalLM.generate`, which samples with PyTorch.
 
         Args:
             input_ids (`np.ndarray`):
-                `(B, T)` token ids, a numpy array or anything `np.asarray` takes (a CPU tensor, a list). The rows of a
-                batch must have the same length, without padding.
+                `(B, T)` unpadded token IDs of uniform length (accepts any array-like convertible via `np.asarray`).
             max_new_tokens (`int`):
-                Number of tokens to add, at least 1.
+                Maximum number of tokens to generate (`>= 1`).
             do_sample (`bool`, *optional*):
-                Sample instead of taking the highest score.
+                Sample from the filtered distribution instead of greedy argmax decoding.
             temperature (`float`, *optional*):
-                Divides the scores before sampling.
+                Softmax temperature divisor (`> 0` when sampling).
             top_k (`int`, *optional*):
-                Sample among this many highest scores; 0 for all.
+                Keep this many highest-scoring tokens before sampling (`0` disables top-k filtering).
             top_p (`float`, *optional*):
-                Sample among the fewest tokens whose probabilities sum to at least this; 1 for all.
+                Keep the smallest set of top tokens whose cumulative probability reaches `top_p` (`1.0` keeps all).
             eos_token_id (`int` or `list[int]`, *optional*):
-                Token(s) that end a row. Defaults to the checkpoint's generation config.
+                End-of-sequence token ID(s); defaults to `self.generation_config.eos_token_id`.
             seed (`int`, *optional*):
-                Seed of the sampling generator.
+                Seed for the NumPy sampling generator.
             attention_mask (`np.ndarray`, *optional*):
-                `(B, T)` mask from the tokenizer, checked to be all ones.
+                `(B, T)` mask verified to contain all ones (padded batches are rejected).
 
         Returns:
-            `np.ndarray`: `(B, T + n)` int64, `input_ids` and the `n <= max_new_tokens` new tokens. A row that ended
-            with an end token is filled with the pad token (or the first end token) until every row has ended or `n`
-            reaches `max_new_tokens`, as `generate` does.
+            `np.ndarray`: `(B, T + n)` int64 array containing `input_ids` followed by `n <= max_new_tokens` generated
+            tokens. Sequences that hit an EOS token early are padded with `pad_token_id` (or the first EOS ID) until
+            all sequences finish or `max_new_tokens` is reached.
 
         Raises:
-            ValueError: `input_ids` is not a non-empty 2-D array, `attention_mask` has a 0 (a padded batch),
-                `max_new_tokens` is below 1, a sampling setting is out of range, or the prompt and the new tokens need
-                more positions than the Transformer's `max_position_embeddings` (if it has one).
+            ValueError: If `input_ids` is not a non-empty 2D array, `attention_mask` contains zeros, `max_new_tokens`
+                is less than 1, sampling parameters are out of range, or `T + max_new_tokens - 1` exceeds
+                `self.max_positions`.
         """
         ids = np.asarray(input_ids, dtype=np.int64)
         if ids.ndim != 2 or ids.size == 0:
@@ -316,7 +311,7 @@ class StaticLMGenerator:
             seed=seed,
         )
         length = ids.shape[1]
-        # The last new token is returned, not fed back, so it takes no position.
+        # The final generated token requires no extra forward pass, so max_positions covers length + max_new_tokens - 1.
         if self.max_positions is not None and length + max_new_tokens - 1 > self.max_positions:
             raise ValueError(
                 f'{length} prompt tokens and {max_new_tokens} new tokens need {length + max_new_tokens - 1} '
@@ -343,12 +338,13 @@ class StaticLMGenerator:
         eos_token_id: int | list[int] | None = None,
         seed: int | None = None,
     ) -> 'Decoding':
-        """The token picking of `generate` for a batch of `rows` rows, apart from the backend that scores them, so
-        that a caller that scores the rows otherwise (`staticlm serve` with continuous batching) picks the same
-        tokens. The arguments are those of `generate`.
+        """Create a `Decoding` state machine for `rows` sequences using the same sampling rules as `generate`.
+
+        Decouples token selection from logit computation so external batch schedulers (such as continuous batching in
+        `staticlm serve`) produce identical token choices.
 
         Raises:
-            ValueError: `max_new_tokens` is below 1, or a sampling setting is out of range.
+            ValueError: If `max_new_tokens < 1` or any sampling parameter is out of range.
         """
         if max_new_tokens < 1:
             raise ValueError(f'max_new_tokens must be at least 1, got {max_new_tokens}')
@@ -368,14 +364,16 @@ class StaticLMGenerator:
         return Decoding(rows, max_new_tokens, warpers, eos_ids, pad, np.random.default_rng(seed))
 
     def end_ids(self, eos_token_id: int | list[int] | None = None) -> np.ndarray:
-        """The end tokens as an int64 array: `eos_token_id`, else the checkpoint's generation config's."""
+        """Resolve stopping token IDs as a 1D int64 array from `eos_token_id` or `self.generation_config`."""
         eos = self.generation_config.eos_token_id if eos_token_id is None else eos_token_id
         return np.array([] if eos is None else np.atleast_1d(eos), dtype=np.int64)
 
     def continuations(self, rows: list[list[int]], *, max_new_tokens: int, **generate_kwargs: Any) -> list[np.ndarray]:
-        """The new tokens of each of `rows`, up to and including its first end token if it reached one. The rows of
-        one length go through `generate` as one batch, so a seed draws for them together. `generate_kwargs` are the
-        other arguments of `generate`."""
+        """Generate continuation token IDs for variable-length `rows`, truncated through each sequence's first EOS ID.
+
+        Groups prompts of equal token length into single `generate` batches so seeded sampling is shared within each
+        length group. Forwards `generate_kwargs` to `generate`.
+        """
         ends = self.end_ids(generate_kwargs.get('eos_token_id'))
         new: list[np.ndarray] = [np.empty(0, dtype=np.int64)] * len(rows)
         for length, indices in by_length(rows).items():
@@ -411,31 +409,31 @@ Postprocess = Callable[[str, str], str]
 
 
 class StaticLMTextGenerator:
-    """Generates text from text: a `StaticLMGenerator` with its tokenizer, and text processing of your own before
-    tokenizing and after decoding. `staticlm serve` runs its requests through it.
+    """High-level string-to-string generator pairing `StaticLMGenerator` with its tokenizer and optional text hooks.
 
-    A prompt goes through `preprocess`, then the tokenizer without special tokens; the model continues it; the new
-    tokens up to the end token are decoded as what they add to the decoded prompt (with `skip_special_tokens`, the
-    tokenizer's decoder and its clean-up), and that text goes through `postprocess`. Without `preprocess` and
-    `postprocess`, the text is that of the generation guide's tokenizer and `generate` calls.
+    Applies `preprocess` to each prompt, tokenizes without trailing end tokens (prepending `start_ids` when trained
+    with a start-of-text token), generates continuations, decodes only the newly generated suffix relative to the
+    prompt (handling subword prefix spacing such as WordPiece `##`), and passes `(raw_prompt, completion)` through
+    `postprocess`. Powers completion requests in `staticlm serve`.
 
     Args:
         generator (`StaticLMGenerator`):
-            The loaded model.
+            Loaded token-level generator.
         tokenizer (`PreTrainedTokenizerBase`):
-            Its tokenizer.
+            Tokenizer matching `generator`.
         preprocess (`Callable[[str], str]`, *optional*):
-            Called on each prompt; returns the text to tokenize.
+            Transforms each input prompt string prior to tokenization.
         postprocess (`Callable[[str, str], str]`, *optional*):
-            Called as `postprocess(prompt, completion)` on each completion, with the prompt as given; returns the
-            completion.
+            Called as `postprocess(prompt, completion)` with the original un-preprocessed prompt and decoded
+            continuation string; returns the final completion string.
         add_start_token (`bool`, *optional*):
-            Whether to put the token the tokenizer puts before a text before every prompt. Unset, the model's
-            config decides (`text_start_token_id`, which `staticlm train` records); a model without that record is
-            refused, and needs `True` if it was trained with `add_special_tokens` true, `False` otherwise.
+            Prepend the tokenizer's start-of-text token (such as `[CLS]` for potion tokenizers) to every prompt. When
+            `None`, reads `text_start_token_id` from `generator.config` (recorded by `staticlm train`); checkpoints
+            without that field require passing `True` (if trained with `add_special_tokens=True`) or `False`.
 
     Raises:
-        ValueError: As `staticlm.special_tokens.prompt_start_ids`.
+        ValueError: If `add_start_token` is `None` and `generator.config` lacks `text_start_token_id`, or if
+            `add_start_token=True` and the tokenizer defines no start token.
     """
 
     def __init__(
@@ -450,8 +448,7 @@ class StaticLMTextGenerator:
         self.generator, self.tokenizer = generator, tokenizer
         self.preprocess, self.postprocess = preprocess, postprocess
         self.start_ids = prompt_start_ids(generator.config, tokenizer, add_start_token)
-        """What `encode` puts before every prompt (`staticlm.special_tokens.prompt_start_ids`): the token every
-        training text began with, `[CLS]` for the potion tokenizers, or nothing."""
+        """Leading token IDs prepended to every prompt by `encode` (for example `[CLS]`, or `[]` when none)."""
 
     @classmethod
     def from_pretrained(
@@ -466,8 +463,7 @@ class StaticLMTextGenerator:
         postprocess: Postprocess | None = None,
         add_start_token: bool | None = None,
     ) -> Self:
-        """Load the model with `StaticLMGenerator.from_pretrained`, which takes the arguments of the same names, and
-        its tokenizer with `AutoTokenizer.from_pretrained`."""
+        """Load both `StaticLMGenerator` and `AutoTokenizer` from `model_name_or_path`."""
         generator = StaticLMGenerator.from_pretrained(
             model_name_or_path, backend=backend, model_kwargs=model_kwargs, revision=revision, token=token
         )
@@ -477,11 +473,10 @@ class StaticLMTextGenerator:
         )
 
     def encode(self, prompts: list[str]) -> list[list[int]]:
-        """The token ids of each prompt after `preprocess`, as a training text begins: `start_ids`, then the prompt's
-        tokens, without the end token that the tokenizer would put after a text.
+        """Preprocess and tokenize `prompts`, prepending `self.start_ids` without appending end-of-text tokens.
 
         Raises:
-            TypeError: `preprocess` returned something other than a `str`.
+            TypeError: If `preprocess` returns a non-`str` value.
         """
         if self.preprocess is not None:
             prompts = [_checked(self.preprocess, 'preprocess', self.preprocess(prompt)) for prompt in prompts]
@@ -489,11 +484,10 @@ class StaticLMTextGenerator:
         return [[*self.start_ids, *row] for row in ids]
 
     def decode(self, prompt: str, prompt_ids: list[int], new_ids: list[int]) -> str:
-        """The text that `new_ids`, without an end token, add to `prompt_ids`, after `postprocess`. `prompt` is the
-        prompt as given to `encode`.
+        """Decode `new_ids` (excluding any stopping EOS token) as a continuation of `prompt_ids` and run `postprocess`.
 
         Raises:
-            TypeError: `postprocess` returned something other than a `str`.
+            TypeError: If `postprocess` returns a non-`str` value.
         """
         # Decoded alone, a WordPiece continuation loses the space before it and keeps the ## of a word piece.
         before, whole, alone = self.tokenizer.batch_decode(
@@ -506,19 +500,20 @@ class StaticLMTextGenerator:
         return _checked(self.postprocess, 'postprocess', self.postprocess(prompt, text))
 
     def __call__(self, prompts: str | list[str], *, max_new_tokens: int, **generate_kwargs: Any) -> list[str]:
-        """The completion of each prompt, without the prompt: what `staticlm serve` returns as a choice's `text`.
+        """Generate decoded continuation strings (excluding the prompt text) for `prompts`.
 
         Args:
             prompts (`str` or `list[str]`):
-                The prompts, which `encode` tokenizes.
+                Single prompt string or list of prompt strings.
             max_new_tokens (`int`):
-                The most tokens to add to each prompt.
+                Maximum number of tokens to generate per prompt.
             generate_kwargs:
-                The other arguments of `StaticLMGenerator.generate`: `do_sample`, `temperature`, `top_k`, `top_p`,
-                `eos_token_id` and `seed`. The prompts of one token length are generated as one batch.
+                Sampling and stopping keyword arguments forwarded to `StaticLMGenerator.generate` (`do_sample`,
+                `temperature`, `top_k`, `top_p`, `eos_token_id`, `seed`). Prompts with equal token counts are batched
+                together.
 
         Returns:
-            `list[str]`: one completion per prompt, in order.
+            `list[str]`: One decoded continuation per input prompt, in input order.
         """
         prompts = [prompts] if isinstance(prompts, str) else prompts
         rows = self.encode(prompts)

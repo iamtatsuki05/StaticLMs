@@ -1,8 +1,10 @@
 # StaticLM
 
-The language model (`StaticLMForCausalLM`) is an ordinary causal language model over long blocks of text, whose Transformer is any Hugging Face model (GPT-2 by default) fed through `inputs_embeds`. Its input embedding is either learned (the baseline) or the fixed static table, alone or with a small learned table. The masked language model (`StaticLMForMaskedLM`) puts the same input embedding in front of a bidirectional Transformer such as BERT or ModernBERT; its trained body is a sentence encoder for sentence-transformers, and `StaticLMForSequenceClassification` fine-tunes it on a classification or regression task. Each model is a Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` / `from_pretrained`, works with `AutoModelForCausalLM` or, for the masked language model, `AutoModelForMaskedLM` (the body of either also with `AutoModel`, and with a new classifier with `AutoModelForSequenceClassification`), and trains with `transformers.Trainer`.
+`StaticLMForCausalLM` is a causal language model over token blocks that pairs a StaticLM input and output layer with any Hugging Face Transformer backbone (`gpt2` by default) via `inputs_embeds`. You can configure its input embedding as a standard learned table (the baseline) or build it on a frozen static embedding table, alone or combined with a narrow trainable table. `StaticLMForMaskedLM` places the same input embedding in front of a bidirectional encoder such as BERT or ModernBERT; its trained `StaticLMModel` body loads into `sentence-transformers` as a sentence encoder, and `StaticLMForSequenceClassification` fine-tunes it on classification or regression tasks.
 
-To build a new model, start from a model2vec model with `from_model2vec`: its embedding matrix becomes the static table, which sets `vocab_size` and `embedding_size`. The other keywords are `StaticLMConfig` fields ([Quickstart](../quickstart.md#python-api)).
+Every model class inherits from Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` and `from_pretrained`, trains with `transformers.Trainer`, and integrates with `AutoModel` (`AutoModelForCausalLM`, `AutoModelForMaskedLM`, `AutoModelForSequenceClassification`, and `AutoModel` for the headless body).
+
+To construct a fresh model from a model2vec checkpoint, call `from_model2vec`. StaticLM reads the model2vec matrix as the static table to set `vocab_size` and `embedding_size`, and forwards remaining keyword arguments to `StaticLMConfig` (see [Quickstart](../quickstart.md#python-api)).
 
 ```python
 from transformers import AutoTokenizer
@@ -33,7 +35,7 @@ AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 
 ## StaticLMModel
 
-Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`).
+Headless encoder/decoder body combining the static table, `input_embedding`, and Transformer `text_model`. Inherits {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model` from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>`.
 
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMModel
@@ -43,7 +45,7 @@ Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedMod
 
 ## StaticLMForCausalLM
 
-Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`) and from transformers' `GenerationMixin`, which gives it `generate`.
+Causal language model adding `lm_head` on top of `StaticLMModel`. Inherits {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model` from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>`, and `generate` from Hugging Face's `GenerationMixin`.
 
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMForCausalLM
@@ -53,7 +55,7 @@ Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedMod
 
 ## StaticLMForMaskedLM
 
-Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`).
+Masked language model adding `lm_head` on top of `StaticLMModel` for bidirectional encoders. Inherits {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model` from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>`.
 
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMForMaskedLM
@@ -63,7 +65,7 @@ Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedMod
 
 ## StaticLMForSequenceClassification
 
-Inherits from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>` (see there for {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model`).
+Sequence classification and regression head on top of `StaticLMModel`. Inherits {py:meth}`~staticlm.StaticLMPreTrainedModel.from_model2vec` and {py:meth}`~staticlm.StaticLMPreTrainedModel.to_static_model` from {py:class}`StaticLMPreTrainedModel <staticlm.StaticLMPreTrainedModel>`.
 
 ```{eval-rst}
 .. autoclass:: staticlm.StaticLMForSequenceClassification

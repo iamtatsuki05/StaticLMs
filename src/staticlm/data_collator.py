@@ -83,22 +83,23 @@ def _pad_token_id(tokenizer: PreTrainedTokenizerBase) -> int:
 
 @dataclass
 class PackedCausalLMCollator:
-    """Batch packed rows for a causal language model: `_packed_batch` and `labels`.
+    """Collate packed causal LM rows (`input_ids` and `seq_lengths`) into right-padded batches with `document_ids`.
 
-    The labels are the `input_ids`, with -100 at the padding and, with `mask_document_starts`, at the first token of
-    every document, which the last token of the previous document would otherwise be scored on predicting.
+    Expands each row's `seq_lengths` into per-token `document_ids` (`-1` at padding) and sets `labels` to `input_ids`
+    with `-100` at padding positions (and at document starts when `mask_document_starts=True`, preventing cross-
+    document boundary predictions).
 
-    Only a `static_lm` model reads `document_ids`. Any other model drops them without a word and attends across the
-    documents of a row.
+    Requires a `static_lm` model: standard `transformers` models ignore `document_ids` and attend across packed
+    documents.
 
     Args:
         tokenizer (`PreTrainedTokenizerBase`):
-            The tokenizer the rows were made with, for its pad token.
+            Tokenizer used to create the packed rows; must define `pad_token_id`.
         mask_document_starts (`bool`, *optional*, defaults to `True`):
-            Set the label of the first token of every document to -100.
+            Set `labels` to `-100` on the first token of every packed document.
 
     Raises:
-        ValueError: The tokenizer has no pad token.
+        ValueError: If `tokenizer.pad_token_id` is `None`.
     """
 
     tokenizer: PreTrainedTokenizerBase
@@ -120,24 +121,25 @@ class PackedCausalLMCollator:
 
 @dataclass
 class PackedMaskedLMCollator:
-    """Batch packed rows for a masked language model: `_packed_batch`, with tokens masked and labelled by
-    `DataCollatorForLanguageModeling`, which finds the special tokens (padding among them) through the tokenizer and
-    never masks them.
+    """Collate packed masked LM rows (`input_ids` and `seq_lengths`) into right-padded batches with `document_ids`.
 
-    Only a `static_lm` model reads `document_ids`. Any other model drops them without a word and attends across the
-    documents of a row.
+    Expands each row's `seq_lengths` into per-token `document_ids` (`-1` at padding) and, when `mlm=True`, applies
+    `DataCollatorForLanguageModeling` token masking (leaving special tokens and padding unmasked).
+
+    Requires a `static_lm` model: standard `transformers` models ignore `document_ids` and attend across packed
+    documents.
 
     Args:
         tokenizer (`PreTrainedTokenizerBase`):
-            The tokenizer the rows were made with, for its pad token and its special tokens.
+            Tokenizer used to create the packed rows; must define `pad_token_id` and `mask_token_id`.
         mlm_probability (`float`, *optional*, defaults to `0.15`):
-            The share of tokens to mask, passed to `DataCollatorForLanguageModeling`.
+            Fraction of non-special tokens selected for masking by `DataCollatorForLanguageModeling`.
         mlm (`bool`, *optional*, defaults to `True`):
-            Mask the rows; without it, the rows unmasked and without labels, which `StaticLMTrainer` masks in
-            training (`unmasked_collator`, `mask_tokens`).
+            Apply token masking and build `labels` inside `__call__`. `StaticLMTrainer` sets `mlm=False` on the
+            training dataloader so masking runs deterministically per step on device.
 
     Raises:
-        ValueError: The tokenizer has no pad token.
+        ValueError: If `tokenizer.pad_token_id` is `None`.
     """
 
     tokenizer: PreTrainedTokenizerBase
