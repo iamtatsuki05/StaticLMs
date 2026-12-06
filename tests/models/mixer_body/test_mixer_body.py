@@ -1,4 +1,5 @@
-"""The RWKV-7 body (`mixer_body`) as staticlm holds it: a saved model loads with staticlm alone."""
+"""The RWKV-7 body (`mixer_body`) as staticlm holds it: a saved model loads with staticlm alone, and generates one
+token at a time from a carried state (`MixerCache`) as its whole-sequence forward scores."""
 
 import json
 import subprocess
@@ -6,13 +7,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.mixer_body import MixerStep
+from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMGenerator, StaticLMTextGenerator
+from staticlm.models.mixer_body import MixerCache, MixerStep
+from tests.test_text_generator import _guide
 from tests.text_configs import SMALL_RWKV7
+from tests.text_data import save_tokenizer
 
 V, D = 13, 4
 
@@ -139,3 +143,116 @@ def test_learning_rate_multipliers_name_the_rwkv7_layers() -> None:
     config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7)
     modules = StaticLMForCausalLM(config, torch.randn(V, D)).component_modules()
     assert modules['body.rwkv7'] == ('model.text_model.layers.0', 'model.text_model.layers.1')
+
+
+def _random_model(**text: object) -> StaticLMForCausalLM:
+    """A model whose every parameter is moved off its initialisation: RWKV-7 starts many at exact zeros and ones
+    (the output maps at zero), which would make each layer pass its input through and hide a wrong state."""
+    torch.manual_seed(0)
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7 | text)
+    model = StaticLMForCausalLM(config, torch.randn(V, D)).eval()
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(torch.randn_like(p) * 0.3)
+    return model
+
+
+def _cached_scores(model: StaticLMForCausalLM, ids: torch.Tensor, cuts: list[int]) -> torch.Tensor:
+    """The scores of `ids` read in calls that end at `cuts` (and at the end), each call continuing the state."""
+    cache, scores = MixerCache(), []
+    with torch.no_grad():
+        for start, end in zip([0, *cuts], [*cuts, ids.shape[1]], strict=True):
+            hidden = model.model(ids[:, start:end], cache=cache, use_cache=True).last_hidden_state
+            scores.append(model.lm_head(hidden, model.output_table))
+    assert cache.get_seq_length() == ids.shape[1]
+    return torch.cat(scores, dim=1)
+
+
+@pytest.mark.parametrize(
+    'cuts',
+    [[21, 22, 23, 24, 25], [21, 40], [1, 2, 3, 19]],
+    ids=['prompt-then-one-by-one', 'two-prompts', 'one-by-one-then-prompt'],
+)
+def test_scores_from_a_carried_state_are_those_of_the_whole_sequence(cuts: list[int]) -> None:
+    # 21 and 19 positions: neither a multiple of the recurrence's chunks of 16.
+    model = _random_model()
+    ids = torch.randint(0, V, (2, 45), generator=torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        expected = model(ids).logits
+
+    got = _cached_scores(model, ids, cuts)
+
+    assert expected.abs().max() > 1  # scores that a pass-through body would not give
+    torch.testing.assert_close(got, expected, rtol=1e-4, atol=1e-5)
+
+
+def test_each_row_of_a_batch_continues_as_it_would_alone() -> None:
+    model = _random_model()
+    ids = torch.randint(0, V, (3, 30), generator=torch.Generator().manual_seed(2))
+
+    batch = _cached_scores(model, ids, [17, 18])
+
+    for row in range(3):
+        torch.testing.assert_close(batch[row : row + 1], _cached_scores(model, ids[row : row + 1], [17, 18]))
+
+
+def test_the_torch_generator_picks_the_greedy_tokens_of_the_step_and_of_generate(tmp_path: Path) -> None:
+    model = _random_model()
+    model.save_pretrained(tmp_path)
+    ids = torch.randint(0, V, (2, 21), generator=torch.Generator().manual_seed(3))
+    step = MixerStep(model)
+    with torch.no_grad():
+        states = step.initial_states(2)
+        for t in range(ids.shape[1]):
+            out = step(ids[:, t : t + 1], *states)
+            states = list(out[1:])
+        stepped = []
+        for _ in range(20):
+            stepped.append(out[0].argmax(-1))
+            out = step(stepped[-1][:, None], *states)
+            states = list(out[1:])
+        rereading = model.generate(
+            ids, attention_mask=torch.ones_like(ids), max_new_tokens=20, do_sample=False, use_cache=False
+        )
+
+    out_ids = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=20)
+
+    np.testing.assert_array_equal(out_ids[:, 21:], torch.stack(stepped, 1).numpy())
+    np.testing.assert_array_equal(out_ids, rereading.numpy())
+    assert len(set(out_ids[:, 21:].ravel().tolist())) > 1
+
+
+def test_generate_with_a_cache_is_refused_with_the_supported_generator_named() -> None:
+    model = _random_model()
+    ids = torch.zeros(1, 3, dtype=torch.long)
+    with pytest.raises(ValueError, match="generate with staticlm.StaticLMGenerator .backend 'torch'.*use_cache=False"):
+        model.generate(ids, max_new_tokens=2, do_sample=False, use_cache=True)
+
+
+def test_a_carried_state_is_not_advanced_without_use_cache() -> None:
+    model, cache = _random_model(), MixerCache()
+    with torch.no_grad(), pytest.raises(ValueError, match='only with use_cache=True'):
+        model.model(torch.zeros(1, 3, dtype=torch.long), cache=cache, use_cache=False)
+    assert cache.get_seq_length() == 0
+
+
+def test_positions_past_the_limit_are_refused_with_a_carried_state() -> None:
+    model = _random_model(max_position_embeddings=16)
+    cache = MixerCache()
+    with torch.no_grad():
+        model.model(torch.zeros(1, 10, dtype=torch.long), cache=cache, use_cache=True)
+        model.model(torch.zeros(1, 6, dtype=torch.long), cache=cache, use_cache=True)
+        with pytest.raises(ValueError, match='needs 17 positions, but the Transformer has max_position_embeddings=16'):
+            model.model(torch.zeros(1, 1, dtype=torch.long), cache=cache, use_cache=True)
+
+
+def test_the_text_generator_needs_add_start_token_for_a_model_of_the_research_trainer(tmp_path: Path) -> None:
+    # The research trainer records no text_start_token_id: the caller says whether its texts began with [CLS].
+    _random_model().save_pretrained(tmp_path)
+    save_tokenizer(tmp_path, V)
+    with pytest.raises(ValueError, match='records no text_start_token_id.*pass add_start_token true'):
+        StaticLMTextGenerator.from_pretrained(str(tmp_path))
+
+    text_generator = StaticLMTextGenerator.from_pretrained(str(tmp_path), add_start_token=True)
+
+    assert text_generator('w1 w2', max_new_tokens=6)[0] == _guide(tmp_path, 'w1 w2', 6)[1]

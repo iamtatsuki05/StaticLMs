@@ -14,6 +14,7 @@ from staticlm.models.mixer_body.modeling_mixer_body import (
     RWKV7_KERNELS,
     MixerBody,
     MixerBodyConfig,
+    MixerCache,
     MixerStep,
     dplr_chunked,
     dplr_step,
@@ -245,7 +246,7 @@ def test_the_exported_step_scores_as_the_model(body: str, tmp_path: Path) -> Non
 def test_padding_and_a_cache_are_refused() -> None:
     model = _model('cd')
     x = torch.randint(0, V, (1, 4))
-    with pytest.raises(ValueError, match='no cache'):
+    with pytest.raises(ValueError, match='keeps its state in a MixerCache.*StaticLMGenerator'):
         model(x, use_cache=True)
     with pytest.raises(ValueError, match='padding'):
         model(x, attention_mask=torch.tensor([[1, 1, 1, 0]]))
@@ -568,3 +569,9 @@ def test_an_int8_graphs_check_scores_each_block_as_it_would_be_scored_alone(tmp_
 
     assert alone == pytest.approx(np.mean(each), rel=1e-9)
     assert together != pytest.approx(alone, rel=1e-9)  # the rows of a batch do mix
+
+
+def test_a_carried_state_is_refused_for_the_research_mixers() -> None:
+    model = _model('cd')
+    with pytest.raises(ValueError, match="carries the state of rwkv7 mixers only, not of \\['conv', 'delta'"):
+        model.model(torch.zeros(1, 3, dtype=torch.long), cache=MixerCache(), use_cache=True)
