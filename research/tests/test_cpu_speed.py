@@ -271,3 +271,37 @@ def test_a_decode_pass_times_one_step_per_given_token() -> None:
     steps, tokens = cpu_speed.decode_pass(runner, np.arange(5, dtype=np.int64)[None])
     assert runner.calls == [('reset', 0), *(('step', t) for t in range(5))]
     assert len(steps) == len(tokens) == 5 and all(s <= t for s, t in zip(steps, tokens, strict=True))
+
+
+def test_training_macs_add_up_and_match_the_grid_s_own_count() -> None:
+    for size in ('S0', 'S2', 'S7'):
+        for model in cpu_speed.MODELS:
+            row = cpu_speed.training_macs(model, size)
+            parts = row['input_macs'] + row['body_weight_macs'] + row['body_context_macs'] + row['output_macs']
+            assert row['forward_macs'] == parts
+            assert row['train_flops_per_token'] == cpu_speed.TRAIN_FLOPS_PER_FORWARD_MAC * parts
+        # The grid's training FLOPs of RWKV-7 (scaling.Size.flops_per_token: 6 x the products, the recurrence in its
+        # step form) for StaticLM's `static` input.
+        static = cpu_speed.training_macs('staticlm', size)
+        grid = SIZE[size].flops_per_token('rwkv7', 'static', small_width=0)
+        assert 6 * static['forward_macs'] == grid
+
+
+def test_the_built_graph_holds_the_counted_weight_products(tmp_path: Path) -> None:
+    onnx_extra()
+    saved = templates(tmp_path)
+    for model in cpu_speed.MODELS:
+        config = cpu_speed.model_config(json.loads((saved[model] / 'config.json').read_text()), model, 'S0')
+        directory = tmp_path / f'{model}_S0'
+        cpu_speed.write_model(directory, config, saved[model])
+        if model == 'llama':
+            cpu_speed.build_llama(directory)
+        else:
+            from mixer_step_onnx import export_step
+
+            directory_model = StaticLMForCausalLM.from_pretrained(directory).eval()
+            export_step(MixerStep(directory_model).eval(), cpu_speed.graph_path(directory, 'float'))
+        row = cpu_speed.training_macs(model, 'S0')
+        assert cpu_speed.weight_macs(cpu_speed.graph_path(directory, 'float')) == (
+            row['input_macs'] + row['body_weight_macs'] + row['output_macs']
+        )

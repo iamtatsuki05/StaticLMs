@@ -919,6 +919,83 @@ def tables_command(args: argparse.Namespace) -> None:
     (args.root / 'raw' / f'tables_{args.size}.json').write_text(json.dumps(rows, indent=1) + '\n')
 
 
+# --- training compute ------------------------------------------------------------------------------------------
+
+TRAIN_FLOPS_PER_FORWARD_MAC = 6
+"""Training FLOPs per forward multiply-add: 2 FLOPs per multiply-add, and the backward pass counted as twice the
+forward (forward + backward = 3 x forward). This is the convention behind Kaplan et al. (2020)'s C = 6N and the one
+Hoffmann et al. (2022, appendix F) apply to their full count, and the one paper 1's design (section 2.2) writes as
+6 x (every matrix product). Candidates it hides: 3 x forward MACs for the training cost in multiply-adds (no factor
+2); 4 x forward with activation recomputation; Kaplan's 6N leaves the embeddings out of N, which this file does
+not (it counts every product, as Porian et al. 2024 recommend). Change it here and nowhere else."""
+TABLE_WIDTH = 256
+VOCAB = 29528
+
+
+def training_macs(model: str, size: str) -> dict[str, Any]:
+    """Forward multiply-adds per token when a sequence of `CONTEXT` tokens is processed as in training, split into
+    input, body (weights, and the products that read other positions) and output layer, with the formula of each.
+    Elementwise operations, norms, softmax and the gather of a table row are not counted."""
+    from staticlm_research.scaling import SIZE
+
+    grid = SIZE[size]
+    d, layers, (body, input_layer) = grid.d_model, grid.n_layer, MODELS[model]
+    row: dict[str, Any] = {'model': model, 'size': size, 'd_model': d, 'n_layer': layers, 'vocab': VOCAB,
+                           'context': CONTEXT}  # fmt: skip
+    if input_layer == 'static':
+        row |= {'input_macs': TABLE_WIDTH * d, 'input_formula': 'w d (the linear map from the 256-wide frozen row)'}
+    else:
+        row |= {'input_macs': 0, 'input_formula': '0 (a row of the learned table is read, not multiplied)'}
+    if body == 'rwkv7':
+        text = grid.arch2_text_config('rwkv7')
+        ffn, rank, head = text['intermediate_size'], text['lora_rank'], text['head_dim']
+        row |= {
+            'ffn': ffn,
+            'body_weight_macs': layers * (4 * d * d + 8 * rank * d + 2 * d * ffn) + (layers - 1) * 2 * rank * d,
+            'body_weight_formula': 'L (4 d^2 + 8 r d + 2 d f) + (L - 1) 2 r d: r, k, v, output; the low-rank maps of '
+            'decay and in-context rate (r each way) and gate (2r); channel mix; the value residual after layer 1',
+            'body_context_macs': layers * 4 * head * d,
+            'body_context_formula': 'L 4 h d: the recurrence in its step form (S a, (S a) b^T, v k^T, S q; h^2 per '
+            'head), the same at every position; the chunked kernels that train it do more products, not counted',
+        }  # fmt: skip
+    else:
+        ffn = grid.intermediate
+        row |= {
+            'ffn': ffn,
+            'body_weight_macs': layers * (4 * d * d + 3 * d * ffn),
+            'body_weight_formula': 'L (4 d^2 + 3 d f): q, k, v, output; SwiGLU gate, up, down',
+            'body_context_macs': layers * d * (CONTEXT + 1),
+            'body_context_formula': 'L 2 d (T + 1) / 2: q k^T and the weighted sum of v over the (T + 1) / 2 '
+            'positions a causal position attends on average; Kaplan et al.\'s 2 L n_ctx d FLOPs is L d T MACs',
+        }  # fmt: skip
+    row |= {'output_macs': d * VOCAB, 'output_formula': 'd V (every position is scored in training)'}
+    forward = row['input_macs'] + row['body_weight_macs'] + row['body_context_macs'] + row['output_macs']
+    row |= {
+        'forward_macs': forward,
+        'train_flops_per_forward_mac': TRAIN_FLOPS_PER_FORWARD_MAC,
+        'train_flops_per_token': TRAIN_FLOPS_PER_FORWARD_MAC * forward,
+    }
+    return row
+
+
+def compute_command(args: argparse.Namespace) -> None:
+    """Write `ROOT/compute/training_macs.csv`, and check each row's weight products against the decode graph of the
+    built model where one exists (`weight_macs` of its float graph: input + body weights + output)."""
+    rows = []
+    for size in SIZES:
+        for model in MODELS:
+            row = training_macs(model, size)
+            info_path = args.root / 'models' / f'{model}_{size}' / 'info.json'
+            if info_path.exists():
+                graph = json.loads(info_path.read_text())['weight_macs_per_token']
+                counted = row['input_macs'] + row['body_weight_macs'] + row['output_macs']
+                if graph != counted:
+                    raise ValueError(f'{model} {size}: the graph holds {graph} weight MACs, the formula {counted}')
+                row['checked_against_graph'] = graph
+            rows.append(row)
+    write_csv(args.root / 'compute' / 'training_macs.csv', rows)
+
+
 # --- report --------------------------------------------------------------------------------------------------------
 
 BINS = 32
@@ -1121,6 +1198,8 @@ def main(argv: list[str] | None = None) -> None:
     tb.add_argument('--size', choices=SIZES, required=True)
     tb.add_argument('--data', required=True)
     tb.add_argument('--blocks', type=int, default=64)
+    c = commands.add_parser('compute')
+    c.add_argument('root', type=Path)
     r = commands.add_parser('report')
     r.add_argument('root', type=Path)
     args = parser.parse_args(argv)
@@ -1130,6 +1209,8 @@ def main(argv: list[str] | None = None) -> None:
         time_command(args)
     elif args.command == 'memory':
         memory_command(args)
+    elif args.command == 'compute':
+        compute_command(args)
     elif args.command == 'tables':
         tables_command(args)
     else:
