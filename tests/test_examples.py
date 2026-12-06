@@ -117,3 +117,24 @@ def test_generate_onnx_gives_the_tokens_of_torch(causal_model: Path, tmp_path: P
     lines = out.splitlines()
     assert lines[0].startswith('torch: 8 new tokens in ') and lines[1].startswith('onnx: 8 new tokens in ')
     assert lines[-1] == 'equal tokens: True'
+
+
+def test_generate_rwkv7_cpu_gives_the_tokens_of_torch(tmp_path: Path) -> None:
+    for module in ('onnx', 'onnxruntime', 'onnxscript'):
+        pytest.importorskip(module, reason='needs the onnx extra: uv sync --extra onnx')
+    from tests.backend.test_onnx_recurrent import V as RWKV7_V
+    from tests.backend.test_onnx_recurrent import save_rwkv7
+
+    save_rwkv7(tmp_path / 'model')
+    save_tokenizer(tmp_path / 'model', RWKV7_V)
+
+    out = run_example(
+        'generate_rwkv7_cpu.py', 'model', '--prompt', 'w1 w2', '--max_new_tokens', '8', '--add_start_token', 'true',
+        cwd=tmp_path,
+    )  # fmt: skip
+
+    lines = out.splitlines()
+    assert lines[0].startswith('torch: 8 new tokens in ') and lines[1].startswith('onnx: 8 new tokens in ')
+    assert lines[2].startswith('w1 w2')
+    assert lines[-1] == 'equal tokens: True'
+    assert (tmp_path / 'model' / 'onnx' / 'weights.bin').is_file()
