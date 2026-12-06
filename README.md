@@ -164,6 +164,26 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
   </picture>
 </p>
 
+## Generate on a CPU
+
+A causal language model with the RWKV-7 body (`mixer_body`) keeps a state of fixed size, so each new token costs the same at every position. With `pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'`, it generates on a CPU through ONNX Runtime:
+
+```python
+from staticlm import StaticLMTextGenerator, export_onnx_model
+
+export_onnx_model('path/to/model')  # writes path/to/model/onnx/: four graphs over one weights.bin
+generator = StaticLMTextGenerator.from_pretrained(
+    'path/to/model', backend='onnx', model_kwargs={'num_threads': 1}, add_start_token=True
+)
+print(generator('the history of', max_new_tokens=32)[0])
+```
+
+The backend reads a prompt by chunks of 64 and 16 tokens, then generates one token per call from the carried state. In float32, the default, it picks the greedy tokens of the PyTorch backend (`backend='torch'`). `add_start_token=True` puts the start token (`[CLS]` for the potion tokenizers) before the prompt, as training put it before every text; a model whose config records no `text_start_token_id`, such as one trained by the repository's research trainer, is refused without it.
+
+`export_dynamic_quantized_onnx_model('path/to/model', layers='output')` writes the same graphs with the output layer in int8, which `model_kwargs={'quantize': 'output'}` runs; it is never chosen for you. On one thread of a busy Apple-silicon laptop (the fastest of 11 runs), it took 0.41 ms per new token against 0.75 ms in float32 for a model 128 wide with 2 layers, and 2.84 against 3.61 ms for one 384 wide with 6 layers (both trained on 1.41B tokens). Its tokens part from PyTorch's where two scores are close, and on the same two models it raised the held-out loss by 0.0019 and 0.0013 nats per token (32 blocks of 2,048 tokens of a held-out FineWeb file; float32 matched PyTorch to 4e-7).
+
+[examples/generate_rwkv7_cpu.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_rwkv7_cpu.py) does the same from the command line and compares with PyTorch; [research/tools/library_parity.py](https://github.com/iamtatsuki05/staticlm/blob/main/research/tools/library_parity.py) compares the tokens and the time per token with the repository's research tool (`research/tools/cpu_speed.py`). [Fast generation on a CPU](https://iamtatsuki05.github.io/staticlm/en/guides/generation.html#the-rwkv-7-body) describes the files.
+
 ## Examples
 
 [examples/](https://github.com/iamtatsuki05/staticlm/tree/main/examples) holds short scripts that run on a CPU. Each declares its dependencies in its header, so `uv run examples/<script>.py` installs them; the defaults read public models and datasets:
@@ -173,6 +193,7 @@ logits = model(**inputs).logits  # (1, T, V); logits[:, t] scores token t itself
 - [evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py): score a sentence-transformers model on STS-B with sentence-transformers' `EmbeddingSimilarityEvaluator`.
 - [export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py): export a model's token rows to model2vec with `to_static_model`.
 - [generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py): export a causal language model to ONNX and generate with `StaticLMGenerator` on `torch` and `onnx`.
+- [generate_rwkv7_cpu.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_rwkv7_cpu.py): export a model with the RWKV-7 body to ONNX and generate text from text on a CPU, in float32 or with the int8 output layer.
 
 ## Choices
 

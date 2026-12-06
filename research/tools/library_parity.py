@@ -1,0 +1,162 @@
+"""Check that staticlm's own CPU path for an RWKV-7 model (`StaticLMGenerator` with `backend='onnx'`) picks the greedy
+tokens of PyTorch and of the research tool `cpu_speed.py`, and runs as fast per token as that tool.
+
+    pip install 'staticlm[onnx]'            # or: uv sync --extra onnx, in a clone of the repository
+    PYTHONPATH=research:research/tools python research/tools/library_parity.py MODEL_DIR --data DEV.parquet \
+        [--quantize output] [--prompt 128] [--tokens 256] [--reps 5] [--threads 1] [--out parity.json]
+
+MODEL_DIR is a saved `StaticLMForCausalLM` with an RWKV-7 body (`mixer_body`) and its tokenizer. The script
+
+1. exports it with the library (`export_onnx_model`, and `export_dynamic_quantized_onnx_model(layers='output')`
+   with `--quantize output`) unless `MODEL_DIR/onnx/` already holds those graphs, and builds the research tool's
+   graphs of the same model under `MODEL_DIR/research_onnx/` (the one-token step of `mixer_step_onnx`, the body-step
+   and chunk graphs, the output layer quantized as `cpu_speed.py build` quantizes it);
+2. takes the first `--prompt` tokens of the first block of `--data` (the text column, tokenized with the special
+   tokens, as `staticlm eval` cuts blocks) and generates `--tokens` tokens greedily, stopped only by the count, with
+   the library's generator on the `onnx` backend, with the research tool's `RecurrentRunner`, and once with the
+   library's `torch` backend (`share_of_tokens_as_torch`: 1.0 in float32);
+3. times the two ONNX sides in turn, the order reversed every round, after one untimed round, in one process with
+   `--threads` ONNX Runtime threads each, and prints one JSON line: milliseconds per new token (prompt included) per
+   side, median, smallest and largest of `--reps`; the median of the per-round ratios library / research; and whether
+   the tokens of every side and round are equal. A busy machine moves both sides alike; read the range.
+"""
+
+import argparse
+import json
+import os
+import statistics
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+
+def parse() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('model', type=Path)
+    parser.add_argument('--data', required=True, help='a parquet file with a text column')
+    parser.add_argument('--quantize', choices=['output'], help='the int8 output layer (default: float32)')
+    parser.add_argument('--prompt', type=int, default=128)
+    parser.add_argument('--tokens', type=int, default=256)
+    parser.add_argument('--reps', type=int, default=5)
+    parser.add_argument('--threads', type=int, default=1)
+    parser.add_argument('--out', type=Path, help='also write the JSON line here')
+    return parser.parse_args()
+
+
+def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
+    """The research tool's graphs of the model (built when missing) in its `RecurrentRunner`."""
+    import onnxruntime as ort
+    import torch
+    from cpu_speed import CHUNK_CALLS, RecurrentRunner
+    from mixer_step_onnx import export_step
+    from recurrent_step_onnx import quantize_output
+
+    from staticlm import StaticLMForCausalLM
+    from staticlm.backend.recurrent_onnx import export_graph
+    from staticlm.models.mixer_body import MixerStep
+
+    directory = model_dir / 'research_onnx'
+    kinds = {'step': 'step', 'body': 'body_step', **{f'chunk{n}': f'chunk_{n}' for n in CHUNK_CALLS}}
+    if not all((directory / f'{kind}_float.onnx').exists() for kind in kinds):
+        directory.mkdir(exist_ok=True)
+        model = StaticLMForCausalLM.from_pretrained(model_dir, dtype=torch.float32).eval()
+        for kind, graph in kinds.items():
+            path = directory / f'{kind}_float.onnx'
+            if kind == 'step':
+                export_step(MixerStep(model).eval(), path)
+            else:
+                export_graph(model, graph, path)
+            if kind != 'body':
+                quantize_output(path, directory / f'{kind}_int8-output.onnx', model.config.vocab_size)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+
+    def session(kind: str) -> Any:
+        precision = 'int8-output' if quantize == 'output' and kind != 'body' else 'float'
+        return ort.InferenceSession(str(directory / f'{kind}_{precision}.onnx'), options)
+
+    chunks = {n: session(f'chunk{n}') for n in CHUNK_CALLS}
+    return RecurrentRunner(session('step'), chunks, session('body'))
+
+
+def first_block_prompt(data: str, model_dir: Path, length: int) -> np.ndarray:
+    import pyarrow.parquet as pq
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    ids: list[int] = []
+    for text in pq.read_table(data, columns=['text']).column('text').to_pylist():
+        if text.strip():
+            ids += tokenizer(text, add_special_tokens=True)['input_ids']
+        if len(ids) >= length:
+            return np.asarray([ids[:length]], dtype=np.int64)
+    raise ValueError(f'the data holds fewer than {length} tokens')
+
+
+def main() -> None:
+    args = parse()
+    from cpu_speed import generate
+
+    from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+
+    config_path = args.model / 'onnx' / 'export_config.json'
+    recorded = json.loads(config_path.read_text()).get('sha256', {}) if config_path.exists() else {}
+    if 'weights.bin' not in recorded:
+        export_onnx_model(str(args.model))
+    if args.quantize and 'weights_qint8_output.bin' not in recorded:
+        export_dynamic_quantized_onnx_model(str(args.model), layers=args.quantize)
+
+    prompt = first_block_prompt(args.data, args.model, args.prompt)
+    kwargs: dict[str, Any] = {'num_threads': args.threads} | ({'quantize': args.quantize} if args.quantize else {})
+    library = StaticLMGenerator.from_pretrained(str(args.model), backend='onnx', model_kwargs=kwargs)
+    runner = research_runner(args.model, args.quantize, args.threads)
+    torch_tokens = (
+        StaticLMGenerator.from_pretrained(str(args.model))
+        .generate(prompt, max_new_tokens=args.tokens, eos_token_id=[])[0, args.prompt :]
+        .tolist()
+    )
+
+    def run_library() -> tuple[float, list[int]]:
+        start = time.perf_counter()
+        out = library.generate(prompt, max_new_tokens=args.tokens, eos_token_id=[])
+        return time.perf_counter() - start, out[0, args.prompt :].tolist()
+
+    def run_research() -> tuple[float, list[int]]:
+        _, seconds, tokens = generate(runner, prompt, args.tokens)
+        return seconds, tokens
+
+    sides = {'library': run_library, 'research': run_research}
+    times: dict[str, list[float]] = {side: [] for side in sides}
+    tokens: dict[str, set[tuple[int, ...]]] = {side: set() for side in sides}
+    for round_ in range(args.reps + 1):
+        for side in sides if round_ % 2 == 0 else reversed(sides):
+            seconds, picked = sides[side]()
+            tokens[side].add(tuple(picked))
+            if round_:
+                times[side].append(1000 * seconds / args.tokens)
+    ratios = [lib / res for lib, res in zip(times['library'], times['research'], strict=True)]
+    result = {
+        'model': args.model.name,
+        'precision': 'int8-output' if args.quantize else 'float32',
+        'threads': args.threads,
+        'prompt': args.prompt,
+        'tokens': args.tokens,
+        'reps': args.reps,
+        'ms_per_token': {side: [statistics.median(v), min(v), max(v)] for side, v in times.items()},
+        'library_over_research_median': statistics.median(ratios),
+        'library_over_research_range': [min(ratios), max(ratios)],
+        'same_tokens_onnx_sides': len(tokens['library'] | tokens['research']) == 1,
+        # float32 picks PyTorch's tokens; the int8 output layer may part from them where two scores are close.
+        'share_of_tokens_as_torch': float(np.mean(np.array(next(iter(tokens['library']))) == np.array(torch_tokens))),
+        'load_1min_end': os.getloadavg()[0],
+    }
+    line = json.dumps(result)
+    print(line)
+    if args.out is not None:
+        args.out.write_text(line + '\n')
+
+
+if __name__ == '__main__':
+    main()
