@@ -60,8 +60,22 @@ def prompt_feed(session: Any, ids: np.ndarray) -> dict[str, np.ndarray]:
     }
 
 
+def decode_states(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
+    """`decode` for a step graph whose inputs are `input_ids` and states that it returns whole (`state.<i>`, the
+    research package's recurrent step graphs)."""
+    names = [i.name for i in session.get_inputs()[1:]]
+    states = [np.zeros((ids.shape[0], *i.shape[1:]), dtype=np.float32) for i in session.get_inputs()[1:]]
+    scores = np.empty(0, dtype=np.float32)
+    for t in range(ids.shape[1]):
+        scores, *states = session.run(None, {'input_ids': ids[:, t : t + 1]} | dict(zip(names, states, strict=True)))
+    return scores, sum(state.nbytes for state in states)
+
+
 def decode(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
-    """Feed `ids` one position at a time; return the scores after the last and the bytes of the cache."""
+    """Feed `ids` one position at a time; return the scores after the last and the bytes of the cache (of the states
+    of a recurrent step graph, `decode_states`)."""
+    if [i.name for i in session.get_inputs()[1:2]] == ['state.0']:
+        return decode_states(session, ids)
     batch, length = ids.shape
     states = empty_states(session, batch, length)
     bias = np.full((batch, length), -np.inf, dtype=np.float32)
