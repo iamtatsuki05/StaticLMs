@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.mixer_body import CHUNK, MixerStep, dplr_step
+from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, MixerStep, dplr_step
 from staticlm_research.scaling import SIZE, Family
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))

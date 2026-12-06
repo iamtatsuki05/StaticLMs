@@ -96,7 +96,7 @@ flash-attn = [
 downstream = [
     "lm-eval>=0.4.13",
 ]
-# flash-linear-attention's kernels, for the RWKV-7 body's rwkv7_kernel='fla' (research/, not the library). They are
+# flash-linear-attention's kernels, for the RWKV-7 body's rwkv7_kernel='fla' (staticlm.models.mixer_body). They are
 # Triton kernels: they run on CUDA, with the Triton that Linux CUDA builds of torch bring along.
 fla = [
     "fla-core>=0.6.0,<0.7",

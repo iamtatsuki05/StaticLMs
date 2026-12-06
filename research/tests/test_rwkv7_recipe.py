@@ -14,8 +14,8 @@ from torch.utils.flop_counter import FlopCounterMode
 from transformers import AutoConfig
 
 from staticlm import StaticLMForCausalLM
+from staticlm.models.mixer_body import modeling_mixer_body
 from staticlm.optimization import parameter_components
-from staticlm_research import mixer_body
 from staticlm_research.export import flag_values
 from staticlm_research.scaling import (
     ARCH2_CONFIG,
@@ -130,7 +130,7 @@ def test_the_flops_are_the_counted_products_of_a_forward(family: str, monkeypatc
         return counter.get_total_flops()
 
     full = counted()
-    monkeypatch.setattr(mixer_body, 'dplr_chunked', lambda q, k, v, log_w, a, b: v)
+    monkeypatch.setattr(modeling_mixer_body, 'dplr_chunked', lambda q, k, v, log_w, a, b: v)
     products = counted()
     recurrence = 6 * size.n_layer * 4 * 64 * size.d_model
     assert 3 * products == tokens * (size.flops_per_token('rwkv7', family) - recurrence)

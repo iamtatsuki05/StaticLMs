@@ -246,7 +246,8 @@ class Size:
             # The Llama body and the depthwise convolution's kernel and bias (`staticlm_research.front_conv`).
             return self.body('llama') + d * ARCH2_PROBE_KERNELS[body] + d
         if body in ARCH2_BODIES:
-            from staticlm_research.mixer_body import MixerBodyConfig, body_parameters
+            from staticlm.models.mixer_body import MixerBodyConfig
+            from staticlm_research.mixer_body import body_parameters
 
             return body_parameters(MixerBodyConfig(**self.arch2_text_config(body)))
         return self._lfm2_body(self.lfm2_intermediate())

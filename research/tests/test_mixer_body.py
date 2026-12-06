@@ -9,23 +9,21 @@ import torch
 from transformers import AutoModelForCausalLM
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.optimization import parameter_components
-from staticlm_research import MixerBody
-from staticlm_research.front_conv import LlamaFrontConvModel
-from staticlm_research.mixer_body import (
+from staticlm.models.mixer_body.modeling_mixer_body import (
     CHUNK,
     RWKV7_KERNELS,
+    MixerBody,
     MixerBodyConfig,
     MixerStep,
-    body_parameters,
-    decode,
     dplr_chunked,
     dplr_step,
     fla_rwkv7,
     heads,
     log_decay,
-    matched_intermediate,
 )
+from staticlm.optimization import parameter_components
+from staticlm_research.front_conv import LlamaFrontConvModel
+from staticlm_research.mixer_body import body_parameters, decode, matched_intermediate
 from staticlm_research.scaling import (
     ABLATION_FAMILIES,
     ARCH2_BODIES,
@@ -348,7 +346,7 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
         q, k, v, a, b = (inputs[i].to(torch.bfloat16) for i in (0, 1, 2, 4, 5))
         return dplr_chunked(q, k, v, inputs[3], a, b)
 
-    monkeypatch.setattr('staticlm_research.mixer_body.dplr_chunked', rounded)
+    monkeypatch.setattr('staticlm.models.mixer_body.modeling_mixer_body.dplr_chunked', rounded)
     rounded_logits, rounded_grads = _train_step(models['dplr_chunked'], x)
     assert fla_grads.keys() == grads.keys()
     assert _relative(fla_logits, logits) < 2 * _relative(rounded_logits, logits)

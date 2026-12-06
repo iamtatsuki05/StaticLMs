@@ -31,3 +31,20 @@ def small_gpt2_overrides(**fields: Any) -> str:
     stated = {name: value for name, value in (SMALL_GPT2 | fields).items() if value is not None}
     del stated['model_type']
     return ','.join(f'{name}={value}' for name, value in stated.items())
+
+
+SMALL_RWKV7: dict[str, Any] = {
+    'model_type': 'mixer_body',
+    'mixers': ['rwkv7', 'rwkv7'],
+    'hidden_size': 32,
+    'head_dim': 16,
+    'intermediate_size': 48,
+    'ffn': 'rwkv',
+    'lora_rank': 4,
+    'conv_kernel': 3,
+    'max_position_embeddings': 2048,
+    'rwkv7_kernel': 'fla',
+    'pad_token_id': 0,
+}
+"""A `text_config`: two RWKV-7 layers of width 32 with heads of 16, in the form the research trainer saves them
+(`rwkv7_kernel` `fla`, which runs the plain PyTorch recurrence off CUDA, 2,048 positions)."""
