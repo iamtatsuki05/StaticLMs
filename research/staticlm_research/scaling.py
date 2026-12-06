@@ -8,6 +8,7 @@
     python -m staticlm_research.scaling grid ablation --lr_fit fit.json --seeds 0 1 2 > p1_ablation.yaml
     python -m staticlm_research.scaling grid objective --seeds 0 1 2 > p1_objectives.yaml   # next-chunk loss, MEAP
     python -m staticlm_research.scaling grid canary --families trained tied > canary.yaml   # 300 steps at S2
+    python -m staticlm_research.scaling grid flagship --lr_fit fit.json --families twin --sizes S2 --gpus 1 > flag.yaml
 
 The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
 dimension 64 and d_model / n_layer = 64, the lfm2 body (decided 2026-12-03; the Llama body is an ablation); seven data
@@ -1674,7 +1675,7 @@ KIND_OPTIONS = {
         'donor',
     },
     'ablation': {'lr_fit', 'seeds'},
-    'flagship': {'lr_fit', 'families', 'sizes'},
+    'flagship': {'lr_fit', 'families', 'sizes', 'gpus'},
     'objective': {'seeds'},
     'canary': {'families', 'input_lr_multipliers', 'data_seeds', 'steps'},
     'arch2': {'budget', 'families', 'sizes', 'seeds', 'static_rates', 'twin_rates'},
@@ -1719,6 +1720,12 @@ def main(argv: list[str] | None = None) -> None:
         '--ddp', action='store_true', help='Column: the sizes of PROCESSES_LONG on that many GPUs (above 512 tokens).'
     )
     grid.add_argument('--steps', type=int, default=300, help='Steps of a canary.')
+    grid.add_argument(
+        '--gpus',
+        type=int,
+        choices=(1, 2),
+        help='Flagship: GPUs of one node under DDP, the step split over them (default 2).',
+    )
     grid.add_argument(
         '--rates', nargs='+', type=_size_rate, help='rates: <size>=<learning rate>, one per size (S0=3.5e-3 ...).'
     )
@@ -1844,6 +1851,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     if ignored:
         parser.error(f'grid {args.kind} does not take {", ".join("--" + name for name in ignored)}')
+    gpus = args.gpus or 2  # the flagship's
     if args.kind == 'lr_sweep':
         out = lr_sweep_grid(args.budget, recipe, families, tuple(args.extend))
     elif args.kind == 'canary':
@@ -1883,7 +1891,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.kind == 'ablation':
             out = ablation_grid(fit, tuple(args.seeds or (0, 1, 2)), recipe)
         elif args.kind == 'flagship':
-            out = flagship_grid(fit, recipe, tuple(args.families or ('static',)), (args.sizes or ['S3'])[0])
+            out = flagship_grid(fit, recipe, tuple(args.families or ('static',)), (args.sizes or ['S3'])[0], gpus)
         else:
             sizes = [SIZE[name] for name in args.sizes] if args.sizes else SIZES
             out = column_grid(
@@ -1902,7 +1910,8 @@ def main(argv: list[str] | None = None) -> None:
     # The arguments, not the command line: --lr_fit names a file of the machine.
     budget = '' if args.kind in ('canary', 'ablation', 'objective', 'flagship') else f' --budget {args.budget}'
     donor = f' --donor {args.donor}' if args.donor else ''
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget}{donor} {recipe}')
+    split = f' --gpus {gpus}' if args.kind == 'flagship' else ''
+    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget}{donor}{split} {recipe}')
     print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 

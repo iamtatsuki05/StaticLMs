@@ -276,3 +276,44 @@ def test_the_command_line_takes_the_warmup_multiple_and_the_static_input_rate(
         assert refusal in capsys.readouterr().err
     with pytest.raises(ValueError, match='inlr axis'):
         main([*command, *recipe, '--static_input_lr', '2', '--input_lr_multipliers', '4'])
+
+
+def test_the_ordinary_model_at_half_a_trillion_reads_every_flagship_directory_on_one_or_two_gpus(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps({law: {'slope': 0.0, 'intercept': -5.809142990314028} for law in ('static', 'twin')}))
+    recipe = ['--body', 'rwkv7', '--schedule', 'cosine:0.1', '--context', '2048', '--static_input', 'static']
+    recipe += ['--warmup', 'tokens:4']
+    flags: dict[str, str] = {}
+    for gpus in ('1', '2'):
+        main(
+            ['grid', 'flagship', '--lr_fit', str(fit), '--families', 'twin', '--sizes', 'S2', '--gpus', gpus, *recipe]
+        )
+        out = capsys.readouterr().out
+        assert out.startswith(f'# Written by python -m staticlm_research.scaling grid flagship --gpus {gpus} ')
+        (run,) = expand(yaml.safe_load(out))
+        flags[gpus] = run.flags
+    blocks = flags['2'].split('--train_blocks ')[1].split(' --')[0].split()
+    assert blocks == [f'data/token_blocks/fineweb_flagship_{i:03d}' for i in range(756)]  # the committed table, whole
+    values = dict(re.findall(r'--(\w+) (\S+)', flags['2']))
+    assert (values['max_train_samples'], values['warmup_steps'], values['learning_rate']) == (
+        '244140672',  # 1,907,349 steps of 128
+        '164',  # tokens:4 at 256 x 4, as in the main experiment
+        '3.000e-03',
+    )
+    assert values['config_overrides'] == 'input_embedding=learned,output_embedding=learned'
+    assert '--per_device_train_batch_size 32 --gradient_accumulation_steps 2' in flags['2']
+    assert flags['1'] == flags['2'].replace('--gradient_accumulation_steps 2', '--gradient_accumulation_steps 4')
+    with pytest.raises(SystemExit):
+        main(['grid', 'column', '--budget', '1.41', '--lr_fit', str(fit), '--gpus', '1', *recipe])
+    assert 'does not take --gpus' in capsys.readouterr().err
+
+
+def test_the_committed_flagship_table_names_only_relative_directories_and_counts() -> None:
+    table = json.loads((ROOT / 'research/config/grid/token_blocks_flagship.json').read_text())
+    assert set(table) == {'manifest_sha256', 'directories'}  # the repository is public: nothing else rides along
+    for entry in table['directories']:
+        assert set(entry) == {'name', 'source', 'excluded', 'blocks', 'directory'}
+        for path in (entry['source'], entry['directory']):
+            assert not Path(path).is_absolute() and '..' not in Path(path).parts and '~' not in path
