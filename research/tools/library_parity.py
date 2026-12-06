@@ -1,24 +1,28 @@
 """Check that staticlm's own CPU path for an RWKV-7 model (`StaticLMGenerator` with `backend='onnx'`) picks the greedy
 tokens of PyTorch and of the research tool `cpu_speed.py`, and runs as fast per token as that tool.
 
-    pip install 'staticlm[onnx]'            # or: uv sync --extra onnx, in a clone of the repository
-    PYTHONPATH=research:research/tools python research/tools/library_parity.py MODEL_DIR --data DEV.parquet \
+    git clone https://github.com/iamtatsuki05/staticlm.git && cd staticlm && uv sync --extra onnx
+    PYTHONPATH=research:research/tools uv run python research/tools/library_parity.py MODEL_DIR --data DEV.parquet \
         [--quantize output] [--prompt 128] [--tokens 256] [--reps 5] [--threads 1] [--out parity.json]
+
+The research tool lives in the repository's `research/`, which the wheel leaves out, hence the clone.
 
 MODEL_DIR is a saved `StaticLMForCausalLM` with an RWKV-7 body (`mixer_body`) and its tokenizer. The script
 
 1. exports it with the library (`export_onnx_model`, and `export_dynamic_quantized_onnx_model(layers='output')`
    with `--quantize output`) unless `MODEL_DIR/onnx/` already holds those graphs, and builds the research tool's
    graphs of the same model under `MODEL_DIR/research_onnx/` (the one-token step of `mixer_step_onnx`, the body-step
-   and chunk graphs, the output layer quantized as `cpu_speed.py build` quantizes it);
+   and chunk graphs, the output layer quantized as `cpu_speed.py build` quantizes it), again when
+   `model.safetensors` has changed since;
 2. takes the first `--prompt` tokens of the first block of `--data` (the text column, tokenized with the special
    tokens, as `staticlm eval` cuts blocks) and generates `--tokens` tokens greedily, stopped only by the count, with
    the library's generator on the `onnx` backend, with the research tool's `RecurrentRunner`, and once with the
    library's `torch` backend (`share_of_tokens_as_torch`: 1.0 in float32);
 3. times the two ONNX sides in turn, the order reversed every round, after one untimed round, in one process with
    `--threads` ONNX Runtime threads each, and prints one JSON line: milliseconds per new token (prompt included) per
-   side, median, smallest and largest of `--reps`; the median of the per-round ratios library / research; and whether
-   the tokens of every side and round are equal. A busy machine moves both sides alike; read the range.
+   side, median, smallest and largest of `--reps`; the median of the per-round ratios library / research; whether
+   the tokens of every side and round are equal; and whether the library's session runs int8 graphs. A busy machine
+   moves both sides alike; read the range.
 """
 
 import argparse
@@ -46,7 +50,7 @@ def parse() -> argparse.Namespace:
 
 
 def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
-    """The research tool's graphs of the model (built when missing) in its `RecurrentRunner`."""
+    """The research tool's graphs of the model (built when missing or stale) in its `RecurrentRunner`."""
     import onnxruntime as ort
     import torch
     from cpu_speed import CHUNK_CALLS, RecurrentRunner
@@ -56,10 +60,13 @@ def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
     from staticlm import StaticLMForCausalLM
     from staticlm.backend.recurrent_onnx import export_graph
     from staticlm.models.mixer_body import MixerStep
+    from staticlm.static_table import file_sha256
 
     directory = model_dir / 'research_onnx'
     kinds = {'step': 'step', 'body': 'body_step', **{f'chunk{n}': f'chunk_{n}' for n in CHUNK_CALLS}}
-    if not all((directory / f'{kind}_float.onnx').exists() for kind in kinds):
+    source = file_sha256(model_dir / 'model.safetensors')
+    built = directory / 'model.safetensors.sha256'
+    if not (built.exists() and built.read_text() == source):
         directory.mkdir(exist_ok=True)
         model = StaticLMForCausalLM.from_pretrained(model_dir, dtype=torch.float32).eval()
         for kind, graph in kinds.items():
@@ -70,6 +77,7 @@ def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
                 export_graph(model, graph, path)
             if kind != 'body':
                 quantize_output(path, directory / f'{kind}_int8-output.onnx', model.config.vocab_size)
+        built.write_text(source)
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
 
@@ -100,6 +108,7 @@ def main() -> None:
     from cpu_speed import generate
 
     from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+    from staticlm.backend.onnx import QUANTIZED_FROM_KEY
 
     config_path = args.model / 'onnx' / 'export_config.json'
     recorded = json.loads(config_path.read_text()).get('sha256', {}) if config_path.exists() else {}
@@ -111,16 +120,18 @@ def main() -> None:
     prompt = first_block_prompt(args.data, args.model, args.prompt)
     kwargs: dict[str, Any] = {'num_threads': args.threads} | ({'quantize': args.quantize} if args.quantize else {})
     library = StaticLMGenerator.from_pretrained(str(args.model), backend='onnx', model_kwargs=kwargs)
+    backend: Any = library.backend
+    step_metadata = backend.sessions['step'].get_modelmeta().custom_metadata_map
     runner = research_runner(args.model, args.quantize, args.threads)
     torch_tokens = (
         StaticLMGenerator.from_pretrained(str(args.model))
-        .generate(prompt, max_new_tokens=args.tokens, eos_token_id=[])[0, args.prompt :]
+        .generate(prompt, max_new_tokens=args.tokens, do_sample=False, eos_token_id=[])[0, args.prompt :]
         .tolist()
     )
 
     def run_library() -> tuple[float, list[int]]:
         start = time.perf_counter()
-        out = library.generate(prompt, max_new_tokens=args.tokens, eos_token_id=[])
+        out = library.generate(prompt, max_new_tokens=args.tokens, do_sample=False, eos_token_id=[])
         return time.perf_counter() - start, out[0, args.prompt :].tolist()
 
     def run_research() -> tuple[float, list[int]]:
@@ -147,6 +158,7 @@ def main() -> None:
         'ms_per_token': {side: [statistics.median(v), min(v), max(v)] for side, v in times.items()},
         'library_over_research_median': statistics.median(ratios),
         'library_over_research_range': [min(ratios), max(ratios)],
+        'library_runs_int8': QUANTIZED_FROM_KEY in step_metadata,
         'same_tokens_onnx_sides': len(tokens['library'] | tokens['research']) == 1,
         # float32 picks PyTorch's tokens; the int8 output layer may part from them where two scores are close.
         'share_of_tokens_as_torch': float(np.mean(np.array(next(iter(tokens['library']))) == np.array(torch_tokens))),

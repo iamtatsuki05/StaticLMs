@@ -36,6 +36,6 @@ def test_the_library_and_the_research_tool_pick_the_same_tokens(
         results[precision] = json.loads(out.read_text())
 
     assert all(result['same_tokens_onnx_sides'] is True for result in results.values())
-    assert [result['precision'] for result in results.values()] == ['float32', 'int8-output']
+    assert [result['library_runs_int8'] for result in results.values()] == [False, True]
     assert results['float32']['share_of_tokens_as_torch'] == 1.0
     assert all(set(result['ms_per_token']) == {'library', 'research'} for result in results.values())

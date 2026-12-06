@@ -166,7 +166,7 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] はトークン t �
 
 ## CPU で生成する
 
-RWKV-7 の body(`mixer_body`)の因果言語モデルは大きさが一定の状態を持つので、新しい token 1 つの手間はどの位置でも同じです。`pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'` で入れると、ONNX Runtime を使って CPU で生成できます。
+RWKV-7 の body(`mixer_body`)の因果言語モデルは大きさが一定の状態を持つので、新しい token 1 つの計算量はどの位置でも同じです。`pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'` で入れると、ONNX Runtime を使って CPU で生成できます。
 
 ```python
 from staticlm import StaticLMTextGenerator, export_onnx_model
@@ -178,11 +178,11 @@ generator = StaticLMTextGenerator.from_pretrained(
 print(generator('the history of', max_new_tokens=32)[0])
 ```
 
-この backend は prompt を 64 token と 16 token のチャンクで読み、そのあとは持ち回した状態から 1 回の呼び出しで 1 token ずつ生成します。既定の float32 では、PyTorch の backend(`backend='torch'`)と同じ greedy の token を選びます。`add_start_token=True` は、学習ですべてのテキストの前に置いた開始 token(potion の tokenizer では `[CLS]`)を prompt の前に置きます。config に `text_start_token_id` の記録がないモデル(リポジトリの研究用の trainer で学習したものなど)は、これを渡さないと断られます。
+この backend は prompt を 64 token と 16 token のチャンクで読み、そのあとは持ち越した状態から 1 回の呼び出しで 1 token ずつ生成します。既定の float32 では、PyTorch の backend(`backend='torch'`)と同じ greedy の token を選びます。`add_start_token=True` は、学習ですべてのテキストの前に置いた開始 token(potion の tokenizer では `[CLS]`)を prompt の前に置きます。config に `text_start_token_id` の記録がないモデル(リポジトリの研究用の trainer で学習したものなど)は、これを渡さないとエラーになります。
 
-`export_dynamic_quantized_onnx_model('path/to/model', layers='output')` は、出力層を int8 にした同じ graph を書き出し、`model_kwargs={'quantize': 'output'}` でそれを使います。自動で選ばれることはありません。負荷の高い Apple silicon のノート PC の 1 thread で 11 回測った最速の値では、新しい token 1 つに、幅 128・2 層のモデルで float32 の 0.75 ms に対して 0.41 ms、幅 384・6 層のモデルで 3.61 ms に対して 2.84 ms かかりました(どちらも 1.41B token で学習したモデル)。2 つの点数が近い所では PyTorch と違う token を選び、同じ 2 つのモデルで検証用データの損失が 1 token あたり 0.0019 と 0.0013 nats 上がりました(学習に使っていない FineWeb のファイルの 2,048 token の block 32 個。float32 は PyTorch との差が 4e-7 以内でした)。
+`export_dynamic_quantized_onnx_model('path/to/model', layers='output')` は、出力層を int8 にした同じ graph を書き出し、`model_kwargs={'quantize': 'output'}` でそれを使います。自動で選ばれることはありません。上位 2 つの点数が近い位置では、PyTorch と違う token を選ぶことがあります。1.41B token で学習した 2 つのモデル(幅 128・2 層と幅 384・6 層)では、検証用データの損失が 1 token あたり 0.0019 と 0.0013 nats 上がりました。`staticlm eval --backend onnx` で、学習に使っていない FineWeb のファイルの 2,048 token の block 32 個を、各 1 回測った値です。float32 の graph の損失は、PyTorch との差が 1 token あたり 4e-7 nats 以内でした。自分の機械で float32 と int8 の時間を測るには、下の `library_parity.py` を `--quantize output` の有無で実行してください。
 
-[examples/generate_rwkv7_cpu.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_rwkv7_cpu.py) は同じことをコマンドラインから行い、PyTorch と比べます。[research/tools/library_parity.py](https://github.com/iamtatsuki05/staticlm/blob/main/research/tools/library_parity.py) は、リポジトリの研究用の道具(`research/tools/cpu_speed.py`)と token と 1 token あたりの時間を比べます。ファイルの中身は [CPU での速い生成](https://iamtatsuki05.github.io/staticlm/ja/guides/generation.html#rwkv-7-の-body) にあります。
+[examples/generate_rwkv7_cpu.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_rwkv7_cpu.py) は同じことをコマンドラインから行い、PyTorch と比べます。[research/tools/library_parity.py](https://github.com/iamtatsuki05/staticlm/blob/main/research/tools/library_parity.py) は、リポジトリの研究用ツール(`research/tools/cpu_speed.py`)と token と 1 token あたりの時間を比べます。ファイルの中身は [CPU での速い生成](https://iamtatsuki05.github.io/staticlm/ja/guides/generation.html#rwkv-7-の-body) にあります。
 
 ## 例
 
