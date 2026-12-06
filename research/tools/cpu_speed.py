@@ -15,8 +15,9 @@ graphs (`GRAPHS`, the float graph and ONNX Runtime's dynamic int8 quantization o
 layer, per tensor, as `staticlm.export_dynamic_quantized_onnx_model` makes them) and `info.json` (trained and stored
 parameters, multiply-adds per token by position, file sizes, the checks of the graphs). The Llama graphs are
 staticlm's own export (`export_onnx_model`: a key-value cache, a prompt read in one call). The RWKV-7 graphs are the
-one-token step of `mixer_step_onnx`, the same step without the output layer (`mixer_body_step`), and chunk steps
-(`MixerChunk`) that read `CHUNK_CALLS` prompt tokens per call in the chunked form of the recurrence. Mode `step` reads a
+one-token step of `mixer_step_onnx`, and staticlm's own graphs (`staticlm.backend.recurrent_onnx.export_graph`): the
+same step without the output layer (`body_step`), and chunk steps that read `CHUNK_CALLS` prompt tokens per call in the
+chunked form of the recurrence. Mode `step` reads a
 prompt one token at a time through the body step and scores only its last token (as the Transformer's prompt call
 scores only its last); mode `chunk` reads it by chunks first, so that the recurrent body is also offered a way to read
 a prompt faster than one token at a time; the two are reported as rows of their own. Generation is one token at a time
@@ -188,166 +189,6 @@ def context_macs(config: dict[str, Any], position: int) -> int:
 # --- the RWKV-7 graphs -------------------------------------------------------------------------------------------
 
 
-def dplr_chunk_from(state: Any, q: Any, k: Any, v: Any, log_w: Any, a: Any, b: Any) -> tuple[Any, Any]:
-    """`mixer_body.dplr_chunked` from the state `state` `(B, heads, d_v, d_k)`, returning the outputs and the last
-    state; the length a multiple of `mixer_body.CHUNK`. The unit lower-triangular system is inverted as
-    (I + L)(I + L^2)(I + L^4)... (L is strictly lower triangular, so L^CHUNK = 0), which ONNX expresses with products
-    alone (it has no triangular solve)."""
-    import torch
-
-    from staticlm.models.mixer_body.modeling_mixer_body import CHUNK
-
-    assert CHUNK & (CHUNK - 1) == 0, 'the product form of the inverse needs a power of two'
-    n = q.shape[2] // CHUNK
-    q, k, v, log_w, a, b = (t.float().unflatten(2, (n, CHUNK)) for t in (q, k, v, log_w, a, b))
-    g = log_w.cumsum(-2)
-    g_last = g[..., -1:, :]
-    a_t, q_t = a * (g - log_w).exp(), q * g.exp()
-    b_t, k_t = b * (-g).exp(), k * (-g).exp()
-    strict_lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool).tril(-1)
-    lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool).tril()
-    eye = torch.eye(CHUNK)
-    power = (a_t @ b_t.transpose(-1, -2)).masked_fill(~strict_lower, 0)
-    inverse = eye + power
-    for _ in range(CHUNK.bit_length() - 2):
-        power = power @ power
-        inverse = inverse @ (eye + power)
-    x_v = inverse @ ((a_t @ k_t.transpose(-1, -2)).masked_fill(~strict_lower, 0) @ v)
-    x_s = inverse @ a_t
-    qb = (q_t @ b_t.transpose(-1, -2)).masked_fill(~lower, 0)
-    qk = (q_t @ k_t.transpose(-1, -2)).masked_fill(~lower, 0)
-    b_end, k_end = b * (g_last - g).exp(), k * (g_last - g).exp()
-    outputs = []
-    for i in range(n):
-        x = x_v[:, :, i] + x_s[:, :, i] @ state.transpose(-1, -2)
-        outputs.append(q_t[:, :, i] @ state.transpose(-1, -2) + qb[:, :, i] @ x + qk[:, :, i] @ v[:, :, i])
-        state = (
-            state * g_last[:, :, i].exp()
-            + x.transpose(-1, -2) @ b_end[:, :, i]
-            + v[:, :, i].transpose(-1, -2) @ k_end[:, :, i]
-        )
-    return torch.stack(outputs, 2).flatten(2, 3), state
-
-
-def mixer_chunk(model: Any) -> Any:
-    """`MixerChunk` of a model whose body is RWKV-7 throughout (built here so that torch loads only when needed)."""
-    import torch
-
-    from staticlm.models.mixer_body.modeling_mixer_body import ChannelMix, MixerBody, heads, merge
-
-    class MixerChunk(torch.nn.Module):
-        """A chunk step of an RWKV-7 `StaticLMForCausalLM`: `forward(input_ids (B, T), *states)` with `states` as
-        `MixerStep` orders them returns the scores of the token after the last `(B, V)` and the states after the
-        chunk; T a multiple of `mixer_body.CHUNK`. Its projections read the T positions at once."""
-
-        def __init__(self) -> None:
-            super().__init__()
-            body = model.model.text_model
-            if not isinstance(body, MixerBody) or any(m != 'rwkv7' for m in body.config.mixers or []):
-                raise TypeError('the chunk step is written for a body of RWKV-7 layers only')
-            if not all(isinstance(layer.ffn, ChannelMix) for layer in body.layers):
-                raise TypeError('the chunk step is written for RWKV-7 channel mixes only')
-            self.model, self.body = model, body
-            self.layers: list[Any] = list(body.layers)
-
-        def forward(self, input_ids: torch.Tensor, *states: torch.Tensor) -> tuple[torch.Tensor, ...]:
-            stem = self.model.model
-            x = stem.input_embedding(input_ids, stem.input_table)
-            shared: dict[str, Any] = {}
-            new: list[torch.Tensor] = []
-            for i, layer in enumerate(self.layers):
-                previous, state, previous_ffn = states[3 * i : 3 * i + 3]
-                mixer = layer.mixer
-                h = layer.mixer_norm(x)
-                r, k, v, log_w, a, b, g = mixer._inputs(h, torch.cat([previous[:, None], h[:, :-1]], 1), shared)
-                out, state = dplr_chunk_from(state, *(heads(t, mixer.head_dim) for t in (r, k, v, log_w, a, b)))
-                x = x + mixer._output(merge(out), r, k, v, g)
-                h2 = layer.ffn_norm(x)
-                x = x + layer.ffn._mix(h2, torch.cat([previous_ffn[:, None], h2[:, :-1]], 1))
-                new += [h[:, -1], state, h2[:, -1]]
-            logits = self.model.lm_head(self.body.norm(x[:, -1:]), self.model.output_table)[:, 0]
-            return (logits, *new)
-
-    return MixerChunk().eval()
-
-
-def mixer_body_step(step: Any) -> Any:
-    """The one-token step of a `MixerStep` without the output layer: `forward(input_ids (B, 1), *states)` returns the
-    next states and the last layer's output `hidden` (B, H), before the final norm. `hidden` is returned so that the
-    exporter keeps the last layer's channel mix, whose output no state reads: a Transformer's prompt call also runs
-    every layer at every prompt position and drops only the output layer's work outside the last position."""
-    import torch
-
-    if step.has_cache:
-        raise TypeError('the body step is written for bodies without cache buffers')
-
-    class BodyStep(torch.nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.step = step
-
-        def forward(self, input_ids: torch.Tensor, *states: torch.Tensor) -> tuple[torch.Tensor, ...]:
-            stem = self.step.model.model
-            x = stem.input_embedding(input_ids, stem.input_table)[:, 0]
-            shared: dict[str, Any] = {}
-            new: list[torch.Tensor] = []
-            start = 0
-            for layer, count in zip(self.step.layers, self.step.counts, strict=True):
-                x, state = layer.step(x, tuple(states[start : start + count]), shared)
-                new += state
-                start += count
-            return (*new, x)
-
-    return BodyStep().eval()
-
-
-def export_body(body: Any, step: Any, path: Path) -> None:
-    import torch
-
-    from staticlm.backend.onnx import ONNX_OPSET
-
-    states = step.initial_states(2)
-    batch = torch.export.Dim('batch')
-    with torch.no_grad():
-        program = torch.onnx.export(
-            body,
-            (torch.zeros(2, 1, dtype=torch.long), *states),
-            dynamo=True,
-            opset_version=ONNX_OPSET,
-            input_names=['input_ids', *(f'state.{i}' for i in range(len(states)))],
-            output_names=[*(f'new.{i}' for i in range(len(states))), 'hidden'],
-            dynamic_shapes=({0: batch}, tuple({0: batch} for _ in states)),
-            external_data=False,
-            verbose=False,
-        )
-    assert program is not None
-    program.save(str(path))
-
-
-def export_chunk(chunk: Any, step: Any, path: Path, length: int) -> None:
-    """Export `chunk` for calls of `length` tokens at any batch."""
-    import torch
-
-    from staticlm.backend.onnx import ONNX_OPSET
-
-    states = step.initial_states(2)
-    batch = torch.export.Dim('batch')
-    with torch.no_grad():
-        program = torch.onnx.export(
-            chunk,
-            (torch.zeros(2, length, dtype=torch.long), *states),
-            dynamo=True,
-            opset_version=ONNX_OPSET,
-            input_names=['input_ids', *(f'state.{i}' for i in range(len(states)))],
-            output_names=['logits', *(f'new.{i}' for i in range(len(states)))],
-            dynamic_shapes=({0: batch}, tuple({0: batch} for _ in states)),
-            external_data=False,
-            verbose=False,
-        )
-    assert program is not None
-    program.save(str(path))
-
-
 def quantize_linear(float_path: Path, path: Path) -> int:
     """Every product with a weight matrix in int8, as `staticlm.export_dynamic_quantized_onnx_model(layers='linear')`
     quantizes a staticlm graph (dynamic, per tensor, QInt8); returns how many.
@@ -405,7 +246,7 @@ class LibraryRunner:
 
 
 class RecurrentRunner:
-    """An RWKV-7 step graph; optionally its body step (`mixer_body_step`), which then reads every prompt token but
+    """An RWKV-7 step graph; optionally its body step (`body_step`), which then reads every prompt token but
     the last one at a time, and chunk graphs `{tokens per call: session}` that read a prompt first, the longest calls
     first; the states kept as numpy arrays."""
 
@@ -569,14 +410,15 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     from recurrent_step_onnx import quantize_output
     from transformers import AutoModelForCausalLM
 
+    from staticlm.backend.recurrent_onnx import export_graph
     from staticlm.models.mixer_body import MixerStep
 
     model = AutoModelForCausalLM.from_pretrained(directory, dtype=torch.float32).eval()
     step = MixerStep(model).eval()
     exports: dict[str, Any] = {
         'step': lambda path: export_step(step, path),
-        'body': lambda path: export_body(mixer_body_step(step), step, path),
-        **{f'chunk{n}': (lambda path, n=n: export_chunk(mixer_chunk(model), step, path, n)) for n in CHUNK_CALLS},
+        'body': lambda path: export_graph(model, 'body_step', path),
+        **{f'chunk{n}': (lambda path, n=n: export_graph(model, f'chunk_{n}', path)) for n in CHUNK_CALLS},
     }
     checks: dict[str, Any] = {}
     for kind, export in exports.items():

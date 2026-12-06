@@ -11,6 +11,7 @@ import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
 from staticlm.backend.onnx import OnnxBackend
+from staticlm.backend.recurrent_onnx import RecurrentOnnxBackend
 from staticlm.cli.arguments import EvalArguments
 from staticlm.data import DataArguments, load_blocks, resolve_block_size
 from staticlm.data_collator import PackedCausalLMCollator
@@ -186,6 +187,7 @@ def _backend_metrics(backend: GenerationBackend, input_ids: torch.Tensor) -> Per
 THREAD_COUNTS: dict[type[GenerationBackend], Callable[[Any], int]] = {
     TorchBackend: lambda backend: torch.get_num_threads(),
     OnnxBackend: lambda backend: backend.session.get_session_options().intra_op_num_threads,
+    RecurrentOnnxBackend: lambda backend: backend.sessions['step'].get_session_options().intra_op_num_threads,
 }
 """Backend class -> the thread count a loaded backend runs with, which `staticlm eval --backend` records."""
 

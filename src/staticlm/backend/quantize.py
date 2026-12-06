@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, get_args
 
+from transformers import AutoConfig
+
 from staticlm.backend.onnx import (
     _INSTALL,
     EXPORT_CONFIG_NAME,
@@ -164,7 +166,8 @@ def export_dynamic_quantized_onnx_model(
         layers (`Literal['output', 'linear']`, *optional*, defaults to `'output'`):
             `'output'`: only the output layer's matrices, those whose products reach the scores through no other
             layer. `'linear'`: every linear layer: the input projection, the Transformer's and the output layer's.
-            The embedding tables stay float32 in both.
+            The embedding tables stay float32 in both. A model of the RWKV-7 body (`mixer_body`) takes `'output'`
+            only, and gets the int8 set of its four graphs (`*_qint8_output.onnx` over `weights_qint8_output.bin`).
         push_to_hub (`bool`, *optional*, defaults to `False`):
             Upload the file to the Hub repository `model_name_or_path`, with `onnx/model.onnx` and
             `onnx/export_config.json` when the repository has no ONNX export.
@@ -181,10 +184,19 @@ def export_dynamic_quantized_onnx_model(
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
+    # Imported here: staticlm.backend.recurrent_onnx imports this module.
+    from staticlm.backend.recurrent_onnx import is_recurrent, write_quantized
+
+    def write(directory: Path) -> None:
+        if is_recurrent(AutoConfig.from_pretrained(model_name_or_path)):
+            write_quantized(model_name_or_path, directory, layers)
+        else:
+            _quantize_model(model_name_or_path, directory, layers, None, None, export=False)
+
     _write_or_push(
         model_name_or_path,
         push_to_hub,
         create_pr,
-        lambda directory: _quantize_model(model_name_or_path, directory, layers, None, None, export=False),
+        write,
         f'Add the model exported to ONNX with int8 weights ({layers})',
     )

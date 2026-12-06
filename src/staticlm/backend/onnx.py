@@ -147,6 +147,11 @@ def _layer_states(text_config: Any) -> list[tuple[str, ...]]:
 
 def _refusal(text_config: Any) -> str | None:
     """Why `export_onnx_model` does not export a Transformer of `text_config`, or `None` when it does."""
+    if text_config.model_type == 'mixer_body':
+        return (
+            'OnnxBackend runs a Transformer; a mixer_body runs on RecurrentOnnxBackend, which '
+            "StaticLMGenerator.from_pretrained(..., backend='onnx') picks for it"
+        )
     if text_config.model_type not in ('gpt2', 'llama', 'lfm2'):
         return f'export_onnx_model exports a GPT-2, Llama or LFM2 Transformer, not {text_config.model_type!r}'
     if text_config.model_type == 'lfm2' and 'full_attention' not in text_config.layer_types:
@@ -460,6 +465,10 @@ def export_onnx_model(
     """Export a saved `StaticLMForCausalLM` to `onnx/model.onnx`, with `onnx/export_config.json`, for
     `StaticLMGenerator.from_pretrained(..., backend='onnx')`.
 
+    A model of the RWKV-7 body (`mixer_body`) is written instead as the four graphs of
+    `staticlm.backend.recurrent_onnx` (`step.onnx`, `body_step.onnx`, `chunk_64.onnx`, `chunk_16.onnx`) over one shared
+    `weights.bin`, checked against the model the same way, with `scores='last'` only.
+
     Args:
         model_name_or_path (`str`):
             A directory written by `save_pretrained`, where the files are written; or, with `push_to_hub`, a Hugging
@@ -478,7 +487,8 @@ def export_onnx_model(
         ValueError: `scores` is not `'last'` or `'chosen'`; without `push_to_hub`, `model_name_or_path` is not a
             local directory, or `create_pr` is set; or
             the model has no `model.safetensors`, or holds 2 GiB of weights or more; or its Transformer is not one
-            the export writes a step for: not GPT-2, Llama or LFM2, an LFM2 without an attention layer, a GPT-2 with
+            the export writes a step for: not GPT-2, Llama, LFM2 or a mixer_body of rwkv7 mixers (with `scores`
+            `'last'`), an LFM2 without an attention layer, a GPT-2 with
             cross-attention, one that attends in both directions or within a window, or one with a rotary embedding
             of rope_type 'dynamic'; or the exported step scores otherwise than the model, which a setting the step
             does not read can cause.
@@ -486,10 +496,18 @@ def export_onnx_model(
     """
     if scores not in get_args(ScoredPositions):
         raise ValueError(f"scores must be 'last' or 'chosen', not {scores!r}")
+    # Imported here: staticlm.backend.recurrent_onnx imports this module.
+    from staticlm.backend.recurrent_onnx import export_recurrent, is_recurrent
 
     def write(directory: Path) -> None:
         weights_sha256 = _weights_sha256(model_name_or_path, None, None)
-        _export(StaticLMForCausalLM.from_pretrained(model_name_or_path), directory, weights_sha256, scores)
+        model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
+        if not is_recurrent(model.config):
+            _export(model, directory, weights_sha256, scores)
+        elif scores != 'last':
+            raise ValueError(f"a mixer_body is exported with scores='last' only, not {scores!r}")
+        else:
+            export_recurrent(model, directory, weights_sha256)
 
     _write_or_push(model_name_or_path, push_to_hub, create_pr, write, 'Add the model exported to ONNX')
 
@@ -596,10 +614,14 @@ def _hub_weights_sha256(model_name_or_path: str, revision: str | None, token: st
 
 
 def _check_export_config(
-    model_name_or_path: str, onnx_file: str, revision: str | None, token: str | bool | None
+    model_name_or_path: str,
+    onnx_file: str,
+    revision: str | None,
+    token: str | bool | None,
+    graph_format: int | str = ONNX_FORMAT,
 ) -> dict[str, Any]:
-    """Refuse an ONNX file whose `export_config.json` is missing, names another opset, or records other weights than
-    the model's `model.safetensors`; return the config.
+    """Refuse an ONNX file whose `export_config.json` is missing, names another graph format than `graph_format` or
+    another opset, or records other weights than the model's `model.safetensors`; return the config.
 
     Raises:
         ValueError: As above.
@@ -613,10 +635,10 @@ def _check_export_config(
     if config_path is None:
         raise ValueError(f'{onnx_file!r} in {model_name_or_path!r} has no {config_file!r}; {redo}')
     config = json.loads(config_path.read_text())
-    if config.get('format') != ONNX_FORMAT:
+    if config.get('format') != graph_format:
         raise ValueError(
             f'{onnx_file!r} in {model_name_or_path!r} has the graph format {config.get("format", 1)}, which this '
-            f'version of StaticLM does not run (it runs format {ONNX_FORMAT}); {redo}'
+            f'version of StaticLM does not run for this model (it runs format {graph_format}); {redo}'
         )
     if config.get('opset') != ONNX_OPSET:
         raise ValueError(
