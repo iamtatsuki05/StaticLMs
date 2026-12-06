@@ -17,6 +17,7 @@ from transformers import (
 )
 
 from staticlm.backend.onnx import OnnxBackend
+from staticlm.models.mixer_body import MixerBody, MixerCache
 from staticlm.models.static_lm import StaticLMForCausalLM
 from staticlm.special_tokens import prompt_start_ids
 
@@ -48,7 +49,8 @@ class GenerationBackend(Protocol):
 
 
 class TorchBackend:
-    """The model in PyTorch (`StaticLMForCausalLM.from_pretrained`), run through its own forward with a cache.
+    """The model in PyTorch (`StaticLMForCausalLM.from_pretrained`), run through its own forward with a cache: the
+    Transformer's keys and values, or the state of the RWKV-7 body (`MixerCache`).
 
     Args:
         model: The model, in evaluation mode.
@@ -56,7 +58,7 @@ class TorchBackend:
 
     def __init__(self, model: StaticLMForCausalLM) -> None:
         self.model = model
-        self._cache: DynamicCache | None = None
+        self._cache: DynamicCache | MixerCache | None = None
 
     @classmethod
     def from_pretrained(
@@ -73,7 +75,10 @@ class TorchBackend:
 
     def logits(self, input_ids: np.ndarray, position_ids: np.ndarray) -> np.ndarray:
         if self._cache is None:
-            self._cache = DynamicCache(config=self.model.config)
+            if isinstance(self.model.model.text_model, MixerBody):
+                self._cache = MixerCache()
+            else:
+                self._cache = DynamicCache(config=self.model.config)
         with torch.inference_mode():
             hidden = self.model.model(
                 torch.from_numpy(input_ids).to(self.model.device),

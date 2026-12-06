@@ -118,6 +118,11 @@ def token_shift(x: torch.Tensor) -> torch.Tensor:
     return F.pad(x, (0, 0, 1, -1))
 
 
+def shifted(x: torch.Tensor, previous: torch.Tensor) -> torch.Tensor:
+    """`x` `(B, T, H)` moved one position later, `previous` `(B, H)` at the first position."""
+    return torch.cat([previous[:, None], x[:, :-1]], dim=1)
+
+
 # The delta-rule recurrence of `rwkv7` (and of the research mixer `delta`), per head, with the state S (d_v x d_k):
 #     S_t = S_{t-1} (diag(w_t) + a_t b_t^T) + v_t k_t^T,    o_t = S_t q_t
 # (RWKV-7, arXiv 2503.14456, eq. 17; the gated delta rule of arXiv 2412.06464 and 2510.26692 is the case
@@ -135,7 +140,22 @@ def dplr_step(state: torch.Tensor, q: torch.Tensor, k: torch.Tensor, v: torch.Te
 
 def dplr_chunked(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Tensor, a: torch.Tensor,
                  b: torch.Tensor) -> torch.Tensor:  # fmt: skip
-    """The outputs o_t of a whole sequence from S_0 = 0, in chunks of `CHUNK` positions (float32).
+    """The outputs o_t of a whole sequence from S_0 = 0, in chunks of `CHUNK` positions (float32)."""
+    return dplr_chunked_from(None, q, k, v, log_w, a, b)[0]
+
+
+def dplr_chunked_from(
+    state: torch.Tensor | None,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_w: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The outputs o_t of a sequence from the state `state` `(B, heads, d_v, d_k)` (`None` for S_0 = 0), in chunks
+    of `CHUNK` positions, and the state after its last position (both float32). The positions that pad the length
+    to whole chunks have a decay of 1 and no input, so they leave the state as it is.
 
     Within a chunk, with G_t the cumulative log decay from the chunk's start, the unknowns x_t = S_{t-1} a_t solve a
     unit lower-triangular system (the WY form of the delta rule): x = (I - L)^-1 (A S_0^T + M v), L_ts = <a~_t, b~_s>
@@ -162,7 +182,7 @@ def dplr_chunked(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch
         qb = (q_t @ b_t.transpose(-1, -2)).masked_fill(~lower, 0)
         qk = (q_t @ k_t.transpose(-1, -2)).masked_fill(~lower, 0)
         b_end, k_end = b * (g_last - g).exp(), k * (g_last - g).exp()
-        state = q.new_zeros(batch, heads, v.shape[-1], k.shape[-1])
+        state = q.new_zeros(batch, heads, v.shape[-1], k.shape[-1]) if state is None else state.float()
         outputs = []
         for i in range(n):
             x = x_v[:, :, i] + x_s[:, :, i] @ state.transpose(-1, -2)
@@ -172,7 +192,7 @@ def dplr_chunked(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch
                 + x.transpose(-1, -2) @ b_end[:, :, i]
                 + v[:, :, i].transpose(-1, -2) @ k_end[:, :, i]
             )
-        return torch.stack(outputs, 2).flatten(2, 3)[:, :, :length]
+        return torch.stack(outputs, 2).flatten(2, 3)[:, :, :length], state
 
 
 RWKV7_KERNELS = ('dplr_chunked', 'fla')
@@ -345,6 +365,12 @@ class RWKV7(nn.Module):
         out, s = dplr_step(state[1], *(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b)))
         return self._output(merge(out), r, k, v, g), (x, s)
 
+    def scan(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
+        """`forward` over a block `x` `(B, T, H)` that continues from `state`, and the state after it."""
+        r, k, v, log_w, a, b, g = self._inputs(x, shifted(x, state[0]), shared)
+        out, s = dplr_chunked_from(state[1], *(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b)))
+        return self._output(merge(out), r, k, v, g), (x[:, -1], s)
+
 
 MIXERS: dict[str, type[nn.Module]] = {'rwkv7': RWKV7}
 """The mixers a config can name, by name. `import staticlm_research` adds `RESEARCH_MIXERS`."""
@@ -367,6 +393,9 @@ class SwiGLU(nn.Module):
         return self.down(F.silu(gate) * up)
 
     def step(self, x: torch.Tensor, state: State) -> tuple[torch.Tensor, State]:
+        return self(x), ()
+
+    def scan(self, x: torch.Tensor, state: State) -> tuple[torch.Tensor, State]:
         return self(x), ()
 
 
@@ -403,6 +432,9 @@ class ChannelMix(nn.Module):
     def step(self, x: torch.Tensor, state: State) -> tuple[torch.Tensor, State]:
         return self._mix(x, state[0]), (x,)
 
+    def scan(self, x: torch.Tensor, state: State) -> tuple[torch.Tensor, State]:
+        return self._mix(x, shifted(x, state[0])), (x[:, -1],)
+
 
 FFNS: dict[str, type[nn.Module]] = {'swiglu': SwiGLU, 'rwkv': ChannelMix}
 
@@ -430,6 +462,30 @@ class MixerLayer(nn.Module):
         x = x + out
         out, ffn_state = self.ffn.step(self.ffn_norm(x), state[count:])
         return x + out, (*mixer_state, *ffn_state)
+
+    def scan(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
+        """`forward` over a block `x` `(B, T, H)` that continues from `state`, and the state after it; the
+        `rwkv7` mixer only."""
+        mixer, ffn = cast(RWKV7, self.mixer), cast(SwiGLU | ChannelMix, self.ffn)
+        count = len(mixer.initial_state(x[:, 0]))
+        out, mixer_state = mixer.scan(self.mixer_norm(x), state[:count], shared)
+        x = x + out
+        out, ffn_state = ffn.scan(self.ffn_norm(x), state[count:])
+        return x + out, (*mixer_state, *ffn_state)
+
+
+class MixerCache:
+    """The state of a `MixerBody` after the tokens it has read: per layer, the last input and the matrix state of the
+    time mix and the last input of the channel mix. Pass it as `cache` with `use_cache=True`; each call continues
+    from it and leaves the state after its tokens in it (the output does not return it). `get_seq_length()` gives the tokens read, as transformers'
+    caches do, for the position limit."""
+
+    def __init__(self) -> None:
+        self.states: list[State] | None = None
+        self.length = 0
+
+    def get_seq_length(self, layer_idx: int = 0) -> int:
+        return self.length
 
 
 NORMS: list[type[nn.Module]] = [nn.RMSNorm]
@@ -489,16 +545,42 @@ class MixerBody(PreTrainedModel):
     ) -> BaseModelOutputWithPast:
         """Hidden states of every position. `position_ids` are not read: the mixers carry the order.
 
+        With a `MixerCache`, the positions continue from the state it holds, and it holds the state after them: one
+        token goes through each layer's step, as `MixerStep` computes it, a longer input through the chunked
+        recurrence from that state.
+
         Raises:
-            ValueError: With a cache, or with padding in `attention_mask`, which the mixers would read as tokens.
+            ValueError: With a cache that is not a `MixerCache` (transformers' `generate` builds one), with
+                `use_cache` and no cache, with a cache and a research mixer, or with padding in `attention_mask`,
+                which the mixers would read as tokens.
         """
-        if cache is not None or use_cache:
-            raise ValueError('the mixer body has no cache; score whole sequences or use MixerStep')
+        if (cache is None and use_cache) or (cache is not None and not isinstance(cache, MixerCache)):
+            raise ValueError(
+                'the mixer body keeps its state in a MixerCache, which model.generate does not build: generate with '
+                "staticlm.StaticLMGenerator (backend 'torch'), or with model.generate(..., use_cache=False), which "
+                'reads the whole sequence again for every new token'
+            )
         if attention_mask is not None and not bool(attention_mask.all()):
             raise ValueError('the mixer body reads every position; padding is not supported')
         x, shared = inputs_embeds, cast(Shared, {})
-        for layer in self.layers:
-            x = layer(x, shared)
+        if cache is None:
+            for layer in self.layers:
+                x = layer(x, shared)
+            return BaseModelOutputWithPast(last_hidden_state=self.norm(x))
+        layers = cast(list[MixerLayer], list(self.layers))
+        if any(not isinstance(layer.mixer, RWKV7) for layer in layers):
+            raise ValueError(f'a MixerCache carries the state of rwkv7 mixers only, not of {self.config.mixers}')
+        states = cache.states or [layer.initial_state(x[:, 0]) for layer in layers]
+        new = []
+        for layer, state in zip(layers, states, strict=True):
+            if x.shape[1] == 1:
+                out, state = layer.step(x[:, 0], state, shared)
+                x = out[:, None]
+            else:
+                x, state = layer.scan(x, state, shared)
+            new.append(state)
+        cache.states = new
+        cache.length += inputs_embeds.shape[1]
         return BaseModelOutputWithPast(last_hidden_state=self.norm(x))
 
 
