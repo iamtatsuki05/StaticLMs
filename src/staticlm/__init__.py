@@ -46,8 +46,7 @@ AutoModel.register(StaticLMConfig, StaticLMModel)
 AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 AutoModelForSequenceClassification.register(StaticLMConfig, StaticLMForSequenceClassification)
-# The RWKV-7 body, a body for StaticLMForCausalLM's text_config rather than a language model of its own. The mixer of
-# each layer names its kind, so that learning_rate_multipliers can address body.rwkv7.
+# The mixer of each layer names its kind, so that learning_rate_multipliers can address body.rwkv7.
 AutoConfig.register(MixerBodyConfig.model_type, MixerBodyConfig)
 AutoModel.register(MixerBodyConfig, MixerBody)
 BODY_LAYER_KINDS[MixerBodyConfig.model_type] = 'mixers'

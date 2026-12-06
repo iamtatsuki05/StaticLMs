@@ -94,11 +94,14 @@ class MixerBodyConfig(PreTrainedConfig):
         # None is the default a bare config takes (staticlm builds one to read the defaults); a body needs mixers.
         unknown = sorted(set(self.mixers or ()) - set(MIXERS))
         if self.mixers == [] or unknown:
-            raise ValueError(
-                f'mixers must name mixers of {sorted(MIXERS)}, got {self.mixers}. staticlm has the rwkv7 mixer; the '
-                "research mixers (conv, mlstm, delta, hymba) are added by the repository's research package: import "
+            research = set(unknown) <= set(RESEARCH_MIXERS) if unknown else False
+            hint = (
+                f". {', '.join(unknown)}: a research mixer, which the repository's research package adds: import "
                 'staticlm_research before loading'
+                if research
+                else ''
             )
+            raise ValueError(f'mixers must name mixers of {sorted(MIXERS)}, got {self.mixers}{hint}')
         if self.ffn not in FFNS:
             raise ValueError(f'ffn must be one of {sorted(FFNS)}, got {self.ffn!r}')
         if self.rwkv7_kernel not in RWKV7_KERNELS:
@@ -344,7 +347,9 @@ class RWKV7(nn.Module):
 
 
 MIXERS: dict[str, type[nn.Module]] = {'rwkv7': RWKV7}
-"""The mixers a config can name, by name. `import staticlm_research` adds the research mixers."""
+"""The mixers a config can name, by name. `import staticlm_research` adds `RESEARCH_MIXERS`."""
+RESEARCH_MIXERS = ('conv', 'mlstm', 'delta', 'hymba')
+"""The mixers of the repository's research package, named in the error for a config that needs it."""
 
 
 class SwiGLU(nn.Module):
