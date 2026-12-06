@@ -229,6 +229,13 @@ def test_generate_with_a_cache_is_refused_with_the_supported_generator_named() -
         model.generate(ids, max_new_tokens=2, do_sample=False, use_cache=True)
 
 
+def test_a_carried_state_is_not_advanced_without_use_cache() -> None:
+    model, cache = _random_model(), MixerCache()
+    with torch.no_grad(), pytest.raises(ValueError, match='only with use_cache=True'):
+        model.model(torch.zeros(1, 3, dtype=torch.long), cache=cache, use_cache=False)
+    assert cache.get_seq_length() == 0
+
+
 def test_positions_past_the_limit_are_refused_with_a_carried_state() -> None:
     model = _random_model(max_position_embeddings=16)
     cache = MixerCache()

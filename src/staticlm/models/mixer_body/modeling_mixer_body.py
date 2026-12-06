@@ -477,8 +477,8 @@ class MixerLayer(nn.Module):
 class MixerCache:
     """The state of a `MixerBody` after the tokens it has read: per layer, the last input and the matrix state of the
     time mix and the last input of the channel mix. Pass it as `cache` with `use_cache=True`; each call continues
-    from it and leaves the state after its tokens in it (the output does not return it). `get_seq_length()` gives the tokens read, as transformers'
-    caches do, for the position limit."""
+    from it and leaves the state after its tokens in it (the output does not return it). `get_seq_length()` gives
+    the tokens read, as transformers' caches do, for the position limit."""
 
     def __init__(self) -> None:
         self.states: list[State] | None = None
@@ -551,9 +551,11 @@ class MixerBody(PreTrainedModel):
 
         Raises:
             ValueError: With a cache that is not a `MixerCache` (transformers' `generate` builds one), with
-                `use_cache` and no cache, with a cache and a research mixer, or with padding in `attention_mask`,
-                which the mixers would read as tokens.
+                `use_cache` and no cache or a `MixerCache` and `use_cache=False`, with a cache and a research mixer,
+                or with padding in `attention_mask`, which the mixers would read as tokens.
         """
+        if cache is not None and isinstance(cache, MixerCache) and use_cache is False:
+            raise ValueError('a MixerCache is read and advanced only with use_cache=True')
         if (cache is None and use_cache) or (cache is not None and not isinstance(cache, MixerCache)):
             raise ValueError(
                 'the mixer body keeps its state in a MixerCache, which model.generate does not build: generate with '
