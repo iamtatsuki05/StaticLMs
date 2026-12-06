@@ -69,6 +69,8 @@ CHUNK_CALLS = (64, 16)
 """Prompt tokens per call of the chunk steps: a prompt is read in calls of 64, the rest in calls of 16, the rest one
 token at a time."""
 TOLERANCE = 1e-4
+PERTURBATION = 1e-3
+"""Standard deviation of the noise `write_model` adds to every parameter of a random-weight model."""
 RECURRENT_GRAPHS = ('step', 'body', *(f'chunk{n}' for n in CHUNK_CALLS))
 """The graphs of an RWKV-7 model, each in the precisions `GRAPHS`: the one-token step; the one-token step without
 the output layer (`body`), which reads the prompt tokens whose scores nobody needs, as a Transformer's prompt call
@@ -125,7 +127,12 @@ def architecture(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_model(directory: Path, config: dict[str, Any], template_dir: Path) -> None:
-    """A model of `config` with random weights (seed 0); a static table is the template's."""
+    """A model of `config` with random weights (seed 0); a static table is the template's.
+
+    Every parameter is moved off its initialisation by noise of `PERTURBATION`: at initialisation norms are all ones,
+    biases and some projections all zeros, and the ONNX exporter folds such constants away (a product by ones, a sum
+    with zeros), so a freshly initialised model exports a smaller graph than the same model trained (24 fewer nodes
+    at 256 x 4 for RWKV-7) and times faster than it would trained."""
     import torch
     from safetensors.torch import load_file
 
@@ -135,7 +142,11 @@ def write_model(directory: Path, config: dict[str, Any], template_dir: Path) -> 
     if config['input_embedding'] != 'learned':
         table = load_file(template_dir / 'model.safetensors')['model.static_table']
     torch.manual_seed(0)
-    StaticLMForCausalLM(StaticLMConfig(**config), table).save_pretrained(directory)
+    model = StaticLMForCausalLM(StaticLMConfig(**config), table)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.add_(torch.randn_like(parameter) * PERTURBATION)
+    model.save_pretrained(directory)
 
 
 def parameter_counts(directory: Path) -> dict[str, int]:
@@ -610,6 +621,16 @@ def build_llama(directory: Path) -> dict[str, Any]:
     return {'export_check': 'staticlm export_onnx_model'}
 
 
+def op_counts(path: Path) -> dict[str, int]:
+    """Nodes of a graph by operator type."""
+    import onnx
+
+    counts: dict[str, int] = {}
+    for node in onnx.load(str(path)).graph.node:
+        counts[node.op_type] = counts.get(node.op_type, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def file_sizes(directory: Path, model: str) -> dict[str, float]:
     return {
         f'{kind}_{graph}': graph_path(directory, graph, kind).stat().st_size / 1e6
@@ -661,6 +682,7 @@ def build(args: argparse.Namespace) -> None:
         checks = build_rwkv7(directory, blocks) if MODELS[model][0] == 'rwkv7' else build_llama(directory)
         macs = weight_macs(graph_path(directory, 'float'))
         saved = json.loads((directory / 'config.json').read_text())
+        checks['float_graph_ops'] = op_counts(graph_path(directory, 'float'))
         info |= {
             'checks': checks,
             'weight_macs_per_token': macs,
@@ -669,6 +691,12 @@ def build(args: argparse.Namespace) -> None:
         }
         (directory / 'info.json').write_text(json.dumps(info, indent=1) + '\n')
         print(json.dumps({k: info[k] for k in ('name', 'weights', 'trained_parameters', 'stored_parameters')}))
+    # A random-weight model must export the graph its trained twin exports, or it times a different computation.
+    built = [json.loads(p.read_text()) for p in sorted((args.root / 'models').glob(f'*_{args.size}/info.json'))]
+    for model in MODELS:
+        shapes = {json.dumps(i['checks'].get('float_graph_ops')) for i in built if i['model'] == model}
+        if len(shapes) > 1:
+            raise ValueError(f'{model} at {args.size}: trained and random models export different graphs: {shapes}')
 
 
 # --- time ----------------------------------------------------------------------------------------------------------

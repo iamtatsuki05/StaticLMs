@@ -305,3 +305,25 @@ def test_the_built_graph_holds_the_counted_weight_products(tmp_path: Path) -> No
         assert cpu_speed.weight_macs(cpu_speed.graph_path(directory, 'float')) == (
             row['input_macs'] + row['body_weight_macs'] + row['output_macs']
         )
+
+
+def test_a_random_weight_model_exports_the_graph_of_a_trained_one(tmp_path: Path) -> None:
+    onnx_extra()
+    from mixer_step_onnx import export_step
+
+    saved = templates(tmp_path)
+    config = cpu_speed.model_config(json.loads((saved['staticlm'] / 'config.json').read_text()), 'staticlm', 'S0')
+    cpu_speed.write_model(tmp_path / 'random', config, saved['staticlm'])
+    fresh = StaticLMForCausalLM.from_pretrained(saved['staticlm']).eval()
+    trained = StaticLMForCausalLM.from_pretrained(saved['staticlm']).eval()
+    with torch.no_grad():
+        for p in trained.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    random = StaticLMForCausalLM.from_pretrained(tmp_path / 'random').eval()
+    graphs = {}
+    for name, model in (('fresh', fresh), ('trained', trained), ('random', random)):
+        export_step(MixerStep(model).eval(), tmp_path / f'{name}.onnx')
+        graphs[name] = cpu_speed.op_counts(tmp_path / f'{name}.onnx')
+    assert graphs['random'] == graphs['trained']
+    # Why the noise is there: a freshly initialised model exports fewer nodes.
+    assert sum(graphs['fresh'].values()) < sum(graphs['trained'].values())
