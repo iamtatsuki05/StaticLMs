@@ -198,3 +198,32 @@ def test_the_report_composes_generations_as_measured(tmp_path: Path) -> None:
     decode = [r for r in read('decode') if r['range'] == 'all']
     tokens_per_s = sorted(float(r['tokens_per_s']) for r in decode if r['time'] == 'token')
     assert tokens_per_s == pytest.approx([500, 1000], rel=0.01)
+
+
+@pytest.mark.parametrize('kind', cpu_speed.TABLE_KINDS)
+def test_a_graph_with_its_table_stored_smaller_scores_as_the_model_reading_that_table(
+    tmp_path: Path, kind: str
+) -> None:
+    onnx_extra()
+    import onnxruntime as ort
+
+    from staticlm_research.analyses import TABLE_KEY, stored_table
+
+    model = tiny_rwkv7()
+    sessions(tmp_path, model, ())
+    cpu_speed.store_table(tmp_path / 'step.onnx', tmp_path / 'stored.onnx', kind, V)
+    state = model.state_dict()
+    _, read_back = stored_table(state[TABLE_KEY], kind)
+    model.load_state_dict(state | {TABLE_KEY: read_back})
+    ids = torch.randint(0, V, (1, 9))
+    runner = cpu_speed.RecurrentRunner(ort.InferenceSession(str(tmp_path / 'stored.onnx')))
+    scores = np.stack([runner.step(ids[:, t : t + 1].numpy()) for t in range(9)], 1)
+    with torch.no_grad():
+        np.testing.assert_allclose(scores, model(ids).logits.numpy(), rtol=1e-4, atol=1e-4)
+
+
+def test_a_graph_without_one_table_of_that_many_rows_is_refused(tmp_path: Path) -> None:
+    onnx_extra()
+    sessions(tmp_path, tiny_rwkv7(), ())
+    with pytest.raises(ValueError, match='not one'):
+        cpu_speed.store_table(tmp_path / 'step.onnx', tmp_path / 'stored.onnx', 'int8', V + 1)

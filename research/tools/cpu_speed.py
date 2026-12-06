@@ -696,6 +696,135 @@ def memory_command(args: argparse.Namespace) -> None:
     (args.root / 'raw' / f'memory_{args.size}.json').write_text(json.dumps(rows, indent=1) + '\n')
 
 
+# --- the frozen table's storage ---------------------------------------------------------------------------------
+
+TABLE_KINDS = ('fp16', 'int8')
+"""How the frozen table may be stored, as `staticlm_research.analyses.stored_table` defines them: half precision, or
+int8 with one float32 scale per row (symmetric)."""
+
+
+def store_table(source: Path, target: Path, kind: str, rows: int) -> None:
+    """`source` with the one table of `rows` rows that a Gather or GatherND reads stored as `kind`: the same gather
+    reads the stored rows and a Cast (and for int8 the row's scale, gathered alike) turns the rows it reads back into
+    float32.
+
+    Raises:
+        ValueError: The graph has not exactly one such table.
+    """
+    import onnx
+    from onnx import helper, numpy_helper
+
+    model = onnx.load(str(source))
+    graph = model.graph
+    weights = {t.name: t for t in graph.initializer}
+    found = [
+        (i, n)
+        for i, n in enumerate(graph.node)
+        if n.op_type in ('Gather', 'GatherND') and n.input[0] in weights and len(weights[n.input[0]].dims) == 2
+        and weights[n.input[0]].dims[0] == rows
+    ]  # fmt: skip
+    if len(found) != 1:
+        raise ValueError(f'{source} has {len(found)} tables of {rows} rows read by a Gather, not one')
+    index, gather = found[0]
+    table = numpy_helper.to_array(weights[gather.input[0]]).astype(np.float32)
+    name, out = gather.input[0], gather.output[0]
+    graph.initializer.remove(weights[name])
+    float32 = onnx.TensorProto.FLOAT
+
+    def read(stored: str, output: str) -> Any:
+        node = onnx.NodeProto()
+        node.CopyFrom(gather)
+        node.name = f'{gather.name}_{stored}'
+        node.input[0], node.output[0] = stored, output
+        return node
+
+    if kind == 'fp16':
+        graph.initializer.append(numpy_helper.from_array(table.astype(np.float16), f'{name}_fp16'))
+        nodes = [
+            read(f'{name}_fp16', f'{out}_fp16'),
+            helper.make_node('Cast', [f'{out}_fp16'], [out], to=float32),
+        ]
+    elif kind == 'int8':
+        scale = np.maximum(np.abs(table).max(1, keepdims=True) / 127, np.finfo(np.float32).tiny).astype(np.float32)
+        graph.initializer.append(numpy_helper.from_array(np.round(table / scale).astype(np.int8), f'{name}_int8'))
+        graph.initializer.append(numpy_helper.from_array(scale, f'{name}_scale'))
+        nodes = [
+            read(f'{name}_int8', f'{out}_int8'),
+            helper.make_node('Cast', [f'{out}_int8'], [f'{out}_values'], to=float32),
+            read(f'{name}_scale', f'{out}_scale'),
+            helper.make_node('Mul', [f'{out}_values', f'{out}_scale'], [out]),
+        ]
+    else:
+        raise ValueError(f'kind must be one of {TABLE_KINDS}, not {kind!r}')
+    graph.node.remove(gather)
+    for offset, node in enumerate(nodes):
+        graph.node.insert(index + offset, node)
+    onnx.checker.check_model(model)
+    onnx.save(model, str(target))
+
+
+def step_losses(path: Path, blocks: np.ndarray) -> np.ndarray:
+    """Cross-entropy per block of a step graph fed each block one token at a time from the empty state."""
+    import onnxruntime as ort
+
+    runner = RecurrentRunner(ort.InferenceSession(str(path), providers=['CPUExecutionProvider']))
+    losses = []
+    for block in blocks:
+        runner.reset()
+        total = 0.0
+        for t in range(len(block) - 1):
+            scores = runner.step(block[None, t : t + 1])[0].astype(np.float64)
+            top = scores.max()
+            total += top + np.log(np.exp(scores - top).sum()) - scores[block[t + 1]]
+        losses.append(total / (len(block) - 1))
+    return np.asarray(losses)
+
+
+def tables_command(args: argparse.Namespace) -> None:
+    """Per StaticLM model of the size: the step graph of `int8-output` with the frozen table as stored in float32 and
+    as each of `TABLE_KINDS`: file size, peak memory (`ort_probe`, as `memory`), and, with trained weights, the dev
+    cross-entropy of each over `--blocks` blocks of 512 and its change from float32 (mean and standard error over the
+    blocks)."""
+    import pyarrow.parquet as pq
+    from recurrent_step_onnx import dev_blocks
+    from transformers import AutoTokenizer
+
+    from staticlm_research import ort_probe
+
+    rows = []
+    ids_path = args.root / 'raw' / f'tables_ids_{args.size}.npy'
+    for directory in sorted((args.root / 'models').glob(f'*_{args.size}')):
+        info = json.loads((directory / 'info.json').read_text())
+        if info['architecture']['input_embedding'] != 'static':
+            continue
+        base = graph_path(directory, 'int8-output')
+        graphs = {'fp32': base}
+        for kind in TABLE_KINDS:
+            graphs[kind] = directory / f'step_int8-output_table-{kind}.onnx'
+            store_table(base, graphs[kind], kind, info['architecture']['vocab_size'])
+        tokenizer = AutoTokenizer.from_pretrained(directory)
+        if not ids_path.exists():
+            ids_path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(ids_path, text_block(args.data, directory))
+        blocks = None
+        if info['weights'] == 'trained':
+            texts = pq.read_table(args.data, columns=['text']).column('text').to_pylist()
+            blocks = dev_blocks(tokenizer, texts, args.blocks)
+        losses = {kind: step_losses(path, blocks) for kind, path in graphs.items()} if blocks is not None else {}
+        for kind, path in graphs.items():
+            command = [sys.executable, '-P', ort_probe.__file__, str(path), str(ids_path)]
+            out = subprocess.run(command, check=True, capture_output=True, text=True).stdout
+            row = {'name': info['name'], 'size': args.size, 'graph': 'int8-output', 'table': kind,
+                   'file_mb': path.stat().st_size / 1e6} | json.loads(out.splitlines()[-1])  # fmt: skip
+            if losses:
+                change = losses[kind] - losses['fp32']
+                row |= {'dev_ce': float(losses[kind].mean()), 'ce_change': float(change.mean()),
+                        'ce_change_se': float(change.std(ddof=1) / len(change) ** 0.5), 'blocks': len(change)}  # fmt: skip
+            rows.append(row)
+            print(json.dumps(row))
+    (args.root / 'raw' / f'tables_{args.size}.json').write_text(json.dumps(rows, indent=1) + '\n')
+
+
 # --- report --------------------------------------------------------------------------------------------------------
 
 BINS = 32
@@ -857,9 +986,11 @@ def report(root: Path) -> None:
                        ('generate', generated), ('crossover', cross)):  # fmt: skip
         if rows:
             write_csv(out / f'{path}.csv', rows)
-    memory = [row for path in sorted((root / 'raw').glob('memory_*.json')) for row in json.loads(path.read_text())]
-    if memory:
-        write_csv(out / 'memory.csv', memory)
+    for name in ('memory', 'tables'):
+        found = [
+            row for path in sorted((root / 'raw').glob(f'{name}_S*.json')) for row in json.loads(path.read_text())
+        ]
+        write_csv(out / f'{name}.csv', found)
 
 
 # --- command -------------------------------------------------------------------------------------------------------
@@ -891,6 +1022,11 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument('root', type=Path)
     m.add_argument('--size', choices=SIZES, required=True)
     m.add_argument('--data', required=True)
+    tb = commands.add_parser('tables')
+    tb.add_argument('root', type=Path)
+    tb.add_argument('--size', choices=SIZES, required=True)
+    tb.add_argument('--data', required=True)
+    tb.add_argument('--blocks', type=int, default=64)
     r = commands.add_parser('report')
     r.add_argument('root', type=Path)
     args = parser.parse_args(argv)
@@ -900,6 +1036,8 @@ def main(argv: list[str] | None = None) -> None:
         time_command(args)
     elif args.command == 'memory':
         memory_command(args)
+    elif args.command == 'tables':
+        tables_command(args)
     else:
         report(args.root)
 
