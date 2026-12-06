@@ -38,7 +38,9 @@ class _ChannelShard(TensorParallelLayer):
     """A depthwise convolution split over its channels: weight and bias `Shard(0)`. Its owner reads the weight
     directly rather than calling the module, so the owner's style (`_LocalConv`) hands it the local shards."""
 
-    def shard_param(self, module: nn.Module, param: str, mesh: Any) -> None:
+    def shard_param(
+        self, module: nn.Module, param: str, mesh: Any, *, config: Any = None, mesh_manager: Any = None
+    ) -> None:
         value = module._parameters.get(param)
         if value is not None:
             module._parameters[param] = nn.Parameter(

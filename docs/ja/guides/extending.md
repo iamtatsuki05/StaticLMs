@@ -8,7 +8,7 @@ StaticLM で拡張できる箇所はすべて辞書型の registry(`INPUT_EMBEDD
 
 attention が因果マスクを持つかどうかはモデルの種類で決まります。`is_decoder: true` を付けない `bert` のような双方向モデルの用途は `StaticLMForMaskedLM` です。双方向モデルを `StaticLMForCausalLM` に入れると、各位置から予測対象のトークン自体を参照できるため、言語モデルにならないまま loss が 0 近くまで下がります。attention モジュールが `is_causal = False` を持つ場合は警告が出ます。
 
-設定に `max_position_embeddings` がないモデル(Bloom、Mamba、xLSTM、MPT)には系列長の上限がなく、`forward` でも長さを検査しません。そのため `staticlm train` と `staticlm eval` では `block_size` を明示する必要があり、上限チェックは行われません。極小設定の CPU 動作検証では `bloom`、`mamba`、`xlstm`、`mpt` で `staticlm train`(数ステップ)と `staticlm eval` が動作し、`bloom` と `mpt` では `generate` も動作します。`mamba` と `xlstm` は再帰状態を独自のキャッシュ構造に保持しており、`generate` はそのキャッシュを生成しないため `ValueError` になります。また `xlstm` では `mode: train`、`return_last_states: true`、および `block_size` を割り切る `chunk_size` が必要で、学習と評価では `use_cache` を無効にします(`staticlm train` と `staticlm eval` は自動でそう設定します)。
+設定に `max_position_embeddings` がないモデル(Bloom、Mamba、xLSTM、MPT)には系列長の上限がなく、`forward` でも長さを検査しません。そのため `staticlm train` と `staticlm eval` では `block_size` を明示する必要があり、上限チェックは行われません。極小設定の CPU 動作検証では `bloom`、`mamba`、`xlstm`、`mpt` で `staticlm train`(数ステップ)と `staticlm eval` が動作し、`bloom`、`mamba`、`mpt` では `generate` も動作します。`xlstm` は状態を独自のキャッシュ構造に保持しており、`generate` はそのキャッシュを生成しないため `ValueError` になります。また `xlstm` では `mode: train`、`return_last_states: true`、および `block_size` を割り切る `chunk_size` が必要で、学習と評価では `use_cache` を無効にします(`staticlm train` と `staticlm eval` は自動でそう設定します)。
 
 ## 言語モデルに入力の埋め込みを足す
 
