@@ -66,6 +66,9 @@ def sessions(tmp_path: Path, model: StaticLMForCausalLM, lengths: tuple[int, ...
     for length in lengths:
         cpu_speed.export_chunk(cpu_speed.mixer_chunk(model), step, tmp_path / f'chunk{length}.onnx', length)
         chunks[length] = ort.InferenceSession(str(tmp_path / f'chunk{length}.onnx'))
+    body = MixerStep(model).eval()
+    cpu_speed.export_body(cpu_speed.mixer_body_step(body), body, tmp_path / 'body.onnx')
+    chunks[0] = ort.InferenceSession(str(tmp_path / 'body.onnx'))
     return ort.InferenceSession(str(tmp_path / 'step.onnx')), chunks
 
 
@@ -75,13 +78,17 @@ def test_a_prompt_read_in_chunks_scores_and_continues_as_one_read_token_by_token
     step, chunks = sessions(tmp_path, model, (2 * CHUNK, CHUNK))
     # Two calls of 32 tokens, one of 16, 2 steps; then one step.
     ids = torch.randint(0, V, (1, 5 * CHUNK + 3)).numpy()
+    body = chunks.pop(0)
     stepwise = cpu_speed.RecurrentRunner(step)
-    chunked = cpu_speed.RecurrentRunner(step, chunks)
+    chunked = cpu_speed.RecurrentRunner(step, chunks, body)
+    by_body = cpu_speed.RecurrentRunner(step, body=body)
     with torch.no_grad():
         whole = model(torch.from_numpy(ids)).logits.numpy()
     np.testing.assert_allclose(chunked.prompt(ids[:, :-1]), whole[:, -2], rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(stepwise.prompt(ids[:, :-1]), whole[:, -2], rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(chunked.step(ids[:, -1:]), whole[:, -1], rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(by_body.prompt(ids[:, :-1]), whole[:, -2], rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(by_body.step(ids[:, -1:]), whole[:, -1], rtol=1e-4, atol=1e-4)
     # Greedy generation is the same either way, and stops at the count.
     _, _, a = cpu_speed.generate(stepwise, ids[:, :40], 12)
     _, _, b = cpu_speed.generate(chunked, ids[:, :40], 12)
@@ -227,3 +234,40 @@ def test_a_graph_without_one_table_of_that_many_rows_is_refused(tmp_path: Path) 
     sessions(tmp_path, tiny_rwkv7(), ())
     with pytest.raises(ValueError, match='not one'):
         cpu_speed.store_table(tmp_path / 'step.onnx', tmp_path / 'stored.onnx', 'int8', V + 1)
+
+
+class CountingRunner:
+    """A runner that records its calls and scores token 3 highest."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int]] = []
+
+    def reset(self) -> None:
+        self.calls.append(('reset', 0))
+
+    def _scores(self) -> np.ndarray:
+        scores = np.zeros((1, V), dtype=np.float32)
+        scores[0, 3] = 1
+        return scores
+
+    def prompt(self, ids: np.ndarray) -> np.ndarray:
+        self.calls.append(('prompt', ids.shape[1]))
+        return self._scores()
+
+    def step(self, ids: np.ndarray) -> np.ndarray:
+        self.calls.append(('step', int(ids[0, 0])))
+        return self._scores()
+
+
+def test_generation_reads_the_prompt_once_and_feeds_back_each_chosen_token_but_the_last() -> None:
+    runner = CountingRunner()
+    _, _, tokens = cpu_speed.generate(runner, np.zeros((1, 7), dtype=np.int64), 4)
+    assert tokens == [3, 3, 3, 3]
+    assert runner.calls == [('reset', 0), ('prompt', 7), ('step', 3), ('step', 3), ('step', 3)]
+
+
+def test_a_decode_pass_times_one_step_per_given_token() -> None:
+    runner = CountingRunner()
+    steps, tokens = cpu_speed.decode_pass(runner, np.arange(5, dtype=np.int64)[None])
+    assert runner.calls == [('reset', 0), *(('step', t) for t in range(5))]
+    assert len(steps) == len(tokens) == 5 and all(s <= t for s, t in zip(steps, tokens, strict=True))

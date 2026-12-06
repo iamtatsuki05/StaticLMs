@@ -15,9 +15,12 @@ graphs (`GRAPHS`, the float graph and ONNX Runtime's dynamic int8 quantization o
 layer, per tensor, as `staticlm.export_dynamic_quantized_onnx_model` makes them) and `info.json` (trained and stored
 parameters, multiply-adds per token by position, file sizes, the checks of the graphs). The Llama graphs are
 staticlm's own export (`export_onnx_model`: a key-value cache, a prompt read in one call). The RWKV-7 graphs are the
-one-token step of `mixer_step_onnx` and chunk steps (`MixerChunk`) that read `CHUNK_CALLS` prompt tokens per call in
-the chunked form of the recurrence, so that the recurrent body is also offered a way to read a prompt faster than one
-token at a time; its rows are reported apart (mode `chunk`), beside the one-token reading (mode `step`).
+one-token step of `mixer_step_onnx`, the same step without the output layer (`mixer_body_step`), and chunk steps
+(`MixerChunk`) that read `CHUNK_CALLS` prompt tokens per call in the chunked form of the recurrence. Mode `step` reads a
+prompt one token at a time through the body step and scores only its last token (as the Transformer's prompt call
+scores only its last); mode `chunk` reads it by chunks first, so that the recurrent body is also offered a way to read
+a prompt faster than one token at a time; the two are reported as rows of their own. Generation is one token at a time
+through the step graph in both.
 
 `time` runs, in one process whose CPU affinity must hold exactly `--threads` CPUs (the job pins it), sessions of
 `--threads` intra-op threads, and per model, graph and mode one round = (1) a decode pass: `CONTEXT` random ids fed one
@@ -55,8 +58,9 @@ SIZES = {'S0': (128, 2), 'S2': (256, 4), 'S4': (384, 6), 'S5': (512, 8), 'S7': (
 MODELS = {'staticlm': ('rwkv7', 'static'), 'rwkv7': ('rwkv7', 'learned'), 'llama': ('llama', 'learned')}
 """Per model: body and input layer. StaticLM; the ordinary RWKV-7 model; the Llama-type Transformer."""
 GRAPHS = ('float', 'int8-output', 'int8-linear')
-PROMPTS = (1, 32, 128, 512, 1024, 1984)
-"""Prompt lengths, the start token included (1 is the start token alone)."""
+PROMPTS = (1, 32, 128, 512, 1000, 1024, 1984)
+"""Prompt lengths, the start token included (1 is the start token alone); 1000 is not a whole number of chunk
+calls (15 x 64 + 2 x 16 + 8 steps)."""
 GENERATIONS = ((32, 16), (1024, 16), (1984, 64), (32, 1024), (1024, 1024))
 """(prompt, generated tokens) generated greedily end to end, on the `int8-output` graph."""
 GRID_G = (16, 64, 256, 1024)
@@ -65,8 +69,10 @@ CHUNK_CALLS = (64, 16)
 """Prompt tokens per call of the chunk steps: a prompt is read in calls of 64, the rest in calls of 16, the rest one
 token at a time."""
 TOLERANCE = 1e-4
-RECURRENT_GRAPHS = ('step', *(f'chunk{n}' for n in CHUNK_CALLS))
-"""The graphs of an RWKV-7 model, each in the precisions `GRAPHS`."""
+RECURRENT_GRAPHS = ('step', 'body', *(f'chunk{n}' for n in CHUNK_CALLS))
+"""The graphs of an RWKV-7 model, each in the precisions `GRAPHS`: the one-token step; the one-token step without
+the output layer (`body`), which reads the prompt tokens whose scores nobody needs, as a Transformer's prompt call
+scores only the last; the chunk steps. `body` has no output layer to quantize: its `int8-output` is its float graph."""
 LIBRARY_FILES = {
     'float': 'model.onnx',
     'int8-output': 'model_qint8_output.onnx',
@@ -180,6 +186,7 @@ def dplr_chunk_from(state: Any, q: Any, k: Any, v: Any, log_w: Any, a: Any, b: A
 
     from staticlm_research.mixer_body import CHUNK
 
+    assert CHUNK & (CHUNK - 1) == 0, 'the product form of the inverse needs a power of two'
     n = q.shape[2] // CHUNK
     q, k, v, log_w, a, b = (t.float().unflatten(2, (n, CHUNK)) for t in (q, k, v, log_w, a, b))
     g = log_w.cumsum(-2)
@@ -251,6 +258,57 @@ def mixer_chunk(model: Any) -> Any:
             return (logits, *new)
 
     return MixerChunk().eval()
+
+
+def mixer_body_step(step: Any) -> Any:
+    """The one-token step of a `MixerStep` without the output layer: `forward(input_ids (B, 1), *states)` returns the
+    next states alone."""
+    import torch
+
+    if step.has_cache:
+        raise TypeError('the body step is written for bodies without cache buffers')
+
+    class BodyStep(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.step = step
+
+        def forward(self, input_ids: torch.Tensor, *states: torch.Tensor) -> tuple[torch.Tensor, ...]:
+            stem = self.step.model.model
+            x = stem.input_embedding(input_ids, stem.input_table)[:, 0]
+            shared: dict[str, Any] = {}
+            new: list[torch.Tensor] = []
+            start = 0
+            for layer, count in zip(self.step.layers, self.step.counts, strict=True):
+                x, state = layer.step(x, tuple(states[start : start + count]), shared)
+                new += state
+                start += count
+            return tuple(new)
+
+    return BodyStep().eval()
+
+
+def export_body(body: Any, step: Any, path: Path) -> None:
+    import torch
+
+    from staticlm.backend.onnx import ONNX_OPSET
+
+    states = step.initial_states(2)
+    batch = torch.export.Dim('batch')
+    with torch.no_grad():
+        program = torch.onnx.export(
+            body,
+            (torch.zeros(2, 1, dtype=torch.long), *states),
+            dynamo=True,
+            opset_version=ONNX_OPSET,
+            input_names=['input_ids', *(f'state.{i}' for i in range(len(states)))],
+            output_names=[f'new.{i}' for i in range(len(states))],
+            dynamic_shapes=({0: batch}, tuple({0: batch} for _ in states)),
+            external_data=False,
+            verbose=False,
+        )
+    assert program is not None
+    program.save(str(path))
 
 
 def export_chunk(chunk: Any, step: Any, path: Path, length: int) -> None:
@@ -334,11 +392,13 @@ class LibraryRunner:
 
 
 class RecurrentRunner:
-    """An RWKV-7 step graph, and optionally chunk graphs `{tokens per call: session}` that read a prompt, the longest
-    calls first (the rest one token at a time); the states kept as numpy arrays."""
+    """An RWKV-7 step graph; optionally its body step (`mixer_body_step`), which then reads every prompt token but
+    the last one at a time, and chunk graphs `{tokens per call: session}` that read a prompt first, the longest calls
+    first; the states kept as numpy arrays."""
 
-    def __init__(self, step: Any, chunks: dict[int, Any] | None = None) -> None:
-        self.step_session, self.chunks = step, dict(sorted((chunks or {}).items(), reverse=True))
+    def __init__(self, step: Any, chunks: dict[int, Any] | None = None, body: Any = None) -> None:
+        self.step_session, self.body_session = step, body
+        self.chunks = dict(sorted((chunks or {}).items(), reverse=True))
         self.names = [i.name for i in step.get_inputs()[1:]]
         self.shapes = [[1, *i.shape[1:]] for i in step.get_inputs()[1:]]
         self.reset()
@@ -361,7 +421,11 @@ class RecurrentRunner:
                 logits = self._run(session, ids[:, start : start + length])
                 start += length
         for t in range(start, ids.shape[1]):
-            logits = self.step(ids[:, t : t + 1])
+            if self.body_session is not None and t < ids.shape[1] - 1:
+                feed = {'input_ids': ids[:, t : t + 1]} | dict(zip(self.names, self.states, strict=True))
+                self.states = self.body_session.run(None, feed)
+            else:
+                logits = self.step(ids[:, t : t + 1])
         return logits
 
 
@@ -406,6 +470,9 @@ def generate(runner: Runner, prompt: np.ndarray, new_tokens: int) -> tuple[float
 def entry_round(runner: Runner, mode: str, graph: str, random_ids: np.ndarray, text: np.ndarray) -> dict[str, Any]:
     """One timed round of an entry (see the module's docstring)."""
     result: dict[str, Any] = {}
+    # One untimed call first, so that no timed call of any entry pays for the session's first run in a round.
+    runner.reset()
+    runner.step(random_ids[:, :1])
     if mode != 'chunk':
         result['step_s'], result['token_s'] = decode_pass(runner, random_ids)
     result['prompt_s'] = {str(p): generate(runner, text[:, :p], 1)[0] for p in PROMPTS}
@@ -468,14 +535,19 @@ def versions() -> dict[str, str]:
 
 
 def graph_path(directory: Path, graph: str, kind: str = 'step') -> Path:
-    """A graph's file: staticlm's own files for Llama, `<kind>_<graph>.onnx` for RWKV-7."""
+    """A graph's file: staticlm's own files for Llama, `<kind>_<graph>.onnx` for RWKV-7 (`body` has no output layer,
+    so its `int8-output` is its float graph)."""
     if (directory / 'onnx').is_dir():
         return directory / 'onnx' / LIBRARY_FILES[graph]
+    if kind == 'body' and graph == 'int8-output':
+        graph = 'float'
     return directory / f'{kind}_{graph}.onnx'
 
 
 def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
-    """Export and check the RWKV-7 graphs of the model in `directory`."""
+    """Export the RWKV-7 graphs of the model in `directory` that are missing, and check them: the float step against
+    PyTorch, and in every precision the prompt read by chunks or by the body step against the prompt read by the step
+    graph alone."""
     import onnxruntime as ort
     import torch
     from mixer_step_onnx import check, export_step
@@ -485,14 +557,20 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     from staticlm_research.mixer_body import MixerStep
 
     model = AutoModelForCausalLM.from_pretrained(directory, dtype=torch.float32).eval()
-    step, chunk = MixerStep(model).eval(), mixer_chunk(model)
-    export_step(step, graph_path(directory, 'float', 'step'))
-    for length in CHUNK_CALLS:
-        export_chunk(chunk, step, graph_path(directory, 'float', f'chunk{length}'), length)
+    step = MixerStep(model).eval()
+    exports: dict[str, Any] = {
+        'step': lambda path: export_step(step, path),
+        'body': lambda path: export_body(mixer_body_step(step), step, path),
+        **{f'chunk{n}': (lambda path, n=n: export_chunk(mixer_chunk(model), step, path, n)) for n in CHUNK_CALLS},
+    }
     checks: dict[str, Any] = {}
-    for kind in RECURRENT_GRAPHS:
+    for kind, export in exports.items():
         float_path = graph_path(directory, 'float', kind)
-        quantize_output(float_path, graph_path(directory, 'int8-output', kind), model.config.vocab_size)
+        if float_path.exists():
+            continue
+        export(float_path)
+        if kind != 'body':
+            quantize_output(float_path, graph_path(directory, 'int8-output', kind), model.config.vocab_size)
         checks[f'{kind}_int8_linear_matrices'] = quantize_linear(
             float_path, graph_path(directory, 'int8-linear', kind)
         )
@@ -500,24 +578,26 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     checks |= {'step_dev_ce_onnx': onnx_ce, 'step_dev_ce_torch': torch_ce, 'step_blocks': len(blocks)}
     if not abs(onnx_ce - torch_ce) <= TOLERANCE:
         raise ValueError(f'the step graph scores {onnx_ce}, PyTorch {torch_ce}')
-    # The chunk graph against the step graph: a prompt of whole chunks and a rest, then one more step.
-    # Two calls of 64, one of 16 and 5 steps.
-    prompt = blocks[:1, :149]
+    # Two calls of 64, one of 16 and 5 tokens, then one more step.
+    prompt, following = blocks[:1, :149], blocks[:1, 149:150]
     for graph in GRAPHS:
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         sessions = {
             kind: ort.InferenceSession(str(graph_path(directory, graph, kind)), options) for kind in RECURRENT_GRAPHS
         }
+        chunks = {n: sessions[f'chunk{n}'] for n in CHUNK_CALLS}
         stepwise = RecurrentRunner(sessions['step'])
-        chunked = RecurrentRunner(sessions['step'], {n: sessions[f'chunk{n}'] for n in CHUNK_CALLS})
-        a, b = stepwise.prompt(prompt), chunked.prompt(prompt)
-        nxt = blocks[:1, 149:150]
-        a2, b2 = stepwise.step(nxt), chunked.step(nxt)
-        difference = float(max(np.abs(a - b).max(), np.abs(a2 - b2).max()))
-        checks[f'chunk_vs_step_{graph}_max_abs'] = difference
-        if graph == 'float' and not difference <= 1e-3:
-            raise ValueError(f'the chunk graph differs from the step graph by {difference}')
+        expected = stepwise.prompt(prompt), stepwise.step(following)
+        for mode, runner in (
+            ('chunk', RecurrentRunner(sessions['step'], chunks, sessions['body'])),
+            ('body', RecurrentRunner(sessions['step'], body=sessions['body'])),
+        ):
+            got = runner.prompt(prompt), runner.step(following)
+            difference = float(max(np.abs(a - b).max() for a, b in zip(expected, got, strict=True)))
+            checks[f'{mode}_vs_step_{graph}_max_abs'] = difference
+            if graph == 'float' and not difference <= 1e-3:
+                raise ValueError(f'the prompt read by {mode} differs from the step graph by {difference}')
     return checks
 
 
@@ -528,6 +608,14 @@ def build_llama(directory: Path) -> dict[str, Any]:
     for layers in ('output', 'linear'):
         export_dynamic_quantized_onnx_model(str(directory), layers=layers)
     return {'export_check': 'staticlm export_onnx_model'}
+
+
+def file_sizes(directory: Path, model: str) -> dict[str, float]:
+    return {
+        f'{kind}_{graph}': graph_path(directory, graph, kind).stat().st_size / 1e6
+        for graph in GRAPHS
+        for kind in (RECURRENT_GRAPHS if MODELS[model][0] == 'rwkv7' else ('step',))
+    }
 
 
 def build(args: argparse.Namespace) -> None:
@@ -546,6 +634,12 @@ def build(args: argparse.Namespace) -> None:
     for name, model in names:
         directory = args.root / 'models' / f'{name}_{args.size}'
         if (directory / 'info.json').exists():
+            # A model built before the body step: export what is missing and check again.
+            built = json.loads((directory / 'info.json').read_text())
+            if MODELS[model][0] == 'rwkv7' and not graph_path(directory, 'float', 'body').exists():
+                built['checks'] |= build_rwkv7(directory, blocks)
+                built['file_mb'] = file_sizes(directory, model)
+                (directory / 'info.json').write_text(json.dumps(built, indent=1) + '\n')
             continue
         directory.mkdir(parents=True, exist_ok=True)
         template_dir = Path(templates[model])
@@ -571,11 +665,7 @@ def build(args: argparse.Namespace) -> None:
             'checks': checks,
             'weight_macs_per_token': macs,
             'macs_per_token': {str(t): macs + context_macs(saved, t) for t in (0, 1023, CONTEXT - 1)},
-            'file_mb': {
-                f'{kind}_{graph}': graph_path(directory, graph, kind).stat().st_size / 1e6
-                for graph in GRAPHS
-                for kind in (RECURRENT_GRAPHS if MODELS[model][0] == 'rwkv7' else ('step',))
-            },
+            'file_mb': file_sizes(directory, model),
         }
         (directory / 'info.json').write_text(json.dumps(info, indent=1) + '\n')
         print(json.dumps({k: info[k] for k in ('name', 'weights', 'trained_parameters', 'stored_parameters')}))
@@ -608,10 +698,11 @@ def open_entries(
                 }
             else:
                 step = session(graph_path(directory, graph, 'step'))
+                body = session(graph_path(directory, graph, 'body'))
                 runners = {
-                    'step': RecurrentRunner(step),
+                    'step': RecurrentRunner(step, body=body),
                     'chunk': RecurrentRunner(
-                        step, {n: session(graph_path(directory, graph, f'chunk{n}')) for n in CHUNK_CALLS}
+                        step, {n: session(graph_path(directory, graph, f'chunk{n}')) for n in CHUNK_CALLS}, body
                     ),
                 }
             for mode, runner in runners.items():
@@ -620,6 +711,8 @@ def open_entries(
 
 
 def time_command(args: argparse.Namespace) -> None:
+    if (args.names or len(args.graphs) < len(GRAPHS)) and not args.tag:
+        raise SystemExit('a subset of models or graphs goes to its own --tag, not over the full raw file')
     start = machine()
     if len(start['affinity']) != args.threads:
         raise SystemExit(f'the process may run on {len(start["affinity"])} CPUs, not {args.threads}: pin it')
@@ -627,7 +720,8 @@ def time_command(args: argparse.Namespace) -> None:
         raise SystemExit(f'load average {start["load_1min"]} above {args.load_limit}: the node is not quiet')
     tokenizer_dir = next((args.root / 'models').glob(f'*_{args.size}'))
     text = text_block(args.data, tokenizer_dir)
-    random_ids = np.random.default_rng(0).integers(0, 29528, (1, CONTEXT), dtype=np.int64)
+    vocab = json.loads((tokenizer_dir / 'config.json').read_text())['vocab_size']
+    random_ids = np.random.default_rng(0).integers(0, vocab, (1, CONTEXT), dtype=np.int64)
     entries = open_entries(args.root, args.size, args.threads, args.names, args.graphs)
 
     from staticlm_research.step_time import alternate
