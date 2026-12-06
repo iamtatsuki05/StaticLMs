@@ -320,7 +320,9 @@ def finetune(
     tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
     collate = DataCollatorWithPadding(tokenizer)
     static_lm = AutoConfig.from_pretrained(model_name_or_path).model_type == 'static_lm'
-    head = {'classifier_dropout': CLASSIFIER_DROPOUT, 'classifier_pooling': pooling} if static_lm else {}
+    head: dict[str, Any] = (
+        {'classifier_dropout': CLASSIFIER_DROPOUT, 'classifier_pooling': pooling} if static_lm else {}
+    )
     torch.manual_seed(run.seed)
     model = AutoModelForSequenceClassification.from_pretrained(
         model_name_or_path, num_labels=task.num_labels, **head
