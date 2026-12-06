@@ -14,6 +14,7 @@ kernel instead (`fla_rwkv7`; the optional `fla-core`).
 models (`import staticlm_research`) add the mixers of their architecture exploration.
 """
 
+from collections.abc import Callable
 from typing import Any, Protocol, cast
 
 import torch
@@ -195,6 +196,9 @@ def dplr_chunked_from(
         return torch.stack(outputs, 2).flatten(2, 3)[:, :, :length], state
 
 
+Recurrence = Callable[..., tuple[torch.Tensor, torch.Tensor]]
+"""`dplr_chunked_from`'s signature: the outputs over a block from a state, and the state after it."""
+
 RWKV7_KERNELS = ('dplr_chunked', 'fla')
 """The values of `MixerBodyConfig.rwkv7_kernel`."""
 
@@ -365,10 +369,13 @@ class RWKV7(nn.Module):
         out, s = dplr_step(state[1], *(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b)))
         return self._output(merge(out), r, k, v, g), (x, s)
 
-    def scan(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
-        """`forward` over a block `x` `(B, T, H)` that continues from `state`, and the state after it."""
+    def scan(
+        self, x: torch.Tensor, state: State, shared: Shared, recurrence: Recurrence = dplr_chunked_from
+    ) -> tuple[torch.Tensor, State]:
+        """`forward` over a block `x` `(B, T, H)` that continues from `state`, and the state after it; `recurrence`
+        computes the recurrence over the block from the state (the ONNX export passes a form without a solve)."""
         r, k, v, log_w, a, b, g = self._inputs(x, shifted(x, state[0]), shared)
-        out, s = dplr_chunked_from(state[1], *(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b)))
+        out, s = recurrence(state[1], *(heads(t, self.head_dim) for t in (r, k, v, log_w, a, b)))
         return self._output(merge(out), r, k, v, g), (x[:, -1], s)
 
 
@@ -463,12 +470,14 @@ class MixerLayer(nn.Module):
         out, ffn_state = self.ffn.step(self.ffn_norm(x), state[count:])
         return x + out, (*mixer_state, *ffn_state)
 
-    def scan(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
+    def scan(
+        self, x: torch.Tensor, state: State, shared: Shared, recurrence: Recurrence = dplr_chunked_from
+    ) -> tuple[torch.Tensor, State]:
         """`forward` over a block `x` `(B, T, H)` that continues from `state`, and the state after it; the
-        `rwkv7` mixer only."""
+        `rwkv7` mixer only (`RWKV7.scan`)."""
         mixer, ffn = cast(RWKV7, self.mixer), cast(SwiGLU | ChannelMix, self.ffn)
         count = len(mixer.initial_state(x[:, 0]))
-        out, mixer_state = mixer.scan(self.mixer_norm(x), state[:count], shared)
+        out, mixer_state = mixer.scan(self.mixer_norm(x), state[:count], shared, recurrence)
         x = x + out
         out, ffn_state = ffn.scan(self.ffn_norm(x), state[count:])
         return x + out, (*mixer_state, *ffn_state)

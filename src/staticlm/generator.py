@@ -17,6 +17,7 @@ from transformers import (
 )
 
 from staticlm.backend.onnx import OnnxBackend
+from staticlm.backend.recurrent_onnx import RecurrentOnnxBackend, is_recurrent
 from staticlm.models.mixer_body import MixerBody, MixerCache
 from staticlm.models.static_lm import StaticLMForCausalLM
 from staticlm.special_tokens import prompt_start_ids
@@ -191,7 +192,9 @@ class StaticLMGenerator:
             model_kwargs (`dict[str, Any]`, *optional*):
                 Keyword arguments of the backend's `from_pretrained`. For `torch`, those of
                 `StaticLMForCausalLM.from_pretrained`; for `onnx`, `file_name`, `quantize`, `provider`,
-                `provider_options`, `session_options`, `export` and `num_threads` (see `OnnxBackend.from_pretrained`).
+                `provider_options`, `session_options`, `export` and `num_threads` (see `OnnxBackend.from_pretrained`),
+                and for a model of the RWKV-7 body (`mixer_body`), which `onnx` runs on `RecurrentOnnxBackend`, the
+                same without `file_name`, `quantize` being `'output'` only.
                 `quantize` (`'output'` or `'linear'`) runs the int8 graph of `export_dynamic_quantized_onnx_model`,
                 quantizing in memory when the file is missing. `num_threads` defaults to the smaller of 4 and the CPUs
                 the process may use; `0` takes ONNX Runtime's default. `session_options`, an
@@ -226,7 +229,10 @@ class StaticLMGenerator:
                 f'the generation config of {model_name_or_path!r} sets {unsupported}, which StaticLMGenerator does '
                 'not apply: remove them from generation_config.json, or use StaticLMForCausalLM.generate'
             )
-        loaded = GENERATION_BACKENDS[backend].from_pretrained(
+        backend_class = GENERATION_BACKENDS[backend]
+        if backend_class is OnnxBackend and is_recurrent(config):
+            backend_class = RecurrentOnnxBackend
+        loaded = backend_class.from_pretrained(
             model_name_or_path, revision=revision, token=token, **(model_kwargs or {})
         )
         return cls(

@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, MixerStep, dplr_step
+from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, MixerStep
 from staticlm_research.scaling import SIZE, Family
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
@@ -35,39 +35,19 @@ def tiny_rwkv7() -> StaticLMForCausalLM:
     return model
 
 
-@pytest.mark.parametrize('length', [CHUNK, 3 * CHUNK])
-def test_the_chunk_recurrence_from_a_state_is_the_step_recurrence(length: int) -> None:
-    generator = torch.Generator().manual_seed(0)
-
-    def r(*shape: int) -> torch.Tensor:
-        return torch.randn(*shape, generator=generator)
-
-    q, k, v = r(2, 3, length, 8), r(2, 3, length, 8) / 8**0.5, r(2, 3, length, 8)
-    log_w = -0.6 * torch.sigmoid(r(2, 3, length, 8))
-    removal = torch.nn.functional.normalize(r(2, 3, length, 8), dim=-1)
-    a, b = -removal, removal * torch.sigmoid(r(2, 3, length, 8))
-    start = r(2, 3, 8, 8) * 0.3
-    state, expected = start, []
-    for t in range(length):
-        out, state = dplr_step(state, q[:, :, t], k[:, :, t], v[:, :, t], log_w[:, :, t], a[:, :, t], b[:, :, t])
-        expected.append(out)
-    got, last = cpu_speed.dplr_chunk_from(start, q, k, v, log_w, a, b)
-    torch.testing.assert_close(got, torch.stack(expected, 2), rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(last, state, rtol=1e-4, atol=1e-4)
-
-
 def sessions(tmp_path: Path, model: StaticLMForCausalLM, lengths: tuple[int, ...]) -> tuple[Any, dict[int, Any]]:
     import onnxruntime as ort
     from mixer_step_onnx import export_step
+
+    from staticlm.backend.recurrent_onnx import export_graph
 
     step = MixerStep(model).eval()
     export_step(step, tmp_path / 'step.onnx')
     chunks = {}
     for length in lengths:
-        cpu_speed.export_chunk(cpu_speed.mixer_chunk(model), step, tmp_path / f'chunk{length}.onnx', length)
+        export_graph(model, f'chunk_{length}', tmp_path / f'chunk{length}.onnx')
         chunks[length] = ort.InferenceSession(str(tmp_path / f'chunk{length}.onnx'))
-    body = MixerStep(model).eval()
-    cpu_speed.export_body(cpu_speed.mixer_body_step(body), body, tmp_path / 'body.onnx')
+    export_graph(model, 'body_step', tmp_path / 'body.onnx')
     chunks[0] = ort.InferenceSession(str(tmp_path / 'body.onnx'))
     return ort.InferenceSession(str(tmp_path / 'step.onnx')), chunks
 
@@ -333,10 +313,11 @@ def test_the_body_step_drops_the_output_layer_and_nothing_else(tmp_path: Path) -
     onnx_extra()
     from mixer_step_onnx import export_step
 
+    from staticlm.backend.recurrent_onnx import export_graph
+
     model = tiny_rwkv7()
-    step = MixerStep(model).eval()
-    export_step(step, tmp_path / 'step.onnx')
-    cpu_speed.export_body(cpu_speed.mixer_body_step(step), step, tmp_path / 'body.onnx')
+    export_step(MixerStep(model).eval(), tmp_path / 'step.onnx')
+    export_graph(model, 'body_step', tmp_path / 'body.onnx')
     output_layer = model.config.get_text_config().hidden_size * V
     assert (
         cpu_speed.weight_macs(tmp_path / 'body.onnx') == cpu_speed.weight_macs(tmp_path / 'step.onnx') - output_layer
