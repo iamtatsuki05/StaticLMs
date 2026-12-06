@@ -587,7 +587,8 @@ def _check_flash_attention_2(config: PreTrainedConfig) -> None:
 
 OWN_CACHE_MODEL_TYPES = frozenset({'minimax', 'reformer', 'rwkv', 'xlnet', 'xlstm'})
 """Transformers that keep their state in a cache class of their own: `generate` builds a `DynamicCache`, which they
-cannot use. transformers 5.26 names the same models in `GenerationMixin._supports_default_dynamic_cache`."""
+cannot use. transformers 5.26 excludes the same models in `GenerationMixin._supports_default_dynamic_cache`, there
+by substrings of the class name (MiniMax M2 and M3, other model types, take a `DynamicCache`)."""
 
 FULL_BLOCK_LAYER_TYPES = frozenset({'full_attention', 'conv'})
 """Layer types for which a full block needs no mask: full attention, and LFM2's convolutions, which call no attention.

@@ -18,7 +18,7 @@ uv run ruff format .        # format
 sh scripts/build_docs.sh    # docs only, into docs/_build/html
 ```
 
-CI runs the same tox environments, one job each: `py` on Python 3.12, 3.13, 3.14 and 3.15, and `lint`, `lint-research` and `docs` on 3.12. `uv run tox -e lint` runs one of them locally. The sdist leaves `research/` out, so check it with `uv run tox -e py,lint,docs`.
+CI runs the same tox environments, one job each: `py` on Python 3.12, 3.13, 3.14 and 3.15, and `lint`, `lint-research` and `docs` on 3.12. `uv run tox -e lint` runs one of them locally. The sdist leaves `research/` out, so check it with `uv run tox -e py,lint,docs`. One more job, `newest-dependencies`, does not use tox or the lock: it installs the built wheel with the `onnx` extra at the newest versions that `pyproject.toml` allows, as a user's install does, and runs `tests/` against it. It can turn red on a new release of a dependency without any change here; that is what it is for, so fix StaticLM (and move the lock) rather than pin the dependency below the release.
 
 The docs build fails on any Sphinx warning. A change to a research model (`research/staticlm_research`) must keep the match with the preliminary prototype within 1e-5 (`research/tests/test_prelim_parity.py`, which reads stored references). The prototype is kept at the tag `archive/prelim-2026-12-04`, not on `main`; `research/README.md` gives the command that runs `research/tools/check_prelim_parity.py` against it and regenerates the references.
 
