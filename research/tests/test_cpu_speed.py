@@ -327,3 +327,26 @@ def test_a_random_weight_model_exports_the_graph_of_a_trained_one(tmp_path: Path
     assert graphs['random'] == graphs['trained']
     # Why the noise is there: a freshly initialised model exports fewer nodes.
     assert sum(graphs['fresh'].values()) < sum(graphs['trained'].values())
+
+
+def test_the_body_step_drops_the_output_layer_and_nothing_else(tmp_path: Path) -> None:
+    onnx_extra()
+    from mixer_step_onnx import export_step
+
+    model = tiny_rwkv7()
+    step = MixerStep(model).eval()
+    export_step(step, tmp_path / 'step.onnx')
+    cpu_speed.export_body(cpu_speed.mixer_body_step(step), step, tmp_path / 'body.onnx')
+    output_layer = model.config.get_text_config().hidden_size * V
+    assert (
+        cpu_speed.weight_macs(tmp_path / 'body.onnx') == cpu_speed.weight_macs(tmp_path / 'step.onnx') - output_layer
+    )
+    assert cpu_speed.output_names(tmp_path / 'body.onnx')[-1] == 'hidden'
+
+
+def test_the_llama_rows_count_attention_over_the_positions_a_causal_token_reads() -> None:
+    row = cpu_speed.training_macs('llama', 'S2')
+    d, layers, f = 256, 4, round(8 * 256 / 3)
+    assert row['body_weight_macs'] == layers * (4 * d * d + 3 * d * f)
+    assert row['body_context_macs'] == layers * 2 * d * (cpu_speed.CONTEXT + 1) // 2
+    assert row['output_macs'] == d * 29528 and row['input_macs'] == 0

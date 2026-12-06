@@ -273,7 +273,9 @@ def mixer_chunk(model: Any) -> Any:
 
 def mixer_body_step(step: Any) -> Any:
     """The one-token step of a `MixerStep` without the output layer: `forward(input_ids (B, 1), *states)` returns the
-    next states alone."""
+    next states and the last layer's output `hidden` (B, H), before the final norm. `hidden` is returned so that the
+    exporter keeps the last layer's channel mix, whose output no state reads: a Transformer's prompt call also runs
+    every layer at every prompt position and drops only the output layer's work outside the last position."""
     import torch
 
     if step.has_cache:
@@ -294,7 +296,7 @@ def mixer_body_step(step: Any) -> Any:
                 x, state = layer.step(x, tuple(states[start : start + count]), shared)
                 new += state
                 start += count
-            return tuple(new)
+            return (*new, x)
 
     return BodyStep().eval()
 
@@ -313,7 +315,7 @@ def export_body(body: Any, step: Any, path: Path) -> None:
             dynamo=True,
             opset_version=ONNX_OPSET,
             input_names=['input_ids', *(f'state.{i}' for i in range(len(states)))],
-            output_names=[f'new.{i}' for i in range(len(states))],
+            output_names=[*(f'new.{i}' for i in range(len(states))), 'hidden'],
             dynamic_shapes=({0: batch}, tuple({0: batch} for _ in states)),
             external_data=False,
             verbose=False,
@@ -434,7 +436,7 @@ class RecurrentRunner:
         for t in range(start, ids.shape[1]):
             if self.body_session is not None and t < ids.shape[1] - 1:
                 feed = {'input_ids': ids[:, t : t + 1]} | dict(zip(self.names, self.states, strict=True))
-                self.states = self.body_session.run(None, feed)
+                self.states = self.body_session.run(None, feed)[: len(self.names)]
             else:
                 logits = self.step(ids[:, t : t + 1])
         return logits
@@ -481,9 +483,11 @@ def generate(runner: Runner, prompt: np.ndarray, new_tokens: int) -> tuple[float
 def entry_round(runner: Runner, mode: str, graph: str, random_ids: np.ndarray, text: np.ndarray) -> dict[str, Any]:
     """One timed round of an entry (see the module's docstring)."""
     result: dict[str, Any] = {}
-    # One untimed call first, so that no timed call of any entry pays for the session's first run in a round.
+    # Untimed calls first, so that no timed call of any entry pays for a session's first run in a round: a prompt
+    # of 64 + 16 + 1 + 1 tokens runs every graph of every mode once, then one step.
     runner.reset()
-    runner.step(random_ids[:, :1])
+    runner.prompt(random_ids[:, :82])
+    runner.step(random_ids[:, 82:83])
     if mode != 'chunk':
         result['step_s'], result['token_s'] = decode_pass(runner, random_ids)
     result['prompt_s'] = {str(p): generate(runner, text[:, :p], 1)[0] for p in PROMPTS}
@@ -577,14 +581,17 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     checks: dict[str, Any] = {}
     for kind, export in exports.items():
         float_path = graph_path(directory, 'float', kind)
-        if float_path.exists():
-            continue
-        export(float_path)
-        if kind != 'body':
-            quantize_output(float_path, graph_path(directory, 'int8-output', kind), model.config.vocab_size)
-        checks[f'{kind}_int8_linear_matrices'] = quantize_linear(
-            float_path, graph_path(directory, 'int8-linear', kind)
+        stale = kind == 'body' and float_path.exists() and 'hidden' not in output_names(float_path)
+        if stale or not float_path.exists():
+            export(float_path)
+        output_path, linear_path = (
+            graph_path(directory, 'int8-output', kind),
+            graph_path(directory, 'int8-linear', kind),
         )
+        if kind != 'body' and (stale or not output_path.exists()):
+            quantize_output(float_path, output_path, model.config.vocab_size)
+        if stale or not linear_path.exists():
+            checks[f'{kind}_int8_linear_matrices'] = quantize_linear(float_path, linear_path)
     onnx_ce, torch_ce = check(model, step, graph_path(directory, 'float', 'step'), blocks)
     checks |= {'step_dev_ce_onnx': onnx_ce, 'step_dev_ce_torch': torch_ce, 'step_blocks': len(blocks)}
     if not abs(onnx_ce - torch_ce) <= TOLERANCE:
@@ -619,6 +626,12 @@ def build_llama(directory: Path) -> dict[str, Any]:
     for layers in ('output', 'linear'):
         export_dynamic_quantized_onnx_model(str(directory), layers=layers)
     return {'export_check': 'staticlm export_onnx_model'}
+
+
+def output_names(path: Path) -> list[str]:
+    import onnx
+
+    return [o.name for o in onnx.load(str(path), load_external_data=False).graph.output]
 
 
 def op_counts(path: Path) -> dict[str, int]:
@@ -657,10 +670,12 @@ def build(args: argparse.Namespace) -> None:
         if (directory / 'info.json').exists():
             # A model built before the body step: export what is missing and check again.
             built = json.loads((directory / 'info.json').read_text())
-            if MODELS[model][0] == 'rwkv7' and not graph_path(directory, 'float', 'body').exists():
+            body_path = graph_path(directory, 'float', 'body')
+            if MODELS[model][0] == 'rwkv7' and (not body_path.exists() or 'hidden' not in output_names(body_path)):
                 built['checks'] |= build_rwkv7(directory, blocks)
                 built['file_mb'] = file_sizes(directory, model)
-                (directory / 'info.json').write_text(json.dumps(built, indent=1) + '\n')
+            built['checks']['float_graph_ops'] = op_counts(graph_path(directory, 'float'))
+            (directory / 'info.json').write_text(json.dumps(built, indent=1) + '\n')
             continue
         directory.mkdir(parents=True, exist_ok=True)
         template_dir = Path(templates[model])
@@ -694,7 +709,7 @@ def build(args: argparse.Namespace) -> None:
     # A random-weight model must export the graph its trained twin exports, or it times a different computation.
     built = [json.loads(p.read_text()) for p in sorted((args.root / 'models').glob(f'*_{args.size}/info.json'))]
     for model in MODELS:
-        shapes = {json.dumps(i['checks'].get('float_graph_ops')) for i in built if i['model'] == model}
+        shapes = {json.dumps(i['checks']['float_graph_ops']) for i in built if i['model'] == model}
         if len(shapes) > 1:
             raise ValueError(f'{model} at {args.size}: trained and random models export different graphs: {shapes}')
 
