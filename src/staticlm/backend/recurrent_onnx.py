@@ -156,21 +156,22 @@ class _Graph(nn.Module):
     def forward(self, input_ids: torch.Tensor, *states: torch.Tensor) -> tuple[torch.Tensor, ...]:
         stem = self.model.model
         x = stem.input_embedding(input_ids, stem.input_table)
+        # One token stays (B, H) through the layers, as `MixerStep` steps it: a position axis taken off and put back
+        # at every layer is two more nodes per layer in the graph that runs once per generated token.
+        if self.tokens == 1:
+            x = x[:, 0]
         shared: Shared = {}
         new: list[torch.Tensor] = []
         start = 0
         for layer, count in zip(self.layers, self.counts, strict=True):
             state = tuple(states[start : start + count])
             start += count
-            if self.tokens == 1:
-                out, state = layer.step(x[:, 0], state, shared)
-                x = out[:, None]
-            else:
-                x, state = layer.scan(x, state, shared, dplr_chunks)
+            x, state = layer.step(x, state, shared) if self.tokens == 1 else layer.scan(x, state, shared, dplr_chunks)
             new += state
         if not self.scored:
-            return (*new, x[:, -1])
-        return (self.model.lm_head(self.body.norm(x[:, -1:]), self.model.output_table)[:, 0], *new)
+            return (*new, x if self.tokens == 1 else x[:, -1])
+        scored = self.body.norm(x)[:, None] if self.tokens == 1 else self.body.norm(x[:, -1:])
+        return (self.model.lm_head(scored, self.model.output_table)[:, 0], *new)
 
 
 def _initial_states(model: StaticLMForCausalLM, batch: int) -> list[torch.Tensor]:
