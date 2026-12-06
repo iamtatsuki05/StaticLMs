@@ -362,7 +362,8 @@ class BackendArguments:
         QuantizedLayers | None,
         Field(
             description='backend onnx: run the int8 graph onnx/model_qint8_<quantize>.onnx, of the output layer '
-            '(output) or of every linear layer (linear), quantized in memory when the file is missing.'
+            '(output) or of every linear layer (linear), quantized in memory when the file is missing. A model of '
+            'the RWKV-7 body takes output only, and runs its graphs onnx/*_qint8_output.onnx.'
         ),
     ] = None
     file_name: Annotated[

@@ -5,8 +5,6 @@ import tempfile
 from pathlib import Path
 from typing import Any, get_args
 
-from transformers import AutoConfig
-
 from staticlm.backend.onnx import (
     _INSTALL,
     EXPORT_CONFIG_NAME,
@@ -185,10 +183,10 @@ def export_dynamic_quantized_onnx_model(
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
     # Imported here: staticlm.backend.recurrent_onnx imports this module.
-    from staticlm.backend.recurrent_onnx import is_recurrent, write_quantized
+    from staticlm.backend.recurrent_onnx import saved_is_recurrent, write_quantized
 
     def write(directory: Path) -> None:
-        if is_recurrent(AutoConfig.from_pretrained(model_name_or_path)):
+        if saved_is_recurrent(model_name_or_path, None, None):
             write_quantized(model_name_or_path, directory, layers)
         else:
             _quantize_model(model_name_or_path, directory, layers, None, None, export=False)

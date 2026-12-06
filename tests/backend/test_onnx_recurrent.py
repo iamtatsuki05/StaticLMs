@@ -258,10 +258,14 @@ def test_a_model_without_an_export_is_exported_in_memory_with_a_warning(
 
 
 def test_missing_int8_graphs_are_quantized_in_memory_from_the_saved_export(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    exported: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    save_rwkv7(tmp_path)
-    export_onnx_model(str(tmp_path))
+    # The model as export_onnx_model leaves it: the float32 graphs alone.
+    shutil.copytree(exported, tmp_path, dirs_exist_ok=True, ignore=shutil.ignore_patterns('*qint8*'))
+    config_path = tmp_path / 'onnx' / 'export_config.json'
+    config = json.loads(config_path.read_text())
+    config['sha256'] = {file: sha for file, sha in config['sha256'].items() if 'qint8' not in file}
+    config_path.write_text(json.dumps(config))
     saved = sorted(p.name for p in (tmp_path / 'onnx').iterdir())
 
     with caplog.at_level(logging.WARNING, logger='staticlm.backend.recurrent_onnx'):

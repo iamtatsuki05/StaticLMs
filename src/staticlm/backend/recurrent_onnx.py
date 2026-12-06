@@ -70,6 +70,16 @@ def is_recurrent(config: Any) -> bool:
     return bool(config.get_text_config().model_type == MixerBody.config_class.model_type)
 
 
+def saved_is_recurrent(model_name_or_path: str, revision: str | None, token: str | bool | None) -> bool:
+    """Whether the saved model's `config.json`, local or on the Hub, names the body `is_recurrent` names; read as
+    JSON, so that a Hub model is asked for that one file."""
+    path = _optional_file(model_name_or_path, 'config.json', revision, token)
+    if path is None:
+        return False
+    text_config = json.loads(path.read_text()).get('text_config') or {}
+    return bool(text_config.get('model_type') == MixerBody.config_class.model_type)
+
+
 def _refusal(model: StaticLMForCausalLM) -> str | None:
     body = model.model.text_model
     if not isinstance(body, MixerBody):

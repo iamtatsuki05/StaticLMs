@@ -17,11 +17,10 @@ parameters, multiply-adds per token by position, file sizes, the checks of the g
 staticlm's own export (`export_onnx_model`: a key-value cache, a prompt read in one call). The RWKV-7 graphs are the
 one-token step of `mixer_step_onnx`, and staticlm's own graphs (`staticlm.backend.recurrent_onnx.export_graph`): the
 same step without the output layer (`body_step`), and chunk steps that read `CHUNK_CALLS` prompt tokens per call in the
-chunked form of the recurrence. Mode `step` reads a
-prompt one token at a time through the body step and scores only its last token (as the Transformer's prompt call
-scores only its last); mode `chunk` reads it by chunks first, so that the recurrent body is also offered a way to read
-a prompt faster than one token at a time; the two are reported as rows of their own. Generation is one token at a time
-through the step graph in both.
+chunked form of the recurrence. Mode `step` reads a prompt one token at a time through the body step and scores only
+its last token (as the Transformer's prompt call scores only its last); mode `chunk` reads it by chunks first, so that
+the recurrent body is also offered a way to read a prompt faster than one token at a time; the two are reported as
+rows of their own. Generation is one token at a time through the step graph in both.
 
 `time` runs, in one process whose CPU affinity must hold exactly `--threads` CPUs (the job pins it), sessions of
 `--threads` intra-op threads, and per model, graph and mode one round = (1) a decode pass: `CONTEXT` random ids fed one
