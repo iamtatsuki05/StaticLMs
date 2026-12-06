@@ -195,7 +195,7 @@ def dplr_chunk_from(state: Any, q: Any, k: Any, v: Any, log_w: Any, a: Any, b: A
     alone (it has no triangular solve)."""
     import torch
 
-    from staticlm_research.mixer_body import CHUNK
+    from staticlm.models.mixer_body.modeling_mixer_body import CHUNK
 
     assert CHUNK & (CHUNK - 1) == 0, 'the product form of the inverse needs a power of two'
     n = q.shape[2] // CHUNK
@@ -233,7 +233,7 @@ def mixer_chunk(model: Any) -> Any:
     """`MixerChunk` of a model whose body is RWKV-7 throughout (built here so that torch loads only when needed)."""
     import torch
 
-    from staticlm_research.mixer_body import ChannelMix, MixerBody, heads, merge
+    from staticlm.models.mixer_body.modeling_mixer_body import ChannelMix, MixerBody, heads, merge
 
     class MixerChunk(torch.nn.Module):
         """A chunk step of an RWKV-7 `StaticLMForCausalLM`: `forward(input_ids (B, T), *states)` with `states` as
@@ -569,7 +569,7 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     from recurrent_step_onnx import quantize_output
     from transformers import AutoModelForCausalLM
 
-    from staticlm_research.mixer_body import MixerStep
+    from staticlm.models.mixer_body import MixerStep
 
     model = AutoModelForCausalLM.from_pretrained(directory, dtype=torch.float32).eval()
     step = MixerStep(model).eval()

@@ -110,8 +110,9 @@ def test_every_distribution_the_package_imports_is_declared() -> None:
         - set(sys.stdlib_module_names)
         - {'staticlm'}
     )
-    # A module whose distribution is not installed (an extra) is named as its distribution.
-    owners = packages_distributions()
+    # A module whose distribution is not installed (an extra) is named as its distribution, or as listed here when the
+    # two names differ (fla-core is installed on CUDA machines only).
+    owners = {'fla': ['fla-core'], **packages_distributions()}
     undeclared = {
         module: owners.get(module, [module])
         for module in imported

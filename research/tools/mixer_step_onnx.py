@@ -1,5 +1,5 @@
 """Export, check and time the CPU decode step of saved `StaticLMForCausalLM` models side by side: mixer bodies
-(`staticlm_research.mixer_body`) through `MixerStep`, and the bodies staticlm exports itself (GPT-2, Llama, LFM2)
+(`staticlm.models.mixer_body`) through `MixerStep`, and the bodies staticlm exports itself (GPT-2, Llama, LFM2)
 through `export_onnx_model` and its `OnnxBackend`, so that the round-2 candidates and their references are timed in
 one process, on one machine, by one loop.
 
@@ -44,8 +44,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenize
 import staticlm_research  # noqa: F401 (registers the research bodies)
 from staticlm import StaticLMForCausalLM
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
+from staticlm.models.mixer_body import MixerBody, MixerStep
 from staticlm_research.analyses import export_graphs, graph_file
-from staticlm_research.mixer_body import MixerBody, MixerStep
 from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
 
 BLOCK = 512

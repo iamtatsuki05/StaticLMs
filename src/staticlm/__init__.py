@@ -10,6 +10,7 @@ from transformers import (
     AutoModelForSequenceClassification,
 )
 
+from staticlm.models.mixer_body import MixerBody, MixerBodyConfig
 from staticlm.models.static_lm import (
     StaticLMConfig,
     StaticLMForCausalLM,
@@ -19,6 +20,7 @@ from staticlm.models.static_lm import (
     StaticLMPreTrainedModel,
 )
 from staticlm.models.static_lm.modeling_static_lm import (
+    BODY_LAYER_KINDS,
     INPUT_EMBEDDINGS,
     OUTPUT_EMBEDDINGS,
     InputSpec,
@@ -44,6 +46,10 @@ AutoModel.register(StaticLMConfig, StaticLMModel)
 AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 AutoModelForSequenceClassification.register(StaticLMConfig, StaticLMForSequenceClassification)
+# The mixer of each layer names its kind, so that learning_rate_multipliers can address body.rwkv7.
+AutoConfig.register(MixerBodyConfig.model_type, MixerBodyConfig)
+AutoModel.register(MixerBodyConfig, MixerBody)
+BODY_LAYER_KINDS[MixerBodyConfig.model_type] = 'mixers'
 
 # Imported on first access, so that `import staticlm` does not load datasets, pyarrow, pydantic or the ONNX packages.
 _LAZY_IMPORTS = {
