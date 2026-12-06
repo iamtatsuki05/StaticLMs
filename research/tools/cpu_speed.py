@@ -584,7 +584,9 @@ def build(args: argparse.Namespace) -> None:
 # --- time ----------------------------------------------------------------------------------------------------------
 
 
-def open_entries(root: Path, size: str, threads: int) -> dict[str, tuple[Runner, str, str]]:
+def open_entries(
+    root: Path, size: str, threads: int, names: Sequence[str] = (), graphs: Sequence[str] = GRAPHS
+) -> dict[str, tuple[Runner, str, str]]:
     """Per entry `<name>|<graph>|<mode>`: its runner, mode and graph."""
     import onnxruntime as ort
 
@@ -597,7 +599,9 @@ def open_entries(root: Path, size: str, threads: int) -> dict[str, tuple[Runner,
     entries: dict[str, tuple[Runner, str, str]] = {}
     for directory in sorted((root / 'models').glob(f'*_{size}')):
         info = json.loads((directory / 'info.json').read_text())
-        for graph in GRAPHS:
+        if names and info['name'] not in names:
+            continue
+        for graph in graphs:
             if MODELS[info['model']][0] == 'llama':
                 runners: dict[str, Runner] = {
                     'call': LibraryRunner(OnnxBackend(session(graph_path(directory, graph))))
@@ -624,7 +628,7 @@ def time_command(args: argparse.Namespace) -> None:
     tokenizer_dir = next((args.root / 'models').glob(f'*_{args.size}'))
     text = text_block(args.data, tokenizer_dir)
     random_ids = np.random.default_rng(0).integers(0, 29528, (1, CONTEXT), dtype=np.int64)
-    entries = open_entries(args.root, args.size, args.threads)
+    entries = open_entries(args.root, args.size, args.threads, args.names, args.graphs)
 
     from staticlm_research.step_time import alternate
 
@@ -647,7 +651,7 @@ def time_command(args: argparse.Namespace) -> None:
         'end': end,
         'versions': versions(),
     }
-    out = args.root / 'raw' / f'{args.size}_t{args.threads}.jsonl'
+    out = args.root / ('raw' if not args.tag else f'raw-{args.tag}') / f'{args.size}_t{args.threads}.jsonl'
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(out.name + '.partial')
     with open(partial, 'w') as f:
@@ -880,6 +884,9 @@ def main(argv: list[str] | None = None) -> None:
     t.add_argument('--reps', type=int, default=5)
     t.add_argument('--load_limit', type=float, default=1.0)
     t.add_argument('--data', required=True)
+    t.add_argument('--names', nargs='*', default=[], help='Time these models only (default: all of the size).')
+    t.add_argument('--graphs', nargs='+', choices=GRAPHS, default=list(GRAPHS))
+    t.add_argument('--tag', default='', help='Write to raw-<tag>/, which the report does not read.')
     m = commands.add_parser('memory')
     m.add_argument('root', type=Path)
     m.add_argument('--size', choices=SIZES, required=True)
