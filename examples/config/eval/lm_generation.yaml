@@ -1,12 +1,12 @@
-# Generation quality, as in the preliminary experiment's flow.py: for the first 256 blocks of the WikiText-103
-# validation split, continue the first 256 tokens by 64 at each of temperatures and score the new tokens with a
-# separately trained 8-layer language model, e.g.
+# Evaluate continuation quality on the first 256 validation blocks of WikiText-103: generate 64 tokens from each
+# 256-token prefix at each temperature and score the continuations with an external language model, such as an
+# 8-layer baseline trained with:
 #   staticlm train examples/config/train/lm_baseline.yaml --text_config_overrides n_layer=8 \
 #       --output_dir outputs/lm_baseline_l8
 model_name_or_path: outputs/lm_static
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
-add_special_tokens: false  # as the model was trained (examples/config/train/)
+add_special_tokens: false  # match the WikiText-103 training configs in examples/config/train/
 output_file: outputs/lm_static/generation.json
 max_eval_samples: 256
 per_device_eval_batch_size: 64

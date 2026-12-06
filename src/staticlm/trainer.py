@@ -167,9 +167,8 @@ class InputTokenCounter(TrainerCallback):
 
 
 MASKS_BY_STEP = 'masks_by_step'
-"""The file in each checkpoint that marks it as written by a trainer that draws the masks of training from
-`StaticLMTrainer.mask_generator`, seeded by the step: a resume tells by it a checkpoint of older code, whose run drew
-them from generators the checkpoint does not hold."""
+"""Marker file written into checkpoints whose training masks come from step-seeded `StaticLMTrainer.mask_generator`,
+used on resume to reject checkpoints from older versions whose RNG state could not reproduce the masks."""
 
 
 def reseed(generator: torch.Generator, *key: int) -> torch.Generator:
@@ -305,13 +304,13 @@ def _norms(prefix: str, values: list[torch.Tensor]) -> dict[str, float]:
 
 
 def optimizer_state_metrics(optimizer: torch.optim.Optimizer) -> dict[str, float]:
-    """L2 norm, L1 norm and largest absolute entry of the optimizer's state and of the weights it updates.
+    """Compute L2 norm, L1 norm, and max absolute value across optimizer state tensors and updated weights.
 
     Returns:
         For parameters with Adam state (`exp_avg`, `exp_avg_sq`):
-        `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}`, the values llm-jp Megatron-LM logs.
+        `optimizer/{variance,variance_sqrt,momentum,weight}_{l2,l1,abs_max}`.
         For parameters with a Muon momentum buffer: `optimizer/muon_{momentum,weight}_{l2,l1,abs_max}`. Parameters
-        without state (before the first step, or under another optimizer) are left out.
+        without initialized state are omitted.
     """
     # accelerate's wrapper hides the members of a ChainedOptimizer.
     optimizer = getattr(optimizer, 'optimizer', optimizer)
@@ -350,33 +349,31 @@ def perplexity(loss: float) -> float:
 
 
 class StaticLMTrainer(Trainer):
-    """`Trainer` with StaticLM's optimizer options and extra logged metrics.
+    """`transformers.Trainer` with StaticLM optimizer support, throughput/state logging, Hub card protection, and
+    deterministic checkpoint resumption.
 
-    The extra metrics are added in `log`, before `Trainer.log` copies the values into `state.log_history` and hands
-    them to the `report_to` integrations, so every destination gets the same names. Every log also gets
-    `num_input_tokens_seen`, counted by `InputTokenCounter` unless `include_num_input_tokens_seen` turns on the
-    Trainer's own count. `log` raises once a logged training loss (`loss` or `train_loss`) is NaN or infinite.
+    Injects throughput, memory, parameter-norm, and optimizer-state metrics in `log()` before `Trainer.log` dispatches
+    to `state.log_history` and `report_to` trackers, records `num_input_tokens_seen` on device without per-microbatch
+    host synchronization, and raises `RuntimeError` if a logged training loss (`loss` or `train_loss`) is NaN or
+    infinite.
 
-    Every push to the Hub, at the end (`push_to_hub`) and during training (`hub_strategy`), leaves out `NOT_PUSHED`,
-    and `README.md` when the repository holds a card StaticLM did not write (`keeps_hub_card`).
+    Hub uploads (`push_to_hub` and intermediate `hub_strategy` pushes) exclude `NOT_PUSHED` (`runs/*`, `wandb/*`,
+    `.wandb/*`, and `training_args.bin`) and preserve any Hub `README.md` that lacks the StaticLM marker comment
+    (`keeps_hub_card`).
 
-    A run resumed from a checkpoint trains as the unbroken run does, also where training draws random numbers. The
-    global generators come back from the checkpoint, on `train_sources` too. The masks of a masked language model are
-    drawn here and not by its collator (`unmasked_collator`, `mask_tokens`), from `mask_generator`, which is seeded
-    anew for every micro-batch from the seed, the step, the micro-batch and the data-parallel rank, so that it holds
-    no state a checkpoint would have to keep. A subclass that draws other masks in training takes them from
-    `mask_generator` too, seeded anew in `training_step`, and says so in `masks_by_step`.
+    Resuming from a checkpoint reproduces an uninterrupted run's exact batches and random draws, including on
+    `SourceStream` datasets and masked language model training (where masks are drawn per micro-batch from
+    `mask_generator` seeded by `(seed, global_step, micro_batch, dp_rank)` rather than inside dataloader workers).
 
     Args:
         card_datasets (`list[str]`, *optional*):
-            Hub ids of the training datasets, which the model card (`create_model_card`) lists.
+            Hugging Face Hub dataset IDs recorded in the generated model card (`create_model_card`).
 
-    The other arguments are those of `transformers.Trainer`.
+    All other arguments are inherited from `transformers.Trainer`.
 
     Raises:
-        ValueError: `args` is not a `StaticLMTrainingArguments`. Without `args` the trainer makes one with the
-            defaults. `learning_rate_multipliers` names a component the model lacks (`parameter_components`), or
-            is set together with `optimizers` or `optimizer_cls_and_kwargs`.
+        ValueError: If `args` is provided and is not a `StaticLMTrainingArguments`, or if `learning_rate_multipliers`
+            names an unknown/empty component or is combined with a custom `optimizers` / `optimizer_cls_and_kwargs`.
     """
 
     args: StaticLMTrainingArguments
@@ -425,15 +422,14 @@ class StaticLMTrainer(Trainer):
             parameter_components(self.model, multipliers)
 
     def train(self, *args: Any, **kwargs: Any) -> Any:
-        """`Trainer.train`, after checking that every process holds the same static tables and recording the
-        tokenizer's pad token in the model's configs.
+        """Run training after verifying static table hashes across ranks and syncing `pad_token_id` onto the model.
 
-        The tokenizer (`processing_class`) is saved with the model, so its `pad_token_id` goes where `generate` and
-        the Trainer read it, `config.get_text_config()` and `generation_config`, when they state none: a model from
-        `from_model2vec` starts without one, and the Trainer would otherwise fill it in with a warning.
+        Copies `processing_class.pad_token_id` into `config.get_text_config()` and `generation_config` when unset so
+        `Trainer` and `generate` use the tokenizer's padding token without warnings.
 
         Raises:
-            ValueError: A static table differs between the processes of a distributed run.
+            ValueError: If any `static_table` buffer differs across distributed processes, or if resuming a masked run
+                from a legacy checkpoint lacking `MASKS_BY_STEP`.
         """
         self._check_static_tables_match()
         self._record_pad_token()
@@ -460,8 +456,7 @@ class StaticLMTrainer(Trainer):
         return super().train(*args, **kwargs)
 
     def masks_by_step(self) -> bool:
-        """Whether training draws masks from `mask_generator`: those of a masked language model's collator, or a
-        subclass's."""
+        """Return `True` if training draws step-seeded masks from `self.mask_generator`."""
         return self._unmasked is not None
 
     @staticmethod
@@ -510,21 +505,19 @@ class StaticLMTrainer(Trainer):
         dataset: str | list[str] | None = None,
         dataset_args: str | list[str] | None = None,
     ) -> None:
-        """Write the card of a StaticLM model, `README.md` in `output_dir`, with the training arguments and results.
+        """Write a StaticLM `README.md` model card into `output_dir` with training hyperparameters and metrics.
 
-        It replaces the card of `Trainer.create_model_card`, which names transformers as the library
-        (`staticlm.model_card.write_model_card`), and keeps a `README.md` that StaticLM did not write.
-        `Trainer.push_to_hub` calls it before uploading `output_dir`, so every call writes the same card: the usage
-        examples name `hub_model_id`, and the datasets are `card_datasets` unless `dataset` is given. `model_name`
-        is not used. A model of another type, such as a research model, gets the Trainer's card.
+        Replaces `Trainer.create_model_card` (which sets `library_name: transformers`) while leaving any user-written
+        `README.md` untouched. Uses `hub_model_id` in usage snippets and `card_datasets` (unless `dataset` is passed)
+        in YAML metadata; `model_name` is ignored. Falls back to `Trainer.create_model_card` for non-StaticLM models.
 
         Args:
             dataset (`str` or `list[str]`, *optional*):
-                Hub ids of the training datasets, for the card's metadata, in place of `card_datasets`.
+                Hub dataset ID(s) overriding `self.card_datasets` in card metadata.
 
         Raises:
-            ValueError: `finetuned_from`, `tasks`, `dataset_tags` or `dataset_args` is given for a StaticLM model,
-                whose card takes the base model and the task from the model.
+            ValueError: If `finetuned_from`, `tasks`, `dataset_tags`, or `dataset_args` is passed for a StaticLM model
+                (base model and task metadata are derived from the model config).
         """
         model = self.accelerator.unwrap_model(self.model)
         if not isinstance(model, StaticLMPreTrainedModel):
@@ -576,8 +569,8 @@ class StaticLMTrainer(Trainer):
         )
 
     def push_to_hub(self, *args: Any, **kwargs: Any) -> CommitInfo:
-        """`Trainer.push_to_hub`, which leaves `NOT_PUSHED` out of the upload as well, and `README.md` when the
-        repository holds a card StaticLM did not write (`keeps_hub_card`)."""
+        """Upload `output_dir` to Hugging Face Hub, excluding local logs/args (`NOT_PUSHED`) and preserving any
+        hand-written Hub `README.md` (`keeps_hub_card`)."""
         with _leaving_out_unpushed(self.keeps_hub_card):
             return super().push_to_hub(*args, **kwargs)
 
@@ -586,21 +579,20 @@ class StaticLMTrainer(Trainer):
             super()._push_from_checkpoint(checkpoint_folder)
 
     def keeps_hub_card(self, repo_id: str, token: str | None) -> bool:
-        """Whether a push leaves `README.md` of `output_dir` out, so as to keep the card of the Hub repository.
+        """Check whether Hub pushes should skip uploading `README.md` to preserve the remote repository's card.
 
-        It does when the repository's card on its default branch was not written by StaticLM (it has no `MARKER`),
-        and also when the card cannot be read, as without a network: that push then goes on without the card. A
-        repository without a card, or with a card StaticLM wrote, gets the card of this run. Every push that would
-        upload a card reads the card again, so a card written into the repository during training is kept.
+        Returns `True` if `repo_id` already has a `README.md` on its default branch without the StaticLM marker
+        comment, or if fetching the remote card fails (logging a warning and continuing training without overwriting
+        the remote card). Re-checks on every card-bearing push so edits made on the Hub mid-run are preserved.
 
         Args:
             repo_id (`str`):
-                The repository the push uploads to.
-            token (`str`, *optional*):
-                The token of the push.
+                Target Hub repository ID.
+            token (`str` or `None`):
+                Hub authentication token for the upload, or `None` to use the environment default.
 
         Returns:
-            `bool`: `True` to leave `README.md` out of the push.
+            `bool`: `True` when `README.md` should be excluded from the upload.
         """
         try:
             # A cache of its own: hf_hub_download falls back to a cached copy, perhaps an old card, when the Hub
@@ -838,19 +830,18 @@ class StaticLMTrainer(Trainer):
             )
 
     def training_metrics(self, loss: float) -> dict[str, float]:
-        """Metrics for one logging interval of training, besides the Trainer's `loss`, `grad_norm` and `learning_rate`.
+        """Compute per-interval training metrics logged alongside `loss`, `grad_norm`, and `learning_rate`.
 
         Args:
             loss (`float`):
-                Mean training loss over the interval.
+                Mean training loss over the logging interval.
 
         Returns:
-            `dict[str, float]`: `perplexity`, `param_norm` and, if any step ran since the last log,
-            `seconds_per_step`, `samples_per_second` and `tokens_per_second`. On CUDA also
-            `max_memory_allocated_gib`, the peak since the previous log on this process's device. With an Adam
-            or Muon optimizer also the values of `optimizer_state_metrics`, which `log` completes under `use_muon` with
-            `muon_learning_rate` (the Trainer's `learning_rate` is then the other optimizer's). `batch_size` and
-            `consumed_samples` count blocks over all data-parallel processes.
+            `dict[str, float]`: Dictionary containing `perplexity`, `param_norm`, `batch_size`, and `consumed_samples`
+            (counted across data-parallel ranks); `seconds_per_step`, `data_wait_share`, `samples_per_second`, and
+            `tokens_per_second` when steps elapsed since the previous log; `max_memory_allocated_gib` on CUDA; and
+            `optimizer/*` norms when Adam or Muon state is initialized (`log()` also adds `muon_learning_rate` under
+            `use_muon`).
         """
         assert self.model is not None
         with torch.no_grad():

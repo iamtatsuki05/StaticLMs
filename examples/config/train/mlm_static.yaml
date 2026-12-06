@@ -1,14 +1,14 @@
-# Masked language model (BERT-style encoder) with the input embedding fixed to the static table: one bidirectional
-# BERT layer of width 256, 512-token blocks, 15% of the tokens to predict, WSD schedule. Width, depth, blocks, token
-# budget and schedule are those of lm_static.yaml, so the two objectives can be compared.
-# The trained model's body (saved at the root of output_dir) is a sentence encoder for sentence-transformers
-# (docs/en/guides/training.md).
-# input_embedding picks the variant, as in lm_static.yaml (for example --config_overrides input_embedding=static_small).
-# For depth, add --text_config_overrides num_hidden_layers=4.
-# For longer training, raise max_steps and lr_scheduler_kwargs.num_decay_steps together.
+# Bidirectional masked language model (1-layer BERT, hidden size 256) with input embeddings fixed to the static
+# table of potion-base-8M, predicting 15% masked tokens over 512-token blocks under the same token budget and WSD
+# schedule as lm_static.yaml.
+# The trained encoder body saved in output_dir can be loaded with sentence-transformers
+# (see docs/en/guides/training.md and examples/train_masked_lm.py).
+# Override `input_embedding` as in lm_static.yaml (e.g., `--config_overrides input_embedding=static_small`), or
+# adjust depth with `--text_config_overrides num_hidden_layers=4`.
+# To train longer, scale `max_steps` and `lr_scheduler_kwargs.num_decay_steps` together.
 config_name: examples/config/model/mlm_static.json
 static_model_name_or_path: minishlab/potion-base-8M
-# WikiText-103 without special tokens, as in the preliminary experiment.
+# WikiText-103 without special tokens, matching the preliminary prototype.
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
 add_special_tokens: false
@@ -18,15 +18,15 @@ mlm_probability: 0.15
 output_dir: outputs/mlm_static
 seed: 0
 max_steps: 10000
-# Tokens per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps
-# x block_size (the max_position_embeddings of the model): 64 x 1 x 1 x 512 = 32,768 on one GPU.
+# Tokens per step = per_device_train_batch_size * world_size * gradient_accumulation_steps * block_size
+# = 64 * 1 * 1 * 512 = 32,768 tokens on one GPU.
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (linear to 0). The stable length is what is left over.
+# Warmup 3%, stable 67% (inferred from remaining steps), linear decay to 0 over the final 30% (3,000 steps).
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -35,7 +35,8 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250
-# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
+# Disable the Trainer's per-step NaN/Inf loss check to avoid a host-device sync on every step
+# (see docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

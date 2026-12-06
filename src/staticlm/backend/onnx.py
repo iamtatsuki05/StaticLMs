@@ -322,17 +322,15 @@ class _ChosenStep(_Step):
 
 
 def _check_step(model: StaticLMForCausalLM, path: Path) -> None:
-    """Refuse the graph at `path` unless it scores as `model`'s own forward with a cache does: a prompt of 62 tokens,
-    then 4 tokens one at a time, in a batch of 2, so that the cache grows past its first chunk of 64 positions
-    (fewer when the Transformer has fewer positions); a graph that scores chosen positions is compared at every
-    position.
+    """Verify that the exported graph at `path` matches `model`'s cached forward pass within `_STEP_TOLERANCE`.
 
-    The step is written out from the Transformer's modules, so a setting of the Transformer that it does not read
-    would otherwise give a graph that scores otherwise, without an error.
+    Tests a batch of 2 sequences with a 62-token prompt followed by 4 single-token steps so the KV cache grows past its
+    first 64-position chunk (or fewer when `max_position_embeddings` is smaller). Graphs exported with
+    `scores='chosen'` are checked at every input position. Catches unsupported Transformer config flags that the step
+    graph ignores.
 
     Raises:
-        ValueError: A score differs by more than `_STEP_TOLERANCE` times the largest magnitude of a score (at least
-            1).
+        ValueError: If any logit differs by more than `_STEP_TOLERANCE` times the largest logit magnitude (floor `1.0`).
     """
     ort = _import_onnxruntime()
     options = ort.SessionOptions()
@@ -379,9 +377,9 @@ def _export(
 ) -> Path:
     """Write `onnx/model.onnx` and `onnx/export_config.json` of `model` under `directory`; return the model's path.
 
-    The graph has dynamic batch, input and cache buffer lengths, so one graph takes the prompt at once and then one
-    token at a time. It is exported in float32. `weights_sha256` is the SHA-256 of the `model.safetensors` it comes from.
-    `scores` chooses the positions the graph scores (`_Step`).
+    The float32 graph uses dynamic batch, sequence, and cache buffer dimensions so one graph handles both prompt
+    prefill and single-token decode. `weights_sha256` records the SHA-256 of `model.safetensors`, and `scores` selects
+    which positions the graph scores (`_Step`).
     """
     for module in ('onnx', 'onnxscript', 'onnxruntime'):
         try:
@@ -462,37 +460,34 @@ def _export(
 def export_onnx_model(
     model_name_or_path: str, push_to_hub: bool = False, create_pr: bool = False, *, scores: ScoredPositions = 'last'
 ) -> None:
-    """Export a saved `StaticLMForCausalLM` to `onnx/model.onnx`, with `onnx/export_config.json`, for
+    """Export a saved `StaticLMForCausalLM` checkpoint to `onnx/model.onnx` and `onnx/export_config.json` for
     `StaticLMGenerator.from_pretrained(..., backend='onnx')`.
 
-    A model of the RWKV-7 body (`mixer_body`) is written instead as the four graphs of
-    `staticlm.backend.recurrent_onnx` (`step.onnx`, `body_step.onnx`, `chunk_64.onnx`, `chunk_16.onnx`) over one shared
-    `weights.bin`, checked against the model the same way, with `scores='last'` only.
+    For RWKV-7 (`mixer_body`) checkpoints, exports the four recurrent graphs (`step.onnx`, `body_step.onnx`,
+    `chunk_64.onnx`, and `chunk_16.onnx`) sharing a deduplicated `weights.bin` file (`scores='last'` only). Verifies
+    exported outputs against PyTorch forward passes before saving.
 
     Args:
         model_name_or_path (`str`):
-            A directory written by `save_pretrained`, where the files are written; or, with `push_to_hub`, a Hugging
-            Face Hub repository id, to which they are uploaded.
+            Local `save_pretrained` directory where `onnx/` is written, or (when `push_to_hub=True`) a Hugging Face Hub
+            repository ID to upload `onnx/` into.
         push_to_hub (`bool`, *optional*, defaults to `False`):
-            Upload `onnx/` to the Hub repository `model_name_or_path`.
+            Export in a temporary directory and upload `onnx/` to the Hub repository `model_name_or_path`.
         create_pr (`bool`, *optional*, defaults to `False`):
-            Upload as a pull request on the Hub repository.
+            Open a pull request on `model_name_or_path` when `push_to_hub=True`.
         scores (`Literal['last', 'chosen']`, *optional*, defaults to `'last'`):
-            `'last'`: the graph scores the last new position. `'chosen'`: it takes one more input,
-            `score_positions`, and scores the new positions it names, and each LFM2 short convolution returns every
-            input it convolved, so that `OnnxBackend.score` can keep a prefix of the new positions in the cache (for
-            drafting and verifying, or decoding a block of tokens per call). The backend and the generator run either.
+            Positions scored by the exported Transformer graph. `'last'` scores only the final input position.
+            `'chosen'` adds a `score_positions` input (`(B, K)` indices within the new tokens) and returns full
+            short-convolution windows so `OnnxBackend.score` can score arbitrary positions and commit a prefix of new
+            tokens (for speculative or block decoding). Both graph variants work with `StaticLMGenerator`.
 
     Raises:
-        ValueError: `scores` is not `'last'` or `'chosen'`; without `push_to_hub`, `model_name_or_path` is not a
-            local directory, or `create_pr` is set; or
-            the model has no `model.safetensors`, or holds 2 GiB of weights or more; or its Transformer is not one
-            the export writes a step for: not GPT-2, Llama, LFM2 or a mixer_body of rwkv7 mixers (with `scores`
-            `'last'`), an LFM2 without an attention layer, a GPT-2 with
-            cross-attention, one that attends in both directions or within a window, or one with a rotary embedding
-            of rope_type 'dynamic'; or the exported step scores otherwise than the model, which a setting the step
-            does not read can cause.
-        ImportError: onnx, onnxscript or onnxruntime is not installed.
+        ValueError: If `scores` is invalid; if `model_name_or_path` is not a local directory when `push_to_hub=False`,
+            or `create_pr=True` without `push_to_hub=True`; if `model.safetensors` is missing or weights reach 2 GiB;
+            if the backbone is unsupported (supported: causal full-attention GPT-2 without cross-attention, Llama, LFM2
+            with at least one attention layer, without sliding-window attention or dynamic RoPE, plus `mixer_body` with
+            `rwkv7` mixers and `scores='last'`); or if exported logits diverge from PyTorch beyond `_STEP_TOLERANCE`.
+        ImportError: If `onnx`, `onnxscript`, or `onnxruntime` is not installed (`pip install 'staticlm[onnx]'`).
     """
     if scores not in get_args(ScoredPositions):
         raise ValueError(f"scores must be 'last' or 'chosen', not {scores!r}")
@@ -515,8 +510,8 @@ def export_onnx_model(
 def _write_or_push(
     model_name_or_path: str, push_to_hub: bool, create_pr: bool, write: Callable[[Path], object], commit_message: str
 ) -> None:
-    """Have `write` write `onnx/` under the model's local directory, or, with `push_to_hub`, under a temporary directory
-    whose `onnx/` is uploaded to the Hub repository.
+    """Run `write` to populate `onnx/` in a local directory or upload it from a temporary directory when `push_to_hub`
+    is set.
 
     Raises:
         ValueError: Without `push_to_hub`, `model_name_or_path` is not a local directory, or `create_pr` is set.
@@ -553,11 +548,10 @@ def _download(model_name_or_path: str, file_name: str, revision: str | None, tok
 def _optional_file(
     model_name_or_path: str, file_name: str, revision: str | None, token: str | bool | None
 ) -> Path | None:
-    """`_download`, or `None` when the model has no such file.
+    """Return the path from `_download`, or `None` when the model does not contain `file_name`.
 
     Raises:
-        LocalEntryNotFoundError: The file is not in the Hub cache and the Hub cannot be reached, so whether it exists is
-            unknown.
+        LocalEntryNotFoundError: If the file is missing from the Hub cache and the Hub cannot be reached.
     """
     try:
         return _download(model_name_or_path, file_name, revision, token)
@@ -673,11 +667,13 @@ def _graph_states(names: list[str]) -> list[tuple[str, ...]] | None:
 
 
 class OnnxBackend:
-    """The model exported to ONNX, run in an ONNX Runtime session. It keeps the keys and values, and the last inputs
-    of each LFM2 short convolution, as numpy arrays.
+    """ONNX Runtime inference backend for Transformer-based `StaticLMForCausalLM` checkpoints.
+
+    Maintains attention key/value cache buffers and LFM2 short-convolution states as NumPy arrays across steps.
 
     Args:
-        session: An `onnxruntime.InferenceSession` of a graph written by `export_onnx_model`, with either `scores`.
+        session (`onnxruntime.InferenceSession`):
+            Session loaded from an `export_onnx_model` graph (`scores='last'` or `scores='chosen'`).
     """
 
     def __init__(self, session: Any) -> None:
@@ -686,7 +682,7 @@ class OnnxBackend:
         names = [i.name for i in inputs]
         outputs = [o.name for o in session.get_outputs()]
         self.scores_chosen = names[4:5] == ['score_positions']
-        """Whether the graph scores the positions the caller names (`export_onnx_model(..., scores='chosen')`)."""
+        """Whether the graph accepts `score_positions` (`export_onnx_model(..., scores='chosen')`)."""
         first = 5 if self.scores_chosen else 4
         states = _graph_states(names[first:])
         if (
@@ -726,53 +722,44 @@ class OnnxBackend:
         export: bool = False,
         num_threads: int | None = None,
     ) -> Self:
-        """Open the exported model, exporting it first when the files have none.
+        """Load an exported ONNX graph into an ONNX Runtime session, exporting in memory if none is saved.
 
         Args:
             model_name_or_path (`str`):
-                A local directory or a Hugging Face Hub repository id.
+                Local directory or Hugging Face Hub repository ID.
             revision (`str`, *optional*):
-                The Hub revision.
+                Hub branch, tag, or commit hash.
             token (`str` or `bool`, *optional*):
-                The Hub token.
+                Hugging Face authentication token.
             file_name (`str`, *optional*, defaults to `'model.onnx'`):
-                The ONNX file, looked up under the root and then under `onnx/`.
+                ONNX file name, searched at the repository root and then under `onnx/`.
             quantize (`Literal['output', 'linear']`, *optional*):
-                Run `onnx/model_qint8_<quantize>.onnx`, the graph `export_dynamic_quantized_onnx_model(...,
-                layers=quantize)` writes. When it is missing, the model is quantized the same way in a temporary
-                directory, after exporting it if `onnx/model.onnx` is missing too, with a warning that says how to
-                save the file; neither graph is written into the model's directory or the Hub cache.
+                Load `onnx/model_qint8_<quantize>.onnx` produced by `export_dynamic_quantized_onnx_model(...,
+                layers=quantize)`. When missing, exports (if needed) and quantizes in a temporary directory with a
+                warning showing how to save the file, without modifying the model directory or Hub cache.
             provider (`str`, *optional*, defaults to `'CPUExecutionProvider'`):
-                The ONNX Runtime execution provider.
+                ONNX Runtime execution provider.
             provider_options (`dict[str, Any]`, *optional*):
-                The options of `provider`, passed to ONNX Runtime with it.
+                Execution provider options forwarded to ONNX Runtime.
             session_options (`onnxruntime.SessionOptions`, *optional*):
-                The options the session is opened with, as given: StaticLM does not change them, so its default
-                thread count does not apply, and the session takes ONNX Runtime's own unless they set
-                `intra_op_num_threads`.
+                Custom `SessionOptions` passed directly to ONNX Runtime without overriding `intra_op_num_threads`
+                (cannot be combined with `num_threads`).
             export (`bool`, *optional*, defaults to `False`):
-                Export from the PyTorch weights even if the ONNX file exists, and, with `quantize`, quantize that
-                export. Without it, a missing `onnx/model.onnx` is exported with a warning, a missing quantized file
-                is made as `quantize` says, and any other missing `file_name` is an error.
+                Re-export from PyTorch weights in a temporary directory even when an ONNX file exists (and quantize it
+                when `quantize` is set). When `False`, missing `onnx/model.onnx` or `quantize` files are built on the
+                fly with a warning, whereas any other missing custom `file_name` raises `FileNotFoundError`.
             num_threads (`int`, *optional*):
-                ONNX Runtime's `intra_op_num_threads`. `None` uses the smaller of 4 and the CPUs this process may
-                use; `0` uses ONNX Runtime's default, a thread per physical core, each pinned to a core.
+                ONNX Runtime `intra_op_num_threads`. `None` uses `min(4, available_cpus)`; `0` uses ONNX Runtime's
+                default (one thread pinned to each physical core).
 
         Raises:
-            ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
-            ValueError: `num_threads` is negative; `num_threads` and `session_options` are both given; `quantize` is
-                not `'output'` or `'linear'`; or `quantize` or `export` is given with a `file_name` other than
-                `model.onnx`.
-            ValueError: The ONNX file was not written by `export_onnx_model` for this model: its
-                `export_config.json` is missing or names another graph format (`ONNX_FORMAT`) or opset, it was
-                exported from other weights than the model's `model.safetensors` (checked on a Hub repository only
-                when the Hub can be reached), or its inputs and outputs are not those of an exported graph; or a file
-                written by `export_dynamic_quantized_onnx_model` was quantized from a graph of another format, or
-                from other weights than `export_config.json` records.
-            ValueError: The model is exported here, and `export_onnx_model` refuses it.
-            FileNotFoundError: `file_name` is not `model.onnx`, `export` is not set, and the file is not found.
-            huggingface_hub.errors.LocalEntryNotFoundError: The Hub cannot be reached and the ONNX file is not in
-                the cache.
+            ImportError: If `onnxruntime` (or `onnx` / `onnxscript` when exporting) is not installed.
+            ValueError: If `num_threads` is negative or combined with `session_options`; if `quantize` is invalid or
+                `quantize` / `export` is combined with a non-default `file_name`; if `export_config.json` is missing or
+                mismatches the graph format (`ONNX_FORMAT`), opset, `model.safetensors` SHA-256, or quantized graph
+                metadata; or if on-the-fly export rejects the model.
+            FileNotFoundError: If a custom `file_name` is missing and `export=False`.
+            huggingface_hub.errors.LocalEntryNotFoundError: If the Hub is unreachable and the file is not cached.
         """
         ort = _import_onnxruntime()
         if session_options is not None and num_threads is not None:
@@ -904,36 +891,33 @@ class OnnxBackend:
         new_bias: np.ndarray | None = None,
         commit: int | None = None,
     ) -> np.ndarray:
-        """Score new positions after the tokens kept since the last `reset`, and keep only the first `commit` of them.
+        """Score selected positions among `input_ids` and commit only the first `commit` new tokens to the cache.
 
-        For decoding more than one token per call: verifying drafts, of which only the accepted ones are kept, or
-        denoising a block of masked positions, of which none is kept, with a mask of the caller's own among them.
+        Supports multi-token speculative verification (keeping only accepted draft tokens) and block masked-token
+        denoising (`commit=0` with a custom `new_bias`).
 
         Args:
             input_ids (`np.ndarray`):
-                `(B, T)` int64 token ids.
+                `(B, T)` int64 token IDs.
             position_ids (`np.ndarray`):
-                `(B, T)` int64 positions, per row.
+                `(B, T)` int64 per-row position indices.
             positions (`np.ndarray`, *optional*):
-                `(B, K)` int64 indices among the new positions, `0` to `T - 1`, at which to score the next token.
-                `None` scores the last.
+                `(B, K)` int64 indices within the new tokens (`0` to `T - 1`) to score. Defaults to the last position.
             new_bias (`np.ndarray`, *optional*):
-                `(B, T, T)` float32, 0 where a new position attends to a new position and minus infinity where it
-                does not. `None` is causal. Every new position attends to every kept one. A short convolution reads
-                the positions before it whatever the bias says. The first `commit` positions must not attend to the
-                others, which are not kept.
+                `(B, T, T)` float32 attention bias among the new tokens (`0.0` to attend, `-inf` to mask; defaults to
+                causal). Every new token attends to all previously committed tokens, and short-convolution layers read
+                preceding tokens regardless of `new_bias`. Kept tokens (`:commit`) must not attend to discarded tokens
+                (`commit:`).
             commit (`int`, *optional*):
-                How many of the new positions, from the first, to keep in the cache, `0` to `T`; the others leave
-                the cache as it was. `None` keeps all of them.
+                Number of leading new tokens (`0` to `T`) to retain in the cache; defaults to `T`.
 
         Returns:
-            `np.ndarray`: `(B, K, V)` float32 scores.
+            `np.ndarray`: `(B, K, V)` float32 next-token logits.
 
         Raises:
-            ValueError: `commit` or `positions` is out of range; `new_bias` lets a kept position attend to one that
-                is not kept; or the graph scores the last position only
-                (`export_onnx_model(..., scores='last')`) and `positions` names another, or the model has short
-                convolutions and `commit` keeps some of the new positions but not all.
+            ValueError: If `commit` or `positions` is out of range; if `new_bias` lets a kept token attend to an
+                uncommitted token; or if the graph was exported with `scores='last'` and `positions` selects non-final
+                positions or `commit` partially commits tokens on a model with short convolutions.
         """
         batch, length = input_ids.shape
         commit = length if commit is None else commit

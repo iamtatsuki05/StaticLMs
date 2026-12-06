@@ -65,92 +65,94 @@ else:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class ModelArguments:
-    """Which model to train from scratch, and the static table it holds."""
+    """Model architecture and static embedding table arguments for `staticlm train`."""
 
     _argument_group_name: ClassVar[str] = 'model'
 
     static_model_name_or_path: Annotated[
         str,
         Field(
-            description='model2vec model (Hub id such as minishlab/potion-base-8M, or local directory) whose embedding '
-            "matrix is the static table and whose tokenizer is saved with the model. The table sets the config's "
-            'vocab_size and embedding_size.'
+            description='model2vec Hub repository ID (such as minishlab/potion-base-8M) or local directory providing '
+            'the static embedding table and default tokenizer. Sets vocab_size and embedding_size in the model config.'
         ),
     ]
     static_model_revision: Annotated[
         str | None,
         Field(
-            description='Branch, tag or commit of static_model_name_or_path on the Hub, to pin the table and '
-            'tokenizer. Not allowed with a local directory.'
+            description='Hub branch, tag, or commit hash for static_model_name_or_path. Cannot be used with a local '
+            'directory.'
         ),
     ] = None
     output_static_model_name_or_path: Annotated[
         str | None,
         Field(
-            description='model2vec model whose embedding matrix is a separate output table, scored against by '
-            'output_embedding=static, static_small or static_init in place of the input table (for example '
-            'minishlab/potion-base-2M beside minishlab/potion-base-8M). Its tokenizer must give every token the id '
-            "that static_model_name_or_path gives it. Sets the config's output_embedding_size. "
-            'static_table_random_seed does not apply to it.'
+            description='model2vec Hub repository ID or local directory providing a separate output embedding table '
+            'for output_embedding=static, static_small, or static_init (for example minishlab/potion-base-2M paired '
+            'with minishlab/potion-base-8M). Must share the exact token-to-ID vocabulary of '
+            'static_model_name_or_path. Sets output_embedding_size and ignores static_table_random_seed.'
         ),
     ] = None
     output_static_model_revision: Annotated[
         str | None,
         Field(
-            description='Branch, tag or commit of output_static_model_name_or_path on the Hub. Not allowed with a '
+            description='Hub branch, tag, or commit hash for output_static_model_name_or_path. Cannot be used with a '
             'local directory.'
         ),
     ] = None
     tokenizer_name_or_path: Annotated[
         str | None,
         Field(
-            description='The tokenizer to train with (Hub id or local directory), when it is not the static '
-            "model's own; it is saved with the model. Its tokens must be the first tokens of the static model's "
-            'tokenizer, id for id: a table with more rows is cut to them (recorded as static_table_rows), so that '
-            'for example minishlab/potion-base-32M trains with the tokenizer of minishlab/potion-base-8M on its '
-            'first 29,528 rows. Only for a static_lm model.'
+            description='Hub repository ID or local directory of an alternative tokenizer for a static_lm model, '
+            'saved with the trained checkpoint. Its vocabulary must match a prefix of the static model tokenizer ID '
+            'for ID; extra rows in the static table are truncated (original row count recorded in static_table_rows), '
+            'for example training on the first 29,528 rows of minishlab/potion-base-32M with the '
+            'minishlab/potion-base-8M tokenizer.'
         ),
     ] = None
     tokenizer_revision: Annotated[
         str | None,
         Field(
-            description='Branch, tag or commit of tokenizer_name_or_path on the Hub, to pin the tokenizer. Not allowed '
-            'with a local directory.'
+            description='Hub branch, tag, or commit hash for tokenizer_name_or_path. Cannot be used with a local '
+            'directory.'
         ),
     ] = None
     config_name: Annotated[
         str | None,
         Field(
-            description='Model config JSON file (see examples/config/model/). Its model_type picks the model class.'
+            description='Path to a model config JSON file (see examples/config/model/). Its model_type selects the '
+            'model class.'
         ),
     ] = None
     model_type: Annotated[
-        str, Field(description='Model type whose default config is used when config_name is not set.')
+        str, Field(description='Model type whose default config is used when config_name is omitted.')
     ] = 'static_lm'
     config_overrides: Annotated[
         str | None,
         Field(
-            description='Comma-separated key=value pairs applied to the config after it is loaded, for example '
+            description='Comma-separated key=value overrides applied to the top-level model config, such as '
             'input_embedding=static,output_embedding=static.'
         ),
     ] = None
     text_config_overrides: Annotated[
         str | None,
         Field(
-            description="Comma-separated key=value pairs applied to a static_lm model's text_config (the "
-            'Transformer), for example n_layer=4 for GPT-2. config_overrides cannot reach into text_config.'
+            description='Comma-separated key=value overrides applied to text_config (the sequence backbone config) of '
+            'a static_lm model, such as n_layer=4 for GPT-2.'
         ),
     ] = None
     static_table_random_seed: Annotated[
         int | None,
-        Field(description='Replace the static table with Gaussian noise from this seed (control condition).'),
+        Field(
+            description='Replace the input static table with standard normal noise drawn from this seed, as a '
+            'random-table baseline.'
+        ),
     ] = None
     attn_implementation: Annotated[
         Literal['eager', 'sdpa', 'flash_attention_2'] | None,
         Field(
-            description="The Transformer's attention, as transformers names it: sdpa (the default; full blocks go "
-            "without a mask, so a GPU runs PyTorch's FlashAttention 2 kernels), eager, or flash_attention_2 (the "
-            "flash-attn package: pip install 'staticlm[flash-attn]')."
+            description='Attention implementation passed to transformers: sdpa (default; omits the causal mask on '
+            'full unpadded blocks so PyTorch dispatches to FlashAttention 2 on GPU), eager, or flash_attention_2 '
+            "(requires pip install 'staticlm[flash-attn]')."
         ),
     ] = None
 
@@ -163,28 +165,28 @@ class ModelArguments:
 
 @dataclass
 class DataTrainingArguments(DataArguments):
-    """The text a model is trained (and evaluated during training) on, as blocks, and whether the blocks are masked."""
+    """Training dataset, block streaming, and masked language modeling arguments for `staticlm train`."""
 
     train_file: Annotated[
         str | None,
         Field(
-            description=f'Text file to train on, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// '
-            'path. The column text is read, or the first column if there is none.'
+            description=f'Training text file with extension in {sorted(FILE_BUILDERS)} (local path or hf:// URI). '
+            'Reads the text column, or the first column when no text column exists.'
         ),
     ] = None
     max_train_samples: Annotated[
         int | None,
         Field(
             ge=1,
-            description='Train only on this many blocks, the first ones of the training data. With packing, the '
-            'first rows, which hold the longest texts of the first batches of 1,000 texts.',
+            description='Truncate the training data to this many blocks (or the first packed rows when packing is '
+            'enabled, which BFD fills with the longest texts of the first 1,000-text batches).',
         ),
     ] = None
     mlm: Annotated[
         bool,
         Field(
-            description='Train a masked language model (AutoModelForMaskedLM, for a bidirectional Transformer such as '
-            'bert) on blocks masked by DataCollatorForLanguageModeling, instead of a causal language model.'
+            description='Train a masked language model (AutoModelForMaskedLM, for bidirectional backbones such as '
+            'bert) instead of a causal language model.'
         ),
     ] = False
     mlm_probability: Annotated[
@@ -192,18 +194,17 @@ class DataTrainingArguments(DataArguments):
         Field(
             ge=0,
             le=1,
-            description='Share of tokens to predict when mlm is set; the collator turns 80 percent of them into '
-            '[MASK], 10 percent into a random token and leaves 10 percent. Special tokens are never chosen.',
+            description='Fraction of non-special tokens selected for prediction when mlm is enabled (80 percent '
+            'replaced with [MASK], 10 percent replaced with a random token, 10 percent kept unchanged).',
         ),
     ] = 0.15
     train_blocks: Annotated[
         list[str] | None,
         Field(
             min_length=1,
-            description='Token block directories written by staticlm tokenize to train on, read in the order given '
-            'in place of text; max_train_samples keeps the first blocks. Not combined with the arguments that read '
-            'or cut text (dataset_name, train_file, validation_file, streaming, packing and the others of '
-            'TEXT_ARGUMENTS). Evaluating during training reads validation_blocks.',
+            description='Pre-tokenized block directories created by staticlm tokenize, read in the given order '
+            'instead of raw text. Incompatible with text-processing options (dataset_name, train_file, '
+            'validation_file, streaming, packing). Pair with validation_blocks when evaluating during training.',
         ),
     ] = None
 
@@ -211,36 +212,41 @@ class DataTrainingArguments(DataArguments):
         list[str] | None,
         Field(
             min_length=1,
-            description='Sources to train on, each NAME=PATH[,PATH...]: Parquet files (local, or URLs such as '
-            'hf://datasets/...; globs expand in sorted order) and token block directories, read in the order given '
-            'and tokenized while training, without storing them (staticlm.sources). The first max_train_samples '
-            'blocks of the files are read, shuffled within windows of a few thousand blocks, and a resumed run '
-            'continues at its block. Several sources are mixed block by block in the proportions of '
-            'train_source_weights. Needs max_train_samples or max_steps and dataloader_num_workers 0; not combined '
-            'with dataset_name, train_file, train_blocks, streaming or packing. Evaluating during training reads '
-            'validation_file or validation_blocks.',
+            description='On-the-fly training sources specified as NAME=PATH[,PATH...], where each path is a local or '
+            'remote Parquet file (such as hf://datasets/...; globs expand in sorted order) or a pre-tokenized block '
+            'directory. Tokenizes in background workers without caching tokenized data on disk, shuffles blocks '
+            'within fixed-size windows, mixes multiple sources by train_source_weights, and resumes at the exact '
+            'block offset. Requires max_train_samples or max_steps and dataloader_num_workers=0; incompatible with '
+            'dataset_name, train_file, train_blocks, streaming, and packing.',
         ),
     ] = None
     train_source_weights: Annotated[
         list[Annotated[int, Field(ge=1)]] | None,
-        Field(description='Blocks of each source of train_sources in every sum(weights) blocks; 1 each by default.'),
+        Field(
+            description='Positive integer sampling weights for train_sources: each cycle of sum(weights) blocks draws '
+            'weight[i] blocks from source i. Defaults to 1 per source.'
+        ),
     ] = None
     source_exhausted: Annotated[
         Literal['error', 'repeat'],
         Field(
-            description='When a source of train_sources has no blocks left: error stops training; repeat reads its '
-            'files again in a new order.'
+            description='Behavior when a source in train_sources runs out of blocks: error stops training, and repeat '
+            'starts a new epoch with freshly shuffled windows.'
         ),
     ] = 'error'
     source_workers: Annotated[
         int | None,
-        Field(ge=1, description='Processes that tokenize train_sources; the usable CPUs less one by default.'),
+        Field(
+            ge=1,
+            description='Number of worker processes tokenizing train_sources. Defaults to usable CPU count minus one '
+            '(minimum 1).',
+        ),
     ] = None
     source_cache_dir: Annotated[
         str | None,
         Field(
-            description='Where remote files of train_sources are downloaded, a few at a time; a new directory under '
-            'the temporary directory by default.'
+            description='Directory for temporary prefetch downloads of remote files in train_sources. Defaults to a '
+            'new directory under the system temp directory.'
         ),
     ] = None
 
@@ -248,26 +254,25 @@ class DataTrainingArguments(DataArguments):
         int,
         Field(
             ge=1,
-            description='Units (1,000 rows, or 1,024 blocks of a directory) of a source whose blocks are shuffled '
-            'together. Each source reads two windows ahead, so a mixture of many sources (which mixes them block by '
-            'block) takes a small one: memory and the time to the first block grow with sources x window.',
+            description='Shuffle window size per source in units (1,000 Parquet rows or 1,024 pre-tokenized blocks '
+            'per unit). Each source prefetches two windows ahead, so reduce this when mixing many sources to bound '
+            'memory and startup time.',
         ),
     ] = 16
     source_download: Annotated[
         bool,
         Field(
-            description='Download each remote Parquet file of train_sources whole, two ahead, into source_cache_dir '
-            '(about 2 GB a FineWeb file, per source). false reads only the row groups each unit needs over the '
-            'network and keeps nothing on disk, as a mixture of many sources needs.'
+            description='Download remote Parquet files in train_sources whole into source_cache_dir (two files ahead '
+            'per source). Set false to fetch only needed row groups over the network without disk caching, '
+            'recommended when mixing many sources.'
         ),
     ] = True
     source_exclude_ids: Annotated[
         str | None,
         Field(
-            description='Text file of document ids, one a line: rows of the Parquet files of train_sources whose '
-            'column id is listed are left out (for example the documents of a held-out set). The run records the '
-            "list's hash, refuses a resume with another list, and logs the documents it left out as "
-            'source_excluded/<name>.'
+            description='Path to a newline-delimited file of document IDs to exclude from Parquet files in '
+            'train_sources (matched against the string id column, for example to hold out evaluation documents). '
+            'Records the list hash to reject mismatched resumes and logs excluded counts under source_excluded/<name>.'
         ),
     ] = None
 
@@ -343,45 +348,45 @@ NOT_FOR_BACKENDS = ('evaluator_name_or_path', 'packing')
 
 @dataclass(config=ConfigDict(extra='forbid'), kw_only=True)
 class BackendArguments:
-    """The `StaticLMGenerator` backend that runs the model, and its settings, which `staticlm eval` and
-    `staticlm serve` share. The fields of `BACKEND_SETTINGS[backend]` are passed to the backend's `from_pretrained`;
-    setting another one is an error."""
+    """`StaticLMGenerator` backend options shared by `staticlm eval` and `staticlm serve`.
 
-    backend: Annotated[BackendName | None, Field(description='The StaticLMGenerator backend that runs the model.')] = (
-        None
-    )
+    Forwards fields listed in `BACKEND_SETTINGS[backend]` to the backend's `from_pretrained` and rejects settings
+    that belong to another backend.
+    """
+
+    backend: Annotated[BackendName | None, Field(description='Inference backend for StaticLMGenerator.')] = None
     num_threads: Annotated[
         int | None,
         Field(
             ge=0,
-            description="backend onnx: ONNX Runtime's intra_op_num_threads. Unset, the smaller of 4 and the CPUs this "
-            "process may use; 0, ONNX Runtime's default.",
+            description='For backend=onnx: ONNX Runtime intra_op_num_threads. Defaults to min(4, usable CPUs); pass 0 '
+            'to use ONNX Runtime default threading.',
         ),
     ] = None
     quantize: Annotated[
         QuantizedLayers | None,
         Field(
-            description='backend onnx: run the int8 graph onnx/model_qint8_<quantize>.onnx, of the output layer '
-            '(output) or of every linear layer (linear), quantized in memory when the file is missing. A model of '
-            'the RWKV-7 body takes output only, and runs its graphs onnx/*_qint8_output.onnx.'
+            description='For backend=onnx: run dynamic int8 quantization on the output layer (output) or all linear '
+            'layers (linear), loading onnx/model_qint8_<quantize>.onnx or quantizing in memory if absent. RWKV-7 '
+            '(mixer_body) models support output only.'
         ),
     ] = None
     file_name: Annotated[
         str | None,
         Field(
-            description='backend onnx: the ONNX file, looked up under the model directory and then under onnx/. '
-            'Unset, onnx/model.onnx, exported in memory when it is missing.'
+            description='For backend=onnx: ONNX filename to load, searched in the model root and then under onnx/. '
+            'Defaults to onnx/model.onnx (exported in memory if absent).'
         ),
     ] = None
     provider: Annotated[
         str | None,
-        Field(description='backend onnx: the ONNX Runtime execution provider. Unset, CPUExecutionProvider.'),
+        Field(description='For backend=onnx: ONNX Runtime execution provider. Defaults to CPUExecutionProvider.'),
     ] = None
     export: Annotated[
         bool,
         Field(
-            description='backend onnx: export the model from its PyTorch weights in memory even if the ONNX file '
-            'exists, and with quantize, quantize that export.'
+            description='For backend=onnx: re-export the ONNX graph in memory from PyTorch weights even if a saved '
+            'ONNX file exists (and quantize that fresh export when quantize is set).'
         ),
     ] = False
 
@@ -408,51 +413,61 @@ class BackendArguments:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class EvalArguments(BackendArguments):
-    """Which model to score, and the generation settings. `DataArguments` say on which blocks.
+    """Model, continuation-scoring, and backend arguments for `staticlm eval` (paired with `DataArguments`).
 
-    With `evaluator_name_or_path` set, each block's first `prefix_length` tokens are also a prompt: the model appends
-    `max_new_tokens` tokens and the evaluator, a separately trained `static_lm` model, scores them, as in the
-    preliminary experiment's `flow.py`. The model samples at each of `temperatures`.
+    When `evaluator_name_or_path` is set, prompts the model with the first `prefix_length` tokens of each block,
+    samples `max_new_tokens` continuation tokens at each temperature in `temperatures`, and scores the continuations
+    with that separate `StaticLMForCausalLM` checkpoint.
 
-    With `backend` set, the blocks are scored as `staticlm.generator.StaticLMGenerator` runs the model: through that
-    backend, on the CPU, one token at a time with its cache. The fields of `BACKEND_SETTINGS[backend]` are passed to
-    the backend's `from_pretrained`.
+    When `backend` is set, evaluates blocks step by step on CPU through `StaticLMGenerator` with KV or recurrent
+    caching and records per-step decode latency (`decode_step_ms`) alongside cross-entropy (`ce`).
     """
 
     _argument_group_name: ClassVar[str] = 'eval'
 
-    model_name_or_path: Annotated[str, Field(description='Directory written by save_pretrained, or a Hub id.')]
-    output_file: Annotated[str, Field(description='Where to write the JSON result.')]
+    model_name_or_path: Annotated[
+        str, Field(description='Path to a save_pretrained directory or Hugging Face Hub model ID to evaluate.')
+    ]
+    output_file: Annotated[str, Field(description='Path where the evaluation result JSON is written.')]
     # These three take the defaults of the TrainingArguments fields of the same names.
-    per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Blocks per forward pass.')] = 8
+    per_device_eval_batch_size: Annotated[int, Field(ge=1, description='Number of blocks evaluated per batch.')] = 8
     bf16: Annotated[
-        bool, Field(description='Run under bfloat16 autocast on CUDA. Ignored on CPU and with backend.')
+        bool, Field(description='Evaluate under bfloat16 autocast on CUDA. Ignored on CPU and when backend is set.')
     ] = False
-    bootstrap_samples: Annotated[int, Field(ge=1, description='Resamples for the confidence intervals.')] = 1000
-    seed: Annotated[int, Field(description='Seed for the noise, the sampling and the bootstrap.')] = 42
+    bootstrap_samples: Annotated[
+        int, Field(ge=1, description='Number of bootstrap resamples for 95 percent confidence intervals.')
+    ] = 1000
+    seed: Annotated[int, Field(description='Random seed for sampling and bootstrap resampling.')] = 42
     evaluator_name_or_path: Annotated[
         str | None,
-        Field(description='A saved static_lm model that scores generated tokens. Unset, nothing is generated.'),
+        Field(
+            description='Saved static_lm causal language model used to score continuations generated from block '
+            'prefixes. When omitted, no text is generated.'
+        ),
     ] = None
-    prefix_length: Annotated[int, Field(ge=1, description='Prompt tokens per block.')] = 256
-    max_new_tokens: Annotated[int, Field(ge=2, description='Tokens to generate.')] = 64
+    prefix_length: Annotated[
+        int, Field(ge=1, description='Number of prompt tokens taken from the start of each block.')
+    ] = 256
+    max_new_tokens: Annotated[
+        int, Field(ge=2, description='Number of continuation tokens generated per block for evaluator scoring.')
+    ] = 64
     # The values name metrics (sample_t1.0), so an integer from a YAML file becomes a float.
     temperatures: Annotated[
-        list[Annotated[float, Field(gt=0)]], Field(description='Sampling temperatures for static_lm.')
+        list[Annotated[float, Field(gt=0)]],
+        Field(description='Sampling temperatures evaluated when evaluator_name_or_path is set.'),
     ] = dataclasses.field(default_factory=lambda: [1.0, 0.7])
     log_level: Annotated[
         LogLevel,
         Field(
-            description="Level of StaticLM's and transformers' log messages, as TrainingArguments.log_level: passive "
-            'logs at info.'
+            description='Log verbosity for StaticLM and transformers (matches TrainingArguments.log_level; passive '
+            'logs at info).'
         ),
     ] = 'passive'
     backend: Annotated[
         BackendName | None,
         Field(
-            description='Score the blocks as StaticLMGenerator runs the model: through this backend, on the CPU, one '
-            'token at a time with its cache, adding decode_step_ms, the time of one decode step of a batch (mean and '
-            "interval over the batches), to ce. Unset, ce comes from the model's full forward."
+            description='Evaluate blocks step by step on CPU through StaticLMGenerator with KV or recurrent caching '
+            'instead of a full-sequence forward pass, recording mean per-step latency in decode_step_ms alongside ce.'
         ),
     ] = dataclasses.field(default=None, kw_only=True)
 
@@ -495,107 +510,111 @@ def import_function(reference: str, name: str) -> Callable[..., Any]:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class ServeArguments(BackendArguments):
-    """Which model `staticlm serve` serves, where, and how many requests it runs and holds at once."""
+    """Server bind address, concurrency limits, continuous batching, and text hook options for `staticlm serve`."""
 
     _argument_group_name: ClassVar[str] = 'serve'
 
     model_name_or_path: Annotated[
-        str, Field(description='The causal language model: a directory written by save_pretrained, or a Hub id.')
+        str,
+        Field(description='Causal language model to serve: a save_pretrained directory or Hugging Face Hub model ID.'),
     ]
     host: Annotated[
         str,
         Field(
-            description='The address to listen on. The server has no authentication: before you listen on any '
-            'other address than 127.0.0.1, put a reverse proxy that authenticates in front of it. On a loopback '
-            'address, a request whose Host header names another host is refused.'
+            description='Bind address for the HTTP server. The server provides no authentication; place an '
+            'authenticating reverse proxy in front before binding to any non-loopback address. When bound to a '
+            'loopback address, requests with a non-loopback Host header are rejected.'
         ),
     ] = '127.0.0.1'
-    port: Annotated[int, Field(ge=0, le=65535, description='The port to listen on.')] = 8000
+    port: Annotated[int, Field(ge=0, le=65535, description='TCP port to listen on.')] = 8000
     max_running_requests: Annotated[
         int,
         Field(
             ge=1,
-            description='Requests generated at once, each on its own thread with its own cache over the one loaded '
-            'model. More wait in arrival order. With many clients on the onnx backend, set num_threads 1 and this '
-            'to the number of cores. Not with continuous_batching, which decodes on one thread.',
+            description='Maximum requests decoded concurrently on separate threads, each holding its own cache over '
+            'the shared model weights; extra requests wait in arrival order. For multi-client throughput on '
+            'backend=onnx without continuous_batching, set num_threads=1 and match this to CPU core count. Leave at 1 '
+            'when continuous_batching is enabled.',
         ),
     ] = 1
     continuous_batching: Annotated[
         bool,
         Field(
-            description='backend onnx: decode the rows of all running requests as one batch, one token per step; a '
-            'request that arrives joins the batch at the next step and leaves it when it ends. Without it, each '
-            "request runs alone on its own thread (max_running_requests). With quantize, a row's scores also depend "
-            'on the other rows of the step, since ONNX Runtime scales the activations of the whole batch.'
+            description='For backend=onnx: decode active requests together as a single shared batch on one thread, '
+            'adding newly arrived requests between decode steps and removing finished ones. With quantize enabled, '
+            'dynamic activation scaling spans the batch, so logits can vary slightly with co-batched requests.'
         ),
     ] = False
     max_batch_size: Annotated[
         int,
         Field(
             ge=1,
-            description='continuous_batching: rows decoded at once over all requests (prompts times n); a request '
-            'whose rows do not fit waits in arrival order. At least max_client_batch_size.',
+            description='For continuous_batching: maximum total sequences (prompts * n) decoded together per step; '
+            'requests exceeding remaining capacity wait in arrival order. Must be at least max_client_batch_size.',
         ),
     ] = 32
     max_batch_wait_ms: Annotated[
         float,
         Field(
             ge=0,
-            description='continuous_batching: when nothing is running, how long the first request to arrive waits '
-            'for others to start with it, in milliseconds. A request that arrives while others run joins them at the '
-            'next step without waiting.',
+            description='For continuous_batching: milliseconds the first arriving request waits for additional '
+            'requests when the server is idle. Requests arriving while a batch is running join at the next step '
+            'without waiting.',
         ),
     ] = 0.0
     max_concurrent_requests: Annotated[
         int,
         Field(
             ge=1,
-            description='Requests the server holds at once, running or waiting; it answers 503 to one more. At least '
-            'max_running_requests.',
+            description='Maximum in-flight requests (running plus queued) before new requests are rejected with HTTP '
+            '503. Must be at least max_running_requests.',
         ),
     ] = 512
     payload_limit: Annotated[
         int,
         Field(
             ge=1,
-            description='The largest request body in bytes; a larger one is answered 413 before it is read whole, '
-            'which bounds the tokenization time and memory one request can cost.',
+            description='Maximum HTTP request body size in bytes; larger bodies are rejected with HTTP 413 before '
+            'parsing to bound per-request tokenization time and memory.',
         ),
     ] = 2_000_000
     max_client_batch_size: Annotated[
         int,
-        Field(ge=1, description='Completions one request may ask for: its prompts times n. More is answered 400.'),
+        Field(
+            ge=1,
+            description='Maximum completions (prompts * n) allowed per request; larger requests are rejected with '
+            'HTTP 400.',
+        ),
     ] = 32
     preprocess: Annotated[
         str | None,
         Field(
-            description='A function of your own, as module:function, called on each prompt before it is tokenized; '
-            'it takes the prompt and returns the text to tokenize. The module is imported when the server starts, '
-            'so it must be on PYTHONPATH. Unset, the prompt is tokenized as given.'
+            description='Optional prompt preprocessor specified as module:function (imported from PYTHONPATH at '
+            'startup). Receives each prompt string and returns the string to tokenize.'
         ),
     ] = None
     postprocess: Annotated[
         str | None,
         Field(
-            description='A function of your own, as module:function, called on each completion after decoding, as '
-            "function(prompt, completion) with the request's prompt; it returns the completion's text. Imported as "
-            'preprocess is. Unset, the decoded text is returned.'
+            description='Optional completion postprocessor specified as module:function (imported from PYTHONPATH at '
+            'startup). Called as function(prompt, completion) with the raw request prompt and decoded completion '
+            'text, and returns the final completion string.'
         ),
     ] = None
     add_start_token: Annotated[
         bool | None,
         Field(
-            description='Put the token the tokenizer puts before a text ([CLS] for potion) before every prompt. '
-            "Unset, the model's config decides (text_start_token_id in config.json, which staticlm train records); a "
-            'model without that record is refused at start: pass true if it was trained with add_special_tokens '
-            'true, false if with false.'
+            description='Prepend the tokenizer start-of-text token (such as [CLS] for potion tokenizers) to every '
+            'prompt. Defaults to text_start_token_id in config.json (recorded by staticlm train); required at '
+            'startup if the checkpoint lacks that field (pass true if trained with add_special_tokens=true, else '
+            'false).'
         ),
     ] = None
     backend: Annotated[
         BackendName,
         Field(
-            description='The StaticLMGenerator backend that runs the model: torch, or onnx, faster on a CPU '
-            "(pip install 'staticlm[onnx]')."
+            description='StaticLMGenerator backend used to run the model: torch, or onnx for faster CPU inference '
+            "(requires pip install 'staticlm[onnx]')."
         ),
     ] = dataclasses.field(default='torch', kw_only=True)
 
@@ -639,59 +658,61 @@ class ServeArguments(BackendArguments):
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class TokenizeArguments:
-    """The text file `staticlm tokenize` cuts into blocks, as `staticlm train` cuts a `train_file` or a
-    `validation_file`, and where it writes them and its intermediate files."""
+    """Input text file, tokenizer, block length, and output directory arguments for `staticlm tokenize`."""
 
     _argument_group_name: ClassVar[str] = 'tokenize'
 
     text_file: Annotated[
         str,
         Field(
-            description=f'Text file to cut, whole, with an extension in {sorted(FILE_BUILDERS)}; local, or an hf:// '
-            'path, which is downloaded into cache_dir. The column text is read, or the first column if there is none.'
+            description=f'Input text file to tokenize into blocks, with extension in {sorted(FILE_BUILDERS)} (local '
+            'path or hf:// URI downloaded into cache_dir). Reads the text column, or the first column when no text '
+            'column exists.'
         ),
     ]
     static_model_name_or_path: Annotated[
-        str, Field(description='The static model whose tokenizer cuts the text, as in staticlm train.')
+        str, Field(description='Static model (Hub ID or local directory) whose tokenizer segments text_file.')
     ]
     output_dir: Annotated[
         str,
         Field(
-            description='The token block directory to write, which train_blocks and validation_blocks read. It must '
-            'not exist or be empty; it gets the blocks and token_blocks.json only.'
+            description='Destination directory for pre-tokenized blocks (consumed by train_blocks and '
+            'validation_blocks). Must be non-existent or empty.'
         ),
     ]
     cache_dir: Annotated[
         str,
         Field(
-            description='Where the Arrow files and the caches of datasets go, about 15 bytes per token, and the '
-            'downloads of the tokenizer and of an hf:// file; put it on a local disk. Neither the datasets cache '
-            'nor the Hub cache is written.'
+            description='Scratch directory for intermediate datasets Arrow files (around 15 bytes per token) and '
+            'tokenizer/hf:// downloads; place on fast local storage. Leaves global datasets and Hub caches untouched.'
         ),
     ]
     block_size: Annotated[
-        int, Field(ge=1, description='Tokens per block: the block_size of the runs that will read the blocks.')
+        int, Field(ge=1, description='Tokens per block (must match block_size of downstream train/eval runs).')
     ]
-    static_model_revision: Annotated[str | None, Field(description='Revision of static_model_name_or_path.')] = None
+    static_model_revision: Annotated[
+        str | None, Field(description='Hub branch, tag, or commit hash for static_model_name_or_path.')
+    ] = None
     add_special_tokens: Annotated[
-        bool, Field(description='Put the special tokens of the tokenizer around every text, as in staticlm train.')
+        bool,
+        Field(description='Insert tokenizer boundary tokens around each document (matches staticlm train).'),
     ] = True
     append_eos_token: Annotated[
         bool,
         Field(
-            description="Put the tokenizer's EOS token after every text, as in staticlm train; recorded in "
-            'token_blocks.json.'
+            description='Append tokenizer.eos_token_id after each document (matches staticlm train; recorded in '
+            'token_blocks.json).'
         ),
     ] = False
-    keep_linebreaks: Annotated[bool, Field(description='Keep the line breaks of a .txt file (one text per line).')] = (
-        True
-    )
+    keep_linebreaks: Annotated[
+        bool, Field(description='Preserve line breaks when reading a .txt file (one document per line).')
+    ] = True
     preprocessing_num_workers: Annotated[
         int | None,
         Field(
             ge=1,
-            description='Processes that tokenize and group the texts, as in staticlm train; each cuts its own share '
-            'of the texts, so the blocks equal those of a run with the same setting.',
+            description='Number of worker processes for tokenizing and grouping texts; each worker processes a '
+            'contiguous shard, matching staticlm train with the same worker count.',
         ),
     ] = None
 

@@ -1,12 +1,12 @@
 # Serving over HTTP
 
-`staticlm serve` loads one causal language model with `StaticLMGenerator` and answers OpenAI's completions API over HTTP, as `transformers serve` does for transformers models. It needs FastAPI and Uvicorn:
+`staticlm serve` loads a saved causal language model into `StaticLMGenerator` and exposes an OpenAI-compatible `/v1/completions` HTTP endpoint, playing the same role for StaticLM checkpoints that `transformers serve` plays for Hugging Face models. Install the `serve` extra (FastAPI and Uvicorn) to use it:
 
 ```bash
 pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'
 ```
 
-Start it on a trained model, here on the `onnx` backend with the int8 output layer (see [Fast generation on a CPU](generation.md)), and ask for a completion:
+Start the server on a trained checkpoint (here using the `onnx` backend with an int8 output layer; see [Fast generation on a CPU](generation.md)) and request a completion:
 
 ```bash
 staticlm serve outputs/lm_static --backend onnx --quantize output --port 8000
@@ -25,36 +25,38 @@ curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
 }
 ```
 
-The OpenAI Python client works with `base_url='http://localhost:8000/v1'` and any `api_key`. `staticlm serve --help` lists the arguments, which a config file can also give, as for `staticlm train` (`staticlm schema serve` prints its JSON Schema). The backend arguments are those of `staticlm eval --backend`.
+You can query the server from the OpenAI Python client with `base_url='http://localhost:8000/v1'` and any non-empty `api_key`. Run `staticlm serve --help` to see all flags, or pass a YAML, JSON, or TOML config file as with `staticlm train` (`staticlm schema serve` prints the JSON Schema). Backend flags match `staticlm eval --backend`.
 
 ## The API
 
-- `POST /v1/completions` continues a prompt. FastAPI documents the request and the response at `/docs`.
-- `GET /v1/models` lists the one model, by the `model_name_or_path` it was started with. A request's `model`, when set, must be that id (else 404).
-- `GET /health` answers `{"status": "ok"}`.
+- `POST /v1/completions` generates continuations for one or more prompts. FastAPI serves interactive request and response schemas at `/docs`.
+- `GET /v1/models` lists the loaded model under the `model_name_or_path` passed at startup. If a request specifies `model`, it must match that string or the server returns 404.
+- `GET /health` returns `{"status": "ok"}`.
 
-There is no chat endpoint, since these are base language models without a chat template, and no streaming: a completion of a few hundred tokens takes a fraction of a second.
+The server provides no `/v1/chat/completions` endpoint because StaticLM trains base language models without chat templates, and it omits token streaming because generating a few hundred tokens takes a fraction of a second.
 
-A request takes these fields of OpenAI's completions API, and `top_k`:
+`POST /v1/completions` accepts these OpenAI completions fields plus `top_k`:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `prompt` | required | A string, or a list of strings, each tokenized without special tokens, as in [Fast generation on a CPU](generation.md). Token ids are not accepted. |
-| `max_tokens` | 16 | The most tokens to add. The prompt's tokens plus `max_tokens`, less 1, must fit the model's `max_position_embeddings`, else 400 with the numbers. |
-| `temperature` | unset | 0 is greedy; 0.01 to 2 samples. A value between 0 and 0.01 is a 400, rather than taken for greedy. |
-| `top_p`, `top_k` | unset | As in `StaticLMGenerator.generate`. Given without `temperature`, they sample at the checkpoint's temperature, 1 unless its generation config sets one. |
-| `seed` | unset | The seed of the sampling: the same request with the same seed gives the same text. |
-| `n` | 1 | Completions per prompt. |
+| `prompt` | required | A string or list of strings, each tokenized without special tokens as in [Fast generation on a CPU](generation.md). Token ID arrays are rejected. |
+| `max_tokens` | 16 | Maximum number of new tokens to generate. `prompt_tokens + max_tokens - 1` must fit within `max_position_embeddings`; otherwise the server returns 400 with the token counts. |
+| `temperature` | unset | `0` selects greedy decoding; `0.01` to `2` enables sampling. Values between `0` and `0.01` return 400 instead of falling back to greedy decoding. |
+| `top_p`, `top_k` | unset | Sampling filters matching `StaticLMGenerator.generate`. Passing either without `temperature` enables sampling at the checkpoint's temperature (`1` unless `generation_config.json` sets another value). |
+| `seed` | unset | Random seed for sampling. Identical requests with the same seed return the same completion. |
+| `n` | 1 | Number of completions to generate per prompt. |
 
-With `temperature`, `top_p` and `top_k` all unset, the checkpoint's generation config decides, as in `generate`: greedy unless it sets `do_sample`. That differs from OpenAI's API, which samples at temperature 1 by default.
+When a request omits `temperature`, `top_p`, and `top_k`, the checkpoint's `generation_config.json` governs decoding as in `generate` (greedy unless `do_sample` is true). Note that OpenAI's own API defaults to sampling at `temperature=1`.
 
-Each choice's `text` is what its new tokens add to the decoded prompt, without special tokens and so without the end token: the prompt's decoded text followed by `text` is the decoded whole, with the space and the joined word pieces of a WordPiece tokenizer in place. `finish_reason` is `stop` when the end token (`generation_config.eos_token_id`) came, and `length` at `max_tokens`. The model reads each prompt after the token every training text began with (`[CLS]` for potion trained with special tokens), as the model's `config.json` records it; a model without the record needs `--add_start_token true` or `false` (see [the generation guide](generation.md#text-in-text-out-and-your-own-text-processing)). `usage` counts each prompt's tokens once, that token included, and the new tokens of every choice, the end token included. For a list of prompts or `n` above 1, `choices[i * n + j]` is the `j`-th completion of the `i`-th prompt; rows of the same token length go through `generate` as one batch.
+Each choice's `text` contains the substring that the new tokens append to the decoded prompt, excluding special tokens and the end-of-sequence token. Concatenating the decoded prompt and `text` reproduces the decoded full sequence with WordPiece spacing and subword joins intact. `finish_reason` is `stop` when generation hits `generation_config.eos_token_id` and `length` when it reaches `max_tokens`.
 
-A field that the server does not implement is refused with 400, naming it, rather than ignored: `stream`, `logprobs`, `stop`, `echo`, `suffix`, `best_of`, `logit_bias`, `presence_penalty`, `frequency_penalty`, `stream_options` and `user`, and any field OpenAI does not have. Sent at its no-op value (`null`, `false`, `0`, `1` for `best_of`, `{}` for `logit_bias`), such a field is accepted, since some clients send every field. Errors have OpenAI's shape, `{"error": {"message": ..., "type": ...}}`.
+Before tokenizing a prompt, the server prepends the start token recorded as `text_start_token_id` in `config.json` (for example `[CLS]` on potion models trained with special tokens). Checkpoints without `text_start_token_id` require `--add_start_token true` or `false` at startup (see [Text in, text out, and your own text processing](generation.md#text-in-text-out-and-your-own-text-processing)). `usage` counts each prompt's tokens once (including the prepended start token) and sums generated tokens across all choices (including any end token). When you pass a list of prompts or `n > 1`, `choices[i * n + j]` holds the `j`-th completion of the `i`-th prompt, and prompts of identical token length run through `generate` as one batch.
+
+The server returns 400 naming any unsupported field rather than ignoring it: `stream`, `logprobs`, `stop`, `echo`, `suffix`, `best_of`, `logit_bias`, `presence_penalty`, `frequency_penalty`, `stream_options`, `user`, and any non-OpenAI field. Clients that send all fields at no-op defaults (`null`, `false`, `0`, `1` for `best_of`, `{}` for `logit_bias`) still succeed. Error responses follow OpenAI's format: `{"error": {"message": ..., "type": ...}}`.
 
 ## Process the text
 
-`--preprocess` and `--postprocess` name functions of your own that the server calls around the tokenizer, as `StaticLMTextGenerator` does in Python (see [Fast generation on a CPU](generation.md#text-in-text-out-and-your-own-text-processing)): `preprocess(prompt)` on each prompt of a request before it is tokenized, and `postprocess(prompt, completion)` on each choice's text after decoding, with the request's prompt. Write them in a module:
+`--preprocess` and `--postprocess` register Python functions that wrap tokenization and decoding, using the same `StaticLMTextGenerator` pipeline available in Python (see [Fast generation on a CPU](generation.md#text-in-text-out-and-your-own-text-processing)). The server runs `preprocess(prompt)` on each prompt before tokenization and `postprocess(prompt, completion)` on each decoded completion alongside the original request prompt. Define your functions in a Python module:
 
 ```python
 # my_processors.py
@@ -70,16 +72,18 @@ def sentence_case(prompt: str, completion: str) -> str:
     return text[len(prompt) :]
 ```
 
-and name each as `module:function`, on the command line or in the config file:
+Pass each hook as `module:function` on the command line or in your config file:
 
 ```bash
 export PYTHONPATH=.
 staticlm serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
 ```
 
-The server imports them when it reads its arguments, before loading the model. A value that is not `module:function` (the function is a name of the module itself, not an attribute of a class in it), a module that is not found (put its directory on `PYTHONPATH`; the server does not look in the working directory on its own) or that fails while it is imported, or a name that is not a function stops it with an error that names the argument. The server calls the functions from several threads at once, also with the default `max_running_requests`, so they must be safe to call that way. Importing a module runs its code in the server's process with the server's rights, so name only code you trust, as you would for any program you start; a request cannot name or change them. `usage.prompt_tokens` counts the tokens of the preprocessed prompts and the token before each. A function that raises, or returns something other than a `str`, fails the request with 500, and the server's log shows why. Unset, as by default, the server tokenizes and returns text as described above.
+`staticlm serve` imports both functions while parsing arguments, before loading the language model. Startup aborts with an error naming the flag if the spec lacks `module:function` syntax (top-level module attributes only, not class methods), if Python cannot import the module (add its directory to `PYTHONPATH`, since the server does not add the working directory on its own), or if the target attribute is not callable. Because worker threads invoke these hooks in parallel, even at the default `max_running_requests`, both functions must be thread-safe.
 
-The library ships one postprocess, `staticlm.truecasing:restore_case`, which restores capital letters (see [Restore capital letters](generation.md#restore-capital-letters) for what it costs and what it restores). The server imports it when it reads its arguments, which loads its model (about 0.9 s and 520 MB) before the model is loaded and before the first request; without the `truecase` extra the start stops with an error that names `postprocess` and says what to install:
+Importing a hook executes its module inside the server process with the server's permissions, so point these flags only at trusted code; HTTP clients cannot specify or override them. `usage.prompt_tokens` counts the tokens of the preprocessed prompt plus any prepended start token. If a hook raises an exception or returns a non-`str` value, that request fails with 500 and the server logs the traceback. When omitted, the server runs standard tokenization and decoding.
+
+StaticLM includes a statistical truecaser hook, `staticlm.truecasing:restore_case`, for uncased tokenizers (see [Restore capital letters](generation.md#restore-capital-letters) for memory cost, latency, and accuracy). Passing it loads the truecase distribution (about 0.9 s and 520 MB) during argument parsing, before loading the language model or accepting requests. If the `truecase` extra is missing, startup exits with an error naming `postprocess` and the install command:
 
 ```bash
 staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
@@ -87,22 +91,23 @@ staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
 
 ## Concurrent requests
 
-One loaded model serves every request. Without `continuous_batching` (below), the server runs at most `max_running_requests` requests at once (default 1), each on its own thread with its own cache over the shared weights. Further requests wait in arrival order. Past `max_concurrent_requests` requests held at once, running and waiting (default 512, text-embeddings-inference's name and default), the server answers 503. A request may ask for at most `max_client_batch_size` completions, its prompts times `n` (default 32), else 400.
+One model instance serves all traffic. Without `--continuous_batching` (see [Continuous batching](#continuous-batching)), up to `max_running_requests` requests execute in parallel (default 1), each on its own worker thread with an independent KV cache over shared weights. Additional requests wait in arrival order. Once active plus queued requests exceed `max_concurrent_requests` (default 512, matching `text-embeddings-inference`), new requests receive 503. A single request can ask for at most `max_client_batch_size` completions (`len(prompt) * n`, default 32) before receiving 400.
 
-The thread count of the `onnx` backend is its `num_threads`, by default the smaller of 4 and the CPUs the process may use. Two settings make sense:
+On the `onnx` backend, `num_threads` sets threads per session (default: `min(4, usable CPUs)`). Pick a concurrency mode to match your traffic:
 
-- One user at a time: keep the defaults. Each request uses every thread, for the lowest latency.
-- Many users: `--num_threads 1 --max_running_requests <cores>`, one thread per running request. Each request is slower, but the CPU does more in total.
+- Single-user or low-concurrency traffic: keep the defaults so each request uses up to 4 threads for lowest single-request latency.
+- Multi-user traffic without batching: pass `--num_threads 1 --max_running_requests <cores>` to run one thread per active request, trading single-request latency for higher total throughput.
+- High-concurrency traffic on ONNX: pass `--backend onnx --continuous_batching` to decode active requests together in one batch on a single thread (see [Continuous batching](#continuous-batching)).
 
-Measured on an Intel Xeon Gold 6226R (4 cores, 8 logical CPUs) with `StaticLMGenerator` alone, a trained model with 4 GPT-2 layers of width 256 and the int8 output layer, greedy, 256 new tokens per generation, tokens per second over all generations:
+Throughput in tokens/s across all workers on an Intel Xeon Gold 6226R (4 cores, 8 logical CPUs) driving `StaticLMGenerator` with a trained 4-layer GPT-2 (width 256, int8 output layer), greedy decoding, 256 new tokens per generation:
 
 | | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
 | One generation at a time, 4 threads | 857 | | | | |
 | One generation at a time, 1 thread | 543 | | | | |
-| Generations at once, each on its own thread with its own cache, over one session of 1 thread | | 938 | 1,533 | 2,232 | 2,314 |
+| Concurrent generations, each on its own thread and cache over one 1-thread session | | 938 | 1,533 | 2,232 | 2,314 |
 
-At 8 generations, running them side by side on one session of 1 thread gave 2.6 times the tokens per second of one generation at a time on 4 threads. The server itself, on an Apple M1 Max (8 performance and 2 efficiency cores) with the same kind of model, `--backend onnx --quantize output`, greedy, 64 new tokens per request, 32 requests per client one after another, gave requests and tokens per second over all clients:
+Running 8 concurrent generations over a shared 1-thread session reached 2.6 times the total throughput of sequential 4-thread generation. Full HTTP server throughput on an Apple M1 Max (8 performance and 2 efficiency cores) with the same architecture, `--backend onnx --quantize output`, greedy decoding, 64 new tokens per request, and 32 sequential requests per client:
 
 | Clients | Defaults (4 threads, 1 running request) | `--num_threads 1 --max_running_requests 8` |
 |---|---|---|
@@ -110,17 +115,19 @@ At 8 generations, running them side by side on one session of 1 thread gave 2.6 
 | 4 | 3.8 requests/s, 245 tokens/s | 17.6 requests/s, 1,126 tokens/s |
 | 16 | 4.2 requests/s, 268 tokens/s | 26.5 requests/s, 1,698 tokens/s |
 
-Other work kept the machine's load average between 150 and 270 during these runs, so 4 threads contended with it and were slower than 1 even for one client; on an idle machine the defaults give the lowest latency for one client, as on the Xeon above. The server answered `/health` 8.3 and 12.7 seconds after the command started, with `onnx/model_qint8_output.onnx` saved in the model's directory.
+Background jobs held the machine's load average between 150 and 270 during that HTTP run, causing 4-thread execution to contend for CPU even at 1 client; on an idle machine, the defaults remain fastest for a single client, as in the Xeon table above. With `onnx/model_qint8_output.onnx` pre-exported in the model directory, `/health` responded 8.3 and 12.7 seconds after launch.
 
-ONNX Runtime runs one session from several threads at once, and each thread keeps its own keys and values, so concurrent requests get the tokens a single request gets. The `torch` backend works the same way, its forward running in inference mode on the shared module; its threads are PyTorch's (`torch.set_num_threads`, `OMP_NUM_THREADS`), not `num_threads`, so with more than one running request set them to 1.
+ONNX Runtime supports concurrent `run` calls on one session, and each worker thread holds its own KV cache, so concurrent requests produce the exact same tokens as isolated requests. The `torch` backend shares its `nn.Module` in `inference_mode` the same way, but PyTorch sets its intra-op thread count process-wide (`torch.set_num_threads` or `OMP_NUM_THREADS`) rather than via `--num_threads`; set `OMP_NUM_THREADS=1` when raising `max_running_requests` above 1 on `torch`.
 
 ### Continuous batching
 
-With `--backend onnx --continuous_batching`, one thread decodes the rows of every running request as one batch, one token per step, in place of a thread per request. A request's prompts are scored on their own between two steps, on the same thread, so a long prompt delays the next step of the running rows; its rows then join the batch and leave it when they end, so a short request does not wait for a long one. At most `max_batch_size` rows (default 32, at least `max_client_batch_size`) run at once; a request whose rows do not fit waits in arrival order. When nothing runs, the first request waits up to `max_batch_wait_ms` (default 0) for others to start with it. `max_running_requests` does not apply and must stay 1; the `torch` backend is refused, and so are `max_batch_size` and `max_batch_wait_ms` without `--continuous_batching`. The cache buffers shrink when long requests leave, so one long prompt does not widen every later step.
+Passing `--backend onnx --continuous_batching` replaces per-request worker threads with a single engine thread that decodes all active rows together as one batch, advancing one token per step. When a new request arrives, the engine prefills its prompts between decode steps on the same thread, so a long prompt pauses active rows for one prefill. Its rows then join the running batch and leave as soon as they finish, so short completions do not wait behind long ones.
 
-Each row attends only to its own history, at its own positions, so with the float graph a request's scores differ from those it gets alone only by rounding, and its tokens are the same unless two candidates' scores are that close: a test sends requests of several prompt lengths, `n` and sampling settings with seeds at once and compares every choice with the engine without batching, with all rows fitting and with rows waiting. With `--quantize`, ONNX Runtime scales the activations of the whole batch, so a request's scores, and rarely its tokens, also depend on the requests decoded beside it.
+Up to `max_batch_size` rows (default 32, and at least `max_client_batch_size`) decode together; requests whose rows do not fit wait in arrival order. When the batch is empty, an arriving request waits up to `max_batch_wait_ms` (default 0) for additional requests to join. Under `--continuous_batching`, `max_running_requests` must remain 1. Passing `--continuous_batching` with `--backend torch`, or setting `max_batch_size` or `max_batch_wait_ms` without `--continuous_batching`, raises an argument error. KV cache buffers shrink again once long sequences finish, preventing a single long prompt from inflating later decode steps.
 
-Measured on an Apple M1 Max (10 CPUs) with the server's engines driven directly (no HTTP), a model with the shapes of an `lfm2` body of 4 layers of width 256, the `static_small` input and a learned output over 29,528 tokens (random weights: a step's time depends on the shapes), the float graph, prompts of 16 tokens, 32 new tokens each, greedy, 96 requests per run (12, one after another, for the first row) arriving as a Poisson process, `max_batch_size` 32; two rounds, each engine in turn (other work kept the load average between 7 and 100):
+Because attention biases isolate each row to its own history and positions, a float32 ONNX graph produces logits identical to unbatched decoding up to floating-point rounding, and chooses identical tokens unless two top candidates tie within rounding error (verified in tests mixing prompt lengths, `n`, and seeded sampling across both in-batch and queued requests). With `--quantize`, ONNX Runtime computes one dynamic activation scale across the entire batch tensor, so a row's logits (and, near ties, its chosen tokens) can vary with the rows decoded alongside it.
+
+Engine benchmark (calling the server's engines in Python without HTTP) on an Apple M1 Max (10 CPUs), using an `lfm2` 4-layer body of width 256, `static_small` input, and `learned` output over 29,528 tokens (random weights, since step latency depends on tensor shapes), float32 graph, 16-token prompts, 32 new tokens, greedy decoding, 96 Poisson-arriving requests per run (12 sequential requests in the first row), `max_batch_size` 32, two alternating rounds per engine (background load average 7 to 100):
 
 | Arrivals per second | Defaults (4 threads, 1 running request) | `--num_threads 1 --max_running_requests 4` | `--continuous_batching` (4 threads) |
 |---|---|---|---|
@@ -130,10 +137,16 @@ Measured on an Apple M1 Max (10 CPUs) with the server's engines driven directly 
 | 128 | 1,036 / 947, 1,030 / 1,161 ms | 1,982 / 1,851, 350 / 408 ms | 3,591 / 3,164, 102 / 155 ms |
 | 512 | 1,025 / 1,076, 1,359 / 1,314 ms | 1,900 / 1,996, 704 / 665 ms | 4,522 / 4,603, 322 / 345 ms |
 
-Each cell is new tokens per second over the run and the median request latency, the two rounds' values. At 8 and 32 arrivals per second every engine kept up with the arrivals; at 32 batching had the lowest median latency. Under load batching gave 4.3 times the tokens per second of the defaults and 2.3 times those of one thread per request at 512 arrivals per second, with 0.24 to 0.52 times their median latency. A lone request was not slower with batching (`max_batch_wait_ms` 0). With `--quantize output` (same conditions), at 512 arrivals per second batching gave 4,738 / 5,847 tokens/s against 1,257 / 1,583 (defaults) and 2,739 / 3,081 (one thread per request), and a lone request took 20 ms against 21 ms.
+Each cell reports total generated tokens/s and median request latency for the two rounds. Every mode kept pace at 8 and 32 arrivals/s, with continuous batching giving the lowest median latency at 32. At 512 arrivals/s, continuous batching delivered 4.3 times the throughput of the defaults and 2.3 times that of 1 thread per request, at 0.24 to 0.52 times their median latency, while adding no latency penalty to isolated requests (`max_batch_wait_ms=0`). Repeating the 512 arrivals/s test with `--quantize output` yielded 4,738 / 5,847 tokens/s for continuous batching versus 1,257 / 1,583 (defaults) and 2,739 / 3,081 (1 thread per request), with isolated requests taking 20 ms versus 21 ms.
 
 ## Deployment
 
-The server has no authentication or TLS, and listens on `127.0.0.1` by default. To serve other machines, put a reverse proxy in front of it that adds both (nginx, Caddy, a cloud load balancer), and listen with `--host` on an address only the proxy reaches. On a loopback address the server answers only requests whose `Host` header is `localhost` or a loopback address such as `127.0.0.1` or `[::1]` (with any port), so that a web page cannot reach it through DNS rebinding; on any other address it checks no `Host`, since you exposed it on purpose. That includes `0.0.0.0`, also in a container whose port is published only on the host's loopback: there a web page on the same machine can reach the server through DNS rebinding, so have the proxy check `Host`. A `POST` whose `Content-Type` is not `application/json` is answered 415: a web page can post such a body to another site without asking, and a JSON one only after a preflight request, which the server does not answer.
+`staticlm serve` implements neither authentication nor TLS and binds to `127.0.0.1` by default. Before exposing it over a network, place a reverse proxy in front of it (such as nginx, Caddy, or a cloud load balancer) to terminate TLS and enforce authentication, and bind `--host` to an interface reachable only by that proxy.
 
-An unauthenticated client can still make the server work. A request body of more than `payload_limit` bytes (default 2,000,000, text-embeddings-inference's name and default) is answered 413 before it is parsed, by its `Content-Length` or, without one, as soon as more arrives; this bounds the tokenization time and memory one request can cost. At the default, one request of that size can still cost seconds and hundreds of megabytes before it is refused as too long for the model; lower `payload_limit` to what your prompts need. Every request costs CPU in proportion to its prompts times `n` times `max_tokens`, which `max_client_batch_size` and the positions of the model bound; `max_concurrent_requests` bounds the requests held in memory. A request runs to its end even when its client has gone.
+When bound to a loopback address, the server accepts only `Host` headers matching `localhost` or a loopback IP such as `127.0.0.1` or `[::1]` (with any port) to block browser DNS-rebinding attacks. Binding to a non-loopback address disables this `Host` check. That includes `--host 0.0.0.0` inside a container whose port is published only on the host's loopback interface, where local browser pages could otherwise reach it via DNS rebinding, so configure your proxy to validate `Host`. Any `POST` whose `Content-Type` is not `application/json` receives 415: browsers can send form-encoded cross-origin POSTs without permission, whereas `application/json` triggers a CORS preflight request that the server declines.
+
+Even behind valid JSON requests, unauthenticated callers can consume CPU and memory:
+
+- Requests larger than `payload_limit` bytes (default 2,000,000, matching `text-embeddings-inference`) receive 413 before JSON parsing, checked via `Content-Length` or while reading the body stream. Because a 2 MB payload can still spend seconds and hundreds of megabytes in tokenization before failing `max_position_embeddings`, lower `--payload_limit` to fit your expected prompt size.
+- Per-request compute scales with `len(prompt) * n * max_tokens`, bounded by `max_client_batch_size` and `max_position_embeddings`.
+- `max_concurrent_requests` caps total active and queued requests in memory. Disconnected client requests still run to completion once started.

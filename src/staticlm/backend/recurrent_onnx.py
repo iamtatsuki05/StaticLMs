@@ -1,12 +1,11 @@
-"""The `onnx` backend for the RWKV-7 body (`mixer_body`): four exported graphs over one shared weight file, run by
-`RecurrentOnnxBackend`, which carries the recurrent state between calls as numpy arrays.
+"""ONNX Runtime inference backend for RWKV-7 (`mixer_body`) checkpoints using four graphs sharing one weight file.
 
-The graphs, under `onnx/`: `step.onnx` reads one token and scores the next; `body_step.onnx` reads one token without
-the output layer, for the prompt tokens whose scores nobody reads; `chunk_64.onnx` and `chunk_16.onnx` read 64 and 16
-tokens per call in the chunked form of the recurrence and score the token after the last. A prompt is read by the
-longest chunks first, the rest one token at a time through `body_step`, and its last token through `step`. The
-graphs hold the same weights under different names, so their initializers are written once each, by content, to
-`weights.bin`; `export_config.json` records the SHA-256 of every file, and the backend refuses a file that differs.
+Under `onnx/`, `step.onnx` processes one token and computes next-token logits; `body_step.onnx` updates recurrent
+state for one prompt token without running the output head; and `chunk_64.onnx` / `chunk_16.onnx` process 64- and
+16-token chunks in parallel chunked form and score the final position. Prompts consume the largest fitting chunks
+first, advance remaining interior tokens via `body_step`, and score the final token via `step`. Initializers of 1 KiB
+or larger are deduplicated by SHA-256 into page-aligned `weights.bin`, and `export_config.json` records file hashes
+verified on load.
 """
 
 import hashlib
@@ -45,11 +44,9 @@ from staticlm.static_table import file_sha256
 logger = logging.getLogger(__name__)
 
 RECURRENT_FORMAT = 'recurrent-1'
-"""The `format` that `export_config.json` records for the graphs of this module, beside the Transformers'
-`ONNX_FORMAT`."""
+"""Graph format identifier recorded in `export_config.json` for `RecurrentOnnxBackend` exports."""
 CHUNK_LENGTHS = (64, 16)
-"""Tokens per call of the chunk graphs, longest first: the lengths the CPU speed of the RWKV-7 models was measured
-with."""
+"""Prefill chunk sizes (in tokens) exported for `RecurrentOnnxBackend`, ordered from largest to smallest."""
 GRAPHS = ('step', 'body_step', *(f'chunk_{n}' for n in CHUNK_LENGTHS))
 # ONNX Runtime infers shapes before it reads external data, so a small initializer that a shape depends on (the axes
 # of an Unsqueeze) must stay in the graph; those below this size do.
@@ -236,11 +233,14 @@ def _write_set(graphs: dict[str, Path], directory: Path, quantize: QuantizedLaye
 
 
 class RecurrentOnnxBackend:
-    """The RWKV-7 model exported to ONNX (`export_onnx_model`), run in ONNX Runtime sessions of its four graphs; it
-    carries the recurrent state as numpy arrays. `position_ids` are not read: the state carries the order.
+    """ONNX Runtime inference backend for RWKV-7 (`mixer_body`) checkpoints (`export_onnx_model`).
+
+    Maintains recurrent layer states as NumPy arrays across calls; `position_ids` are ignored because sequence order is
+    encoded directly in the recurrent state.
 
     Args:
-        sessions: An `onnxruntime.InferenceSession` of each graph of `GRAPHS`, by name.
+        sessions (`dict[str, onnxruntime.InferenceSession]`):
+            Sessions keyed by graph name in `GRAPHS` (`'step'`, `'body_step'`, `'chunk_64'`, `'chunk_16'`).
     """
 
     def __init__(self, sessions: dict[str, Any]) -> None:
@@ -426,12 +426,14 @@ def _saved_set(
 
 
 def export_recurrent(model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None) -> None:
-    """Write the float32 graphs of `model` and `export_config.json` to `directory / 'onnx'`, after checking that they
-    score as `model` does; files of an earlier export there are replaced, and an int8 set is dropped from the record.
+    """Export the float32 recurrent graphs and `export_config.json` of `model` to `directory / 'onnx'`.
+
+    Verifies logits against `model` before replacing any existing float32 files and clears stale int8 hash entries from
+    `export_config.json`.
 
     Raises:
-        ValueError: The body is not of rwkv7 mixers, or the graphs score otherwise than `model`.
-        ImportError: onnx, onnxscript or onnxruntime is not installed.
+        ValueError: If the body does not consist solely of `rwkv7` mixers or exported logits diverge from `model`.
+        ImportError: If `onnx`, `onnxscript`, or `onnxruntime` is not installed.
     """
     for module in ('onnx', 'onnxscript', 'onnxruntime'):
         try:

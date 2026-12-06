@@ -1,9 +1,9 @@
-# Dev-set scoring of a language model (static_lm), as in the preliminary experiment: up to 480 blocks of 512 tokens
-# of the WikiText-103 validation split, which holds 465.
+# Evaluate a causal language model (static_lm) on the WikiText-103 validation split: scores up to 480 blocks of
+# 512 tokens (`max_eval_samples: 480` matches the preliminary prototype's `--max_eval_windows 480`; the split holds 465 full blocks).
 model_name_or_path: outputs/lm_baseline
 dataset_name: Salesforce/wikitext
 dataset_config_name: wikitext-103-raw-v1
-add_special_tokens: false  # as the model was trained (examples/config/train/)
+add_special_tokens: false  # match the WikiText-103 training configs in examples/config/train/
 output_file: outputs/lm_baseline/eval.json
 max_eval_samples: 480
 per_device_eval_batch_size: 16

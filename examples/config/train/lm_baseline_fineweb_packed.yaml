@@ -1,18 +1,19 @@
-# lm_baseline_fineweb.yaml with packing: the FineWeb documents are packed into rows of at most 512 tokens, and a
-# token attends only to the earlier tokens of its own document, at positions that restart at 0
-# (docs/en/guides/training.md, "Packing"). bfd_split packs the rest of a document longer than a row as further
-# documents, which start at position 0, do not see the pieces before them and lose their first token to the loss; bfd
-# would cut it off, which drops 48% of the tokens of FineWeb at 512 (measured on the first 20,000 documents of the
-# training file). On that sample the rows are 99.7% full and number 0.3% more than the blocks of 512, so one epoch
-# takes about the steps, and the schedule, of lm_baseline_fineweb.yaml. Needs trl 1.19 or later: pip install
-# 'staticlm[packing]'.
-# Its eval_loss and staticlm eval's ce score each token within its own document, so they do not compare with the
-# numbers of lm_baseline_fineweb.yaml; staticlm eval scores packed rows with --packing true --streaming false.
+# Same run as lm_baseline_fineweb.yaml with document packing enabled (requires `pip install 'staticlm[packing]'`,
+# trl >= 1.19; see docs/en/guides/training.md, "Packing"). Documents are packed into rows of up to 512 tokens with
+# per-document causal attention masks and position IDs reset to 0 at each document boundary.
+# `bfd_split` splits documents longer than 512 tokens into chunks packed as separate items (each chunk resets
+# positions to 0, masks out prior chunks, and has no loss on its first token); plain `bfd` truncates overlong
+# documents instead, discarding 48% of FineWeb tokens at length 512 (measured on the first 20,000 documents of the
+# training file). On that sample, packed rows are 99.7% full and outnumber unpadded 512-token blocks by 0.3%, so one
+# epoch uses roughly the same step count and schedule as lm_baseline_fineweb.yaml.
+# Because packed evaluation scores each token only within its own document context, eval_loss and `staticlm eval`
+# cross-entropy are not directly comparable to unpacked block evaluation; to score packed rows with `staticlm eval`,
+# pass `--packing true --streaming false`.
 config_name: examples/config/model/lm_baseline.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
-# Named so that the training file is not divided by validation_split_percentage; read only to evaluate during
-# training (eval_strategy).
+# Explicit validation file so staticlm does not split train_file via validation_split_percentage; read only when
+# eval_strategy is enabled.
 validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
 packing: true
 packing_strategy: bfd_split
@@ -20,15 +21,15 @@ packing_strategy: bfd_split
 output_dir: outputs/lm_baseline_fineweb_packed
 seed: 0
 num_train_epochs: 1
-# Rows per optimizer step = per_device_train_batch_size x world size x gradient_accumulation_steps = 64 on one GPU,
-# rows of 510.6 tokens on average on the sample: about 32,700 tokens per step, about 21,500 steps.
+# Rows per optimizer step = per_device_train_batch_size * world_size * gradient_accumulation_steps = 64 on one GPU,
+# averaging 510.6 tokens per row on the sample (~32,700 tokens/step, ~21,500 steps per epoch).
 per_device_train_batch_size: 64
 learning_rate: 1.0e-3
 adam_beta1: 0.9
 adam_beta2: 0.95
 weight_decay: 0.01
 max_grad_norm: 1.0
-# warmup 3%, stable 67%, decay 30% (linear to 0) of the epoch. The stable length is what is left over.
+# Warmup 3%, stable 67% (inferred from remaining steps), linear decay to 0 over the final 30% (~6,500 steps).
 lr_scheduler_type: warmup_stable_decay
 warmup_steps: 0.03
 lr_scheduler_kwargs:
@@ -37,7 +38,8 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 bf16: true
 logging_steps: 250
-# The Trainer's default, true, makes every step wait for the GPU to check its loss (docs/en/guides/training.md).
+# Disable the Trainer's per-step NaN/Inf loss check to avoid a host-device sync on every step
+# (see docs/en/guides/training.md).
 logging_nan_inf_filter: false
 save_strategy: steps
 save_steps: 2000

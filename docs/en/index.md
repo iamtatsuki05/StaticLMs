@@ -1,6 +1,8 @@
 # StaticLM
 
-StaticLM is a library for small text generation models built on static (model2vec) embeddings, with the goal of language models light enough to run fast on a CPU. Its main model is a causal language model whose input embedding is learned or fixed to the static table. It is a Hugging Face `PreTrainedModel` that trains with `transformers.Trainer`. Two research models live in the repository's [research/](https://github.com/iamtatsuki05/staticlm/tree/main/research) directory and are not part of the package: the ReScan decoder, which decodes a sentence back from its sentence vector, the sum of the static embeddings of its tokens, and a two-stage language model that plans the sum vector of each span before emitting it.
+StaticLM builds small text generation models on static (model2vec) embeddings, keeping language models light enough for fast CPU generation. Its main model is a causal language model that pairs a frozen static embedding table (or a learned baseline table) with a Transformer backbone. Models inherit from Hugging Face `PreTrainedModel` and train with `transformers.Trainer`.
+
+Two experimental models live outside the package in the repository's [research/](https://github.com/iamtatsuki05/staticlm/tree/main/research) directory: the ReScan decoder, which reconstructs a sentence from the sum of its static token embeddings, and a two-stage language model that predicts each span's sum vector before generating its tokens.
 
 - Source: <https://github.com/iamtatsuki05/staticlm>
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>

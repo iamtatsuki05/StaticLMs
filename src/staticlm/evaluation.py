@@ -1,5 +1,5 @@
-"""Score a language model on blocks of text: per-block metrics, each reported as its mean over the blocks with a 95%
-bootstrap interval (`evaluate_language_model`, used by `staticlm eval`)."""
+"""Evaluate causal language models on token blocks, reporting each metric's mean and 95% bootstrap confidence interval
+(`evaluate_language_model`, used by `staticlm eval`)."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -37,116 +37,114 @@ class Interval(TypedDict):
 
 
 class EvaluationResult(BaseModel):
-    """What `evaluate_language_model` measured, and what `staticlm eval` writes as JSON.
+    """Evaluation summary returned by `evaluate_language_model` and serialized as JSON by `staticlm eval`.
 
-    The data fields (`dataset_name`, `dataset_config_name`, `validation_file`, `validation_blocks`,
-    `packing_strategy`) say how the blocks were made, which only the caller knows: `evaluate_language_model` leaves
-    them unset and `staticlm eval` fills them.
+    Dataset provenance fields (`dataset_name`, `dataset_config_name`, `validation_file`, `validation_blocks`, and
+    `packing_strategy`) remain `None` when returned directly by `evaluate_language_model` and are populated by
+    `staticlm eval`.
 
     Args:
         model_name_or_path (`str` or `None`):
-            Where the model was loaded from; unset for a model built in memory.
+            Source checkpoint path or Hub repository ID, or `None` for an in-memory model.
         dataset_name (`str`, *optional*):
-            The dataset the blocks were cut from, if any.
+            Dataset identifier passed to `datasets.load_dataset`, if any.
         dataset_config_name (`str`, *optional*):
-            The configuration of `dataset_name`, if any.
+            Configuration name of `dataset_name`, if any.
         validation_file (`str`, *optional*):
-            The file the blocks were cut from, if any.
+            Validation file path or URI, if any.
         validation_blocks (`list[str]`, *optional*):
-            The token block directories the blocks were read from, in order; left out of the JSON for text.
+            Token block directories evaluated in order; omitted from JSON when evaluating raw text.
         join_token_blocks (`bool`, *optional*):
-            Set when each block joined consecutive blocks of `validation_blocks`; left out of the JSON otherwise.
+            `True` when consecutive stored blocks from `validation_blocks` were joined; omitted from JSON otherwise.
         num_blocks (`int`):
-            Blocks scored. A packed row without a scored token is not counted.
+            Number of evaluated blocks (packed rows with zero scored tokens are excluded).
         block_size (`int`):
-            Tokens per block: the longest row scored, or the configured `block_size` in `staticlm eval`.
+            Tokens per block (maximum row length evaluated, or configured `block_size` in `staticlm eval`).
         device (`str`):
-            The GPU name, or the device type.
+            CUDA device name or PyTorch device type.
         staticlm_version (`str`):
-            The `staticlm` version that scored the model.
+            Installed `staticlm` version used for evaluation.
         metrics (`dict[str, dict[str, float]]`):
-            Each metric by name, such as `ce`: its `mean` over the blocks and 95% bootstrap interval (`ci_low`,
-            `ci_high`). With `backend`, `decode_step_ms`, the time of one step of a batch, has its mean and interval
-            over the batches instead.
+            Mapping from metric name (such as `ce`) to `{'mean', 'ci_low', 'ci_high'}` over blocks (95% percentile
+            bootstrap interval). When `backend` is set, includes `decode_step_ms` (mean and interval over batches).
         packing_strategy (`str`, *optional*):
-            How the texts were packed into rows; left out of the JSON for blocks.
+            Document packing strategy used (`'bfd_split'` or `'bfd'`); omitted from JSON when evaluating fixed blocks.
         packing_mask_document_starts (`bool`, *optional*):
-            Set for packed rows, whose `ce` is scored within each text and not comparable with that of blocks.
+            Recorded for packed rows (`ce` is computed intra-document and is not directly comparable to fixed-block
+            `ce`).
         backend (`str`, *optional*):
-            The generation backend that scored the blocks, one token at a time with its cache (`staticlm eval
-            --backend`); left out of the JSON for the model's full forward.
+            `StaticLMGenerator` backend name used for step-by-step cached CPU evaluation (`staticlm eval --backend`);
+            omitted from JSON for standard full-sequence forward passes.
         backend_settings (`dict[str, int | str | bool]`, *optional*):
-            The backend's settings that were given, such as `num_threads` and `quantize`; left out of the JSON
-            without `backend`.
+            Backend keyword settings passed (such as `num_threads` and `quantize`); omitted without `backend`.
         backend_batch_size (`int`, *optional*):
-            Blocks per batch, whose step `decode_step_ms` times; left out of the JSON without `backend`.
+            Blocks per batch timed by `decode_step_ms`; omitted without `backend`.
         backend_num_threads (`int`, *optional*):
-            The thread count the backend ran with: `torch.get_num_threads()` for `torch`, the session's
-            `intra_op_num_threads` for `onnx` (0 for ONNX Runtime's own default); left out of the JSON without
-            `backend`, or for a backend that does not report one.
+            Intra-op thread count used by the backend (`torch.get_num_threads()` for `torch`, session
+            `intra_op_num_threads` for `onnx`, where `0` denotes ONNX Runtime default threading); omitted without
+            `backend` or when unreported.
     """
 
     model_config = ConfigDict(frozen=True, extra='forbid')
 
     model_name_or_path: str | None = Field(
-        description='Where the model was loaded from; unset for a model built in memory.'
+        description='Source checkpoint path or Hub repository ID, or null for an in-memory model.'
     )
-    dataset_name: str | None = Field(default=None, description='The dataset the blocks were cut from, if any.')
-    dataset_config_name: str | None = Field(default=None, description='The configuration of dataset_name, if any.')
-    validation_file: str | None = Field(default=None, description='The file the blocks were cut from, if any.')
+    dataset_name: str | None = Field(
+        default=None, description='Dataset identifier passed to datasets.load_dataset, if any.'
+    )
+    dataset_config_name: str | None = Field(default=None, description='Configuration name of dataset_name, if any.')
+    validation_file: str | None = Field(default=None, description='Validation text file path or URI, if any.')
     validation_blocks: list[str] | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='The token block directories the blocks were read from, in order; left out of the JSON for text.',
+        description='Token block directories evaluated in order; omitted from JSON when evaluating raw text.',
     )
     join_token_blocks: bool | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='Set when each block joined consecutive blocks of validation_blocks; left out of the JSON '
-        'otherwise.',
+        description='True when consecutive stored blocks from validation_blocks were joined; omitted otherwise.',
     )
-    num_blocks: int = Field(description='Blocks scored. A packed row without a scored token is not counted.')
+    num_blocks: int = Field(description='Number of evaluated blocks (packed rows without scored tokens are excluded).')
     block_size: int = Field(
-        description='Tokens per block: the longest row scored, or the configured block_size in staticlm eval.'
+        description='Tokens per block: longest row evaluated, or configured block_size in staticlm eval.'
     )
-    device: str = Field(description='The GPU name, or the device type.')
-    staticlm_version: str = Field(description='The staticlm version that scored the model.')
+    device: str = Field(description='CUDA GPU name or PyTorch device type.')
+    staticlm_version: str = Field(description='staticlm version used to compute the result.')
     metrics: dict[str, Interval] = Field(
-        description='Each metric by name, such as ce: its mean over the blocks and 95% bootstrap interval. With '
-        'backend, decode_step_ms, the time of one step of a batch, has its mean and interval over the batches.'
+        description='Metrics keyed by name (such as ce), each with its mean over blocks and 95% bootstrap interval. '
+        'With backend, includes decode_step_ms, the time of one step of a batch, with mean and interval over batches.'
     )
     packing_strategy: str | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='How the texts were packed into rows; left out of the JSON for blocks.',
+        description='Document packing strategy used; omitted from JSON when evaluating fixed-length blocks.',
     )
     packing_mask_document_starts: bool | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='Set for packed rows, whose ce is scored within each text and not comparable with that of blocks.',
+        description='Set for packed rows, where ce is computed within each document rather than across blocks.',
     )
     backend: str | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='The generation backend that scored the blocks, one token at a time with its cache; left out of '
-        "the JSON for the model's full forward.",
+        description='Generation backend used for step-by-step cached evaluation; omitted for full-sequence forward.',
     )
     backend_settings: dict[str, int | str | bool] | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="The backend's settings that were given, such as num_threads and quantize; left out of the JSON "
-        'without backend.',
+        description='Backend settings passed (such as num_threads and quantize); omitted without backend.',
     )
     backend_batch_size: int | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='Blocks per batch, whose step decode_step_ms times; left out of the JSON without backend.',
+        description='Blocks per batch timed by decode_step_ms; omitted without backend.',
     )
     backend_num_threads: int | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description='The thread count the backend ran with: torch.get_num_threads() for torch, the session '
-        "intra_op_num_threads for onnx (0 for ONNX Runtime's own default); left out of the JSON without backend.",
+        description='Intra-op thread count used by the backend (torch.get_num_threads() for torch, session '
+        'intra_op_num_threads for onnx, where 0 means ONNX Runtime default threading); omitted without backend.',
     )
 
 
@@ -229,7 +227,7 @@ def continuation_metrics(
             f'{label}: the rows hold {tokens.shape[1]} tokens, fewer than prefix_length + max_new_tokens = {end}; '
             'a generation that stops a row at an end token returns fewer'
         )
-    # The evaluator scores in float32 even under bf16, as flow.py's nll() did outside autocast.
+    # Score in float32 even when the evaluated model runs under bf16 autocast so evaluator NLL stays consistent.
     with torch.autocast(tokens.device.type, enabled=False):
         logits = evaluator(tokens[:, :end]).logits
     assert logits is not None
@@ -330,41 +328,42 @@ def evaluate_language_model(
     data_collator: Callable[[list[Any]], dict[str, torch.Tensor]] | None = None,
     metrics: Callable[[torch.Tensor], PerBlockMetrics] | None = None,
 ) -> EvaluationResult:
-    """Score `model` on the blocks of `dataset`, in order, on the model's device.
+    """Evaluate `model` on `dataset` in sequence order on `model.device`.
 
-    Every metric is computed per block and reported as the mean over the blocks with a 95% bootstrap interval that
-    resamples whole blocks. Run it under `torch.autocast` to score in lower precision. The model is scored in eval
-    mode, and its modes and the random state of `torch` are put back afterwards.
+    Computes per-block metric values and reports each metric's mean with a 95% percentile bootstrap interval over
+    resampled blocks. Temporarily switches `model` to `eval()` mode and forks the PyTorch RNG seeded with `seed`,
+    restoring module training states and RNG states before returning. Wrap the call in `torch.autocast` to evaluate in
+    lower precision.
 
     Args:
         model (`PreTrainedModel`):
-            A causal language model.
+            Causal language model to evaluate.
         dataset (`Sequence[Mapping]` or `datasets.Dataset`):
-            Rows with `input_ids`, such as a list of dicts or a `datasets.Dataset`: blocks of one length (as
-            `staticlm.data.tokenize_into_blocks` cuts them), or, with a `PackedCausalLMCollator`, packed rows. A
-            `labels` column is not read.
+            Rows containing `input_ids`: either equal-length token blocks (such as output from
+            `staticlm.data.tokenize_into_blocks`) or packed document rows paired with a `PackedCausalLMCollator`. Any
+            existing `labels` column is ignored.
         batch_size (`int`, *optional*, defaults to `16`):
-            Blocks per forward pass.
+            Number of blocks per forward pass.
         bootstrap_samples (`int`, *optional*, defaults to `1000`):
-            Resamples for the intervals.
+            Number of bootstrap resamples for confidence intervals.
         seed (`int`, *optional*, defaults to `0`):
-            Seed of `torch` during the run (sampling in `metrics`) and of the resampling.
+            Seed for PyTorch RNG during `metrics` evaluation and for bootstrap resampling.
         data_collator (`Callable`, *optional*):
-            Batches the rows; `transformers.default_data_collator` when unset. A `PackedCausalLMCollator` scores the
-            packed rows of a `static_lm` model, each token within its own text.
+            Batch collator; defaults to `transformers.default_data_collator`. Pass a `PackedCausalLMCollator` to score
+            packed document rows on a `StaticLMForCausalLM` model.
         metrics (`Callable`, *optional*):
-            The metrics of each batch of blocks `(B, T)`; `causal_lm_metrics` of `model` when unset. To add to the
-            cross-entropy, yield from `causal_lm_metrics(model, input_ids)` first.
+            Custom `(B, T) -> PerBlockMetrics` callback; defaults to `causal_lm_metrics(model, input_ids)`. Yield from
+            `causal_lm_metrics(model, input_ids)` inside a custom callback to retain `ce`.
 
     Returns:
-        `EvaluationResult`: The metrics, with `model_name_or_path` from `model.name_or_path` and the data fields
-        unset.
+        `EvaluationResult`: Computed metrics with `model_name_or_path` taken from `model.name_or_path` and dataset
+        provenance fields left `None`.
 
     Raises:
-        TypeError: A row is not a mapping with `input_ids`.
-        ValueError: Blocks of different lengths or of fewer than 2 tokens; packed rows without a
-            `PackedCausalLMCollator`, or with `metrics` or for a model that is not `StaticLMForCausalLM`. Its subclass
-            `staticlm.evaluation.NoBlocksError`: `dataset` holds no block to score.
+        TypeError: If any row in `dataset` is not a mapping containing `input_ids`.
+        ValueError: If fixed blocks vary in length or have fewer than 2 tokens; if packed rows are passed without a
+            `PackedCausalLMCollator`, combined with custom `metrics`, or evaluated on a model other than
+            `StaticLMForCausalLM`; or (`NoBlocksError`) if `dataset` yields zero scored blocks.
     """
     packer = data_collator if isinstance(data_collator, PackedCausalLMCollator) else None
     score: Callable[[dict[str, torch.Tensor]], PerBlockMetrics]
