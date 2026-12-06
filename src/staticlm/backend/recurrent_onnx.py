@@ -24,6 +24,7 @@ from torch import nn
 
 from staticlm.backend.onnx import (
     _INSTALL,
+    _MAX_ONNX_BYTES,
     _STEP_TOLERANCE,
     EXPORT_CONFIG_NAME,
     ONNX_DIR,
@@ -36,6 +37,7 @@ from staticlm.backend.onnx import (
     _optional_file,
     _weights_sha256,
 )
+from staticlm.backend.quantize import _quantize
 from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, RWKV7, MixerBody, MixerLayer, Shared
 from staticlm.models.static_lm import StaticLMForCausalLM
 from staticlm.static_table import file_sha256
@@ -54,8 +56,10 @@ GRAPHS = ('step', 'body_step', *(f'chunk_{n}' for n in CHUNK_LENGTHS))
 _INLINE_BYTES = 1024
 # Every initializer in the weight file starts on a page, so that ONNX Runtime can map it rather than copy it.
 _ALIGNMENT = 4096
-_CHECK_PROMPTS = (64, 80, 83)
-"""Prompt lengths of the check after export: one chunk of 64; 64 and 16; 64, 16 and three single tokens."""
+_CHECK_PROMPTS = (3, 16, 19, 64, 80, 83)
+"""Prompt lengths of the check after export, so that each graph scores a last token at any position limit: two
+single tokens and the step; a chunk of 16; 16, two single tokens and the step; a chunk of 64; 64 and 16; 64, 16, two
+single tokens and the step."""
 _CHECK_STEPS = 4
 
 
@@ -242,7 +246,6 @@ class RecurrentOnnxBackend:
         self.sessions = sessions
         inputs = sessions['step'].get_inputs()
         self._names = [i.name for i in inputs[1:]]
-        # The shape of each state after the batch.
         self._shapes = [tuple(i.shape[1:]) for i in inputs[1:]]
         for graph, session in sessions.items():
             names = [i.name for i in session.get_inputs()]
@@ -346,7 +349,7 @@ class RecurrentOnnxBackend:
             if not export:
                 logger.warning(f'No ONNX export found in {model_name_or_path!r}. Exporting the model to ONNX.')
             model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
-            export_recurrent(model, Path(scratch.name), None)
+            export_recurrent(model, Path(scratch.name), _weights_sha256(model_name_or_path, revision, token))
         if quantize is not None:
             if floats is not None and not export:
                 logger.warning(f'No int8 graphs found in {model_name_or_path!r}. Quantizing the exported graphs.')
@@ -437,6 +440,11 @@ def export_recurrent(model: StaticLMForCausalLM, directory: Path, weights_sha256
     refusal = _refusal(model)
     if refusal is not None:
         raise ValueError(f'{refusal}; run this model with the torch backend')
+    size = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
+    if size >= _MAX_ONNX_BYTES:
+        raise ValueError(
+            f'the model has {size} bytes of weights, more than an ONNX graph holds before they are moved out'
+        )
     model = model.float().eval()
     with tempfile.TemporaryDirectory() as scratch:
         inline = {graph: Path(scratch) / f'{graph}.inline.onnx' for graph in GRAPHS}
@@ -472,9 +480,6 @@ def quantize_recurrent(onnx_dir: Path, layers: QuantizedLayers) -> None:
         ValueError: `layers` is not `'output'`; the float32 graphs differ from the record; or the quantizer made
             other matrices int8 than the output layer's.
     """
-    # Imported here: staticlm.backend.quantize imports staticlm.backend.onnx, as this module does.
-    from staticlm.backend.quantize import _quantize
-
     if layers != 'output':
         raise ValueError(f"a mixer_body is quantized with layers='output' only, not {layers!r}")
     config_path = onnx_dir / EXPORT_CONFIG_NAME
@@ -495,7 +500,7 @@ def quantize_recurrent(onnx_dir: Path, layers: QuantizedLayers) -> None:
                 made[graph] = inline
             else:
                 made[graph] = Path(scratch) / f'{graph}.int8.onnx'
-                _quantize(inline, made[graph], layers, config['sha256'][floats['weights']])
+                _quantize(inline, made[graph], layers, config.get('weights_sha256'))
         _write_set(made, Path(scratch) / ONNX_DIR, layers)
         quantized = list(_files(layers).values())
         for file in quantized:
@@ -506,8 +511,8 @@ def quantize_recurrent(onnx_dir: Path, layers: QuantizedLayers) -> None:
 
 def _check(model: StaticLMForCausalLM, directory: Path) -> None:
     """Refuse the float32 graphs in `directory` unless they score as `model`'s forward over the whole sequence: a
-    batch of 2 random prompts of each length of `_CHECK_PROMPTS` (so that every graph scores a last token), the
-    longest followed by `_CHECK_STEPS` tokens one at a time.
+    batch of 2 random prompts of each length of `_CHECK_PROMPTS` within the position limit (so that every graph a
+    prompt can reach scores a last token), the longest followed by up to `_CHECK_STEPS` tokens one at a time.
 
     Raises:
         ValueError: A score differs by more than `_STEP_TOLERANCE` times the largest magnitude of a score (at least
@@ -524,8 +529,8 @@ def _check(model: StaticLMForCausalLM, directory: Path) -> None:
         }
     )
     limit = cast(int, model.config.get_text_config().max_position_embeddings)
-    length = min(max(_CHECK_PROMPTS) + _CHECK_STEPS, limit)
-    prompts = [p for p in _CHECK_PROMPTS if p <= length - _CHECK_STEPS] or [max(1, length - _CHECK_STEPS)]
+    prompts = [p for p in _CHECK_PROMPTS if p <= limit] or [limit]
+    length = min(prompts[-1] + _CHECK_STEPS, limit)
     ids = torch.randint(0, model.config.vocab_size, (2, length), generator=torch.Generator().manual_seed(0))
     with torch.no_grad():
         expected = model(ids).logits.numpy()

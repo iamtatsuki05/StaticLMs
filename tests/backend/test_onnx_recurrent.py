@@ -16,6 +16,7 @@ from staticlm import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMGenerator,
+    StaticLMTextGenerator,
     export_dynamic_quantized_onnx_model,
     export_onnx_model,
 )
@@ -23,10 +24,14 @@ from staticlm.backend.recurrent_onnx import CHUNK_LENGTHS, GRAPHS, RecurrentOnnx
 from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, dplr_step
 from tests.backend.test_onnx import serve_as_hub
 from tests.text_configs import SMALL_RWKV7
+from tests.text_data import save_tokenizer
 
 onnx = pytest.importorskip('onnx')
 pytest.importorskip('onnxruntime')
 pytest.importorskip('onnxscript')
+
+# The first test on the module's export, and each test that exports, exports four graphs with the dynamo exporter.
+pytestmark = pytest.mark.timeout(300)
 
 V, D = 60, 8
 NEW_TOKENS = 40
@@ -157,7 +162,7 @@ def test_the_graphs_share_one_weight_file_written_once_per_content(exported: Pat
     contents = [weights[int(offset) : int(offset) + int(length)] for offset, length in places]
 
     assert all(s['location'] == 'weights.bin' for found in stored.values() for s in found.values())
-    assert len(set(contents)) == len(contents)  # no content twice
+    assert len(set(contents)) == len(contents)
     # The output layer, (H, V), is the largest matrix, which every scoring graph reads from the same bytes.
     output = {
         graph: {
@@ -314,3 +319,37 @@ def test_what_the_recurrent_export_does_not_write_is_refused(
     directory = copied(exported, tmp_path)
     with pytest.raises(ValueError, match=message):
         call(str(directory))
+
+
+def test_the_text_generator_runs_the_graphs_with_the_start_token(exported: Path, tmp_path: Path) -> None:
+    directory = copied(exported, tmp_path)
+    save_tokenizer(directory, V)
+    texts = {}
+    for backend in ('torch', 'onnx'):
+        generator = StaticLMTextGenerator.from_pretrained(str(directory), backend=backend, add_start_token=True)
+        texts[backend] = generator(['w1 w2 w3', 'w4'], max_new_tokens=12)
+
+    assert isinstance(generator.generator.backend, RecurrentOnnxBackend)
+    assert generator.start_ids == [2]  # [CLS] of the test tokenizer
+    assert texts['onnx'] == texts['torch'] and all(texts['onnx'])
+
+
+def test_int8_graphs_are_made_from_a_hub_export_of_the_float_graphs(
+    exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hub = tmp_path / 'hub'
+    shutil.copytree(exported, hub, ignore=shutil.ignore_patterns('*qint8*'))
+    config_path = hub / 'onnx' / 'export_config.json'
+    config = json.loads(config_path.read_text())
+    config['sha256'] = {file: sha for file, sha in config['sha256'].items() if 'qint8' not in file}
+    config_path.write_text(json.dumps(config))
+    serve_as_hub(monkeypatch, hub, config['weights_sha256'])
+    ids = prompt(21)
+    expected = RecurrentOnnxBackend.from_pretrained(str(exported), quantize='output').logits(ids, ids)
+
+    with caplog.at_level(logging.WARNING, logger='staticlm.backend.recurrent_onnx'):
+        backend = RecurrentOnnxBackend.from_pretrained('someone/rwkv7', quantize='output')
+
+    np.testing.assert_array_equal(backend.logits(ids, ids), expected)
+    assert 'No int8 graphs found' in caplog.text and 'No ONNX export found' not in caplog.text
+    assert "export_dynamic_quantized_onnx_model('someone/rwkv7', layers='output', push_to_hub=True" in caplog.text

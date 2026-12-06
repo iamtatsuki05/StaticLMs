@@ -231,7 +231,6 @@ class StaticLMGenerator:
             )
         backend_class = GENERATION_BACKENDS[backend]
         if backend_class is OnnxBackend and is_recurrent(config):
-            # The RWKV-7 body is exported as recurrent graphs, which carry a state rather than a key-value cache.
             backend_class = RecurrentOnnxBackend
         loaded = backend_class.from_pretrained(
             model_name_or_path, revision=revision, token=token, **(model_kwargs or {})
