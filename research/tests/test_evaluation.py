@@ -12,8 +12,8 @@ from staticlm import StaticLMConfig, StaticLMForCausalLM
 from staticlm.data import DataArguments
 from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
+from staticlm_research.eval_metrics import ResearchEvalArguments
 from staticlm_research.evaluate import evaluate, main
-from staticlm_research.evaluation import ResearchEvalArguments
 from staticlm_research.input_variants import INPUT_VARIANTS
 from tests.config_files import write_config
 from tests.text_configs import SMALL_GPT2
@@ -176,3 +176,27 @@ def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
     main([str(write_config(tmp_path / 'eval.yaml', fields))])
 
     assert 'ce' in json.loads(Path(args.output_file).read_text())['metrics']
+
+
+def test_masked_lm_with_backend_raises_clear_masked_lm_error(tmp_path: Path) -> None:
+    from staticlm import StaticLMForMaskedLM
+
+    torch.manual_seed(0)
+    bert_cfg = {
+        'model_type': 'bert',
+        'hidden_size': 16,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'intermediate_size': 32,
+        'max_position_embeddings': 16,
+        'vocab_size': 1,
+        'hidden_dropout_prob': 0.0,
+        'attention_probs_dropout_prob': 0.0,
+    }
+    StaticLMForMaskedLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, text_config=bert_cfg), torch.randn(20, 4)
+    ).save_pretrained(tmp_path / 'model')
+    args, data = _arguments(tmp_path, backend='torch', noise_ratios=[], greedy=False)
+    data.block_size = 8
+    with pytest.raises(ValueError, match='a masked language model is scored on blocks in torch, without backend'):
+        evaluate(args, data)

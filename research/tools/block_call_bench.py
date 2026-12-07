@@ -60,6 +60,7 @@ from onnxruntime.quantization import QuantType, quantize_dynamic
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
 from staticlm.backend.onnx import OnnxBackend
+from staticlm_research import input_variants
 from staticlm_research.scaling import SIZE
 from staticlm_research.step_time import session_options
 
@@ -366,6 +367,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    input_variants.register()
     args = parse_arguments(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     loads = [os.getloadavg()]

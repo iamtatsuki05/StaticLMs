@@ -20,7 +20,6 @@ file 000), `g1init` file 002 after the models of 1.41B (files 000-001). The trai
 
 import argparse
 import json
-import math
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -29,8 +28,8 @@ from typing import Any
 import yaml
 
 from staticlm_research.scaling import (
+    BATCH,
     BLOCKS,
-    BUDGETS,
     FAMILIES,
     LR_MULTIPLIERS,
     SIZE,
@@ -41,6 +40,8 @@ from staticlm_research.scaling import (
     _cell_grid,
     _fitted_rate,
     fit_tag,
+    steps,
+    train_files,
 )
 
 BLOCK_SIZES = {'bd2': 2, 'bd4': 4, 'bd8': 8, 'bd16': 16, 'mdlm': 512}
@@ -153,12 +154,17 @@ def halve_micro_batch(flags: str) -> str:
 
 
 def unseen_blocks(flags: str, init_budget: str) -> str:
-    """`flags` reading the training files that follow those of `init_budget` (a budget reads the first ceil(files) of
-    `TRAIN_FILES`), as many as they named before."""
+    """`flags` reading the training files that follow those of `init_budget` (`scaling.train_files`), as many as
+    they named before."""
     match = re.search(r'--train_blocks (\S+(?: [^-\s]\S*)*)', flags)
     assert match is not None
-    first = math.ceil(BUDGETS[init_budget])
-    files = TRAIN_FILES[first : first + len(match[1].split())]
+    needed = len(match[1].split())
+    first = len(train_files(steps(init_budget) * BATCH))
+    files = TRAIN_FILES[first : first + needed]
+    if len(files) < needed:
+        raise ValueError(
+            f'init_budget {init_budget!r} leaves {len(files)} training files after its {first}, fewer than {needed}'
+        )
     return flags.replace(match[0], f'--train_blocks {" ".join(BLOCKS.format(file) for file in files)}')
 
 

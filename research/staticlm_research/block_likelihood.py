@@ -20,11 +20,12 @@ import torch
 from datasets import load_from_disk
 
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm_research import input_variants
 from staticlm_research.block_diffusion import block_bound, draw_bound_masks, weighted_loss
 from staticlm_research.block_sampler import TorchDenoiser, max_probability
 
 
-def recorded(model: StaticLMForCausalLM) -> tuple[int, int]:
+def block_diffusion_spec(model: StaticLMForCausalLM) -> tuple[int, int]:
     """The block size and the mask token a block-diffusion run recorded in the model config.
 
     Raises:
@@ -37,10 +38,29 @@ def recorded(model: StaticLMForCausalLM) -> tuple[int, int]:
     return size, mask
 
 
+def slice_blocks(data: Any, start: int, count: int | None = None) -> tuple[int, np.ndarray]:
+    """Resolve `start` (negative from `len(data)`) and slice `count` blocks (or to the end when `count is None`).
+
+    Raises:
+        ValueError: `start` or `start + count` lies outside `0..len(data)`, or the slice holds no block.
+    """
+    total = len(data)
+    resolved = start if start >= 0 else total + start
+    if count is None:
+        if not 0 <= resolved < total:
+            raise ValueError(f'start {start} resolves to {resolved}, out of range for {total} blocks')
+        return resolved, np.asarray(data[resolved:]['input_ids'])
+    if count <= 0 or resolved < 0 or resolved + count > total:
+        raise ValueError(
+            f'slice [{resolved}:{resolved + count}] (start={start}, count={count}) is out of range for {total} blocks'
+        )
+    return resolved, np.asarray(data[resolved : resolved + count]['input_ids'])
+
+
 @torch.no_grad()
 def blocks_bound(model: StaticLMForCausalLM, blocks: np.ndarray, draws: int, seed: int = 0) -> np.ndarray:
     """`(N,)` bound in nats per token of each block of `blocks` `(N, T)`, `draws` mask draws each."""
-    size, mask = recorded(model)
+    size, mask = block_diffusion_spec(model)
     generator = torch.Generator(device=model.device).manual_seed(seed)
     rows = torch.from_numpy(blocks).to(model.device)
     return np.array([block_bound(model, row[None], size, mask, generator, draws).item() for row in rows])
@@ -52,7 +72,7 @@ def continuation_nll(
 ) -> float:
     """The bound in nats on -log p(continuation | context), summed over the continuation's tokens: blocks from the
     context's first token, the context known, the sequence padded with mask tokens to whole blocks."""
-    size, mask = recorded(model)
+    size, mask = block_diffusion_spec(model)
     tokens = context + continuation
     padded = tokens + [mask] * (-len(tokens) % size)
     ids = torch.tensor([padded], device=model.device)
@@ -68,14 +88,18 @@ def continuation_nll(
 def is_greedy(model: StaticLMForCausalLM, context: list[int], continuation: list[int]) -> bool:
     """Whether greedy block decoding continues `context` with `continuation`: `block_sampler.block_generate`'s
     decoding with one position committed per call, the most confident first (its largest probability, as
-    `Commit(by='max')`), its most probable token in place of a draw, never the mask token. At one token per block
-    this is next-token greedy decoding."""
-    size, mask = recorded(model)
+    `Commit(by='max')`), its most probable token in place of a draw, never the mask token, with partial final blocks
+    padded with `[mask]` to whole blocks as `continuation_nll` pads them. At one token per block this is next-token
+    greedy decoding."""
+    size, mask = block_diffusion_spec(model)
     denoiser = TorchDenoiser(model, size)
-    tokens = np.array([context + [mask] * len(continuation)])
-    masked = np.arange(tokens.shape[1]) >= len(context)
-    for start in range(len(context) // size * size, tokens.shape[1], size):
-        end = min(start + size, tokens.shape[1])
+    total = len(context) + len(continuation)
+    pad = (-total) % size
+    tokens = np.array([context + [mask] * (len(continuation) + pad)], dtype=np.int64)
+    masked = np.zeros(tokens.shape[1], dtype=bool)
+    masked[len(context) : total] = True
+    for start in range(len(context) // size * size, total, size):
+        end = start + size
         while (where := np.flatnonzero(masked[start:end])).size:
             scores = denoiser(tokens, start, end, where[None])[0]
             scores[:, mask] = -np.inf
@@ -106,7 +130,7 @@ def harness_class() -> type:
             for request in requests:
                 context, continuation = self._encode_pair(*request.args)
                 # Room for the mask tokens that pad the last block: no more positions than training saw.
-                keep = self.max_length - len(continuation) - (recorded(self._model)[0] - 1)
+                keep = self.max_length - len(continuation) - (block_diffusion_spec(self._model)[0] - 1)
                 if keep < 0:
                     raise ValueError(
                         f'a continuation of {len(continuation)} tokens and its block padding is longer than the '
@@ -136,10 +160,10 @@ def main(argv: list[str] | None = None) -> None:
     bound.add_argument('--seed', type=int, default=0)
     bound.add_argument('--device', default='cpu')
     args = parser.parse_args(argv)
+    input_variants.register()
     model = StaticLMForCausalLM.from_pretrained(args.model).eval().to(args.device)
     data = load_from_disk(args.blocks).with_format('numpy')
-    start = args.start if args.start >= 0 else len(data) + args.start
-    blocks = np.asarray(data[start : start + args.count]['input_ids'])
+    _, blocks = slice_blocks(data, args.start, args.count)
     per_block = blocks_bound(model, blocks, args.draws, args.seed)
     nats = float(per_block.mean())
     out = {'blocks': len(blocks), 'draws': args.draws, 'nats_per_token': nats, 'per_block_sd': float(per_block.std())}

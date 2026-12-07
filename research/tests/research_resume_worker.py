@@ -22,7 +22,7 @@ KEYS = ('loss', 'learning_rate', 'grad_norm', 'eval_loss')
 
 
 def run_resume_workers(config: dict[str, Any], out: Path, nproc: int, clock: int) -> list[dict[str, Any]]:
-    return run_workers(config, out, nproc, clock, worker=__file__, pythonpath=(ROOT, ROOT / 'research'))
+    return run_workers(config, out, nproc, clock, worker=__file__, pythonpath=(ROOT / 'src', ROOT, ROOT / 'research'))
 
 
 def main(config_path: str, out_dir: str, clock_mode: str) -> None:

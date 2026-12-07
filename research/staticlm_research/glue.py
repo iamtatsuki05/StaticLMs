@@ -41,6 +41,7 @@ from transformers import (
 )
 
 from staticlm import load_static_table
+from staticlm_research import input_variants
 
 logger = logging.getLogger(__name__)
 
@@ -137,11 +138,17 @@ def matthews(predictions: np.ndarray, labels: np.ndarray) -> float:
 
 
 def pearson(predictions: np.ndarray, labels: np.ndarray) -> float:
-    return float(stats.pearsonr(predictions, labels).statistic)
+    if len(predictions) < 2 or np.ptp(predictions) == 0 or np.ptp(labels) == 0:
+        return 0.0
+    value = float(stats.pearsonr(predictions, labels).statistic)
+    return value if math.isfinite(value) else 0.0
 
 
 def spearman(predictions: np.ndarray, labels: np.ndarray) -> float:
-    return float(stats.spearmanr(predictions, labels).statistic)
+    if len(predictions) < 2 or np.ptp(predictions) == 0 or np.ptp(labels) == 0:
+        return 0.0
+    value = float(stats.spearmanr(predictions, labels).statistic)
+    return value if math.isfinite(value) else 0.0
 
 
 METRICS: dict[str, Callable[[np.ndarray, np.ndarray], float]] = {
@@ -640,6 +647,7 @@ def main(argv: list[str] | None = None) -> None:
     table_parser.add_argument('directories', nargs='+', type=Path)
     table_parser.add_argument('--output_file', type=Path, required=True)
     args = parser.parse_args(argv)
+    input_variants.register()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
 
     if args.command == 'table':

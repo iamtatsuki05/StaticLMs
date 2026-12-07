@@ -10,8 +10,9 @@ from transformers import PreTrainedModel
 
 from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
 
-PARTS = ('input_embedding.', 'text_model.layers.0.')
-"""The tensors taken, by their name inside the base model; with `layer_only`, the last alone."""
+INPUT_PART = 'input_embedding.'
+LAYER0_PARTS = ('text_model.layers.0.', 'text_model.h.0.', 'text_model.encoder.layer.0.')
+"""First-layer prefixes inside the base model across supported backbone layouts."""
 BODY = 'text_model.'
 """The body's tensors, which a donor of another input must match in name and shape."""
 SAME_LAYER = (
@@ -66,7 +67,19 @@ def transplant_first_layer(model: PreTrainedModel, donor: str, freeze: bool, lay
         raise ValueError(f'{donor} has another body config: {changed}')
     if not layer_only and not torch.equal(model.model.input_table, start.model.input_table):
         raise ValueError(f'{donor} reads another static table than this run: its first layer saw other inputs')
-    prefixes = tuple(f'{model.base_model_prefix}.{part}' for part in (PARTS[1:] if layer_only else PARTS))
+    base = model.base_model_prefix
+    layer_prefixes = [
+        f'{base}.{part}' for part in LAYER0_PARTS if any(name.startswith(f'{base}.{part}') for name in mine)
+    ]
+    if len(layer_prefixes) != 1:
+        raise ValueError(
+            f'could not resolve a unique first body layer in {type(model.model.text_model).__name__} '
+            f'(checked {LAYER0_PARTS})'
+        )
+    prefixes = (layer_prefixes[0],) if layer_only else (f'{base}.{INPUT_PART}', layer_prefixes[0])
+    for prefix in prefixes:
+        if not any(name.startswith(prefix) for name in mine):
+            raise ValueError(f'{prefix} matched no tensors in {type(model).__name__}')
     taken = sorted(name for name in mine if name.startswith(prefixes))
     with torch.no_grad():
         for name in taken:

@@ -43,6 +43,7 @@ from staticlm.cli.train import (
     check_global_batch_size,
     end_distributed,
     log_model,
+    record_text_boundary_tokens,
     save_final_model,
 )
 from staticlm.data import JoinedBlocks, TextDataset
@@ -331,6 +332,8 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         if args.next_chunk_loss_weight is not None:
             # A packed row holds several documents and padding, which a chunk would read across.
             raise ValueError('next_chunk_loss_weight reads chunks of whole blocks; set packing: false')
+        if args.block_diffusion_size is not None:
+            raise ValueError('block_diffusion_size reads whole blocks without packed documents; set packing: false')
         require_packing_support(model, StaticLMHeadModel)
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     log_model(model, logger)
@@ -341,6 +344,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         if data_args.join_token_blocks:
             raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not joined ones')
     inputs = build_training_inputs(model, model_args, data_args, args)
+    record_text_boundary_tokens(model, inputs)
     train_dataset = inputs.train_dataset
     count = data_args.max_train_samples
     if count is not None and isinstance(train_dataset, Dataset | JoinedBlocks) and len(train_dataset) < count:

@@ -132,7 +132,6 @@ class ResearchTrainer(StaticLMTrainer):
             model.config.mask_token_id = mask_token_id
             self.mask_token_id = mask_token_id
             self.bound_generator = torch.Generator(device=self.args.device)
-            self._micro, self._micro_step = 0, -1
 
     def _build_accelerator_args(self, **kwargs: Any) -> dict[str, Any]:
         args = super()._build_accelerator_args(**kwargs)
@@ -232,6 +231,10 @@ class ResearchTrainer(StaticLMTrainer):
         num_items_in_batch: torch.Tensor | int | None = None,
     ) -> Any:
         if self.args.block_diffusion_size is not None:
+            if 'document_ids' in inputs:
+                raise ValueError(
+                    'block_diffusion_size reads whole blocks without packed documents; set packing: false'
+                )
             return self._block_diffusion_loss(inputs['input_ids'], return_outputs)
         if not model.training:
             return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
@@ -265,10 +268,7 @@ class ResearchTrainer(StaticLMTrainer):
             if model.training:
                 # Seeded by the step and the micro-batch, so that a run split into jobs draws the masks an unsplit
                 # run draws.
-                step = self.state.global_step
-                self._micro = self._micro + 1 if step == self._micro_step else 0
-                self._micro_step = step
-                self.mask_generator.manual_seed(self.args.seed * 1_000_003 + step * 1_009 + self._micro)
+                self.mask_generator.manual_seed(self.next_micro_batch_seed())
                 rates = self.args.block_diffusion_rates
                 loss = block_diffusion_loss(
                     model,

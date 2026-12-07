@@ -41,6 +41,8 @@ from staticlm.evaluation import bootstrap_interval
 from staticlm.generator import Postprocess, TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm.special_tokens import text_boundary_tokens
+from staticlm_research import input_variants
+from staticlm_research.block_likelihood import slice_blocks
 from staticlm_research.block_sampler import Commit, TorchDenoiser, ar_generate, block_generate
 
 
@@ -72,8 +74,11 @@ def ngrams(row: np.ndarray, n: int) -> list[tuple[int, ...]]:
 
 
 def distinct_n(tokens: np.ndarray, n: int) -> np.ndarray:
-    """`(B,)` distinct n-grams / n-grams of each row."""
-    return np.array([len(set(grams)) / len(grams) for grams in (ngrams(row, n) for row in tokens)])
+    """`(B,)` distinct n-grams / n-grams of each row (0.0 when a row holds no n-gram)."""
+    return np.array(
+        [len(set(grams)) / len(grams) if grams else 0.0 for grams in (ngrams(row, n) for row in tokens)],
+        dtype=np.float64,
+    )
 
 
 def seq_rep_n(tokens: np.ndarray, n: int = 4) -> np.ndarray:
@@ -89,11 +94,15 @@ def judge_nll(
     out = []
     for prompt, continuation in zip(prompts, continuations, strict=True):
         context = tokenizer(prompt)['input_ids']
-        new = tokenizer(continuation)['input_ids']
+        new = tokenizer(continuation, add_special_tokens=False)['input_ids']
+        if not new or (not context and len(new) == 1):
+            out.append(0.0)
+            continue
         ids = torch.tensor([context + new], device=model.device)
-        logits = model(ids).logits[0, len(context) - 1 : -1].float()
-        out.append(torch.nn.functional.cross_entropy(logits, ids[0, len(context) :]).item())
-    return np.array(out)
+        first = len(context) if context else 1
+        logits = model(ids).logits[0, first - 1 : -1].float()
+        out.append(torch.nn.functional.cross_entropy(logits, ids[0, first:]).item())
+    return np.array(out, dtype=np.float64)
 
 
 @torch.no_grad()
@@ -235,9 +244,13 @@ def score(args: argparse.Namespace) -> None:
         out['mauve'] = None
     else:
         sample_texts, reference_texts = (texts(tokenizer, rows, prompt, postprocess)[1] for rows in systems.values())
-        device = 0 if args.device.startswith('cuda') else -1
+        dev = torch.device(args.device)
+        device = (dev.index or 0) if dev.type == 'cuda' else -1
         result = mauve.compute_mauve(
-            p_text=sample_texts, q_text=reference_texts, featurize_model_name=args.judge, device_id=device
+            p_text=sample_texts,
+            q_text=reference_texts,
+            featurize_model_name=args.judge or 'gpt2-large',
+            device_id=device,
         )
         out['mauve'] = float(result.mauve)
     json.dump(out, sys.stdout)
@@ -247,8 +260,7 @@ def score(args: argparse.Namespace) -> None:
 def prompts(args: argparse.Namespace) -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
     blocks = load_from_disk(args.blocks).with_format('numpy')
-    start = args.start if args.start >= 0 else len(blocks) + args.start
-    rows = np.asarray(blocks[start:]['input_ids'])
+    start, rows = slice_blocks(blocks, args.start)
     opening, end = text_boundary_tokens(tokenizer)
     if opening is None:
         raise SystemExit(f'the tokenizer {type(tokenizer).__name__} puts no token before a text to find documents by')
@@ -300,6 +312,7 @@ def main(argv: list[str] | None = None) -> None:
         'not change. Scores with a function are not comparable with scores without one.',
     )
     args = parser.parse_args(argv)
+    input_variants.register()
     {'prompts': prompts, 'sample': sample, 'score': score}[args.command](args)
 
 

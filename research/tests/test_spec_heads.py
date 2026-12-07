@@ -262,3 +262,41 @@ def test_an_onnx_scorer_serves_one_prompt_after_another(tmp_path: Path) -> None:
     for prompt in (PROMPT, np.concatenate([PROMPT, PROMPT, PROMPT])):
         tokens, _ = draft_generate(*scorers, prompt, 12, 2, np.random.default_rng(0), greedy=True)
         np.testing.assert_array_equal(tokens, ar_greedy(target, prompt, 12))
+
+
+def test_spec_heads_support_gpt2_config_and_guard_short_blocks_and_invalid_k(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMConfig
+    from staticlm_research.input_variants import INPUT_VARIANTS
+
+    gpt2_model = save_model(tmp_path / 'gpt2', 'gpt2').eval()
+    heads = SpecHeads(gpt2_model, 2)
+    assert len(heads.heads) == 2
+
+    with pytest.raises(ValueError, match='needs sequence length T > 3'):
+        head_loss(gpt2_model, heads, torch.ones((1, 3), dtype=torch.long))
+    with pytest.raises(ValueError, match='heads_generate needs 1 <= k <= 2'):
+        heads_generate(gpt2_model, heads, PROMPT, 4, np.random.default_rng(0), k=0)
+
+    monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
+    cfg = StaticLMConfig.from_dict(gpt2_model.config.to_dict())
+    cfg.input_embedding = 'static_small16'
+    StaticLMForCausalLM(cfg, torch.randn(cfg.vocab_size, cfg.embedding_size)).save_pretrained(tmp_path / 'variant')
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')
+    np.savez(tmp_path / 'prompts.npz', prompts=PROMPT[None])
+    main(
+        [
+            'draft',
+            str(tmp_path / 'variant'),
+            str(tmp_path / 'variant'),
+            '--prompts',
+            str(tmp_path / 'prompts.npz'),
+            '--new_tokens',
+            '2',
+            '--gamma',
+            '1',
+            '--greedy',
+        ]
+    )
+    assert json.loads(capsys.readouterr().out)['draft_acceptance'] == 1.0

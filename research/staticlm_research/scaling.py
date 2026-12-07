@@ -298,10 +298,11 @@ class Size:
         vocab: int = VOCAB,
         width: int = STATIC_DIM,
         small_width: int = SMALL_DIM,
+        context: int = CONTEXT,
     ) -> int:
         """Training FLOPs per token, every matrix product counted (design 2.2): 6 x (weights of the blocks, the
         convolution kernels, the input projection and the output layer) plus the attention scores and their use over a
-        512-token context, in the attention layers only. In `rwkv7`, 6 x the multiply-adds of its recurrence in the
+        `context`-token sequence, in the attention layers only. In `rwkv7`, 6 x the multiply-adds of its recurrence in the
         step form (`mixer_body.dplr_step`), the same at every context: per head and token S a, (S a) b^T, v k^T and
         S q, head_dim^2 each. The chunked kernels that train it compute that recurrence with more products (at chunks
         of 16, `dplr_chunked` adds 9 x 16 x head_dim per head and token, 56% more), not counted here, as the attention
@@ -329,7 +330,7 @@ class Size:
         # The twin looks its input up in a table: no projection.
         projection = (width + small_width) * d if family == 'static' else 0
         matrices = blocks + projection + d * vocab
-        return 6 * matrices + 6 * attention * CONTEXT * d + 6 * recurrence
+        return 6 * matrices + 6 * attention * context * d + 6 * recurrence
 
     def lfm2_config(self, model_type: str = 'lfm2') -> dict[str, Any]:
         """The StaticLM model config of the lfm2 body at this size (`packing` stays off: LFM2's convolution reads
@@ -753,7 +754,7 @@ class Recipe:
     context: int = CONTEXT
     static_input: str = STATIC_INPUTS[0]
     table: str = DEFAULT_TABLE
-    warmup: str = WARMUP_RULE
+    warmup: str | int = WARMUP_RULE
     static_input_lr: float = 1.0
 
     def __post_init__(self) -> None:
@@ -777,10 +778,21 @@ class Recipe:
             raise ValueError(f'context must be a multiple of the stored blocks of {CONTEXT}, not {self.context}')
         if self.batch < 1:
             raise ValueError(f'batch must be at least 1 sequence per step, not {self.batch}')
-        if self.warmup != WARMUP_RULE:
+        if isinstance(self.warmup, bool):
+            raise TypeError(f'warmup must not be a bool, got {self.warmup!r}')
+        if isinstance(self.warmup, int):
+            if self.warmup <= 0:
+                raise ValueError(f'warmup must be a positive number of optimizer steps, not {self.warmup}')
+            object.__setattr__(self, 'warmup', str(self.warmup))
+        elif not isinstance(self.warmup, str):
+            raise TypeError(
+                f'warmup must be {WARMUP_RULE!r}, {WARMUP_RULE}:<K> for a positive integer K, or a positive number of '
+                f'optimizer steps, not {self.warmup!r}'
+            )
+        elif self.warmup != WARMUP_RULE:
             prefix = f'{WARMUP_RULE}:'
             count = self.warmup.removeprefix(prefix)
-            if not (count.isdecimal() and int(count) > 0):
+            if not (count.isdecimal() and count.isascii() and int(count) > 0):
                 raise ValueError(
                     f'warmup must be {WARMUP_RULE!r}, {prefix}<K> for a positive integer K, or a positive number of '
                     f'optimizer steps, not {self.warmup!r}'
@@ -819,10 +831,11 @@ class Recipe:
     @property
     def warmup_multiple(self) -> int | None:
         """K of the token rule (1 for `tokens`), or None when the warmup is a number of optimizer steps."""
-        if self.warmup == WARMUP_RULE:
+        warmup = str(self.warmup)
+        if warmup == WARMUP_RULE:
             return 1
         prefix = f'{WARMUP_RULE}:'
-        return int(self.warmup.removeprefix(prefix)) if self.warmup.startswith(prefix) else None
+        return int(warmup.removeprefix(prefix)) if warmup.startswith(prefix) else None
 
     @property
     def static(self) -> Family:
@@ -900,15 +913,27 @@ class Recipe:
         return ','.join(part for part in (text, f'max_position_embeddings={self.context}') if part)
 
     def schedule_flags(self, total_steps: int) -> str:
-        kind, _, value = self.schedule.partition(':')
-        share = float(value)
-        if kind == 'cosine':
-            return f'--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {{"min_lr_rate":{share}}}'
-        if kind == 'wsd':
-            decay = round(share * total_steps)
-            kwargs = f'{{"num_decay_steps":{decay},"decay_type":"linear","min_lr_ratio":0.0}}'
-            return f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {kwargs}'
-        raise ValueError(f'schedule {self.schedule!r} is neither cosine:<floor> nor wsd:<share>')
+        return schedule_flags(self.schedule, total_steps)
+
+    def flops_per_token(self, size: Size, family: str = 'static') -> int:
+        chosen = TABLES[self.table]
+        small = SMALL_DIM if self.static_input == 'static_small' else 0
+        return size.flops_per_token(self.body, family, chosen.vocab, chosen.width, small, context=self.context)
+
+
+def schedule_flags(schedule: str, total_steps: int) -> str:
+    """CLI scheduler flags for `cosine:<floor>` or `wsd:<share>` over `total_steps` steps."""
+    kind, sep, value = schedule.partition(':')
+    if not sep or not value:
+        raise ValueError(f'schedule {schedule!r} is neither cosine:<floor> nor wsd:<share>')
+    share = float(value)
+    if kind == 'cosine':
+        return f'--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {{"min_lr_rate":{share}}}'
+    if kind == 'wsd':
+        decay = round(share * total_steps)
+        kwargs = f'{{"num_decay_steps":{decay},"decay_type":"linear","min_lr_ratio":0.0}}'
+        return f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {kwargs}'
+    raise ValueError(f'schedule {schedule!r} is neither cosine:<floor> nor wsd:<share>')
 
 
 DOWNSTREAM = '--downstream_eval_suite training_wide'
@@ -1230,8 +1255,8 @@ def _fitted_rate(
     if fit.get('recipe_tag') not in (None, recipe.tag):
         raise ValueError(
             f'the rate law was fitted on the sweep of recipe {fit["recipe_tag"]}, not {recipe.tag}; give the '
-            "sweep's recipe options too (body, schedule, lr_centre, lr_exponent, context, batch, static_input, table, "
-            'warmup, static_input_lr)'
+            "sweep's recipe options too (body, model_config, size_overrides, schedule, lr_centre, lr_exponent, "
+            'context, batch, static_input, table, warmup, static_input_lr)'
         )
 
     def rate(size: Size, name: str) -> float:
@@ -1601,6 +1626,30 @@ def recipe_values(row: dict[str, str]) -> tuple[str, ...]:
     return (*values.values(), str(batch))
 
 
+def fit_family_lr(
+    family: str, points: Mapping[str, list[tuple[float, float]]], params: Mapping[str, int]
+) -> dict[str, Any]:
+    """Fit `log LR* = intercept + slope log N_trainable` across complete size sweeps of `family`."""
+    missing = sorted(size for size, p in points.items() if len(p) < len(LR_MULTIPLIERS))
+    complete = {size: p for size, p in points.items() if size not in missing}
+    if len(complete) < 3:
+        raise ValueError(
+            f'{family}: {len(complete)} sizes have a complete sweep, the fit needs at least 3; incomplete: {missing}'
+        )
+    best = {size: best_lr(sorted(p)) for size, p in complete.items()}
+    n = [params[size] for size in sorted(best)]
+    lr = [best[size][0] for size in sorted(best)]
+    slope, intercept = np.polyfit(np.log(n), np.log(lr), 1)
+    return {
+        'slope': float(slope),
+        'intercept': float(intercept),
+        'incomplete_sizes': missing,
+        'best': {
+            size: {'lr': lr_, 'at_edge': edge, 'params_trainable': params[size]} for size, (lr_, edge) in best.items()
+        },
+    }
+
+
 def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
     """Per family, the best rate of each size's sweep and the line `log LR* = intercept + slope log N_trainable`
     through them, from the rows of `staticlm_research.export` (`run`, `learning_rate`, `dev_ce`,
@@ -1638,26 +1687,7 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
             params[match['size']] = int(row['params_trainable'])
         if not points:
             continue
-        # A size whose sweep lacks a rate (a run that failed or never finished) is left out of the fit, by name.
-        missing = sorted(size for size, p in points.items() if len(p) < len(LR_MULTIPLIERS))
-        points = {size: p for size, p in points.items() if size not in missing}
-        if len(points) < 3:
-            raise ValueError(
-                f'{family}: {len(points)} sizes have a complete sweep, the fit needs at least 3; incomplete: {missing}'
-            )
-        best = {size: best_lr(sorted(p)) for size, p in points.items()}
-        n = [params[size] for size in sorted(best)]
-        lr = [best[size][0] for size in sorted(best)]
-        slope, intercept = np.polyfit(np.log(n), np.log(lr), 1)
-        result[family] = {
-            'slope': float(slope),
-            'intercept': float(intercept),
-            'incomplete_sizes': missing,
-            'best': {
-                size: {'lr': lr_, 'at_edge': edge, 'params_trainable': params[size]}
-                for size, (lr_, edge) in best.items()
-            },
-        }
+        result[family] = fit_family_lr(family, points, params)
     return result
 
 
@@ -1777,6 +1807,7 @@ def main(argv: list[str] | None = None) -> None:
     table.add_argument('--body', choices=BODIES, default=Recipe.body)
     table.add_argument('--static_input', choices=STATIC_INPUTS, default=Recipe.static_input)
     table.add_argument('--table', choices=sorted(TABLES), default=Recipe.table)
+    table.add_argument('--context', type=int, default=Recipe.context)
     configs = commands.add_parser('configs', help='Write the model config of every size of the lfm2 body.')
     configs.add_argument('output_dir', type=Path)
     arch2_configs = commands.add_parser('arch2-configs', help='Write the model configs of the round-2 bodies.')
@@ -1786,16 +1817,16 @@ def main(argv: list[str] | None = None) -> None:
     fit.add_argument('--budget', choices=sorted(BUDGETS), default='0.353')
     args = parser.parse_args(argv)
     if args.command == 'table':
-        body, ladder = args.body, Recipe(args.body, static_input=args.static_input, table=args.table)
-        static, twin, chosen = ladder.static, ladder.families['twin'], TABLES[args.table]
-        small = SMALL_DIM if args.static_input == 'static_small' else 0
+        body = args.body
+        ladder = Recipe(args.body, static_input=args.static_input, table=args.table, context=args.context)
+        static, twin = ladder.static, ladder.families['twin']
         print('size\td_model\tn_layer\theads\tffn\tN_body\ttrainable_static\ttrainable_twin\tMFLOP_per_token')
         for size in SIZES:
             if body == 'rwkv7':
                 ffn = size.arch2_text_config(body)['intermediate_size']
             else:
                 ffn = size.intermediate if body == 'llama' else size.lfm2_intermediate()
-            flops = size.flops_per_token(body, 'static', chosen.vocab, chosen.width, small)
+            flops = ladder.flops_per_token(size, 'static')
             print(
                 f'{size.name}\t{size.d_model}\t{size.n_layer}\t{size.heads}\t{ffn}\t{size.body(body)}\t'
                 f'{static.trainable(size, body)}\t{twin.trainable(size, body)}\t{flops / 1e6:.1f}'
@@ -1892,6 +1923,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.kind == 'ablation':
             out = ablation_grid(fit, tuple(args.seeds or (0, 1, 2)), recipe)
         elif args.kind == 'flagship':
+            if args.sizes and len(args.sizes) > 1:
+                parser.error(f'flagship runs one size, not {args.sizes}')
             out = flagship_grid(fit, recipe, tuple(args.families or ('static',)), (args.sizes or ['S3'])[0], gpus)
         else:
             sizes = [SIZE[name] for name in args.sizes] if args.sizes else SIZES

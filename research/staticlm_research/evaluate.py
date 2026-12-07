@@ -23,7 +23,7 @@ from staticlm.data import DataArguments, resolve_block_size
 from staticlm.evaluation import EvaluationResult, PerBlockMetrics, Rows, evaluate_language_model
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMForMaskedLM
 from staticlm_research import input_variants
-from staticlm_research.evaluation import (
+from staticlm_research.eval_metrics import (
     ResearchEvalArguments,
     flow_generation,
     rescan_metrics,
@@ -113,9 +113,7 @@ def evaluate_masked_lm(args: ResearchEvalArguments, data_args: DataArguments) ->
 
 def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> EvaluationResult:
     """`staticlm.cli.evaluate.evaluate`, also for `ReScanDecoder`, `SpanLM` and `StaticLMForMaskedLM`."""
-    if args.backend is None and 'StaticLMForMaskedLM' in (
-        AutoConfig.from_pretrained(args.model_name_or_path).architectures or []
-    ):
+    if 'StaticLMForMaskedLM' in (AutoConfig.from_pretrained(args.model_name_or_path).architectures or []):
         return evaluate_masked_lm(args, data_args)
 
     def check_span_options(args: ResearchEvalArguments) -> None:

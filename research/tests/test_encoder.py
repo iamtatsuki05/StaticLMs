@@ -1,7 +1,9 @@
 """P2's encoder pieces: the grid, the fixed-mask evaluation of a masked language model and the cheap probes."""
 
 import json
+import math
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -279,3 +281,61 @@ def test_the_encoder_grids_save_a_checkpoint_every_hour_and_name_the_canarys_bud
     for grid in (pp2_grid(), canary_grid(), canary_grid('0.353')):
         assert _flag(grid['flags'], '--checkpoint_hours') == ['1']
     assert {run.name for run in expand(canary_grid())}.isdisjoint(run.name for run in expand(canary_grid('0.353')))
+
+
+def test_encoder_probe_callback_runs_probes_only_on_rank_zero_and_logs_on_every_rank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.text_data import save_tokenizer
+
+    tok = save_tokenizer(tmp_path / 'tok', 40)
+    calls = 0
+
+    def fake_probe_scores(*args: Any) -> dict[str, float]:
+        nonlocal calls
+        calls += 1
+        return {'sst2_probe_acc': 0.75}
+
+    monkeypatch.setattr(probes, 'glue_split', lambda task, split: {})
+    monkeypatch.setattr(probes, 'probe_scores', fake_probe_scores)
+    logged: list[tuple[bool, set[str]]] = []
+    fake_model = SimpleNamespace(model=SimpleNamespace(), train=lambda: None)
+    for is_rank_zero in (True, False):
+        trainer = SimpleNamespace(
+            model=fake_model,
+            processing_class=tok,
+            accelerator=SimpleNamespace(unwrap_model=lambda m, keep_torch_compile=False: m),
+            log=lambda payload, zero=is_rank_zero: logged.append((zero, set(payload))),
+        )
+        callback = probes.EncoderProbeCallback(trainer, every_steps=10)  # type: ignore[arg-type]
+        state = SimpleNamespace(global_step=10, max_steps=100, is_world_process_zero=is_rank_zero)
+        callback.on_evaluate(SimpleNamespace(), state, SimpleNamespace())  # type: ignore[arg-type]
+
+    assert calls == 1
+    assert logged == [(True, {'eval_probe/sst2_probe_acc', 'eval_probe_seconds'}), (False, {'eval_probe_seconds'})]
+
+
+def test_probe_scores_return_zero_on_constant_stsb_predictions(monkeypatch: pytest.MonkeyPatch) -> None:
+    splits = {
+        ('sst2', 'train'): {'sentence': ['a'] * 8, 'label': [0, 1] * 4},
+        ('sst2', 'validation'): {'sentence': ['b'] * 4, 'label': [0, 1, 0, 1]},
+        ('stsb', 'validation'): {'sentence1': ['a', 'b', 'c'], 'sentence2': ['d', 'e', 'f'], 'label': [1.0, 2.5, 4.0]},
+    }
+    monkeypatch.setattr(probes, 'glue_split', lambda task, split: splits[task, split])
+    monkeypatch.setattr(
+        probes,
+        'mean_pooled',
+        lambda encoder, tokenizer, texts, batch_size=64: torch.ones((len(texts), 4)),
+    )
+    fake_encoder = SimpleNamespace(eval=lambda: None)
+    scores = probes.probe_scores(fake_encoder, SimpleNamespace())  # type: ignore[arg-type]
+    assert scores['stsb_cosine_spearman'] == 0.0
+    assert all(math.isfinite(value) for value in scores.values())
+
+
+def test_encoder_grid_shares_train_files_at_45b_and_rejects_sizes_outside_lr_sweep() -> None:
+    flags = expand(encoder_grid.canary_grid('45.2'))[0].flags
+    train_blocks = flags.split('--train_blocks ')[1].split(' --')[0].split()
+    assert len(train_blocks) == 74
+    with pytest.raises(SystemExit):
+        encoder_grid.main(['grid', 'canary', '--sizes', 'S0'])

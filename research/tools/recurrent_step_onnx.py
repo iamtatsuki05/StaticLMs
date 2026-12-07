@@ -15,7 +15,7 @@
    take this one. Prints the int8 graph's cross-entropy on the same blocks, each block scored alone as a single
    request decodes: dynamic quantization scales a layer's input over the whole batch, so a row's scores would depend
    on the other rows.
-4. Times the step as `staticlm_research.step_time` defines it (one call of `RecurrentRunner.logits`, the states
+4. Times the step as `staticlm_research.step_time` defines it (one call of `RnnStepRunner.logits`, the states
    passed back included): one 512-token text (the first of the data with 512 tokens, without special tokens) fed one
    token at a time from zero states, every graph and thread count in turn, in an order reversed every round, a warm-up
    round and `--reps` rounds; the median over passes of the mean step time per context range, and the range.
@@ -27,20 +27,19 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-import onnx
 import onnxruntime as ort
 import pyarrow.parquet as pq
 import torch
-from onnxruntime.quantization import QuantType, quantize_dynamic
-from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
+from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
 import staticlm_research  # noqa: F401 (registers the recurrent body)
 from staticlm.backend.onnx import ONNX_OPSET
+from staticlm_research import input_variants
+from staticlm_research.onnx_step import BLOCK, RANGES, dev_blocks, ort_session, quantize_output_onnx
 from staticlm_research.recurrent_body import RecurrentStep
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
-BLOCK = 512
-RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511)}  # those of bench_step.py
+STEP_RANGES = {label: span for label, span in RANGES.items() if label != 'ctx1-510'}
 TOLERANCE = 1e-4
 
 
@@ -63,49 +62,7 @@ def export(step: RecurrentStep, path: Path) -> None:
     program.save(str(path))
 
 
-def quantize_output(float_path: Path, path: Path, vocab_size: int) -> None:
-    """Quantize the one MatMul whose weight has `vocab_size` columns: the output layer, here `learned` only."""
-    graph = onnx.load(float_path).graph
-    weights = {t.name: tuple(t.dims) for t in graph.initializer}
-    output = [
-        n.name for n in graph.node if n.op_type in ('MatMul', 'Gemm') and vocab_size in weights.get(n.input[1], ())
-    ]
-    if len(output) != 1:
-        raise ValueError(f'expected one output matrix of {vocab_size} columns, found nodes {output}')
-    quantize_dynamic(
-        float_path,
-        path,
-        op_types_to_quantize=['MatMul', 'Gemm'],
-        nodes_to_quantize=output,
-        per_channel=False,
-        weight_type=QuantType.QInt8,
-    )
-    quantized = onnx.load(path).graph
-    int8 = [tuple(t.dims) for t in quantized.initializer if t.data_type == onnx.TensorProto.INT8 and len(t.dims) == 2]
-    if len(int8) != 1 or vocab_size not in int8[0]:
-        raise ValueError(f'the quantizer made these matrices int8: {int8}')
-    print(f'quantized node {output[0]}, int8 matrix {int8[0]}')
-
-
-def dev_blocks(tokenizer: PreTrainedTokenizerBase, texts: list[str], count: int) -> np.ndarray:
-    # As staticlm eval with add_special_tokens true: the non-empty texts tokenized; the ids of each batch of 1,000
-    # tokenized texts concatenated and cut into blocks, without the batch's last partial block (group_texts).
-    rows = tokenizer([t for t in texts if t.strip()], add_special_tokens=True, return_attention_mask=False)
-    ids = rows['input_ids']
-    blocks: list[np.ndarray] = []
-    for start in range(0, len(ids), 1000):
-        tokens = np.concatenate([np.asarray(row, dtype=np.int64) for row in ids[start : start + 1000]])
-        blocks += list(tokens[: len(tokens) // BLOCK * BLOCK].reshape(-1, BLOCK))
-        if len(blocks) >= count:
-            return np.stack(blocks[:count])
-    raise ValueError(f'the data has only {len(blocks)} blocks of {BLOCK}')
-
-
-def session(path: Path, threads: int) -> ort.InferenceSession:
-    return ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
-
-
-class RecurrentRunner:
+class RnnStepRunner:
     """Runs the exported step one token at a time, passing its states back."""
 
     def __init__(self, session: ort.InferenceSession, initial: np.ndarray) -> None:
@@ -137,7 +94,7 @@ def check(model: PreTrainedModel, step: RecurrentStep, blocks: np.ndarray, graph
     reference /= len(blocks)
     status = 0
     for name, path in graphs.items():
-        sess = session(path, 4)
+        sess = ort_session(path, 4)
         if name == 'float':
             ce = onnx_ce(sess, blocks, step.initial_states(len(blocks)).numpy())
         else:  # each block alone, as a single request decodes (dynamic quantization mixes the rows of a batch)
@@ -158,6 +115,7 @@ def main() -> None:
     parser.add_argument('--threads', type=int, nargs='+', default=[1, 4])
     parser.add_argument('--reps', type=int, default=3)
     args = parser.parse_args()
+    input_variants.register()
 
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32).eval()
     tokenizer = AutoTokenizer.from_pretrained(args.model)
@@ -168,7 +126,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         float_path, int8_path = Path(directory) / 'step.onnx', Path(directory) / 'step_qint8_output.onnx'
         export(step, float_path)
-        quantize_output(float_path, int8_path, model.config.vocab_size)
+        node, shape = quantize_output_onnx(float_path, int8_path, model.config.vocab_size)
+        print(f'quantized node {node}, int8 matrix {shape}')
         graphs = {'float': float_path, 'int8-output': int8_path}
         if args.check_blocks:
             status = check(model, step, dev_blocks(tokenizer, texts, args.check_blocks), graphs)
@@ -180,14 +139,14 @@ def main() -> None:
         ids = np.array([row], dtype=np.int64)
         initial = step.initial_states(1).numpy()
         runners = {
-            (name, threads): RecurrentRunner(session(path, threads), initial)
+            (name, threads): RnnStepRunner(ort_session(path, threads), initial)
             for name, path in graphs.items()
             for threads in args.threads
         }
         print(f'step time: {CONDITIONS | {"reps": args.reps}}', flush=True)
         passes = alternate(runners, lambda runner: decode_pass(runner.reset, runner.logits, ids), args.reps)
         for (name, threads), timed in passes.items():
-            for label, (median, low, high) in range_medians(timed, RANGES).items():
+            for label, (median, low, high) in range_medians(timed, STEP_RANGES).items():
                 print(
                     f'{name}\tthreads {threads}\tcontext {label.removeprefix("ctx")}\tstep ms median {median:.3f}'
                     f'\trange {low:.3f}-{high:.3f}',

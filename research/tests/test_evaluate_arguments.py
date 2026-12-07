@@ -6,8 +6,8 @@ import yaml
 
 from staticlm.cli.arguments import ArgumentsError
 from staticlm.data import DataArguments
+from staticlm_research.eval_metrics import ResearchEvalArguments
 from staticlm_research.evaluate import parse_arguments
-from staticlm_research.evaluation import ResearchEvalArguments
 
 REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.txt', 'output_file': 'eval.json'}
 EVALUATOR = {'evaluator_name_or_path': 'evaluator'}

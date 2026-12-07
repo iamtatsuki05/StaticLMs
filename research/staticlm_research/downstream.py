@@ -135,6 +135,12 @@ class StaticLMHarnessModel(HFLM):
         self.pairs = 0
         self.truncated = 0
 
+    @property
+    def eot_token_id(self) -> int | None:
+        if self.tokenizer.eos_token_id is not None:
+            return int(self.tokenizer.eos_token_id)
+        return text_boundary_tokens(self.tokenizer).end
+
     def _encode_pair(self, context: str, continuation: str) -> tuple[list[int], list[int]]:
         context_enc, continuation_enc = super()._encode_pair(context, continuation)
         context_enc = [self.prefix_token_id, *context_enc]

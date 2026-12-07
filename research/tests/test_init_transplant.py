@@ -410,3 +410,87 @@ def test_a_foreign_donor_must_read_as_many_tokens(rwkv_config: dict[str, Any], p
 def test_a_donor_grid_holds_one_kind_of_donor() -> None:
     with pytest.raises(ValueError, match='start from different donors'):
         _runs(['transplant-frozen', 'foreign-frozen'], ('S2',), donor='outputs/p1')
+
+
+@pytest.mark.parametrize(
+    ('cls_name', 'text_config', 'layer0_prefix', 'layer1_prefix'),
+    [
+        (
+            'causal',
+            {
+                'model_type': 'gpt2',
+                'n_embd': 16,
+                'n_layer': 2,
+                'n_head': 2,
+                'n_positions': 16,
+                'vocab_size': 1,
+                'bos_token_id': None,
+                'eos_token_id': None,
+                'resid_pdrop': 0.0,
+                'embd_pdrop': 0.0,
+                'attn_pdrop': 0.0,
+                'summary_first_dropout': 0.0,
+            },
+            'model.text_model.h.0.',
+            'model.text_model.h.1.',
+        ),
+        (
+            'masked',
+            {
+                'model_type': 'bert',
+                'hidden_size': 16,
+                'num_hidden_layers': 2,
+                'num_attention_heads': 2,
+                'intermediate_size': 32,
+                'max_position_embeddings': 16,
+                'vocab_size': 1,
+                'hidden_dropout_prob': 0.0,
+                'attention_probs_dropout_prob': 0.0,
+            },
+            'model.text_model.encoder.layer.0.',
+            'model.text_model.encoder.layer.1.',
+        ),
+    ],
+)
+def test_transplant_first_layer_copies_gpt2_and_bert_layer_zero_and_rejects_zero_matches(
+    tmp_path: Path,
+    cls_name: str,
+    text_config: dict[str, Any],
+    layer0_prefix: str,
+    layer1_prefix: str,
+) -> None:
+    from staticlm import StaticLMForMaskedLM
+
+    model_cls = StaticLMForCausalLM if cls_name == 'causal' else StaticLMForMaskedLM
+    table = torch.randn(40, 8, generator=torch.Generator().manual_seed(1))
+    donor_cfg = StaticLMConfig(vocab_size=40, embedding_size=8, input_embedding='learned', text_config=text_config)
+    torch.manual_seed(2)
+    donor = model_cls(donor_cfg)
+    donor.save_pretrained(tmp_path / 'donor')
+
+    recv_cfg = StaticLMConfig(vocab_size=40, embedding_size=8, input_embedding='static', text_config=text_config)
+    torch.manual_seed(3)
+    receiver = model_cls(recv_cfg, table)
+    fresh = {k: v.clone() for k, v in receiver.state_dict().items()}
+
+    copied = transplant_first_layer(receiver, str(tmp_path / 'donor'), freeze=True, layer_only=True)
+    state = receiver.state_dict()
+    donor_state = donor.state_dict()
+    layer0 = [name for name in state if name.startswith(layer0_prefix)]
+    layer1 = [name for name in state if name.startswith(layer1_prefix)]
+    assert copied == sorted(layer0) and len(layer0) > 0 and len(layer1) > 0
+    assert all(torch.equal(state[name], donor_state[name]) for name in layer0)
+    assert all(torch.equal(state[name], fresh[name]) for name in layer1)
+    assert all(not p.requires_grad for name, p in receiver.named_parameters() if name.startswith(layer0_prefix))
+
+    empty_text = dict(text_config)
+    empty_text['n_layer' if cls_name == 'causal' else 'num_hidden_layers'] = 0
+    empty_donor = model_cls(
+        StaticLMConfig(vocab_size=40, embedding_size=8, input_embedding='learned', text_config=empty_text)
+    )
+    empty_donor.save_pretrained(tmp_path / 'empty_donor')
+    empty_receiver = model_cls(
+        StaticLMConfig(vocab_size=40, embedding_size=8, input_embedding='static', text_config=empty_text), table
+    )
+    with pytest.raises(ValueError, match='could not resolve a unique first body layer'):
+        transplant_first_layer(empty_receiver, str(tmp_path / 'empty_donor'), freeze=False, layer_only=True)

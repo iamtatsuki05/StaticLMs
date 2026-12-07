@@ -139,7 +139,7 @@ JOB_START = re.compile(r'^=== job \S+ start$')
 """The line the run root's runner writes to `train.log` before each job's training."""
 
 
-def chunks(out: Path) -> dict[str, Any]:
+def job_segments(out: Path) -> dict[str, Any]:
     """The training time, rates and records of a run summed or listed over its jobs: a run split by
     `max_train_hours` appends each job's lines to `stages.txt`, `train.log` and `run_record.txt`.
 
@@ -195,7 +195,7 @@ def chunks(out: Path) -> dict[str, Any]:
     }
 
 
-def data_path(out: Path, record: dict[str, str]) -> str:
+def data_input_kind(out: Path, record: dict[str, str]) -> str:
     """`token_blocks` when the run read token block directories (by a flag or in its train config file), else
     `text`; the config path is relative to the run root, the parent of `outputs/`."""
     config = out.parent.parent / record.get('train_config', '')
@@ -203,7 +203,7 @@ def data_path(out: Path, record: dict[str, str]) -> str:
     return 'token_blocks' if '--train_blocks' in record.get('args', '') or in_config else 'text'
 
 
-def row(out: Path) -> dict[str, Any]:
+def run_summary_row(out: Path) -> dict[str, Any]:
     record = dict(line.split('=', 1) for line in (out / 'run_record.txt').read_text().splitlines() if '=' in line)
     stats = json.loads((out / 'run_stats.json').read_text())
     dev = json.loads((out / 'eval.json').read_text())
@@ -218,12 +218,12 @@ def row(out: Path) -> dict[str, Any]:
         'family': family,
         'family_note': FAMILIES[family].note if family else None,
         # Runs on token block directories are not bit-identical to runs on the text's datasets cache.
-        'data': data_path(out, record),
+        'data': data_input_kind(out, record),
         **flag_values(record.get('args', '')),
         **params,
         'steps': stats.get('steps'),
         'tokens_seen': stats.get('tokens_seen'),
-        **chunks(out),
+        **job_segments(out),
         'gpu': record.get('gpu'),
         'dev_ce': dev['metrics']['ce']['mean'],
         'dev_ce_ci_low': dev['metrics']['ce']['ci_low'],
@@ -269,7 +269,7 @@ def export(root: Path, paper_dir: Path, name: str, runs: str = '*', characters: 
     outputs = sorted(out for out in (root / 'outputs').glob(runs) if (out / 'eval.json').is_file())
     if not outputs:
         raise SystemExit(f'no finished run matches {runs!r} in {root / "outputs"}')
-    rows = [row(out) | (characters_columns(out, characters) if characters else {}) for out in outputs]
+    rows = [run_summary_row(out) | (characters_columns(out, characters) if characters else {}) for out in outputs]
     columns = list(dict.fromkeys(column for r in rows for column in r))
     path = paper_dir / 'data' / f'{name}.csv'
     path.parent.mkdir(parents=True, exist_ok=True)

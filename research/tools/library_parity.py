@@ -51,16 +51,15 @@ def parse() -> argparse.Namespace:
 
 def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
     """The research tool's graphs of the model (built when missing or stale) in its `RecurrentRunner`."""
-    import onnxruntime as ort
     import torch
     from cpu_speed import CHUNK_CALLS, RecurrentRunner
     from mixer_step_onnx import export_step
-    from recurrent_step_onnx import quantize_output
 
     from staticlm import StaticLMForCausalLM
     from staticlm.backend.recurrent_onnx import export_graph
     from staticlm.models.mixer_body import MixerStep
     from staticlm.static_table import file_sha256
+    from staticlm_research.onnx_step import ort_session, quantize_output_onnx
 
     directory = model_dir / 'research_onnx'
     kinds = {'step': 'step', 'body': 'body_step', **{f'chunk{n}': f'chunk_{n}' for n in CHUNK_CALLS}}
@@ -76,14 +75,15 @@ def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
             else:
                 export_graph(model, graph, path)
             if kind != 'body':
-                quantize_output(path, directory / f'{kind}_int8-output.onnx', model.config.vocab_size)
+                node, shape = quantize_output_onnx(
+                    path, directory / f'{kind}_int8-output.onnx', model.config.vocab_size
+                )
+                print(f'quantized node {node}, int8 matrix {shape}')
         built.write_text(source)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = threads
 
     def session(kind: str) -> Any:
         precision = 'int8-output' if quantize == 'output' and kind != 'body' else 'float'
-        return ort.InferenceSession(str(directory / f'{kind}_{precision}.onnx'), options)
+        return ort_session(directory / f'{kind}_{precision}.onnx', threads)
 
     chunks = {n: session(f'chunk{n}') for n in CHUNK_CALLS}
     return RecurrentRunner(session('step'), chunks, session('body'))

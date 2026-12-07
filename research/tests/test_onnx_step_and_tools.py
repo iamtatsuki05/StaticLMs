@@ -1,0 +1,161 @@
+"""Regression tests for shared ONNX step helpers, research tool entry points, and harness EOT fallback."""
+
+import importlib
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+
+from staticlm import StaticLMConfig, StaticLMForCausalLM
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlm_research.export import data_input_kind, job_segments
+from staticlm_research.input_variants import INPUT_VARIANTS
+from staticlm_research.onnx_step import check_finite_scores, node_count, ort_session, quantize_output_onnx
+from tests import tokenizer_families
+from tests.text_data import save_tokenizer
+
+TOOLS_DIR = Path(__file__).resolve().parents[1] / 'tools'
+
+
+def _load_tool(name: str) -> ModuleType:
+    if str(TOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(TOOLS_DIR))
+    return importlib.import_module(name)
+
+
+def test_onnx_step_utilities_and_rnn_step_runner_and_arch3_check_tokens(tmp_path: Path) -> None:
+    pytest.importorskip('onnx')
+    pytest.importorskip('onnxruntime')
+    pytest.importorskip('onnxscript')
+
+    from staticlm_research.recurrent_body import RecurrentStep
+
+    recurrent_tool = _load_tool('recurrent_step_onnx')
+    arch3_tool = _load_tool('arch3_step_onnx')
+
+    assert arch3_tool.CHECK_TOKENS == 66
+
+    check_finite_scores(np.zeros((2, 4), dtype=np.float32))
+    with pytest.raises(ValueError, match='not finite'):
+        check_finite_scores(np.array([[0.0, np.nan]], dtype=np.float32))
+
+    torch.manual_seed(0)
+    cfg = StaticLMConfig(
+        vocab_size=20,
+        embedding_size=8,
+        input_embedding='static_small',
+        output_embedding='learned',
+        text_config={'model_type': 'recurrent_body', 'cell': 'lstm', 'hidden_size': 16, 'num_hidden_layers': 1},
+    )
+    model = StaticLMForCausalLM(cfg, torch.randn(20, 8)).eval()
+    step = RecurrentStep(model).eval()
+    fp32 = tmp_path / 'step.onnx'
+    int8 = tmp_path / 'step_int8.onnx'
+    recurrent_tool.export(step, fp32)
+    node_name, shape = quantize_output_onnx(fp32, int8, 20)
+    assert node_name and 20 in shape
+    assert node_count(fp32) > 0 and node_count(int8) > 0
+
+    runner = recurrent_tool.RnnStepRunner(ort_session(fp32, 1), step.initial_states(1).numpy())
+    tokens = np.array([[3, 4, 5]], dtype=np.int64)
+    onnx_logits = [runner.logits(tokens[:, t : t + 1]) for t in range(3)]
+    with torch.no_grad():
+        torch_logits = model(torch.from_numpy(tokens)).logits.numpy()
+    np.testing.assert_allclose(np.stack(onnx_logits, axis=1), torch_logits, rtol=1e-5, atol=1e-5)
+
+
+def test_stream_rate_closes_iterator_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stream_rate = _load_tool('stream_rate')
+    closed = False
+
+    class FakeIterator:
+        def __iter__(self) -> 'FakeIterator':
+            return self
+
+        def __next__(self) -> Any:
+            raise RuntimeError('boom')
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    class FakeStream:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.record_dir = kwargs['record_dir']
+
+        def __iter__(self) -> FakeIterator:
+            assert self.record_dir.exists()
+            return FakeIterator()
+
+    sources = tmp_path / 'sources.yaml'
+    sources.write_text('train_sources: []\n')
+    monkeypatch.setattr(stream_rate, 'build_sources', lambda *args, **kwargs: [])
+    monkeypatch.setattr(stream_rate.AutoTokenizer, 'from_pretrained', lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(stream_rate, 'SourceStream', FakeStream)
+
+    with pytest.raises(RuntimeError, match='boom'):
+        stream_rate.main([str(sources), str(tmp_path / 'out.json'), '--workers', '1'])
+    assert closed is True
+
+
+def test_staticlm_harness_eot_token_id_falls_back_to_text_boundary_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeHFLM:
+        def __init__(self, pretrained: Any, tokenizer: Any, prefix_token_id: int, **kwargs: Any) -> None:
+            self._model = pretrained
+            self.tokenizer = tokenizer
+            self.prefix_token_id = prefix_token_id
+            self.max_length = 32
+
+    fake_lm_eval = ModuleType('lm_eval')
+    fake_models = ModuleType('lm_eval.models')
+    fake_hf = ModuleType('lm_eval.models.huggingface')
+    fake_hf.HFLM = FakeHFLM  # type: ignore[attr-defined]
+    fake_tasks = ModuleType('lm_eval.tasks')
+    fake_tasks.TaskManager = object  # type: ignore[attr-defined]
+    for mod_name, mod in (
+        ('lm_eval', fake_lm_eval),
+        ('lm_eval.models', fake_models),
+        ('lm_eval.models.huggingface', fake_hf),
+        ('lm_eval.tasks', fake_tasks),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+    monkeypatch.delitem(sys.modules, 'staticlm_research.downstream', raising=False)
+
+    downstream = importlib.import_module('staticlm_research.downstream')
+    bert_tok = save_tokenizer(tmp_path / 'bert', 40)
+    assert bert_tok.eos_token_id is None
+    bert_harness = downstream.StaticLMHarnessModel(SimpleNamespace(), bert_tok, batch_size=1)
+    assert bert_harness.eot_token_id == bert_tok.sep_token_id == 3
+
+    llama_tok = tokenizer_families.save('llama_eos', tmp_path / 'llama')
+    assert llama_tok.eos_token_id is not None
+    llama_harness = downstream.StaticLMHarnessModel(SimpleNamespace(), llama_tok, batch_size=1)
+    assert llama_harness.eot_token_id == llama_tok.eos_token_id
+
+
+def test_export_readability_helpers_and_tool_entry_points_register_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / 'root' / 'outputs' / 'run_a'
+    run_dir.mkdir(parents=True)
+    (run_dir / 'stages.txt').write_text('job_start 10\ntrain_start 20\ntrain_end 50\n')
+    (run_dir / 'train.log').write_text('=== job 1 start\n{"tokens_per_second": 100.0}\n{"tokens_per_second": 200.0}\n')
+    (run_dir / 'run_record.txt').write_text('commit=c1\njob=1\nargs=--train_blocks data/token_blocks/fineweb_000\n')
+
+    segments = job_segments(run_dir)
+    assert segments['jobs'] == 1 and segments['train_wall_sec'] == 30.0
+    assert data_input_kind(run_dir, {'args': '--train_blocks data/token_blocks/fineweb_000'}) == 'token_blocks'
+    assert data_input_kind(run_dir, {'args': '--train_file train.txt'}) == 'text'
+
+    check_tool = _load_tool('check_onnx_step')
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16', raising=False)
+    monkeypatch.setattr(sys, 'argv', ['check_onnx_step.py', str(tmp_path / 'missing'), str(tmp_path / 'data.parquet')])
+    with pytest.raises(FileNotFoundError):
+        check_tool.main()
+    assert INPUT_EMBEDDINGS.get('static_small16') == INPUT_VARIANTS['static_small16']

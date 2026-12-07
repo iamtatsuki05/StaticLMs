@@ -83,23 +83,25 @@ def main(argv: list[str] | None = None) -> None:
         )
         blocks = 0
         iterator = iter(stream)
-        start = time.monotonic()
-        counting_from = None
-        first_block = None
-        largest, sampled = Memory(), 0.0
-        for _ in iterator:
-            now = time.monotonic()
-            if now - sampled >= 5:
-                largest, sampled = largest.max(Memory.now()), now
-            if first_block is None:
-                first_block = now - start
-            if counting_from is None and now - start >= args.warmup:
-                counting_from, blocks = now, 0
-            blocks += 1
-            if counting_from is not None and now - counting_from >= args.seconds:
-                break
-        seconds = time.monotonic() - (counting_from or start)
-        iterator.close()
+        try:
+            start = time.monotonic()
+            counting_from = None
+            first_block = None
+            largest, sampled = Memory(), 0.0
+            for _ in iterator:
+                now = time.monotonic()
+                if now - sampled >= 5:
+                    largest, sampled = largest.max(Memory.now()), now
+                if first_block is None:
+                    first_block = now - start
+                if counting_from is None and now - start >= args.warmup:
+                    counting_from, blocks = now, 0
+                blocks += 1
+                if counting_from is not None and now - counting_from >= args.seconds:
+                    break
+            seconds = time.monotonic() - (counting_from or start)
+        finally:
+            iterator.close()
         result = {
             'sources': len(built),
             'files': sum(len(source.files) for source in built),

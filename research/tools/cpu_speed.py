@@ -52,6 +52,8 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from staticlm_research.onnx_step import check_finite_scores, dev_blocks, ort_session, quantize_output_onnx
+
 CONTEXT = 2048
 """Tokens of the longest prompt plus generation: the context the models were trained at."""
 SIZES = {'S0': (128, 2), 'S2': (256, 4), 'S4': (384, 6), 'S5': (512, 8), 'S7': (768, 12)}
@@ -282,12 +284,6 @@ class RecurrentRunner:
         return logits
 
 
-def checked(scores: np.ndarray) -> np.ndarray:
-    if not np.isfinite(scores).all():
-        raise ValueError('the graph gave a score that is not finite')
-    return scores
-
-
 def decode_pass(runner: Runner, ids: np.ndarray) -> tuple[list[float], list[float]]:
     """`ids` `(1, T)` fed one at a time from the empty state: per step the seconds of the call, and of the call and
     the argmax over its scores (the token is chosen and discarded: the next id is the given one)."""
@@ -302,7 +298,7 @@ def decode_pass(runner: Runner, ids: np.ndarray) -> tuple[list[float], list[floa
         end = time.perf_counter()
         steps.append(called - start)
         tokens.append(end - start)
-    checked(scores)
+    check_finite_scores(scores)
     return steps, tokens
 
 
@@ -403,10 +399,8 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     """Export the RWKV-7 graphs of the model in `directory` that are missing, and check them: the float step against
     PyTorch, and in every precision the prompt read by chunks or by the body step against the prompt read by the step
     graph alone."""
-    import onnxruntime as ort
     import torch
     from mixer_step_onnx import check, export_step
-    from recurrent_step_onnx import quantize_output
     from transformers import AutoModelForCausalLM
 
     from staticlm.backend.recurrent_onnx import export_graph
@@ -430,7 +424,8 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
             graph_path(directory, 'int8-linear', kind),
         )
         if kind != 'body' and (stale or not output_path.exists()):
-            quantize_output(float_path, output_path, model.config.vocab_size)
+            node, shape = quantize_output_onnx(float_path, output_path, model.config.vocab_size)
+            print(f'quantized node {node}, int8 matrix {shape}')
         if stale or not linear_path.exists():
             checks[f'{kind}_int8_linear_matrices'] = quantize_linear(float_path, linear_path)
     onnx_ce, torch_ce = check(model, step, graph_path(directory, 'float', 'step'), blocks)
@@ -440,11 +435,7 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     # Two calls of 64, one of 16 and 5 tokens, then one more step.
     prompt, following = blocks[:1, :149], blocks[:1, 149:150]
     for graph in GRAPHS:
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
-        sessions = {
-            kind: ort.InferenceSession(str(graph_path(directory, graph, kind)), options) for kind in RECURRENT_GRAPHS
-        }
+        sessions = {kind: ort_session(graph_path(directory, graph, kind), 1) for kind in RECURRENT_GRAPHS}
         chunks = {n: sessions[f'chunk{n}'] for n in CHUNK_CALLS}
         stepwise = RecurrentRunner(sessions['step'])
         expected = stepwise.prompt(prompt), stepwise.step(following)
@@ -495,7 +486,6 @@ def file_sizes(directory: Path, model: str) -> dict[str, float]:
 
 def build(args: argparse.Namespace) -> None:
     import pyarrow.parquet as pq
-    from recurrent_step_onnx import dev_blocks
     from transformers import AutoTokenizer
 
     import staticlm_research  # noqa: F401 (registers the research bodies)
@@ -562,13 +552,10 @@ def open_entries(
     root: Path, size: str, threads: int, names: Sequence[str] = (), graphs: Sequence[str] = GRAPHS
 ) -> dict[str, tuple[Runner, str, str]]:
     """Per entry `<name>|<graph>|<mode>`: its runner, mode and graph."""
-    import onnxruntime as ort
-
     from staticlm.backend.onnx import OnnxBackend
-    from staticlm_research.step_time import session_options
 
     def session(path: Path) -> Any:
-        return ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
+        return ort_session(path, threads)
 
     entries: dict[str, tuple[Runner, str, str]] = {}
     for directory in sorted((root / 'models').glob(f'*_{size}')):
@@ -764,7 +751,6 @@ def tables_command(args: argparse.Namespace) -> None:
     cross-entropy of each over `--blocks` blocks of 512 and its change from float32 (mean and standard error over the
     blocks)."""
     import pyarrow.parquet as pq
-    from recurrent_step_onnx import dev_blocks
     from transformers import AutoTokenizer
 
     from staticlm_research import ort_probe

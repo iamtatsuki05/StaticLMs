@@ -26,6 +26,7 @@ from transformers import AutoConfig
 
 import staticlm_research  # noqa: F401 (registers the research bodies)
 from staticlm import StaticLMForCausalLM
+from staticlm_research import input_variants
 
 VOCAB, STATIC_DIM, BATCH, BLOCK = 29528, 256, 128, 512
 
@@ -97,6 +98,7 @@ def main() -> None:
     parser.add_argument('--no_compile', action='store_true')
     parser.add_argument('--output')
     args = parser.parse_args()
+    input_variants.register()
     device = torch.cuda.get_device_name()
     rows = []
     for spec in args.models:

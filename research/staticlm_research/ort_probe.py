@@ -60,27 +60,69 @@ def prompt_feed(session: Any, ids: np.ndarray) -> dict[str, np.ndarray]:
     }
 
 
-def decode_states(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
-    """`decode` for a step graph whose inputs are `input_ids` and states that it returns whole (`state.<i>`, the
-    research package's recurrent step graphs)."""
-    names = [i.name for i in session.get_inputs()[1:]]
-    states = [np.zeros((ids.shape[0], *i.shape[1:]), dtype=np.float32) for i in session.get_inputs()[1:]]
+def decode_recurrent_states(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
+    """`decode` for a `RecurrentStep` graph whose inputs are `input_ids` and `states` `(L, S, B, H)`."""
+    state_input = session.get_inputs()[1]
+    layers, slots, _, hidden = state_input.shape
+    states = np.zeros((int(layers), int(slots), ids.shape[0], int(hidden)), dtype=np.float32)
     scores = np.empty(0, dtype=np.float32)
     for t in range(ids.shape[1]):
-        scores, *states = session.run(None, {'input_ids': ids[:, t : t + 1]} | dict(zip(names, states, strict=True)))
-    return scores, sum(state.nbytes for state in states)
+        scores, states = session.run(None, {'input_ids': ids[:, t : t + 1], 'states': states})
+    return scores, int(states.nbytes)
+
+
+def decode_states(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
+    """`decode` for a step graph whose inputs are `input_ids`, optional `past_bias`, and `state.<i>` buffers."""
+    batch, length = ids.shape
+    inputs = session.get_inputs()
+    has_bias = len(inputs) > 1 and inputs[1].name == 'past_bias'
+    state_inputs = inputs[2:] if has_bias else inputs[1:]
+    cache_flags = [len(i.shape) == 4 and not isinstance(i.shape[2], int) for i in state_inputs]
+    states = [
+        np.zeros((batch, int(i.shape[1]), length, int(i.shape[3])), dtype=np.float32)
+        if is_cache
+        else np.zeros((batch, *(int(d) for d in i.shape[1:])), dtype=np.float32)
+        for i, is_cache in zip(state_inputs, cache_flags, strict=True)
+    ]
+    bias = np.full((batch, length), -np.inf, dtype=np.float32) if has_bias else None
+    names = [i.name for i in state_inputs]
+    scores = np.empty(0, dtype=np.float32)
+    for t in range(length):
+        feed: dict[str, np.ndarray] = {'input_ids': ids[:, t : t + 1]}
+        if bias is not None:
+            feed['past_bias'] = bias
+        feed |= dict(zip(names, states, strict=True))
+        scores, *new = session.run(None, feed)
+        for idx, (rows, is_cache) in enumerate(zip(new, cache_flags, strict=True)):
+            if is_cache:
+                states[idx][:, :, t : t + 1] = rows
+            else:
+                states[idx] = rows
+        if bias is not None:
+            bias[:, t] = 0
+    return scores, sum(int(state.nbytes) for state in states)
 
 
 def decode(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
-    """Feed `ids` one position at a time; return the scores after the last and the bytes of the cache (of the states
-    of a recurrent step graph, `decode_states`)."""
-    if [i.name for i in session.get_inputs()[1:2]] == ['state.0']:
-        return decode_states(session, ids)
+    """Feed `ids` one position at a time; return the scores after the last and the bytes of the cache or states."""
+    names = [i.name for i in session.get_inputs()]
+    if names == ['input_ids', 'states']:
+        return decode_recurrent_states(session, ids)
+    if names[:1] == ['input_ids']:
+        rest = names[2:] if names[1:2] == ['past_bias'] else names[1:]
+        if rest and all(name.startswith('state.') for name in rest):
+            return decode_states(session, ids)
+    if not (
+        names[:4] == ['input_ids', 'position_ids', 'past_bias', 'new_bias']
+        and names[4:]
+        and all(name.startswith('past.') for name in names[4:])
+    ):
+        raise ValueError(f'unrecognized ONNX step graph inputs: {names}')
     batch, length = ids.shape
     states = empty_states(session, batch, length)
     bias = np.full((batch, length), -np.inf, dtype=np.float32)
     new_bias = np.zeros((batch, 1, 1), dtype=np.float32)
-    names = list(states)
+    state_names = list(states)
     scores = np.empty(0, dtype=np.float32)
     for t in range(length):
         feed = {
@@ -90,7 +132,7 @@ def decode(session: Any, ids: np.ndarray) -> tuple[np.ndarray, int]:
             'new_bias': new_bias,
         }
         scores, *new = session.run(None, feed | states)
-        for name, rows in zip(names, new, strict=True):
+        for name, rows in zip(state_names, new, strict=True):
             if name.endswith('.conv'):
                 states[name] = rows
             else:
