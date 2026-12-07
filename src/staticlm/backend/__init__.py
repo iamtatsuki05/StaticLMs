@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from huggingface_hub.errors import StrictDataclassClassValidationError
+from transformers import AutoConfig
+
 from staticlm.backend.onnx import (
     OnnxBackend,
     QuantizedLayers,
@@ -108,6 +111,15 @@ def saved_onnx_family(
 def onnx_export_refusal(config_or_text_config: Any) -> str | None:
     """Return why `export_onnx_model` refuses `config_or_text_config`, or `None` when ONNX export is supported."""
     text_config = _text_config(config_or_text_config)
+    if isinstance(text_config, dict):
+        model_type = text_config.get('model_type')
+        if isinstance(model_type, str):
+            try:
+                text_config = AutoConfig.for_model(
+                    model_type, **{k: v for k, v in text_config.items() if k != 'model_type'}
+                )
+            except (KeyError, TypeError, ValueError, StrictDataclassClassValidationError):
+                pass
     return onnx_family(text_config).refusal(text_config)
 
 

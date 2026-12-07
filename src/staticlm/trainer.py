@@ -177,6 +177,19 @@ def reseed(generator: torch.Generator, *key: int) -> torch.Generator:
     return generator.manual_seed(int(np.random.SeedSequence(key).generate_state(1, np.uint64)[0]))
 
 
+class MicroBatchCounter:
+    """Per-step zero-based micro-batch index counter that resets whenever `global_step` advances."""
+
+    def __init__(self) -> None:
+        self._step = -1
+        self._index = 0
+
+    def next(self, global_step: int) -> int:
+        self._index = self._index + 1 if global_step == self._step else 0
+        self._step = global_step
+        return self._index
+
+
 def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     """The attention a training run takes: the attention implementation by the name a user selects it with (`eager`,
     `sdpa`, ...), and whether a batch of full blocks reaches it without a mask, which lets SDPA take its flash kernel
@@ -395,8 +408,7 @@ class StaticLMTrainer(Trainer):
         self.card_datasets = card_datasets
         self._unmasked: tuple[Callable[..., Any], DataCollatorForLanguageModeling] | None = None
         self.mask_generator = torch.Generator(device=self.args.device)
-        self._micro_batch_step, self._micro_batch = -1, 0
-        self._in_training_step = False
+        self._micro_batches = MicroBatchCounter()
         self._rng_state_after_first_batches: str | None = None
         self.token_counter = InputTokenCounter()
         self.add_callback(self.token_counter)
@@ -691,18 +703,6 @@ class StaticLMTrainer(Trainer):
             inputs = {**inputs, 'return_logits': False}
         return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
 
-    def _advance_micro_batch(self) -> int:
-        step = self.state.global_step
-        self._micro_batch = self._micro_batch + 1 if step == self._micro_batch_step else 0
-        self._micro_batch_step = step
-        return self._micro_batch
-
-    def next_micro_batch_seed(self, base_seed: int | None = None) -> int:
-        """Return a deterministic `(base_seed, global_step, micro_batch)` seed for the current micro-batch."""
-        micro = self._micro_batch if self._in_training_step else self._advance_micro_batch()
-        seed = self.args.seed if base_seed is None else base_seed
-        return seed * 1_000_003 + self.state.global_step * 1_009 + micro
-
     def training_step(
         self,
         model: nn.Module,
@@ -711,12 +711,8 @@ class StaticLMTrainer(Trainer):
     ) -> torch.Tensor:
         if self.args.include_num_input_tokens_seen == 'no':
             self.token_counter.add(inputs)
-        self._reseed_masks(self._advance_micro_batch(), 1)
-        self._in_training_step = True
-        try:
-            return super().training_step(model, inputs, num_items_in_batch)
-        finally:
-            self._in_training_step = False
+        self._reseed_masks(self._micro_batches.next(self.state.global_step), 1)
+        return super().training_step(model, inputs, num_items_in_batch)
 
     def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:
         # trainer_state.json, saved with the checkpoint, holds the count a resume continues from.

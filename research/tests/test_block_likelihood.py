@@ -141,6 +141,11 @@ def test_the_harness_keeps_no_context_when_the_continuation_fills_the_trained_le
     ((loglikelihood, _),) = harness.loglikelihood([SimpleNamespace(args=('w2 w3', ' w4 w5'))])
 
     assert loglikelihood == pytest.approx(-sum(next_token_nll(model, [9, 10])), abs=1e-4)
+    assert harness.pairs == 1 and harness.truncated == 1
+
+    ((empty_ll, _),) = harness.loglikelihood([SimpleNamespace(args=('', 'w4'))])
+    assert empty_ll == pytest.approx(-next_token_nll(model, [2, 9])[1], abs=1e-4)
+    assert harness.pairs == 2 and harness.truncated == 1
 
 
 def test_the_harness_refuses_a_continuation_longer_than_the_trained_length(tmp_path: Path) -> None:

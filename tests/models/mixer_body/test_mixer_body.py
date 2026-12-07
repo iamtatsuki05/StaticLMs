@@ -389,3 +389,33 @@ def test_make_cache_checks_whether_all_mixers_are_rwkv7(monkeypatch: pytest.Monk
     monkeypatch.setattr(body.layers[0], 'mixer', torch.nn.Identity())
     assert body.make_cache() is None
     assert model.model.make_cache() is None
+
+
+def test_float64_preserves_state_dtype_and_default_float64_runs() -> None:
+    model = _random_model().double().eval()
+    ids = torch.randint(0, V, (2, CHUNK + 3))
+    with torch.no_grad():
+        uncached = model(ids).logits
+        cache = model.model.make_cache()
+        assert isinstance(cache, MixerCache)
+        _ = model(ids[:, : CHUNK + 1], cache=cache, use_cache=True)
+        assert cache.states is not None and cache.states[0][1].dtype == torch.float64
+        _ = model(ids[:, CHUNK + 1 : CHUNK + 2], cache=cache, use_cache=True)
+        assert cache.states is not None and cache.states[0][1].dtype == torch.float64
+
+        stepper = MixerStep(model)
+        states = stepper.initial_states(2)
+        stepped = []
+        for t in range(ids.shape[1]):
+            out = stepper(ids[:, t : t + 1], *states)
+            stepped.append(out[0])
+            states = list(out[1:])
+        torch.testing.assert_close(uncached, torch.stack(stepped, 1), rtol=1e-12, atol=1e-12)
+
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        with torch.no_grad():
+            assert model(ids).logits.dtype == torch.float64
+    finally:
+        torch.set_default_dtype(previous)

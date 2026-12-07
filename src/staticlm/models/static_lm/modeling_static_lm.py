@@ -404,7 +404,7 @@ OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
 }
 """Registry mapping `StaticLMConfig.output_embedding` names to `OutputSpec` definitions."""
 
-BODY_LAYER_KINDS: dict[str, str] = {'mixer_body': 'mixers'}
+BODY_LAYER_KINDS: dict[str, str] = {}
 """Maps `text_config.model_type` to the config attribute listing per-layer block kinds when not `layer_types`."""
 
 
@@ -615,11 +615,17 @@ def _uses_attention_functions(text_model: nn.Module) -> bool:
     return False
 
 
+def _has_sliding_window(text_config: Any) -> bool:
+    return getattr(text_config, 'sliding_window', None) is not None and not isinstance(
+        getattr(type(text_config), 'sliding_window', None), property
+    )
+
+
 def _full_blocks_need_no_mask(text_config: Any) -> bool:
     layer_types = getattr(text_config, 'layer_types', None)
     if layer_types is not None and not set(layer_types) <= FULL_BLOCK_LAYER_TYPES:
         return False
-    return getattr(text_config, 'sliding_window', None) is None
+    return not _has_sliding_window(text_config)
 
 
 def _requested_attn_names(attn_implementation: str | dict[str, Any] | None) -> set[str | None]:
@@ -1081,7 +1087,10 @@ class StaticLMModel(StaticLMPreTrainedModel):
         maker = getattr(self.text_model, 'make_cache', None)
         if maker is not None:
             return cast(Cache | None, maker())
-        if self.text_model.config.model_type in OWN_CACHE_MODEL_TYPES:
+        text_config = self.text_model.config
+        if text_config.model_type in OWN_CACHE_MODEL_TYPES:
+            return None
+        if text_config.model_type == 'lfm2' and 'full_attention' not in getattr(text_config, 'layer_types', ()):
             return None
         return DynamicCache(config=self.config)
 
@@ -1104,10 +1113,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
         text_config = self.config.get_text_config()
         layer_types = getattr(text_config, 'layer_types', None)
         windowed = sorted(set(layer_types) - {'full_attention'}) if layer_types is not None else []
-        has_sliding_window = getattr(text_config, 'sliding_window', None) is not None and not isinstance(
-            getattr(type(text_config), 'sliding_window', None), property
-        )
-        if not windowed and has_sliding_window:
+        if not windowed and _has_sliding_window(text_config):
             windowed = ['sliding_window']
         if windowed:
             raise ValueError(

@@ -225,13 +225,14 @@ def test_remote_unit_reads_fail_immediately_on_data_errors_without_retrying(
 
     sources._start_worker(tokenizer, 8, True, None, (10, 1024), frozenset(), footers=2)
     try:
-        with pytest.raises(pa.ArrowInvalid):
-            sources._unit_blocks(f'simplecache::file://{bad_parquet}', False, 0)
         with pytest.raises(sources.SourceDataError, match='must hold strings'):
             sources._unit_blocks(f'simplecache::file://{non_string}', False, 0)
+        assert sleeps == []
+        with pytest.raises(pa.ArrowInvalid):
+            sources._unit_blocks(f'simplecache::file://{bad_parquet}', False, 0)
+        assert sleeps == [2.0]
     finally:
         sources._WORKER = None
-    assert sleeps == []
 
 
 def test_source_stream_supports_vocabularies_above_uint16(tmp_path: Path) -> None:

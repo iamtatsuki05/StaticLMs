@@ -52,6 +52,7 @@ def sessions(tmp_path: Path, model: StaticLMForCausalLM, lengths: tuple[int, ...
     return ort.InferenceSession(str(tmp_path / 'step.onnx')), chunks
 
 
+@pytest.mark.timeout(300)
 def test_a_prompt_read_in_chunks_scores_and_continues_as_one_read_token_by_token(tmp_path: Path) -> None:
     onnx_extra()
     model = tiny_rwkv7()

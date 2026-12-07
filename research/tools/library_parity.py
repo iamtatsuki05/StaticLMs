@@ -96,7 +96,7 @@ def first_block_prompt(data: str, model_dir: Path, length: int) -> np.ndarray:
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     ids: list[int] = []
     for text in pq.read_table(data, columns=['text']).column('text').to_pylist():
-        if text.strip():
+        if isinstance(text, str) and text.strip():
             ids += tokenizer(text, add_special_tokens=True)['input_ids']
         if len(ids) >= length:
             return np.asarray([ids[:length]], dtype=np.int64)
@@ -105,16 +105,31 @@ def first_block_prompt(data: str, model_dir: Path, length: int) -> np.ndarray:
 
 def main() -> None:
     args = parse()
+    import sys
+
+    for root in (
+        Path(__file__).resolve().parent,
+        Path(__file__).resolve().parents[1],
+        Path(__file__).resolve().parents[2] / 'src',
+    ):
+        if root.is_dir() and str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+
     from cpu_speed import generate
 
     from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
-    from staticlm.backend.onnx import QUANTIZED_FROM_KEY
+    from staticlm.backend.onnx import QUANTIZED_FROM_KEY, _weights_sha256
+    from staticlm_research import input_variants
+
+    input_variants.register()
 
     config_path = args.model / 'onnx' / 'export_config.json'
-    recorded = json.loads(config_path.read_text()).get('sha256', {}) if config_path.exists() else {}
-    if 'weights.bin' not in recorded:
+    export_config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    recorded = export_config.get('sha256', {})
+    stale = bool(export_config) and export_config.get('weights_sha256') != _weights_sha256(str(args.model), None, None)
+    if stale or 'weights.bin' not in recorded:
         export_onnx_model(str(args.model))
-    if args.quantize and 'weights_qint8_output.bin' not in recorded:
+    if args.quantize and (stale or 'weights_qint8_output.bin' not in recorded):
         export_dynamic_quantized_onnx_model(str(args.model), layers=args.quantize)
 
     prompt = first_block_prompt(args.data, args.model, args.prompt)

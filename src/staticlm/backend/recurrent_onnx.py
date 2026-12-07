@@ -8,7 +8,6 @@ or larger are deduplicated by SHA-256 into page-aligned `weights.bin`, and `expo
 verified on load.
 """
 
-import copy
 import hashlib
 import json
 import logging
@@ -28,10 +27,13 @@ from staticlm.backend.onnx import (
     ONNX_DIR,
     ONNX_OPSET,
     QuantizedLayers,
+    _cfg_attr,
     _check_export_config,
     _check_export_size_and_deps,
+    _cpu_float_model,
     _download,
     _import_onnxruntime,
+    _load_for_export,
     _make_session_options,
     _optional_file,
     _weights_sha256,
@@ -66,27 +68,12 @@ def _files(quantize: QuantizedLayers | None) -> dict[str, str]:
     return {graph: f'{graph}{suffix}.onnx' for graph in GRAPHS} | {'weights': f'weights{suffix}.bin'}
 
 
-def is_recurrent(config: Any) -> bool:
-    """Whether a `StaticLMConfig`'s body runs on `RecurrentOnnxBackend`."""
-    return bool(config.get_text_config().model_type == MixerBody.config_class.model_type)
-
-
-def saved_is_recurrent(model_name_or_path: str, revision: str | None, token: str | bool | None) -> bool:
-    """Whether the saved model's `config.json`, local or on the Hub, names the body `is_recurrent` names; read as
-    JSON, so that a Hub model is asked for that one file."""
-    path = _optional_file(model_name_or_path, 'config.json', revision, token)
-    if path is None:
-        return False
-    text_config = json.loads(path.read_text()).get('text_config') or {}
-    return bool(text_config.get('model_type') == MixerBody.config_class.model_type)
-
-
 def recurrent_onnx_refusal(text_config: Any) -> str | None:
     """Why `export_onnx_model` does not export a `mixer_body` of `text_config`, or `None` when it does."""
-    model_type = getattr(text_config, 'model_type', None)
+    model_type = _cfg_attr(text_config, 'model_type')
     if model_type != MixerBody.config_class.model_type:
         return f'the recurrent export writes a mixer_body, not {model_type!r}'
-    mixers = getattr(text_config, 'mixers', None) or []
+    mixers = _cfg_attr(text_config, 'mixers') or []
     if not mixers or any(kind != 'rwkv7' for kind in mixers):
         return f'the recurrent export writes rwkv7 mixers only, not {mixers}'
     return None
@@ -338,7 +325,7 @@ class RecurrentOnnxBackend:
             else:
                 if not export:
                     logger.warning(f'No ONNX export found in {model_name_or_path!r}. Exporting the model to ONNX.')
-                model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+                model = _load_for_export(model_name_or_path, revision=revision, token=token)
                 export_recurrent(model, Path(scratch.name), _weights_sha256(model_name_or_path, revision, token))
             if quantize is not None:
                 if floats is not None and not export:
@@ -437,7 +424,7 @@ def export_recurrent(model: StaticLMForCausalLM, directory: Path, weights_sha256
     refusal = recurrent_onnx_refusal(model.config.get_text_config())
     if refusal is not None:
         raise ValueError(f'{refusal}; run this model with the torch backend')
-    model = copy.deepcopy(model).cpu().float().eval()
+    model = _cpu_float_model(model)
     with tempfile.TemporaryDirectory() as scratch:
         inline = {graph: Path(scratch) / f'{graph}.inline.onnx' for graph in GRAPHS}
         for graph, path in inline.items():
@@ -557,7 +544,7 @@ def write_quantized(model_name_or_path: str, directory: Path, layers: QuantizedL
     onnx_dir = directory / ONNX_DIR
     floats = _saved_set(model_name_or_path, None, None, None)
     if floats is None:
-        model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
+        model = _load_for_export(model_name_or_path)
         export_recurrent(model, directory, _weights_sha256(model_name_or_path, None, None))
     elif floats.resolve() != onnx_dir.resolve():
         onnx_dir.mkdir(parents=True, exist_ok=True)

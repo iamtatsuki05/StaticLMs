@@ -166,15 +166,16 @@ def dplr_chunked_from(
     """
     batch, heads_count, length, _ = q.shape
     pad = -length % CHUNK
+    dtype = torch.promote_types(q.dtype, torch.float32)
     with torch.autocast(q.device.type, enabled=False):
         state = (
-            q.new_zeros(batch, heads_count, v.shape[-1], k.shape[-1], dtype=torch.float32)
+            q.new_zeros(batch, heads_count, v.shape[-1], k.shape[-1], dtype=dtype)
             if state is None
-            else state.float()
+            else state.to(dtype)
         )
         if length == 0:
-            return q.new_zeros(batch, heads_count, 0, v.shape[-1], dtype=torch.float32), state
-        inputs = (t.float() for t in (q, k, v, log_w, a, b))
+            return q.new_zeros(batch, heads_count, 0, v.shape[-1], dtype=dtype), state
+        inputs = (t.to(dtype) for t in (q, k, v, log_w, a, b))
         if pad:
             inputs = (F.pad(t, (0, 0, 0, pad)) for t in inputs)
         n = (length + pad) // CHUNK
@@ -185,7 +186,7 @@ def dplr_chunked_from(
         b_t, k_t = b * (-g).exp(), k * (-g).exp()
         strict_lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool, device=q.device).tril(-1)
         lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool, device=q.device).tril()
-        eye = torch.eye(CHUNK, device=q.device)
+        eye = torch.eye(CHUNK, dtype=dtype, device=q.device)
         ab = (a_t @ b_t.transpose(-1, -2)).masked_fill(~strict_lower, 0)
         if use_triangular_solve:
             solve = torch.linalg.solve_triangular(eye - ab, eye.expand_as(ab).contiguous(), upper=False)
@@ -272,7 +273,8 @@ def decay_init(width: int, head_dim: int, depth: float) -> torch.Tensor:
 
 def log_decay(w: torch.Tensor) -> torch.Tensor:
     """RWKV-7's decay, log w = -exp(-0.5) sigmoid(.), written as the official code soft-clamps it, in (-0.607, 0)."""
-    return -torch.exp(-F.softplus(-w.float()) - 0.5)
+    dtype = torch.promote_types(w.dtype, torch.float32)
+    return -torch.exp(-F.softplus(-w.to(dtype)) - 0.5)
 
 
 class LowRank(nn.Module):
@@ -368,12 +370,13 @@ class RWKV7(nn.Module):
     def _output(
         self, out: torch.Tensor, r: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor
     ) -> torch.Tensor:
+        gn_dtype = torch.promote_types(r.dtype, torch.float32)
         out = (
             F.group_norm(
-                out.flatten(0, -2).float(),
+                out.flatten(0, -2).to(gn_dtype),
                 self.heads,
-                self.norm.weight.float(),
-                self.norm.bias.float(),
+                self.norm.weight.to(gn_dtype),
+                self.norm.bias.to(gn_dtype),
                 self.norm.eps,
             )
             .view_as(out)

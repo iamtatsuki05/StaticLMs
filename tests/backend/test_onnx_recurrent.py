@@ -395,7 +395,16 @@ def test_recurrent_export_leaves_caller_model_untouched_and_backend_validates_in
 
     assert onnx_family(model.config).backend_cls is RecurrentOnnxBackend
     assert onnx_export_refusal(model.config) is None
-    assert onnx_export_refusal({'model_type': 'mixer_body', 'mixers': ['other']}) is not None
+    assert onnx_export_refusal({'model_type': 'mixer_body', 'mixers': ['rwkv7']}) is None
+    assert (
+        onnx_export_refusal(
+            {'model_type': 'static_lm', 'text_config': {'model_type': 'mixer_body', 'mixers': ['rwkv7']}}
+        )
+        is None
+    )
+    assert onnx_export_refusal({'model_type': 'gpt2'}) is None
+    assert 'rwkv7 mixers only' in (onnx_export_refusal({'model_type': 'mixer_body', 'mixers': ['other']}) or '')
+    assert "not 'unknown'" in (onnx_export_refusal({'model_type': 'unknown'}) or '')
 
     with pytest.raises(ValueError, match='file_name=.*4-graph set'):
         StaticLMGenerator.from_pretrained(str(exported), backend='onnx', model_kwargs={'file_name': 'custom.onnx'})

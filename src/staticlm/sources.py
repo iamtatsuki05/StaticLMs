@@ -196,14 +196,14 @@ def tokenize_rows(
     return _tokenized_unit(path, unit, tokenizer, block_size, add_special_tokens, eos, unit_rows, exclude)[0]
 
 
-def _is_text_type(field_type: pa.DataType) -> bool:
+def _is_text_type(field_type: pa.DataType, *, allow_null: bool = True) -> bool:
     if pa.types.is_dictionary(field_type):
         field_type = field_type.value_type
     return bool(
         pa.types.is_string(field_type)
         or pa.types.is_large_string(field_type)
         or pa.types.is_string_view(field_type)
-        or pa.types.is_null(field_type)
+        or (allow_null and pa.types.is_null(field_type))
     )
 
 
@@ -226,9 +226,7 @@ def _read_unit_table(path: str, unit: int, unit_rows: int, exclude: bool) -> tup
                 groups.append(group)
             start += rows
         if exclude and (
-            'id' not in names
-            or not pa.types.is_string(parquet.schema_arrow.field('id').type)
-            and not pa.types.is_large_string(parquet.schema_arrow.field('id').type)
+            'id' not in names or not _is_text_type(parquet.schema_arrow.field('id').type, allow_null=False)
         ):
             # Non-string IDs would never match string entries in `exclude` and would silently retain every row.
             raise SourceDataError(f'{path} has no string column id, so documents cannot be excluded by id')
@@ -289,7 +287,7 @@ class SourceDataError(ValueError):
     """A source's data cannot be read as asked (not a failure of the network, so not tried again)."""
 
 
-_NON_RETRYABLE_ERRORS = (SourceDataError, pa.ArrowInvalid, AttributeError, IndexError, KeyError, TypeError, ValueError)
+_NON_RETRYABLE_READ_ERRORS = (SourceDataError, AttributeError, IndexError, KeyError, TypeError, ValueError)
 
 
 def _run_with_backoff[T](
@@ -298,20 +296,29 @@ def _run_with_backoff[T](
     on_retry: Callable[[int, Exception, float], None],
     closed: threading.Event | None = None,
     on_abandoned: Callable[[Exception | None], None] | None = None,
+    *,
+    non_retryable: tuple[type[BaseException], ...] = (SourceDataError,),
+    retry_once: tuple[type[BaseException], ...] = (),
 ) -> T:
-    start, pause, attempt = time.monotonic(), 2.0, 0
+    start, pause, attempt, retry_once_seen = time.monotonic(), 2.0, 0, 0
     while True:
         if closed is not None and closed.is_set() and on_abandoned is not None:
             on_abandoned(None)
         attempt += 1
         try:
             return action()
-        except _NON_RETRYABLE_ERRORS as error:
-            if not isinstance(error, OSError):
+        except Exception as error:
+            if isinstance(error, SourceDataError):
+                raise
+            # json.JSONDecodeError subclasses ValueError (e.g. a transient 502 HTML page on Hub metadata); truncated
+            # HTTP Range responses can raise pa.ArrowInvalid once, whereas corrupt files repeat on the second try.
+            if isinstance(error, retry_once):
+                retry_once_seen += 1
+                if retry_once_seen >= 2:
+                    raise
+            elif isinstance(error, non_retryable) and not isinstance(error, (OSError, json.JSONDecodeError)):
                 raise
             err: Exception = error
-        except Exception as error:  # noqa: BLE001
-            err = error
         if closed is not None and closed.is_set() and on_abandoned is not None:
             on_abandoned(err)
         waited = time.monotonic() - start
@@ -337,6 +344,8 @@ def _retried[T](what: str, read: Callable[[], T], closed: threading.Event | None
             flush=True,
         ),
         closed=closed,
+        non_retryable=_NON_RETRYABLE_READ_ERRORS,
+        retry_once=(pa.ArrowInvalid,),
     )
 
 

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Self, cast, get_args
+from weakref import WeakSet
 
 import httpx2
 import numpy as np
@@ -175,34 +176,43 @@ def _layer_states(text_config: Any) -> list[tuple[str, ...]]:
     return [('key', 'value')] * text_config.num_hidden_layers
 
 
+def _cfg_attr(text_config: Any, name: str, default: Any = None) -> Any:
+    if isinstance(text_config, dict):
+        return text_config.get(name, default)
+    return getattr(text_config, name, default)
+
+
 def transformer_onnx_refusal(text_config: Any) -> str | None:
     """Why `export_onnx_model` does not export a Transformer of `text_config`, or `None` when it does."""
-    if text_config.model_type == 'mixer_body':
+    model_type = _cfg_attr(text_config, 'model_type')
+    if model_type == 'mixer_body':
         return (
             'OnnxBackend runs a Transformer; a mixer_body runs on RecurrentOnnxBackend, which '
             "StaticLMGenerator.from_pretrained(..., backend='onnx') picks for it"
         )
-    if text_config.model_type not in ('gpt2', 'llama', 'lfm2'):
-        return f'export_onnx_model exports a GPT-2, Llama or LFM2 Transformer, not {text_config.model_type!r}'
-    if text_config.model_type == 'lfm2' and 'full_attention' not in text_config.layer_types:
+    if model_type not in ('gpt2', 'llama', 'lfm2'):
+        return f'export_onnx_model exports a GPT-2, Llama or LFM2 Transformer, not {model_type!r}'
+    layer_types = _cfg_attr(text_config, 'layer_types')
+    if model_type == 'lfm2' and (layer_types is None or 'full_attention' not in layer_types):
         return (
             f'export_onnx_model does not export an LFM2 without an attention layer (layer_types: '
-            f'{text_config.layer_types}): transformers cannot run it with a cache, against which the export is checked'
+            f'{layer_types}): transformers cannot run it with a cache, against which the export is checked'
         )
-    if getattr(text_config, 'add_cross_attention', False):
+    if _cfg_attr(text_config, 'add_cross_attention', False):
         return 'export_onnx_model does not export a GPT-2 with cross-attention (add_cross_attention)'
     # transformers reads these where it builds the attention mask and the cache, which the step replaces.
     unsupported = []
-    if getattr(text_config, 'is_causal', True) is False:
-        unsupported.append(f'attends in both directions (is_causal: {text_config.is_causal})')
-    if getattr(text_config, 'sliding_window', None) is not None:
-        unsupported.append(f'attends within a window (sliding_window: {text_config.sliding_window})')
-    layer_types = getattr(text_config, 'layer_types', None)
+    is_causal = _cfg_attr(text_config, 'is_causal', True)
+    if is_causal is False:
+        unsupported.append(f'attends in both directions (is_causal: {is_causal})')
+    sliding_window = _cfg_attr(text_config, 'sliding_window')
+    if sliding_window is not None:
+        unsupported.append(f'attends within a window (sliding_window: {sliding_window})')
     # The layers of an LFM2 are short convolutions or full attention.
-    written = {'full_attention', 'conv'} if text_config.model_type == 'lfm2' else {'full_attention'}
+    written = {'full_attention', 'conv'} if model_type == 'lfm2' else {'full_attention'}
     if layer_types is not None and not set(layer_types) <= written:
         unsupported.append(f'attends within a window (layer_types: {layer_types})')
-    if (getattr(text_config, 'rope_parameters', None) or {}).get('rope_type') == 'dynamic':
+    if (_cfg_attr(text_config, 'rope_parameters') or {}).get('rope_type') == 'dynamic':
         unsupported.append(
             "uses a rotary embedding of rope_type 'dynamic', whose frequencies change with the input's length"
         )
@@ -211,6 +221,14 @@ def transformer_onnx_refusal(text_config: Any) -> str | None:
             f'export_onnx_model writes a step of full causal attention, but the Transformer {"; ".join(unsupported)}'
         )
     return None
+
+
+def _check_step_refusal(text_config: Any) -> None:
+    refusal = transformer_onnx_refusal(text_config)
+    if refusal is not None:
+        if getattr(text_config, 'model_type', None) == 'mixer_body':
+            raise ValueError(refusal)
+        raise ValueError(f'{refusal}; run this model with the torch backend')
 
 
 class _Step(torch.nn.Module):
@@ -235,12 +253,7 @@ class _Step(torch.nn.Module):
 
     def __init__(self, model: StaticLMForCausalLM, chosen: bool) -> None:
         super().__init__()
-        text_config = model.config.get_text_config()
-        refusal = transformer_onnx_refusal(text_config)
-        if refusal is not None:
-            if text_config.model_type == 'mixer_body':
-                raise ValueError(refusal)
-            raise ValueError(f'{refusal}; run this model with the torch backend')
+        _check_step_refusal(model.config.get_text_config())
         self.model = model
         self.chosen = chosen
 
@@ -405,6 +418,42 @@ def _cache_names(prefix: str, states: list[tuple[str, ...]]) -> list[str]:
     return [f'{prefix}.{layer}.{kind}' for layer, kinds in enumerate(states) for kind in kinds]
 
 
+_OWNED_FOR_EXPORT: WeakSet[StaticLMForCausalLM] = WeakSet()
+
+
+def _load_for_export(
+    model_name_or_path: str, revision: str | None = None, token: str | bool | None = None
+) -> StaticLMForCausalLM:
+    model = StaticLMForCausalLM.from_pretrained(
+        model_name_or_path, revision=revision, token=token, dtype=torch.float32
+    )
+    if isinstance(model, StaticLMForCausalLM):
+        _OWNED_FOR_EXPORT.add(model)
+    return model
+
+
+def _cpu_float_model(model: StaticLMForCausalLM) -> StaticLMForCausalLM:
+    """Prepare `model` on CPU in `float32` eval mode; copies caller-owned models directly to CPU `float32` via a seeded
+    `deepcopy` memo so shared weights stay aliased without duplicating accelerator VRAM, while reusing models loaded by
+    `_load_for_export` in place."""
+    if model in _OWNED_FOR_EXPORT:
+        _OWNED_FOR_EXPORT.discard(model)
+        return model.cpu().float().eval()
+    memo: dict[int, Any] = {}
+    for module in model.modules():
+        for parameter in module._parameters.values():
+            if parameter is not None and id(parameter) not in memo:
+                dtype = torch.float32 if parameter.is_floating_point() else parameter.dtype
+                memo[id(parameter)] = torch.nn.Parameter(
+                    parameter.detach().to(device='cpu', dtype=dtype), requires_grad=parameter.requires_grad
+                )
+        for buffer in module._buffers.values():
+            if buffer is not None and id(buffer) not in memo:
+                dtype = torch.float32 if buffer.is_floating_point() else buffer.dtype
+                memo[id(buffer)] = buffer.detach().to(device='cpu', dtype=dtype)
+    return copy.deepcopy(model, memo).float().eval()
+
+
 def _export(
     model: StaticLMForCausalLM, directory: Path, weights_sha256: str | None, scores: ScoredPositions = 'last'
 ) -> Path:
@@ -415,8 +464,8 @@ def _export(
     which positions the graph scores (`_Step`).
     """
     _check_export_size_and_deps(model)
-    _ = _ChosenStep(model) if scores == 'chosen' else _DecodeStep(model)
-    model = copy.deepcopy(model).cpu().float().eval()
+    _check_step_refusal(model.config.get_text_config())
+    model = _cpu_float_model(model)
     step = (_ChosenStep(model) if scores == 'chosen' else _DecodeStep(model)).eval()
     text_config = model.config.get_text_config()
     states = _layer_states(text_config)
@@ -522,7 +571,7 @@ def export_onnx_model(
 
     def write(directory: Path) -> None:
         weights_sha256 = _weights_sha256(model_name_or_path, None, None)
-        model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
+        model = _load_for_export(model_name_or_path)
         onnx_family(model.config).export(model, directory, weights_sha256, scores)
 
     _write_or_push(model_name_or_path, push_to_hub, create_pr, write, 'Add the model exported to ONNX')
@@ -847,7 +896,7 @@ class OnnxBackend:
             logger.warning(f'No {file_name!r} found in {model_name_or_path!r}. {doing}.')
         with tempfile.TemporaryDirectory() as directory:
             if quantize is None:
-                model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+                model = _load_for_export(model_name_or_path, revision=revision, token=token)
                 path = _export(model, Path(directory), None)
             else:
                 # Imported here: staticlm.backend.quantize imports this module.
@@ -896,7 +945,13 @@ class OnnxBackend:
         if position_ids.shape != input_ids.shape:
             raise ValueError(f'position_ids shape {position_ids.shape} must match input_ids shape {input_ids.shape}')
         batch, length = input_ids.shape
-        keep = np.ones((batch, length), dtype=bool) if attention_mask is None else np.asarray(attention_mask) == 1
+        if attention_mask is None:
+            keep = np.ones((batch, length), dtype=bool)
+        else:
+            mask = np.asarray(attention_mask)
+            if mask.shape != input_ids.shape:
+                raise ValueError(f'attention_mask shape {mask.shape} must match input_ids shape {input_ids.shape}')
+            keep = mask == 1
         if any(self._conv) and not keep.all():
             raise ValueError(
                 'attention_mask pads a position, but the model has short convolutions, which read every position of '
@@ -955,9 +1010,14 @@ class OnnxBackend:
         if position_ids.shape != input_ids.shape:
             raise ValueError(f'position_ids shape {position_ids.shape} must match input_ids shape {input_ids.shape}')
         batch, length = input_ids.shape
-        commit = length if commit is None else commit
-        if not 0 <= commit <= length:
-            raise ValueError(f'commit must be 0 to {length}, the new positions, not {commit}')
+        if commit is None:
+            commit_count = length
+        elif isinstance(commit, bool) or not isinstance(commit, (int, np.integer)):
+            raise ValueError(f'commit must be an integer, got {commit!r}')
+        else:
+            commit_count = int(commit)
+        if not 0 <= commit_count <= length:
+            raise ValueError(f'commit must be 0 to {length}, the new positions, not {commit_count}')
         if positions is None:
             positions = np.full((batch, 1), length - 1, dtype=np.int64)
         else:
@@ -970,21 +1030,25 @@ class OnnxBackend:
             again = "export it again with export_onnx_model(..., scores='chosen')"
             if positions.shape[1] != 1 or (positions != length - 1).any():
                 raise ValueError(f'the graph scores the last position only; to score others, {again}')
-            if any(self._conv) and commit not in (0, length):
+            if any(self._conv) and commit_count not in (0, length):
                 raise ValueError(
                     "the graph returns the short convolutions' state after the last position only, so it keeps all "
-                    f'of the new positions or none; to keep {commit} of {length}, {again}'
+                    f'of the new positions or none; to keep {commit_count} of {length}, {again}'
                 )
         if new_bias is None:
             new_bias = np.where(np.tri(length, dtype=bool), np.float32(0), np.float32(-np.inf))
             new_bias = np.broadcast_to(new_bias, (batch, length, length))
         else:
             new_bias = np.asarray(new_bias, dtype=np.float32)
-            if not np.isneginf(new_bias[:, :commit, commit:]).all():
+            if new_bias.shape != (batch, length, length):
+                raise ValueError(f'new_bias must have shape {(batch, length, length)}, got shape {new_bias.shape}')
+            if not np.isneginf(new_bias[:, :commit_count, commit_count:]).all():
                 # Their keys, values and convolution states would carry the positions that are thrown away.
-                raise ValueError(f'a kept position (the first {commit}) attends to a new position that is not kept')
+                raise ValueError(
+                    f'a kept position (the first {commit_count}) attends to a new position that is not kept'
+                )
         out = self._run(input_ids, position_ids, new_bias, positions)
-        self._write(out[1:], commit, np.ones((batch, length), dtype=bool))
+        self._write(out[1:], commit_count, np.ones((batch, length), dtype=bool))
         return out[0] if self.scores_chosen else out[0][:, None]
 
     def _run(

@@ -35,9 +35,11 @@ def _truecasing() -> ModuleType:
         ('We went to', ' paris and london', ' Paris and London'),
         # WordPiece's spacing and the stripped accents stay; only the case changes.
         ('', "it ' s in zurich , isn ' t it ?", "It ' s in Zurich , isn ' t it ?"),
-        # Common abbreviations do not trigger sentence-start capitalization after their periods.
+        # Common abbreviations (including WordPiece-spaced forms) do not trigger sentence-start capitalization.
         ('', 'fruits, e.g. apples, i.e. red ones, grow here.', 'Fruits, e.g. apples, i.e. red ones, grow here.'),
+        ('', 'fruits, e. g. apples, i. e. red ones, grow here.', 'Fruits, e. g. apples, i. e. red ones, grow here.'),
         ('Fruits, e.g.', ' apples and oranges.', ' apples and oranges.'),
+        ('', 'dr. smith met mr. jones in the u. s. last may.', 'Dr. Smith met Mr. Jones in the U. S. last May.'),
     ],
 )
 def test_capital_letters_come_back_and_nothing_else_changes(prompt: str, completion: str, expected: str) -> None:
@@ -149,6 +151,23 @@ def test_abbreviations_and_lazy_loading_without_external_model(monkeypatch: pyte
 
     module = importlib.import_module('staticlm.truecasing')
     assert inits == 0
+    barrier = threading.Barrier(4)
+    results: list[str] = []
+    results_lock = threading.Lock()
+
+    def warm() -> None:
+        barrier.wait()
+        out = module.restore_case('', 'see e. g. next.')
+        with results_lock:
+            results.append(out)
+
+    workers = [threading.Thread(target=warm) for _ in range(4)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert inits == 1
+    assert results == ['See e. g. next.'] * 4
     for abbr in ('mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'sr.', 'jr.', 'vs.', 'etc.', 'e.g.', 'i.e.', 'u.s.'):
         assert module.restore_case('', f'see {abbr} next word. final sentence.') == (
             f'See {abbr} next word. Final sentence.'

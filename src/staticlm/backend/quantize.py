@@ -5,8 +5,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, get_args
 
+import torch
+
 from staticlm.backend.onnx import (
     _INSTALL,
+    _OWNED_FOR_EXPORT,
     EXPORT_CONFIG_NAME,
     ONNX_DIR,
     ONNX_FILE_NAME,
@@ -133,7 +136,11 @@ def _quantize_model(
     float_path = None if export else _optional_file(model_name_or_path, float_file, revision, token)
     if float_path is None:
         weights_sha256 = _weights_sha256(model_name_or_path, revision, token)
-        model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+        model = StaticLMForCausalLM.from_pretrained(
+            model_name_or_path, revision=revision, token=token, dtype=torch.float32
+        )
+        if isinstance(model, StaticLMForCausalLM):
+            _OWNED_FOR_EXPORT.add(model)
         float_path = _export(model, directory, weights_sha256)
     else:
         weights_sha256 = _check_export_config(model_name_or_path, float_file, revision, token).get('weights_sha256')

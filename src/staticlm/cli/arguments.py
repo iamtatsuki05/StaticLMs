@@ -480,11 +480,7 @@ class EvalArguments(BackendArguments):
         unused = [name for name in GENERATION_ARGUMENTS if getattr(self, name) != _eval_default(name)]
         if unused and self.evaluator_name_or_path is None:
             raise ValueError(f'{unused} only apply to generation, which needs evaluator_name_or_path')
-        if self.backend is not None and any(
-            getattr(self, name) != _eval_default(name)
-            for name in NOT_FOR_BACKENDS
-            if name in EvalArguments.__dataclass_fields__
-        ):
+        if self.backend is not None and self.evaluator_name_or_path is not None:
             raise ValueError('evaluator_name_or_path does not apply with backend, which generates nothing')
         super().__post_init__()
 

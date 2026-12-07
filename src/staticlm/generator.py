@@ -99,8 +99,8 @@ class TorchBackend:
             cache = _make_model_cache(self.model)
             if cache is None:
                 raise ValueError(
-                    f'{type(self.model.model.text_model).__name__} keeps its state in a cache of its own, which '
-                    'StaticLMGenerator does not build'
+                    f'{type(self.model.model.text_model).__name__} ({self.model.config.get_text_config().model_type}) '
+                    'has no decoding cache StaticLMGenerator can build; use model.generate(..., use_cache=False)'
                 )
             self._cache = cache
             self._batch_size = len(ids)

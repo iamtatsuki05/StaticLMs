@@ -285,6 +285,23 @@ def test_tokenize_into_blocks_handles_all_blank_and_nullable_rows(tokenizer: Ber
     got = list(tokenize_into_blocks(nullable, tokenizer, 5, DataArguments(overwrite_cache=True)))
     assert got == [{'input_ids': [2, 5, 6, 7, 3]}]
 
+    empty_zero_col = Dataset.from_dict({})
+    empty_blocks = tokenize_into_blocks(empty_zero_col, tokenizer, 4, DataArguments(overwrite_cache=True))
+    assert isinstance(empty_blocks, Dataset)
+    assert list(empty_blocks) == [] and empty_blocks.features == {'input_ids': List(Value('int32'), length=4)}
+    empty_packed = tokenize_into_blocks(
+        empty_zero_col, tokenizer, 4, DataArguments(packing=True, overwrite_cache=True)
+    )
+    assert isinstance(empty_packed, Dataset)
+    assert list(empty_packed) == [] and empty_packed.features == {
+        'input_ids': List(Value('int32')),
+        'seq_lengths': List(Value('int32')),
+    }
+
+    non_string = Dataset.from_dict({'id': [1, 2], 'sentence': ['w0 w1 w2 w3', 'w4 w5 w6 w7']})
+    with pytest.raises(ValueError, match="column 'id' must hold strings"):
+        tokenize_into_blocks(non_string, tokenizer, 4, DataArguments(overwrite_cache=True))
+
 
 def test_validate_token_blocks_info_checks_metadata_and_join_constraints(
     tmp_path: Path, tokenizer: BertTokenizer

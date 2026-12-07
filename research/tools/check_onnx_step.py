@@ -29,8 +29,17 @@ import pyarrow.parquet as pq
 import torch
 from transformers import AutoTokenizer
 
+for _root in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / 'src'):
+    if _root.is_dir() and str(_root) not in sys.path:
+        sys.path.insert(0, str(_root))
+
 import staticlm_research  # noqa: F401 (registers the research bodies)
-from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlm import (
+    StaticLMForCausalLM,
+    StaticLMGenerator,
+    export_dynamic_quantized_onnx_model,
+    export_onnx_model,
+)
 from staticlm.backend.onnx import OnnxBackend, QuantizedLayers
 from staticlm_research import input_variants
 from staticlm_research.onnx_step import BLOCK, dev_blocks
@@ -61,7 +70,7 @@ def main() -> None:
     status = 0
     with tempfile.TemporaryDirectory() as directory:
         for path in Path(args.model).iterdir():
-            if path.suffix == '.json' or path.name == 'model.safetensors':
+            if path.suffix in {'.json', '.safetensors'}:
                 shutil.copy(path, directory)
         export_onnx_model(directory)
         export_dynamic_quantized_onnx_model(directory, layers='output')
@@ -73,8 +82,12 @@ def main() -> None:
         }
 
         longest = max(args.prompts)
-        row = next(ids for ids in (tokenizer(t, add_special_tokens=False)['input_ids'] for t in texts)
-                   if len(ids) >= longest)  # fmt: skip
+        candidates = (
+            tokenizer(t, add_special_tokens=False)['input_ids'] for t in texts if isinstance(t, str) and t.strip()
+        )
+        row = next((ids for ids in candidates if len(ids) >= longest), None)
+        if row is None:
+            raise SystemExit(f'no text of {args.data} has {longest} tokens for the greedy check')
         for length in args.prompts:
             ids = np.asarray([row[:length]], dtype=np.int64)
             tokens = {name: g.generate(ids, max_new_tokens=args.new_tokens) for name, g in generators.items()}

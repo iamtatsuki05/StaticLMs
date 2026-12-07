@@ -128,7 +128,16 @@ def harness_class() -> type:
         def loglikelihood(self, requests: list[Any], disable_tqdm: bool = False) -> list[tuple[float, bool]]:
             out = []
             for request in requests:
-                context, continuation = self._encode_pair(*request.args)
+                context_text, continuation_text = request.args
+                if context_text == '':
+                    context = [self.prefix_token_id]
+                    continuation = self.tok_encode(continuation_text, add_special_tokens=False)
+                else:
+                    context_enc, continuation = super(StaticLMHarnessModel, self)._encode_pair(
+                        context_text, continuation_text
+                    )
+                    context = [self.prefix_token_id, *context_enc]
+                self.pairs += 1
                 # Room for the mask tokens that pad the last block: no more positions than training saw.
                 keep = self.max_length - len(continuation) - (block_diffusion_spec(self._model)[0] - 1)
                 if keep < 0:
@@ -136,6 +145,7 @@ def harness_class() -> type:
                         f'a continuation of {len(continuation)} tokens and its block padding is longer than the '
                         f'{self.max_length} positions the model was trained on'
                     )
+                self.truncated += len(context) > keep
                 context = context[max(len(context) - keep, 0) :]
                 nll = continuation_nll(self._model, context, continuation, self.draws, self.generator)
                 out.append((-nll, is_greedy(self._model, context, continuation)))

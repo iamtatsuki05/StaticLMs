@@ -61,7 +61,7 @@ For each prompt, `StaticLMTextGenerator` runs these steps in order:
 
 Calling `text_generator(prompts, ...)` returns one completion string per prompt, excluding the prompt itself, and accepts all decoding arguments of `generate` (`do_sample`, `temperature`, `top_k`, `top_p`, `eos_token_id`, `seed`). Without `preprocess` and `postprocess`, the returned strings match the manual `AutoTokenizer` and `StaticLMGenerator.generate` call at the top of this page. Both hooks must take and return `str`; returning any other type raises `TypeError` naming the function.
 
-`staticlm train` records the training start token in `config.json` as `text_start_token_id` (`null` when training texts had no leading special token), and `StaticLMTextGenerator` and `staticlm serve` read it from there. Pass `add_start_token=True` or `False` (`--add_start_token true` or `false` on `staticlm serve`) to override `text_start_token_id`. Checkpoints without `text_start_token_id` (such as models trained before that field existed or with `python -m staticlm_research.train`) raise an error until you pass `add_start_token=True` (for `add_special_tokens: true`, including this project's FineWeb models) or `False` (for `add_special_tokens: false`). Token-ID methods (`StaticLMGenerator.generate` and `model.generate`) consume the IDs you pass without adding a start token.
+`staticlm train` (and `python -m staticlm_research.train`) records the training start token in `config.json` as `text_start_token_id` (`null` when training texts had no leading special token), and `StaticLMTextGenerator` and `staticlm serve` read it from there. Pass `add_start_token=True` or `False` (`--add_start_token true` or `false` on `staticlm serve`) to override `text_start_token_id`. Checkpoints without `text_start_token_id` (such as models trained before that field existed or saved directly from `StaticLMTrainer` in Python) raise an error until you pass `add_start_token=True` (for `add_special_tokens: true`, including this project's FineWeb models) or `False` (for `add_special_tokens: false`). Token-ID methods (`StaticLMGenerator.generate` and `model.generate`) consume the IDs you pass without adding a start token.
 
 Keep four scope limits in mind for `preprocess` and `postprocess`:
 
@@ -75,7 +75,7 @@ Keep four scope limits in mind for `preprocess` and `postprocess`:
 You can restore capital letters in lower-case completions in two ways, trading memory for proper-noun coverage:
 
 - Rule-based functions like `sentence_case` above (plus a rule mapping standalone `i` to `I`) require no extra packages and add almost zero latency.
-- `staticlm.truecasing.restore_case` uses the statistical truecaser from the [truecase](https://pypi.org/project/truecase/) package (`pip install 'staticlm[truecase]'`, verified with `truecase` 0.0.14 and `nltk` 3.10.4) to capitalize names and acronyms in addition to sentence starts. **Importing `staticlm.truecasing` loads the statistical model into memory for the life of the process, using about 520 MB of RAM and 0.9 s at import time** (more memory than most language models in this library).
+- `staticlm.truecasing.restore_case` uses the statistical truecaser from the [truecase](https://pypi.org/project/truecase/) package (`pip install 'staticlm[truecase]'`, verified with `truecase` 0.0.14 and `nltk` 3.10.4) to capitalize names and acronyms in addition to sentence starts. **The first call to `restore_case` (or startup argument validation on `staticlm serve`) loads the statistical model into memory for the life of the process, using about 520 MB of RAM and 0.9 s** (more memory than most language models in this library).
 
 ```python
 from staticlm.truecasing import restore_case
@@ -91,13 +91,13 @@ Case-restoration accuracy on 300 documents from FineWeb validation file 007 (abo
 | rules: sentence starts and `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
 | `restore_case` | 90.9% | 89.6% | 34.0% | 27.1% | 100% | 98.9% | 16.8 |
 
-At 16.8 ms per 1,000 words (with 1.2 to 1.4 tokens per word), `restore_case` adds about 1.2 to 1.7% overhead relative to a 1 ms/token decode step. It modifies letter case only. It capitalizes the first word of each sentence, and capitalizes the first word of a completion only when the prompt is empty or ends a sentence (`.`, `!`, or `?`); otherwise it uses the prompt's trailing word as context for the completion's opening words. `staticlm serve` calls `restore_case` from multiple worker threads in parallel, which is thread-safe (verified under concurrent test calls) because `TrueCaser.get_true_case_from_tokens` performs read-only frequency lookups.
+At 16.8 ms per 1,000 words (with 1.2 to 1.4 tokens per word), `restore_case` adds about 1.2 to 1.7% overhead relative to a 1 ms/token decode step. It modifies letter case only. It capitalizes the first word of each sentence, and capitalizes the first word of a completion only when the prompt is empty or ends a sentence (`.`, `!`, or `?`, excluding the listed abbreviations and decimal points below); otherwise it uses the prompt's trailing word as context for the completion's opening words. `staticlm serve` calls `restore_case` from multiple worker threads in parallel, which is thread-safe (verified under concurrent test calls) because `TrueCaser.get_true_case_from_tokens` performs read-only frequency lookups.
 
 Limitations of `restore_case`:
 
 - Out-of-vocabulary words unseen during truecaser training stay lower-case (even if capitalized in the input), as do proper names that match common lower-case words in context.
 - Accents stripped by the tokenizer stay stripped (`zurich`, not `Zürich`).
-- Periods inside abbreviations (`e. g.`) trigger a new sentence start, whereas decimal points between digits (`2. 0`) do not.
+- Common English abbreviations (`Mr.`, `Dr.`, `vs.`, `etc.`, `e.g.`, `i.e.`, `U.S.`, including WordPiece-spaced forms such as `e. g.`) and decimal points between digits (`2. 0`) do not start a new sentence, whereas unlisted abbreviations (`fig.`) still trigger sentence-start capitalization.
 - `restore_case` receives the raw prompt passed by the caller, before `preprocess`.
 - The distribution targets English; non-English text receives English casing statistics or remains unchanged.
 - Decoded completions contain no line breaks or Markdown markers, so headings and list items without a preceding period are not treated as sentence starts.

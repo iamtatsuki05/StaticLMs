@@ -159,3 +159,91 @@ def test_export_readability_helpers_and_tool_entry_points_register_variants(
     with pytest.raises(FileNotFoundError):
         check_tool.main()
     assert INPUT_EMBEDDINGS.get('static_small16') == INPUT_VARIANTS['static_small16']
+
+    parity_tool = _load_tool('library_parity')
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16', raising=False)
+    monkeypatch.setattr(
+        sys, 'argv', ['library_parity.py', str(tmp_path / 'missing'), '--data', str(tmp_path / 'data.parquet')]
+    )
+    with pytest.raises(ValueError, match='is not a local directory'):
+        parity_tool.main()
+    assert INPUT_EMBEDDINGS.get('static_small16') == INPUT_VARIANTS['static_small16']
+
+
+def test_research_uncached_bodies_implement_make_cache_and_model_card_and_lm_generation(tmp_path: Path) -> None:
+    import subprocess
+
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    import staticlm_research  # noqa: F401
+    from staticlm.cli.evaluate import _lm_generation
+    from staticlm.model_card import write_model_card
+    from staticlm_research.onnx_step import dev_blocks
+
+    tok = save_tokenizer(tmp_path / 'tok', 40)
+    with pytest.raises(ValueError, match='count must be positive'):
+        dev_blocks(tok, ['w1 w2 w3 w4'], 0, block_size=4)
+    with pytest.raises(ValueError, match='only 0 blocks'):
+        dev_blocks(tok, [None, '   '], 1, block_size=4)
+    got_blocks = dev_blocks(tok, [None, 'w1 w2 w3 w4', 'w5 w6 w7 w8'], 1, block_size=4)
+    assert got_blocks.shape == (1, 4)
+
+    table = torch.randn(32, 8)
+    evaluator = GPT2LMHeadModel(GPT2Config(vocab_size=32, n_embd=16, n_layer=1, n_head=2, n_positions=16)).eval()
+    eval_args = SimpleNamespace(prefix_length=3, max_new_tokens=3, temperatures=[1.0])
+    batch = torch.randint(0, 32, (2, 8))
+    for name, text_cfg in (
+        (
+            'recurrent_body',
+            {
+                'model_type': 'recurrent_body',
+                'cell': 'gru',
+                'hidden_size': 16,
+                'num_hidden_layers': 1,
+                'max_position_embeddings': 16,
+            },
+        ),
+        (
+            'llama_frontconv',
+            {
+                'model_type': 'llama_frontconv',
+                'hidden_size': 16,
+                'intermediate_size': 32,
+                'num_hidden_layers': 1,
+                'num_attention_heads': 2,
+                'num_key_value_heads': 2,
+                'max_position_embeddings': 16,
+                'vocab_size': 1,
+                'bos_token_id': None,
+                'eos_token_id': None,
+            },
+        ),
+    ):
+        model = StaticLMForCausalLM(
+            StaticLMConfig(vocab_size=32, embedding_size=8, input_embedding='static_small', text_config=text_cfg),
+            table,
+        ).eval()
+        assert model.model.make_cache() is None
+        card_dir = tmp_path / f'card_{name}'
+        card_dir.mkdir()
+        write_model_card(model, card_dir)
+        assert 'use_cache=False' in (card_dir / 'README.md').read_text()
+        metrics = dict(_lm_generation(model, evaluator, batch, eval_args))  # type: ignore[arg-type]
+        assert 'gold/nll' in metrics
+
+    repo_root = Path(__file__).resolve().parents[2]
+    clean_env = {'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}
+    for rel in (
+        'research/tools/check_onnx_step.py',
+        'research/tools/cpu_speed.py',
+        'research/tools/library_parity.py',
+    ):
+        proc = subprocess.run(
+            [sys.executable, str(repo_root / rel), '--help'],
+            cwd=str(repo_root),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f'{rel} failed: {proc.stderr}'

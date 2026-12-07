@@ -12,7 +12,7 @@ optimizer の 1 step あたりのトークン数は `per_device_train_batch_size
 
 `staticlm train` と `staticlm eval` は transformers の example script `run_clm.py` および `run_mlm.py`(v4.55.0)と同じ手順と引数名でテキストを前処理します([configuration.md](configuration.md#各引数の説明の参照先)を参照)。
 
-1. `datasets.load_dataset` でテキストを読み込みます。指定方法は `dataset_name`(および `dataset_config_name`)による Hub の id またはローカルディレクトリ、あるいは `train_file` と `validation_file` によるファイル指定です。`.txt` は 1 行 1 テキストとして読み、`.csv`・`.json`・`.parquet` は `text` 列(なければ最初の列)を読みます。ローカルパスと `hf://` パスの両方に対応しており、validation split がない場合は train split の先頭 `validation_split_percentage` %(既定は 5)を validation 用に分けます。
+1. `datasets.load_dataset` でテキストを読み込みます。指定方法は `dataset_name`(および `dataset_config_name`)による Hub の id またはローカルディレクトリ、あるいは `train_file` と `validation_file` によるファイル指定です。`.txt` は 1 行 1 テキストとして読み、`.csv`・`.json`・`.jsonl`・`.parquet` は `text` 列(なければ最初の列)を読みます。ローカルパスと `hf://` パスの両方に対応しており、validation split がない場合は train split の先頭 `validation_split_percentage` %(既定は 5)を validation 用に分けます。
 2. `static_model_name_or_path` の tokenizer(`AutoTokenizer`)で各テキストをトークン化します。既定の `add_special_tokens: true` では `tokenizer(text)` と同じく tokenizer 自身の template に従って前後に特殊トークンを付けます。potion の tokenizer では前に `[CLS]`(id 2)と後ろに `[SEP]`(id 3)、Llama の tokenizer では前に BOS が付き、GPT-2 の tokenizer では何も付きません。`append_eos_token: true` を指定すると、さらに各テキストの末尾に tokenizer の EOS を付与します([テキストの終わり](#テキストの終わり)を参照)。
 3. `group_texts` が 1,000 テキストごとの batch 内でトークン列を連結し、`block_size` トークンずつの固定長ブロックに分割します(`block_size` の既定値かつ上限は Transformer の `max_position_embeddings` です)。1 つのブロックが 2 つのテキストの境界をまたぐこともあり、各 batch で最後の 1 ブロックに満たなかった末尾の余りは切り捨てられます。
 4. Trainer は epoch ごとに `seed` で決まるランダム順でブロックを読みます。epoch 数は `num_train_epochs` で決まり、`max_steps` を指定した場合はそちらが優先されてブロックを一巡するたびに次の epoch へ入ります。`max_train_samples` と `max_eval_samples` を指定すると先頭の指定ブロック数だけを使います。
@@ -255,7 +255,7 @@ lr_scheduler_kwargs: {}
 
 倍率はパラメータ group のピーク学習率に直接掛かるため、あらゆる schedule(`cosine_with_min_lr` の下限や `warmup_stable_decay` の減衰区間を含む)、weight decay 有無による group 分割、`use_muon`(対象部位の行列が `muon_learning_rate` × 倍率で更新される)とそのまま組み合わせられます。log に記録される `learning_rate` と `muon_learning_rate` は倍率適用前の基準値です。group 構成と順序はモデルと倍率のみで決まるため checkpoint 再開時も同じ group が復元され、学習率は checkpoint 側の値を引き継ぎます。`optim` は `adamw_torch`・`adamw_torch_fused`・`adafactor`・`sgd` のいずれかを指定してください。
 
-部位名は各モデルクラスの `components` 辞書(部位名から module パスへの対応)で定義され、層種別は Transformer config の `layer_types`(別名のフィールドを使うモデルでは `staticlm.models.static_lm.modeling_static_lm.BODY_LAYER_KINDS` の登録名)から取得します。
+部位名は各モデルクラスの `components` 辞書(部位名から module パスへの対応)で定義され、層種別は `staticlm.models.static_lm.modeling_static_lm.BODY_LAYER_KINDS` の登録名、backbone クラスの `layer_kinds_attr`(例: `MixerBody.layer_kinds_attr = 'mixers'`)、または config の `layer_types` の順で取得します。
 
 ## GPU を待つ step
 

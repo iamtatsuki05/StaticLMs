@@ -41,6 +41,9 @@ class LlamaFrontConvModel(_InitializedAsTransformers, LlamaModel):
             return
         super()._init_weights(module)
 
+    def make_cache(self) -> None:
+        return None
+
     def forward(  # type: ignore[override]
         self,
         input_ids: torch.Tensor | None = None,

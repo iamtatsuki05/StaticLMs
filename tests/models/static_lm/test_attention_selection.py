@@ -214,3 +214,23 @@ def test_check_packing_rejects_sliding_window_even_with_full_attention_layer_typ
         StaticLMConfig(vocab_size=V, embedding_size=D, text_config=modernbert_global), torch.randn(V, D)
     )
     assert require_packing_support(mlm, StaticLMForMaskedLM) is mlm
+    assert attention_record(mlm) == {'attn_implementation': 'sdpa', 'full_blocks_without_mask': True}
+
+    lfm2_conv = {
+        'model_type': 'lfm2',
+        'hidden_size': 16,
+        'num_hidden_layers': 2,
+        'num_attention_heads': 2,
+        'num_key_value_heads': 2,
+        'intermediate_size': 32,
+        'layer_types': ['conv', 'conv'],
+        'max_position_embeddings': 32,
+        'vocab_size': 1,
+        'bos_token_id': None,
+        'eos_token_id': None,
+    }
+    conv_only = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=lfm2_conv),
+        torch.randn(V, D),
+    )
+    assert conv_only.model.make_cache() is None

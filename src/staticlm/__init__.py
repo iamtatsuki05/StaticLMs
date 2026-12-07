@@ -10,8 +10,7 @@ from transformers import (
     AutoModelForSequenceClassification,
 )
 
-from staticlm.models.mixer_body import MixerBody as _MixerBody
-from staticlm.models.mixer_body import MixerBodyConfig as _MixerBodyConfig
+from staticlm.models.mixer_body import MixerBody, MixerBodyConfig
 from staticlm.models.static_lm import (
     StaticLMConfig,
     StaticLMForCausalLM,
@@ -46,8 +45,8 @@ AutoModel.register(StaticLMConfig, StaticLMModel)
 AutoModelForCausalLM.register(StaticLMConfig, StaticLMForCausalLM)
 AutoModelForMaskedLM.register(StaticLMConfig, StaticLMForMaskedLM)
 AutoModelForSequenceClassification.register(StaticLMConfig, StaticLMForSequenceClassification)
-AutoConfig.register(_MixerBodyConfig.model_type, _MixerBodyConfig)
-AutoModel.register(_MixerBodyConfig, _MixerBody)
+AutoConfig.register(MixerBodyConfig.model_type, MixerBodyConfig)
+AutoModel.register(MixerBodyConfig, MixerBody)
 
 # Imported on first access, so that `import staticlm` does not load datasets, pyarrow, pydantic or the ONNX packages.
 _LAZY_IMPORTS = {

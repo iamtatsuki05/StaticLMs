@@ -52,7 +52,13 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from staticlm_research.onnx_step import check_finite_scores, dev_blocks, ort_session, quantize_output_onnx
+for _root in (
+    Path(__file__).resolve().parent,
+    Path(__file__).resolve().parents[1],
+    Path(__file__).resolve().parents[2] / 'src',
+):
+    if _root.is_dir() and str(_root) not in sys.path:
+        sys.path.insert(0, str(_root))
 
 CONTEXT = 2048
 """Tokens of the longest prompt plus generation: the context the models were trained at."""
@@ -287,6 +293,8 @@ class RecurrentRunner:
 def decode_pass(runner: Runner, ids: np.ndarray) -> tuple[list[float], list[float]]:
     """`ids` `(1, T)` fed one at a time from the empty state: per step the seconds of the call, and of the call and
     the argmax over its scores (the token is chosen and discarded: the next id is the given one)."""
+    from staticlm_research.onnx_step import check_finite_scores
+
     runner.reset()
     steps, tokens = [], []
     scores = np.empty(0, dtype=np.float32)
@@ -414,6 +422,8 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
         **{f'chunk{n}': (lambda path, n=n: export_graph(model, f'chunk_{n}', path)) for n in CHUNK_CALLS},
     }
     checks: dict[str, Any] = {}
+    from staticlm_research.onnx_step import ort_session, quantize_output_onnx
+
     for kind, export in exports.items():
         float_path = graph_path(directory, 'float', kind)
         stale = kind == 'body' and float_path.exists() and 'hidden' not in output_names(float_path)
@@ -489,6 +499,7 @@ def build(args: argparse.Namespace) -> None:
     from transformers import AutoTokenizer
 
     import staticlm_research  # noqa: F401 (registers the research bodies)
+    from staticlm_research.onnx_step import dev_blocks
 
     templates = dict(pair.split('=', 1) for pair in args.template)
     trained = dict(pair.split('=', 1) for pair in args.trained)
@@ -553,6 +564,7 @@ def open_entries(
 ) -> dict[str, tuple[Runner, str, str]]:
     """Per entry `<name>|<graph>|<mode>`: its runner, mode and graph."""
     from staticlm.backend.onnx import OnnxBackend
+    from staticlm_research.onnx_step import ort_session
 
     def session(path: Path) -> Any:
         return ort_session(path, threads)
@@ -772,6 +784,8 @@ def tables_command(args: argparse.Namespace) -> None:
             np.save(ids_path, text_block(args.data, directory))
         blocks = None
         if info['weights'] == 'trained':
+            from staticlm_research.onnx_step import dev_blocks
+
             texts = pq.read_table(args.data, columns=['text']).column('text').to_pylist()
             blocks = dev_blocks(tokenizer, texts, args.blocks)
         losses = {kind: step_losses(path, blocks) for kind, path in graphs.items()} if blocks is not None else {}

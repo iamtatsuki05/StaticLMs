@@ -19,11 +19,18 @@ RANGES: dict[str, tuple[int, int]] = {
 
 
 def dev_blocks(
-    tokenizer: PreTrainedTokenizerBase, texts: Sequence[str], count: int, block_size: int = BLOCK
+    tokenizer: PreTrainedTokenizerBase, texts: Sequence[str | None], count: int, block_size: int = BLOCK
 ) -> np.ndarray:
     """`(count, block_size)` int64 token ids cut from non-empty `texts` in 1,000-text batches with special tokens,
     matching `staticlm eval` (`group_texts`)."""
-    ids = tokenizer([t for t in texts if t.strip()], add_special_tokens=True, return_attention_mask=False)['input_ids']
+    if count < 1:
+        raise ValueError(f'count must be positive, got {count}')
+    if any(t is not None and not isinstance(t, str) for t in texts):
+        raise ValueError('texts must hold strings')
+    non_empty = [t for t in texts if isinstance(t, str) and t.strip()]
+    if not non_empty:
+        raise ValueError(f'the data has only 0 blocks of {block_size}')
+    ids = tokenizer(non_empty, add_special_tokens=True, return_attention_mask=False)['input_ids']
     blocks: list[np.ndarray] = []
     for start in range(0, len(ids), 1000):
         tokens = np.concatenate([np.asarray(row, dtype=np.int64) for row in ids[start : start + 1000]])

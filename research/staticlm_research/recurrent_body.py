@@ -79,6 +79,9 @@ class RecurrentBody(PreTrainedModel):
         if value is not None:
             raise ValueError('the recurrent body reads inputs_embeds only and holds no token table')
 
+    def make_cache(self) -> None:
+        return None
+
     def forward(
         self,
         inputs_embeds: torch.Tensor,

@@ -282,6 +282,16 @@ def test_distinct_n_and_judge_nll_handle_short_and_empty_continuations(tmp_path:
     nlls = judge_nll(judge, tokenizer, ['w2 w3', 'w2'], ['', ' w4'])
     assert nlls[0] == 0.0 and math.isfinite(float(nlls[1])) and nlls[1] > 0.0
 
+    llama_eos = tokenizer_families.save('llama_eos', tmp_path / 'llama_eos')
+    seen_ids: list[list[int]] = []
+    handle = judge.register_forward_pre_hook(lambda _mod, args: seen_ids.append(args[0][0].tolist()))
+    try:
+        _ = judge_nll(judge, llama_eos, ['w1 w2'], ['w3 w4'])
+    finally:
+        handle.remove()
+    assert llama_eos.eos_token_id not in seen_ids[0]
+    assert seen_ids[0][0] == llama_eos.bos_token_id
+
 
 def test_score_passes_default_featurizer_and_cuda_index_and_prompts_validate_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

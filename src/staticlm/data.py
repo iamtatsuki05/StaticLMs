@@ -355,10 +355,14 @@ def tokenize_into_blocks(
     `args.packing`, the texts are packed instead (`pack_documents`): each row holds `input_ids` and `seq_lengths`.
     """
     features = Features({'input_ids': List(Value('int32'), length=block_size)})
+    packed_features = Features({'input_ids': List(Value('int32')), 'seq_lengths': List(Value('int32'))})
     # A stream may learn its columns only from its first row.
     first_row = None if raw.features else next(iter(raw), None)
     if not raw.features and first_row is None:
-        return raw.map(lambda _: {'input_ids': []}, batched=True, features=features)
+        empty_features = packed_features if args.packing else features
+        if isinstance(raw, Dataset):
+            return Dataset.from_dict({name: [] for name in empty_features}, features=empty_features)
+        return raw.map(lambda _: {name: [] for name in empty_features}, batched=True, features=empty_features)
     column_names = list(raw.features or first_row or ())
     text_column_name = 'text' if 'text' in column_names else column_names[0]
     # datasets keys its cache by what the function reads, so it reads this setting alone, not all of `args`.
@@ -367,7 +371,10 @@ def tokenize_into_blocks(
     def tokenize_function(examples: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
         # An empty or blank line would add a block of special tokens only. The model reads input_ids, so the
         # tokenizer's attention_mask and token_type_ids are not kept.
-        texts = [text for text in examples[text_column_name] if isinstance(text, str) and text.strip()]
+        values = examples[text_column_name]
+        if any(text is not None and not isinstance(text, str) for text in values):
+            raise ValueError(f'column {text_column_name!r} must hold strings')
+        texts = [text for text in values if text is not None and text.strip()]
         if not texts:
             return {'input_ids': []}
         return dict(

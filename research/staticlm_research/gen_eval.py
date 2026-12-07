@@ -37,6 +37,7 @@ from datasets import load_from_disk
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
 from staticlm.cli.arguments import import_function
+from staticlm.data import TOKEN_BLOCKS_INFO
 from staticlm.evaluation import bootstrap_interval
 from staticlm.generator import Postprocess, TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
@@ -91,9 +92,11 @@ def judge_nll(
     model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, prompts: list[str], continuations: list[str]
 ) -> np.ndarray:
     """`(B,)` mean NLL per judge token of each continuation after its prompt, one text at a time."""
+    start_id = text_boundary_tokens(tokenizer).start
+    prefix = [] if start_id is None else [start_id]
     out = []
     for prompt, continuation in zip(prompts, continuations, strict=True):
-        context = tokenizer(prompt)['input_ids']
+        context = prefix + tokenizer(prompt, add_special_tokens=False)['input_ids']
         new = tokenizer(continuation, add_special_tokens=False)['input_ids']
         if not new or (not context and len(new) == 1):
             out.append(0.0)
@@ -264,7 +267,14 @@ def prompts(args: argparse.Namespace) -> None:
     opening, end = text_boundary_tokens(tokenizer)
     if opening is None:
         raise SystemExit(f'the tokenizer {type(tokenizer).__name__} puts no token before a text to find documents by')
-    windows = document_windows(rows, opening, set() if end is None else {end}, args.prompt + args.new)
+    info_path = Path(args.blocks) / TOKEN_BLOCKS_INFO
+    appended_eos = (
+        tokenizer.eos_token_id
+        if info_path.is_file() and json.loads(info_path.read_text()).get('append_eos_token')
+        else None
+    )
+    boundaries = {tok for tok in (end, appended_eos) if tok is not None and tok != opening}
+    windows = document_windows(rows, opening, boundaries, args.prompt + args.new)
     if len(windows) < args.count:
         raise SystemExit(f'only {len(windows)} windows of {args.prompt + args.new} tokens from block {start} on')
     windows = windows[: args.count]

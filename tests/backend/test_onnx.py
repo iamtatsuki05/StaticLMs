@@ -939,3 +939,19 @@ def test_logits_and_score_coerce_dtypes_and_reject_empty_or_mismatched_inputs(tm
             backend.score(bad, bad)
     with pytest.raises(ValueError, match='position_ids shape'):
         backend.logits(np.ones((1, 2), dtype=np.int64), np.zeros((1, 3), dtype=np.int64))
+    with pytest.raises(ValueError, match='attention_mask shape'):
+        backend.logits(
+            np.ones((2, 3), dtype=np.int64),
+            np.zeros((2, 3), dtype=np.int64),
+            attention_mask=np.ones((1, 3), dtype=np.int64),
+        )
+    with pytest.raises(ValueError, match='new_bias must have shape'):
+        backend.score(
+            np.ones((2, 4), dtype=np.int64),
+            np.zeros((2, 4), dtype=np.int64),
+            new_bias=np.zeros((2, 2, 2), dtype=np.float32),
+            commit=2,
+        )
+    for bad_commit in (True, 1.5):
+        with pytest.raises(ValueError, match='commit must be an integer'):
+            backend.score(np.ones((1, 2), dtype=np.int64), np.zeros((1, 2), dtype=np.int64), commit=bad_commit)  # type: ignore[arg-type]
