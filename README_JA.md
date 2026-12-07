@@ -22,7 +22,7 @@
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - 変更履歴: [CHANGELOG.md](CHANGELOG.md)(英語)
 
-StaticLM は static 埋め込み(model2vec)を用いた小さな文生成モデルのライブラリで、CPU 上で高速に動作する軽量な言語モデルを目指しています。パッケージには次の 2 種類のモデルが含まれます。
+StaticLM は static 埋め込み(model2vec)を用いた小さな文生成モデルのライブラリで、CPU 上で高速に動作する軽量な言語モデルを目指しています。主なモデルは次の 2 種類です。
 
 - **言語モデル**(`StaticLMForCausalLM`、`model_type: static_lm`): 連続するトークン列のブロックを扱う通常の因果言語モデルです。バックボーンの Transformer には `inputs_embeds` に対応した任意の Hugging Face モデル(既定は GPT-2)を指定できます。入力埋め込みには通常の学習可能な表(ベースライン)、固定した static な表単独、または固定した static な表に小さな学習可能な表を連結した構成を選べます。
 - **masked language model**(`StaticLMForMaskedLM`、`model_type: static_lm` を `mlm: true` で学習): 同じ入力埋め込みを BERT や ModernBERT などの双方向 Transformer に組み合わせたモデルです。学習後の本体は sentence-transformers の文埋め込みモデルとして利用でき、`StaticLMForSequenceClassification` を使えば GLUE などの分類・回帰タスクで fine-tuning できます。
@@ -100,7 +100,7 @@ staticlm train path/to/train.yaml
 
 `staticlm train --help` と `staticlm eval --help` で全引数をグループごとに確認できます。`staticlm schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](https://iamtatsuki05.github.io/staticlm/ja/guides/configuration.html#設定ファイルの-schemastaticlm-schema) を参照)。
 
-`pip install 'staticlm[serve]'` を導入すれば、`staticlm serve outputs/lm_static` で学習済みの因果言語モデルを OpenAI 互換の completions API として `127.0.0.1:8000` に公開できます([HTTP での公開](https://iamtatsuki05.github.io/staticlm/ja/guides/serving.html) を参照)。
+`pip install 'staticlm[serve]'` でインストールすれば、`staticlm serve outputs/lm_static` で学習済みの因果言語モデルを OpenAI 互換の completions API として `127.0.0.1:8000` に公開できます([HTTP での公開](https://iamtatsuki05.github.io/staticlm/ja/guides/serving.html) を参照)。
 
 設定ファイルを使わず、以下の Python API から直接扱うことも可能です。
 
@@ -166,7 +166,7 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] が位置 t のト�
 
 ## CPU で生成する
 
-RWKV-7 の body(`mixer_body`)を用いる因果言語モデルは固定サイズの状態を保持するため、系列長によらず 1 token あたり一定の計算量で生成できます。`pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'` を導入すると、ONNX Runtime を介して CPU 上で推論できます。
+RWKV-7 の body(`mixer_body`)を用いる因果言語モデルは固定サイズの状態を保持するため、系列長によらず 1 token あたり一定の計算量で生成できます。`pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm.git'` でインストールすると、ONNX Runtime を介して CPU 上で推論できます。
 
 ```python
 from staticlm import StaticLMTextGenerator, export_onnx_model

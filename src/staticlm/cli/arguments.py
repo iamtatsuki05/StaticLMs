@@ -203,8 +203,9 @@ class DataTrainingArguments(DataArguments):
         Field(
             min_length=1,
             description='Pre-tokenized block directories created by staticlm tokenize, read in the given order '
-            'instead of raw text. Incompatible with text-processing options (dataset_name, train_file, '
-            'validation_file, streaming, packing). Pair with validation_blocks when evaluating during training.',
+            'instead of raw text; max_train_samples keeps the first blocks. Incompatible with text-processing '
+            'options such as dataset_name, train_file, validation_file, streaming, and packing (all of '
+            'TEXT_ARGUMENTS). Pair with validation_blocks when evaluating during training.',
         ),
     ] = None
 
@@ -216,8 +217,9 @@ class DataTrainingArguments(DataArguments):
             'remote Parquet file (such as hf://datasets/...; globs expand in sorted order) or a pre-tokenized block '
             'directory. Tokenizes in background workers without caching tokenized data on disk, shuffles blocks '
             'within fixed-size windows, mixes multiple sources by train_source_weights, and resumes at the exact '
-            'block offset. Requires max_train_samples or max_steps and dataloader_num_workers=0; incompatible with '
-            'dataset_name, train_file, train_blocks, streaming, and packing.',
+            'block offset. Reads the first max_train_samples blocks. Requires max_train_samples or max_steps and '
+            'dataloader_num_workers=0; incompatible with dataset_name, train_file, train_blocks, streaming, and '
+            'packing. Evaluation during training reads validation_file or validation_blocks.',
         ),
     ] = None
     train_source_weights: Annotated[
@@ -263,7 +265,7 @@ class DataTrainingArguments(DataArguments):
         bool,
         Field(
             description='Download remote Parquet files in train_sources whole into source_cache_dir (two files ahead '
-            'per source). Set false to fetch only needed row groups over the network without disk caching, '
+            'per source, about 2 GB per FineWeb file). Set false to fetch only needed row groups over the network without disk caching, '
             'recommended when mixing many sources.'
         ),
     ] = True

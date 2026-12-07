@@ -674,7 +674,11 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def _check_and_adjust_attn_implementation(
         self, attn_implementation: str | None, is_init_check: bool = False, allow_all_kernels: bool = False
     ) -> str:
-        """Validate `attn_implementation` against `'eager'`, `'sdpa'`, and `'flash_attention_2'`."""
+        """Validate `attn_implementation` against `'eager'`, `'sdpa'`, and `'flash_attention_2'`.
+
+        `flash_attention_2` needs a Transformer whose `transformers` class supports it and the `flash-attn` package;
+        it is never silently replaced (`transformers` would take a Hub kernel instead).
+        """
         # A dict names one per sub-config; transformers hands this method only the parent's value.
         named = attn_implementation.values() if isinstance(attn_implementation, dict) else [attn_implementation]
         text = self.config.get_text_config()
@@ -767,7 +771,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
 
         Loads the static table, sets `vocab_size` and `embedding_size` on the configuration, records table provenance
         (`static_model_id`, resolved `static_model_revision`, `static_model_sha256`, and `static_table_random_seed`),
-        and randomly initializes all trainable layers.
+        and initializes the other layers as `cls(config, table)` does.
 
         Args:
             model_name_or_path (`str` or `os.PathLike`):
@@ -798,7 +802,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
                 returned model with `.to(...)` and configure Hub authentication via `HF_TOKEN`.
 
         Returns:
-            `Self`: Newly initialized model holding the static table(s).
+            `Self`: The new model.
 
         Raises:
             TypeError: If called on an abstract base class (`StaticLMPreTrainedModel` or `StaticLMHeadModel`), if
@@ -965,7 +969,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
 
 
 class StaticLMModel(StaticLMPreTrainedModel):
-    """Encoder/decoder body without a task head: maps `input_ids` through `input_embedding` and `text_model`.
+    """Body model without a task head: maps `input_ids` through `input_embedding` and `text_model`.
 
     Replaces the backbone's native token embedding table with the mode selected by `config.input_embedding` (`learned`,
     `static`, `static_small`, `static_unit`, `static_init`, or `small_only`) and feeds the resulting embeddings into
@@ -981,7 +985,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
             other modes. Omit (`None`) when loading weights afterwards via `from_pretrained`.
 
     Raises:
-        ValueError: If `config` violates any `StaticLMConfig.validate_staticlm` constraint.
+        ValueError: If `config` violates any `StaticLMConfig.validate_staticlm` constraint. `from_pretrained` keyword
+            arguments and attribute assignments skip this check.
     """
 
     static_table: torch.Tensor | None
@@ -1103,7 +1108,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
             attention_mask (`torch.Tensor`, *optional*):
                 `(B, T)` padding mask (`1` for tokens, `0` for padding), forwarded to `text_model`.
             position_ids (`torch.Tensor`, *optional*):
-                `(B, T)` position indices forwarded to `text_model`.
+                `(B, T)` position indices forwarded to `text_model`. `generate` derives them from `attention_mask`, so
+                a left-padded prompt starts at position 0.
             cache (`Cache`, *optional*):
                 Key-value or `MixerCache` state from prior decoding steps.
             use_cache (`bool`, *optional*):
@@ -1122,8 +1128,9 @@ class StaticLMModel(StaticLMPreTrainedModel):
             `BaseModelOutputWithPast`: Backbone outputs with `(B, T, H)` `last_hidden_state`.
 
         Raises:
-            ValueError: If sequence length plus cached tokens exceeds `max_position_embeddings`; if `document_ids` is
-                combined with `cache`, `attention_mask`, `position_ids`, or an incompatible backbone (`check_packing`);
+            ValueError: If sequence length plus cached tokens exceeds `max_position_embeddings` (a Transformer without
+                one has no limit); if `document_ids` is combined with `cache`, `attention_mask`, `position_ids`, or an
+                incompatible backbone (`check_packing`);
                 or if `cache` is passed to a backbone that keeps its state in a cache of its own
                 (`OWN_CACHE_MODEL_TYPES`, such as xLSTM).
         """
@@ -1387,8 +1394,8 @@ class StaticLMForCausalLM(StaticLMHeadModel, GenerationMixin):
             token_type_ids (`torch.Tensor`, *optional*):
                 Accepted and ignored so `model.generate(**tokenizer(text, return_tensors='pt'))` works directly.
             return_logits (`bool`, *optional*, defaults to `True`):
-                Whether to include `logits` in the returned output. `StaticLMTrainer` passes `False` during mixed-
-                precision training when only `loss` is needed, avoiding an fp32 cast of the `(B, T, V)` tensor.
+                Whether to include `logits` in the returned output. `StaticLMTrainer` passes `False` in training
+                when only `loss` is read, so mixed precision does not cast the `(B, T, V)` tensor to fp32.
             **kwargs (`dict[str, Any]`, *optional*):
                 Additional keyword arguments forwarded to `StaticLMModel`.
 
@@ -1447,7 +1454,8 @@ class StaticLMForMaskedLM(StaticLMHeadModel):
         'output': ('transform', 'lm_head'),
     }
     masked_head_modules: ClassVar[tuple[str, ...]] = ('transform',)
-    """Submodule names unique to the masked LM head, checked by `from_pretrained` to reject causal LM checkpoints."""
+    """Submodule names unique to the masked LM head, checked by `from_pretrained` to tell causal and masked LM
+    checkpoints apart."""
 
     def __init__(
         self,

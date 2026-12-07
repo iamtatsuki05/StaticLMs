@@ -117,15 +117,15 @@ transformers や torch と同じ名前の引数は、原則として元の既定
 | 設定 | StaticLM | 元の既定値 | 理由 |
 |---|---|---|---|
 | `lr_scheduler_type` | `warmup_stable_decay` | `linear`(`TrainingArguments`) | 一から学習するときの既定として採用([training.md](training.md#学習率の-scheduler)を参照) |
-| WSD の `decay_type` | `linear` | `cosine`(`get_wsd_schedule`) | 既定の WSD schedule と組み合わせて採用 |
-| WSD の `num_decay_steps` | 学習 step の 0.3 | なし。指定必須(`get_wsd_schedule`) | 追加指定なしで既定の schedule を動かせるようにするため |
+| WSD の `decay_type` | `linear` | `cosine`(`get_wsd_schedule`) | 作者が選んだ |
+| WSD の `num_decay_steps` | 学習 step の 0.3 | なし。指定必須(`get_wsd_schedule`) | 既定の schedule に合わせて決めた |
 | attention | mask のない full block で SDPA の flash 経路(`staticlm_sdpa`) | `sdpa` | 計算結果を変えずに学習を高速化するため |
 | `num_threads`(ONNX) | 4 とプロセスが使用可能な CPU 数の小さいほう | 0: ONNX Runtime 任せ(物理コアごとに 1 スレッド固定) | CPU 数を制限した環境では ONNX Runtime の既定だと最速スレッド数の 1.6〜9.7 倍の decode 時間がかかったため |
 | `packing_strategy` | `bfd_split` | `bfd`(trl の `pack_dataset`) | `bfd` では FineWeb 先頭 2 万文書を block 512 で詰めるとトークンの 48% が切り捨てられるため |
 | `block_size` 未指定時 | モデルの `max_position_embeddings` | 上限 1024(`run_clm.py`) | 2,048 位置のモデルが意図せず 1,024 で学習されるのを防ぐため |
 | `model_type` | `static_lm` | なし(`run_clm.py`) | 本ライブラリが `static_lm` モデルを学習するため |
 | `max_new_tokens`(`staticlm eval`) | 64 | `generate` の `max_length: 20` | 256 トークンの prompt 後に続きを生成できるようにするため |
-| `classifier_pooling` | `mean` | `cls`(`ModernBertConfig`) | 既定の因果 Transformer では先頭トークンが自分自身しか見られないため。双方向の本体でも GLUE の大規模 4 タスク平均(GLUE-L4、seed 1 つ)で `mean` が 81.5 と `cls` の 80.8 を上回った |
+| `classifier_pooling` | `mean` | `cls`(`ModernBertConfig`) | 既定の因果 Transformer では先頭トークンが自分自身しか見られないため。双方向の本体でも GLUE の予備実験では、大規模 4 タスク平均(GLUE-L4、seed 1 つ)で `mean` が 81.5 と `cls` の 80.8 を上回った |
 | `provider`(ONNX) | `CPUExecutionProvider` | 利用可能な先頭 provider(sentence-transformers の ONNX backend) | CPU 推論向けライブラリであり、decode step を CPU のみで検証しているため |
 | `temperature`、`top_p`(`staticlm serve`) | 未指定時はモデルの generation config に従う(既定は greedy) | 1 と 1(OpenAI completions API) | transformers の `generate` と揃えるため |
 | Muon の weight decay | Trainer の `weight_decay`(0.0) | 0.1(`torch.optim.Muon`) | 2 つの optimizer の減衰を 1 つの引数で揃えるため |

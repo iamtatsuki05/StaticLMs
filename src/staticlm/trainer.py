@@ -354,7 +354,7 @@ class StaticLMTrainer(Trainer):
 
     Injects throughput, memory, parameter-norm, and optimizer-state metrics in `log()` before `Trainer.log` dispatches
     to `state.log_history` and `report_to` trackers, records `num_input_tokens_seen` on device without per-microbatch
-    host synchronization, and raises `RuntimeError` if a logged training loss (`loss` or `train_loss`) is NaN or
+    host synchronization (unless `include_num_input_tokens_seen` turns on the Trainer's own count), and raises `RuntimeError` if a logged training loss (`loss` or `train_loss`) is NaN or
     infinite.
 
     Hub uploads (`push_to_hub` and intermediate `hub_strategy` pushes) exclude `NOT_PUSHED` (`runs/*`, `wandb/*`,
@@ -363,7 +363,9 @@ class StaticLMTrainer(Trainer):
 
     Resuming from a checkpoint reproduces an uninterrupted run's exact batches and random draws, including on
     `SourceStream` datasets and masked language model training (where masks are drawn per micro-batch from
-    `mask_generator` seeded by `(seed, global_step, micro_batch, dp_rank)` rather than inside dataloader workers).
+    `mask_generator` seeded by `(seed, global_step, micro_batch, dp_rank, use)` rather than inside dataloader workers).
+    A subclass that draws other masks in training takes them from `mask_generator` too, seeded anew in
+    `training_step`, and says so in `masks_by_step`.
 
     Args:
         card_datasets (`list[str]`, *optional*):

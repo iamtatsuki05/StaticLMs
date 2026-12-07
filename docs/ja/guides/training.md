@@ -23,7 +23,7 @@ optimizer の 1 step あたりのトークン数は `per_device_train_batch_size
 
 - 空文字列や空白のみのテキストは除外します。`run_clm.py` ではそれぞれが `[CLS] [SEP]` に変換されてしまいます(wikitext-2 の validation split では 3,760 行のうち 1,299 行が空行です)。
 - `add_special_tokens: false` にすると `[CLS]` や `[SEP]` を挟まず本文トークンだけを残します。同梱の WikiText-103 用設定はこの指定を使っています。
-- ブロックには `input_ids` のみを保持し、tokenizer の `attention_mask` と `token_type_ids` は保存しません。全ブロックが固定長で埋まるため mask はすべて 1 になり、GPT-2 の Transformer に `token_type_ids` を渡すと不要な token type 埋め込みが加算されるためです。また `run_clm.py` はキャッシュ内に `labels` も重複保存しますが、StaticLM は collator で batch ごとに作るためキャッシュ容量が半分で済みます。
+- ブロックには `input_ids` のみを保持し、tokenizer の `attention_mask` と `token_type_ids` は保存しません。全ブロックが固定長で埋まるため mask はすべて 1 になり、GPT-2 の Transformer に `token_type_ids` を渡すと不要な token type 埋め込みが加算されるためです。また `run_clm.py` はキャッシュ内に `labels` も重複保存しますが、StaticLM は collator で batch ごとに作るため、キャッシュにはブロックを 1 回だけ保存します。
 - `block_size` の既定値は Transformer の `max_position_embeddings`(同梱の言語モデルでは 512)であり、これを超える値は指定できません。`run_clm.py` は tokenizer の `model_max_length` を上限 1,024 で使います。
 - `.parquet`(FineWeb など)を入力ファイルに指定できます。また `dataset_name` とファイル指定を併用した場合は、ファイルを無視せずエラーにします。`train_file` と `validation_file` は独立に読むため、評価を行わない run では `validation_file` を読み込みません。
 - `streaming` には validation split(`validation_file` または validation split を持つ dataset)が必須で、ない場合はエラーになります。`run_clm.py` のようにストリームの行番号で振り分けると、dataloader の各 worker が担当 shard を 0 から数えてしまい、学習時と `staticlm eval` で異なる行が選ばれるためです。
@@ -118,7 +118,7 @@ dataloader_num_workers: 0         # ソースは自前のプロセスで読む
 <p align="center" class="slm-figure">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../_static/brand/diagrams/packing-dark.svg">
-    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を、16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を、position_ids は文書ごとに 0 から数え直す位置を示します。attention の mask はブロック対角で、因果的な Transformer(GPT-2)では各ブロックが下三角、両方向の Transformer(BERT)では各ブロックが全面になり、どのトークンも文書の境界を越えて attention しません。" src="../../_static/brand/diagrams/packing-light.svg" width="830">
+    <img alt="6、5、4 トークンの 3 つの文書と 1 トークンの padding を 16 トークンの 1 行に詰めた図です。document_ids は各トークンが属する文書(padding は -1)を表し、position_ids は文書ごとに 0 から振り直されます。ブロック対角の attention mask により文書境界をまたぐ参照を防ぎ、各ブロック内は因果的 Transformer(GPT-2)では下三角、双方向 Transformer(BERT)では全面になります。" src="../../_static/brand/diagrams/packing-light.svg" width="830">
   </picture>
 </p>
 

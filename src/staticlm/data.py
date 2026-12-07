@@ -177,8 +177,8 @@ class DataArguments:
         Field(
             min_length=1,
             description='Pre-tokenized block directories created by staticlm tokenize for evaluation, read in the '
-            'given order instead of raw text. Incompatible with text-processing options (dataset_name, '
-            'validation_file, streaming, packing).',
+            'given order instead of raw text. Incompatible with text-processing options such as dataset_name, '
+            'validation_file, streaming, and packing (all of TEXT_ARGUMENTS).',
         ),
     ] = None
     join_token_blocks: Annotated[
@@ -186,8 +186,9 @@ class DataArguments:
         Field(
             description='Combine k = block_size // stored_block_size consecutive stored blocks from train_blocks or '
             'validation_blocks into single blocks of block_size tokens without copying on disk (for example forming '
-            '2,048-token blocks from 512-token directories). Trailing stored blocks that do not fill a complete group '
-            'of k are skipped. Note that original tokenization dropped sub-block remainders at the end of each '
+            '2,048-token blocks from 512-token directories). block_size must be a multiple of the stored block size; '
+            'a directory of n stored blocks yields n // k joined blocks, and the trailing stored blocks that do not '
+            'fill a complete group of k are skipped. Note that original tokenization dropped sub-block remainders at the end of each '
             '1,000-text map batch (or worker shard), so joined blocks spanning those boundaries bridge a truncated '
             'document.'
         ),

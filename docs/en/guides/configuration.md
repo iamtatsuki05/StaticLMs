@@ -117,15 +117,15 @@ Arguments shared with `transformers` or PyTorch keep their upstream defaults unl
 | Setting | StaticLM | Upstream default | Reason |
 |---|---|---|---|
 | `lr_scheduler_type` | `warmup_stable_decay` | `linear` (`TrainingArguments`) | Default choice for training from scratch ([training.md](training.md#learning-rate-schedules)) |
-| WSD `decay_type` | `linear` | `cosine` (`get_wsd_schedule`) | Paired with the default WSD schedule |
-| WSD `num_decay_steps` | 0.3 of training steps | required (`get_wsd_schedule`) | Works out of the box with the default schedule |
+| WSD `decay_type` | `linear` | `cosine` (`get_wsd_schedule`) | The author's choice |
+| WSD `num_decay_steps` | 0.3 of training steps | required (`get_wsd_schedule`) | Chosen with the default schedule |
 | Attention | flash SDPA path on unmasked full blocks (`staticlm_sdpa`) | `sdpa` | Faster training with matching outputs |
-| `num_threads` (ONNX) | `min(4, usable CPUs)` | 0 (ONNX Runtime pins one thread per physical core) | Under restricted CPU quotas, ONNX Runtime's default was 1.6x to 9.7x slower at decoding than the fastest thread count |
+| `num_threads` (ONNX) | `min(4, usable CPUs)` | 0 (ONNX Runtime pins one thread per physical core) | Under a restricted CPU set, ONNX Runtime's default was 1.6x to 9.7x slower at decoding than the fastest thread count |
 | `packing_strategy` | `bfd_split` | `bfd` (`trl`'s `pack_dataset`) | `bfd` drops 48% of tokens on the first 20,000 FineWeb documents at `block_size: 512` |
 | Unset `block_size` | model's `max_position_embeddings` | capped at 1024 (`run_clm.py`) | Prevents a 2,048-token model from training at 1,024 without warning |
 | `model_type` | `static_lm` | unset (`run_clm.py`) | StaticLM trains `static_lm` models |
 | `max_new_tokens` (`staticlm eval`) | 64 | `generate`'s `max_length: 20` | Leaves room to generate after a 256-token prompt |
-| `classifier_pooling` | `mean` | `cls` (`ModernBertConfig`) | Causal backbones restrict token 0 to attending to itself; on bidirectional backbones `mean` also scored higher across the four largest GLUE tasks (GLUE-L4: 81.5 vs. 80.8, one seed) |
+| `classifier_pooling` | `mean` | `cls` (`ModernBertConfig`) | Causal backbones restrict token 0 to attending to itself; on bidirectional backbones `mean` also scored higher in a GLUE pilot (GLUE-L4, the mean over the four largest tasks: 81.5 vs. 80.8, one seed) |
 | `provider` (ONNX) | `CPUExecutionProvider` | first available provider (`sentence-transformers` ONNX backend) | StaticLM targets CPU inference and validates decode steps on CPU |
 | `temperature`, `top_p` (`staticlm serve`) | unset (uses model `generation_config`, greedy by default) | 1 and 1 (OpenAI Completions API) | Matches `transformers` `generate` |
 | Muon weight decay | Trainer's `weight_decay` (0.0) | 0.1 (`torch.optim.Muon`) | Controls both optimizers with one argument |
@@ -156,7 +156,7 @@ See `examples/config/eval/lm.yaml` for causal language model perplexity/cross-en
 - With `packing: true`, `ce` averages the per-row mean cross-entropies and is not comparable to fixed-block `ce`. `packing` cannot be combined with `streaming` or generation evaluation (see [training.md](training.md#packing)).
 - `temperatures` accepts space-separated values after one flag (`--temperatures 1.0 0.7`), and all values must be distinct.
 - `prefix_length + max_new_tokens` cannot exceed `block_size` or the evaluator's `max_position_embeddings`; otherwise `staticlm eval` stops after loading the evaluator with `prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`.
-- `backend` scores blocks through an inference backend (see [generation.md](generation.md#measure-a-backend-from-the-command-line)). `num_threads`, `quantize`, `file_name`, `provider`, and `export` apply only to `backend: onnx` and raise an error without it unless left at their defaults; `backend: torch` takes no extra settings. `packing` and `evaluator_name_or_path` are rejected when `backend` is set, and `bf16` is ignored (as on CPU).
+- `backend` scores blocks through an inference backend (see [generation.md](generation.md#measure-a-backend-from-the-command-line)). `num_threads`, `quantize`, `file_name`, `provider`, and `export` apply only to `backend: onnx` and raise an error without it unless left at their defaults; `backend: torch` takes no extra settings. `packing` and `evaluator_name_or_path` are rejected when `backend` is set, even at their defaults, and `bf16` is ignored (as on CPU).
 
 Arguments and metrics specific to the experimental models in `research/` (`noise_ratios`, `greedy`, `flow_steps`) belong to the `research/` evaluation script; see [research/README.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README.md#configuration).
 
@@ -177,4 +177,4 @@ staticlm schema train > train.schema.json
 static_model_name_or_path: minishlab/potion-base-8M
 ```
 
-The JSON Schema enforces strict JSON/YAML types: writing `1e-3` in YAML (parsed by YAML 1.2 as a string unless written `1.0e-3`) triggers an editor warning even though `staticlm` converts it at runtime, so prefer `1.0e-3`. Conversely, open string arguments such as `lr_scheduler_type` or `optim` accept any string in the schema, while the CLI rejects unrecognized names at startup. Generated schemas cover `staticlm` CLI arguments only and flag `research/`-only arguments as unknown keys.
+The JSON Schema enforces strict JSON/YAML types: writing `1e-3` in YAML (parsed by PyYAML, which follows YAML 1.1, as a string unless written `1.0e-3`) triggers an editor warning even though `staticlm` converts it at runtime, so prefer `1.0e-3`. Conversely, open string arguments such as `lr_scheduler_type` or `optim` accept any string in the schema, while the CLI rejects unrecognized names at startup. Generated schemas cover `staticlm` CLI arguments only and flag `research/`-only arguments as unknown keys.

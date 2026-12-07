@@ -84,4 +84,4 @@ The first successful workflow run creates the PyPI project under your account.
 3. Merge the release commit to `main`.
 4. Publish a GitHub release with the tag `v<version>`.
 
-Publishing the GitHub release starts `publish-pypi.yml`. The workflow runs the full CI test suite (`tests.yml`), builds the package, and uploads it to PyPI if that version is not published yet (skipping the upload if the version already exists). You can also run `publish-pypi.yml` from the **Actions** tab; manual runs upload from `main` or a tag and reject other branches.
+Publishing the GitHub release starts `publish-pypi.yml`. The workflow runs the full CI test suite (`tests.yml`), then builds and uploads the package only if that version is not on PyPI yet (otherwise it skips both). You can also run `publish-pypi.yml` from the **Actions** tab; manual runs upload from `main` or a tag, and a run from any other branch runs the tests and skips the upload.

@@ -124,14 +124,14 @@ x86 CPU(AMD EPYC 7313P、4 物理コア)における decode 1 step あたりの�
 
 トークン選択の処理自体は両 backend で共通です。backend が次トークンのスコアを返し、`StaticLMGenerator` が NumPy でトークンを選びます。`torch` backend の greedy 生成は上位 2 トークンのスコア差が浮動小数点の丸め誤差に収まる場面を除き `StaticLMForCausalLM.generate` と一致します(`torch` backend は最後の位置だけに言語モデル出力層をかけるのに対し、`generate` は全位置にかけるためです)。`onnx` backend も float32 の checkpoint であれば一致します。ONNX 書き出しが重みを float32 に変換するのに対し、`torch` backend は保存時の dtype のまま実行するため、bfloat16 の checkpoint では僅差の位置で結果が分かれることがあります。
 
-`do_sample`、`temperature`、`top_k`、`top_p` を省略した場合は checkpoint の generation config に従い、そこにも記載がなければ transformers の既定値(`do_sample=False` なら greedy、sampling 時は `top_k=50`)を使います。sampling ではスコアを `temperature` で割り、上位 `top_k` 個(`0` なら全語彙)かつ累積確率が `top_p` に達する最小個数のトークンに絞って `numpy.random.default_rng(seed)` でサンプリングします。`top_k` 境界と同スコアのトークンはすべて候補に残します(transformers はソート順で先に来たものだけを残します)。`top_k` で候補数が絞られた行は float64 で確率を計算し、語彙全体が残る行(`top_k=0`・語彙数以上・または `top_k` 番目に同点がある場合)は、全語彙の float64 計算に decode 1 step 並みの時間がかかるため transformers と同じく float32 で計算します。同じ backend で同じ `seed` を渡せば同じトークン列が再現されます。backend 間ではスコアに 1e-6 程度の差があるため確率が拮抗する箇所で別のトークンが選ばれることがあり、PyTorch の乱数を使う `generate` の結果とも一致しません。
+`do_sample`、`temperature`、`top_k`、`top_p` を省略した場合は checkpoint の generation config に従い、そこにも記載がなければ transformers の既定値(`do_sample=False` なら greedy、sampling 時は `top_k=50`)を使います。sampling ではスコアを `temperature` で割り、上位 `top_k` 個(`0` なら全語彙)かつ累積確率が `top_p` に達する最小個数のトークンに絞って `numpy.random.default_rng(seed)` でサンプリングします。`top_k` と `top_p` の境界で、最後に残したトークンと同スコアのトークンはすべて候補に残します(transformers はソート順で先に来たものだけを残します)。`top_k` で候補数が絞られた行は float64 で確率を計算し、語彙全体が残る行(`top_k=0`・語彙数以上・または `top_k` 番目に同点がある場合)は、全語彙の float64 計算に decode 1 step 並みの時間がかかるため transformers と同じく float32 で計算します。同じ backend で同じ `seed` を渡せば同じトークン列が再現されます。backend 間ではスコアに 1e-6 程度の差があるため確率が拮抗する箇所で別のトークンが選ばれることがあり、PyTorch の乱数を使う `generate` の結果とも一致しません。
 
 各行は checkpoint の `eos_token_id`(または引数で渡した `eos_token_id`)が出た時点で終了し、batch 内の全行が終わるまで `generate` と同じく pad トークンで埋められます。
 
 `StaticLMGenerator` は次の入力や設定には対応していません。
 
 - padding を含む batch(全行の長さをそろえる必要があり、`attention_mask` に `0` が含まれると `ValueError` を送出します)。
-- prompt 長と生成トークン数の合計が Transformer の `max_position_embeddings` を超える呼び出し(生成開始前に `ValueError` を送出します)。
+- prompt 長 + 生成トークン数 - 1 が Transformer の `max_position_embeddings` を超える呼び出し(最後に生成するトークンには forward が要らないため - 1 です)(生成開始前に `ValueError` を送出します)。
 - `UNSUPPORTED_GENERATION_SETTINGS` に列挙された generation config の追加オプション(`repetition_penalty`、`no_repeat_ngram_size`、`bad_words_ids`、`sequence_bias`、`min_length`、`min_new_tokens`、`forced_bos_token_id`、`forced_eos_token_id`、`suppress_tokens`、`begin_suppress_tokens`、`exponential_decay_length_penalty`、`remove_invalid_values`、`guidance_scale`、`watermarking_config`、`min_p`、`top_h`、`typical_p`、`epsilon_cutoff`、`eta_cutoff`、beam search 等の別デコード方式、`num_return_sequences`、`max_time`、`stop_strings`)。`generation_config.json` にこれらが設定されていると `from_pretrained` が `ValueError` を送出するため、ファイルから削除するか `StaticLMForCausalLM.generate` を使ってください。
 - masked 言語モデル。
 

@@ -57,13 +57,14 @@ class MixerBodyConfig(PreTrainedConfig):
         intermediate_size: Feed-forward hidden dimension per layer.
         ffn: Feed-forward block type: `'swiglu'` or `'rwkv'` (token-shifted squared-ReLU channel mix).
         head_dim: Per-head dimension of matrix-state mixers (must divide `hidden_size`).
-        conv_kernel: Kernel width for short-convolution mixers.
+        conv_kernel: Kernel width for short-convolution mixers (research mixers only).
         lora_rank: Low-rank projection width for RWKV-7 decay, in-context rate, and value residual (gate uses twice
             this rank).
         max_position_embeddings: Maximum sequence length accepted (also sets default `block_size` in `staticlm train`).
         rwkv7_kernel: Recurrence kernel for `rwkv7` over full blocks on CUDA: `'dplr_chunked'` (pure PyTorch float32)
             or `'fla'` (`fla.ops.rwkv7.chunk_rwkv7` Triton kernel in input dtype, requiring `fla-core`). CPU execution
-            and single-token decoding use pure PyTorch in both modes.
+            and single-token decoding use pure PyTorch in both modes, so a model trained with `fla` scores on a CPU
+            within the kernels' rounding of its CUDA scores.
     """
 
     model_type = 'mixer_body'
@@ -477,8 +478,8 @@ class MixerLayer(nn.Module):
 class MixerCache:
     """Recurrent state cache for `MixerBody`: stores per-layer token-shift inputs and time-mix matrix states.
 
-    Pass as `cache` with `use_cache=True` to advance the state in place across calls; `get_seq_length()` returns total
-    tokens processed so far.
+    Pass as `cache` with `use_cache=True` to advance the state in place across calls (the output does not return it);
+    `get_seq_length()` returns total tokens processed so far.
     """
 
     def __init__(self) -> None:

@@ -484,9 +484,9 @@ def export_onnx_model(
     Raises:
         ValueError: If `scores` is invalid; if `model_name_or_path` is not a local directory when `push_to_hub=False`,
             or `create_pr=True` without `push_to_hub=True`; if `model.safetensors` is missing or weights reach 2 GiB;
-            if the backbone is unsupported (supported: causal full-attention GPT-2 without cross-attention, Llama, LFM2
-            with at least one attention layer, without sliding-window attention or dynamic RoPE, plus `mixer_body` with
-            `rwkv7` mixers and `scores='last'`); or if exported logits diverge from PyTorch beyond `_STEP_TOLERANCE`.
+            if the backbone is unsupported (supported: GPT-2 without cross-attention, Llama, or LFM2 with at least one
+            attention layer, each causal with full attention and no dynamic RoPE, plus `mixer_body` with `rwkv7` mixers
+            and `scores='last'`); or if exported logits diverge from PyTorch beyond `_STEP_TOLERANCE`.
         ImportError: If `onnx`, `onnxscript`, or `onnxruntime` is not installed (`pip install 'staticlm[onnx]'`).
     """
     if scores not in get_args(ScoredPositions):
@@ -756,8 +756,9 @@ class OnnxBackend:
             ImportError: If `onnxruntime` (or `onnx` / `onnxscript` when exporting) is not installed.
             ValueError: If `num_threads` is negative or combined with `session_options`; if `quantize` is invalid or
                 `quantize` / `export` is combined with a non-default `file_name`; if `export_config.json` is missing or
-                mismatches the graph format (`ONNX_FORMAT`), opset, `model.safetensors` SHA-256, or quantized graph
-                metadata; or if on-the-fly export rejects the model.
+                mismatches the graph format (`ONNX_FORMAT`), opset, `model.safetensors` SHA-256 (checked on a Hub
+                repository only when the Hub can be reached), or quantized graph metadata; if the graph's inputs and
+                outputs are not those of an exported graph; or if on-the-fly export rejects the model.
             FileNotFoundError: If a custom `file_name` is missing and `export=False`.
             huggingface_hub.errors.LocalEntryNotFoundError: If the Hub is unreachable and the file is not cached.
         """
