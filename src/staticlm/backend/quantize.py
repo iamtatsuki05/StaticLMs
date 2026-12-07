@@ -181,14 +181,10 @@ def export_dynamic_quantized_onnx_model(
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
-    # Imported here: staticlm.backend.recurrent_onnx imports this module.
-    from staticlm.backend.recurrent_onnx import saved_is_recurrent, write_quantized
+    from staticlm.backend import saved_onnx_family
 
     def write(directory: Path) -> None:
-        if saved_is_recurrent(model_name_or_path, None, None):
-            write_quantized(model_name_or_path, directory, layers)
-        else:
-            _quantize_model(model_name_or_path, directory, layers, None, None, export=False)
+        saved_onnx_family(model_name_or_path).quantize(model_name_or_path, directory, layers)
 
     _write_or_push(
         model_name_or_path,

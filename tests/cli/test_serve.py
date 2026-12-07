@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 pytest.importorskip('fastapi', reason='needs the serve extra: uv sync --extra serve')
 
@@ -557,3 +558,70 @@ def test_a_model_without_the_start_record_needs_add_start_token(model: Path) -> 
     without = _client(_app(model, add_start_token=False)).post('/v1/completions', json=body).json()
     assert (with_cls['usage']['prompt_tokens'], without['usage']['prompt_tokens']) == (4, 3)
     assert with_cls['choices'][0]['text'] == _expected(model, PROMPTS[0], 2)
+
+
+def test_serve_rejects_continuous_batching_for_mixer_body_before_loading_or_exporting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from staticlm import StaticLMConfig, StaticLMForCausalLM
+    from staticlm.cli.serve import serve
+    from tests.text_configs import SMALL_RWKV7
+
+    cfg = StaticLMConfig(vocab_size=V, embedding_size=8, input_embedding='static', text_config=SMALL_RWKV7)
+    StaticLMForCausalLM(cfg, torch.randn(V, 8)).save_pretrained(tmp_path)
+    save_tokenizer(tmp_path, V)
+    monkeypatch.setattr(
+        StaticLMGenerator,
+        'from_pretrained',
+        classmethod(lambda cls, *args, **kwargs: (_ for _ in ()).throw(AssertionError('loaded generator'))),
+    )
+
+    with pytest.raises(ValueError, match='continuous_batching is not supported for mixer_body'):
+        serve(ServeArguments(model_name_or_path=str(tmp_path), backend='onnx', continuous_batching=True))
+
+
+def test_continuous_batching_evicts_cancelled_running_and_waiting_jobs(
+    model: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _needs('onnx')
+    from staticlm.backend.onnx import DecodeBatch
+    from staticlm.cli.serve import BatchingEngine, Generation
+
+    generator = StaticLMGenerator.from_pretrained(str(model), backend='onnx')
+    step_entered = threading.Event()
+    step_release = threading.Event()
+    real_step = DecodeBatch.step
+
+    def gated_step(self: DecodeBatch, tokens: np.ndarray) -> np.ndarray:
+        step_entered.set()
+        assert step_release.wait(timeout=30)
+        return real_step(self, tokens)
+
+    monkeypatch.setattr(DecodeBatch, 'step', gated_step)
+    engine = BatchingEngine(generator, max_batch_size=3, max_batch_wait=0.0, max_concurrent_requests=8)
+
+    async def scenario() -> list[np.ndarray]:
+        # Start a 2-row running job and pause it inside DecodeBatch.step.
+        running_task = asyncio.create_task(
+            engine.submit(Generation([[2, 6], [2, 7]], 20, False, None, None, None, None))
+        )
+        await asyncio.to_thread(step_entered.wait, 30)
+        # Queue a 2-row waiting job (2 + 2 = 4 > max_batch_size=3) and cancel it before batch capacity frees up,
+        # followed by a 1-row job (2 + 1 = 3 <= max_batch_size=3) that must not be blocked behind the cancelled job.
+        blocked_task = asyncio.create_task(
+            engine.submit(Generation([[2, 8], [2, 9]], 4, False, None, None, None, None))
+        )
+        small_task = asyncio.create_task(engine.submit(Generation([[2, 10]], 3, False, None, None, None, None)))
+        await asyncio.sleep(0.05)
+        blocked_task.cancel()
+        running_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await blocked_task
+        with pytest.raises(asyncio.CancelledError):
+            await running_task
+        step_release.set()
+        return await small_task
+
+    out = asyncio.run(scenario())
+    assert len(out) == 1 and len(out[0]) == 3
+    assert engine._held == 0

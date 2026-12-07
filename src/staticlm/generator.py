@@ -10,17 +10,20 @@ import torch
 from transformers import (
     AutoConfig,
     AutoTokenizer,
-    DynamicCache,
     GenerationConfig,
     PreTrainedConfig,
     PreTrainedTokenizerBase,
 )
 
+from staticlm.backend import onnx_family
 from staticlm.backend.onnx import OnnxBackend
-from staticlm.backend.recurrent_onnx import RecurrentOnnxBackend, is_recurrent
-from staticlm.models.mixer_body import MixerBody, MixerCache
 from staticlm.models.static_lm import StaticLMForCausalLM
 from staticlm.special_tokens import prompt_start_ids
+
+
+def _make_model_cache(model: StaticLMForCausalLM) -> Any:
+    """Build a fresh cache for `model` (`DynamicCache`, `MixerCache`, or `None` when the backbone is uncacheable)."""
+    return model.model.make_cache()
 
 
 class GenerationBackend(Protocol):
@@ -30,6 +33,11 @@ class GenerationBackend(Protocol):
     `staticlm serve` runs concurrent requests on shallow copies (`copy.copy`) of one loaded backend, never run
     itself, so a backend must keep the model shared and its cache per copy: `reset` binds a new cache rather than
     changing a shared one in place."""
+
+    @property
+    def num_threads(self) -> int:
+        """Intra-op thread count the backend runs with."""
+        ...
 
     @classmethod
     def from_pretrained(cls, *args: Any, **kwargs: Any) -> Self:
@@ -59,7 +67,13 @@ class TorchBackend:
 
     def __init__(self, model: StaticLMForCausalLM) -> None:
         self.model = model
-        self._cache: DynamicCache | MixerCache | None = None
+        self._cache: Any = None
+        self._batch_size: int | None = None
+
+    @property
+    def num_threads(self) -> int:
+        """Intra-op thread count configured in PyTorch."""
+        return int(torch.get_num_threads())
 
     @classmethod
     def from_pretrained(
@@ -75,15 +89,30 @@ class TorchBackend:
         return cls(model.eval())
 
     def logits(self, input_ids: np.ndarray, position_ids: np.ndarray) -> np.ndarray:
+        ids = np.asarray(input_ids, dtype=np.int64)
+        positions = np.asarray(position_ids, dtype=np.int64)
+        if ids.ndim != 2 or ids.shape[0] == 0 or ids.shape[1] == 0:
+            raise ValueError(f'input_ids must be a non-empty (batch, length) array, got shape {ids.shape}')
+        if positions.shape != ids.shape:
+            raise ValueError(f'position_ids shape {positions.shape} must match input_ids shape {ids.shape}')
         if self._cache is None:
-            if isinstance(self.model.model.text_model, MixerBody):
-                self._cache = MixerCache()
-            else:
-                self._cache = DynamicCache(config=self.model.config)
+            cache = _make_model_cache(self.model)
+            if cache is None:
+                raise ValueError(
+                    f'{type(self.model.model.text_model).__name__} keeps its state in a cache of its own, which '
+                    'StaticLMGenerator does not build'
+                )
+            self._cache = cache
+            self._batch_size = len(ids)
+        elif len(ids) != self._batch_size:
+            raise ValueError(
+                f'batch size {len(ids)} differs from cached batch size {self._batch_size}; call reset() before '
+                'changing batch size'
+            )
         with torch.inference_mode():
             hidden = self.model.model(
-                torch.from_numpy(input_ids).to(self.model.device),
-                position_ids=torch.from_numpy(position_ids).to(self.model.device),
+                torch.from_numpy(ids).to(self.model.device),
+                position_ids=torch.from_numpy(positions).to(self.model.device),
                 cache=self._cache,
                 use_cache=True,
             ).last_hidden_state
@@ -93,6 +122,7 @@ class TorchBackend:
 
     def reset(self) -> None:
         self._cache = None
+        self._batch_size = None
 
 
 GENERATION_BACKENDS: dict[str, type[GenerationBackend]] = {'torch': TorchBackend, 'onnx': OnnxBackend}
@@ -227,8 +257,8 @@ class StaticLMGenerator:
                 'not apply: remove them from generation_config.json, or use StaticLMForCausalLM.generate'
             )
         backend_class = GENERATION_BACKENDS[backend]
-        if backend_class is OnnxBackend and is_recurrent(config):
-            backend_class = RecurrentOnnxBackend
+        if backend_class is OnnxBackend:
+            backend_class = onnx_family(config).backend_cls
         loaded = backend_class.from_pretrained(
             model_name_or_path, revision=revision, token=token, **(model_kwargs or {})
         )
@@ -478,6 +508,8 @@ class StaticLMTextGenerator:
         Raises:
             TypeError: If `preprocess` returns a non-`str` value.
         """
+        if not prompts:
+            return []
         if self.preprocess is not None:
             prompts = [_checked(self.preprocess, 'preprocess', self.preprocess(prompt)) for prompt in prompts]
         ids: list[list[int]] = self.tokenizer(prompts, add_special_tokens=False)['input_ids']
@@ -516,6 +548,8 @@ class StaticLMTextGenerator:
             `list[str]`: One decoded continuation per input prompt, in input order.
         """
         prompts = [prompts] if isinstance(prompts, str) else prompts
+        if not prompts:
+            return []
         rows = self.encode(prompts)
         ends = self.generator.end_ids(generate_kwargs.get('eos_token_id'))
         new = self.generator.continuations(rows, max_new_tokens=max_new_tokens, **generate_kwargs)

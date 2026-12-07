@@ -8,6 +8,7 @@ or larger are deduplicated by SHA-256 into page-aligned `weights.bin`, and `expo
 verified on load.
 """
 
+import copy
 import hashlib
 import json
 import logging
@@ -22,22 +23,21 @@ import torch
 from torch import nn
 
 from staticlm.backend.onnx import (
-    _INSTALL,
-    _MAX_ONNX_BYTES,
     _STEP_TOLERANCE,
     EXPORT_CONFIG_NAME,
     ONNX_DIR,
     ONNX_OPSET,
     QuantizedLayers,
     _check_export_config,
+    _check_export_size_and_deps,
     _download,
     _import_onnxruntime,
-    _intra_op_threads,
+    _make_session_options,
     _optional_file,
     _weights_sha256,
 )
 from staticlm.backend.quantize import _quantize
-from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, RWKV7, MixerBody, MixerLayer, Shared
+from staticlm.models.mixer_body.modeling_mixer_body import MixerBody, MixerLayer, Shared, dplr_chunked_from
 from staticlm.models.static_lm import StaticLMForCausalLM
 from staticlm.static_table import file_sha256
 
@@ -81,12 +81,13 @@ def saved_is_recurrent(model_name_or_path: str, revision: str | None, token: str
     return bool(text_config.get('model_type') == MixerBody.config_class.model_type)
 
 
-def _refusal(model: StaticLMForCausalLM) -> str | None:
-    body = model.model.text_model
-    if not isinstance(body, MixerBody):
-        return f'the recurrent export writes a mixer_body, not {type(body).__name__}'
-    mixers = body.config.mixers or []
-    if any(not isinstance(layer.mixer, RWKV7) for layer in cast(list[MixerLayer], list(body.layers))):
+def recurrent_onnx_refusal(text_config: Any) -> str | None:
+    """Why `export_onnx_model` does not export a `mixer_body` of `text_config`, or `None` when it does."""
+    model_type = getattr(text_config, 'model_type', None)
+    if model_type != MixerBody.config_class.model_type:
+        return f'the recurrent export writes a mixer_body, not {model_type!r}'
+    mixers = getattr(text_config, 'mixers', None) or []
+    if not mixers or any(kind != 'rwkv7' for kind in mixers):
         return f'the recurrent export writes rwkv7 mixers only, not {mixers}'
     return None
 
@@ -103,36 +104,7 @@ def dplr_chunks(
     """`dplr_chunked_from` for a length that is a multiple of `CHUNK`, with the unit lower-triangular system inverted
     as (I + L)(I + L^2)(I + L^4)... (L is strictly lower triangular, so L^CHUNK = 0): ONNX has no triangular solve,
     and this form needs products alone."""
-    assert CHUNK & (CHUNK - 1) == 0, 'the product form of the inverse needs a power of two'
-    n = q.shape[2] // CHUNK
-    q, k, v, log_w, a, b = (t.float().unflatten(2, (n, CHUNK)) for t in (q, k, v, log_w, a, b))
-    g = log_w.cumsum(-2)
-    g_last = g[..., -1:, :]
-    a_t, q_t = a * (g - log_w).exp(), q * g.exp()
-    b_t, k_t = b * (-g).exp(), k * (-g).exp()
-    strict_lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool).tril(-1)
-    lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool).tril()
-    eye = torch.eye(CHUNK)
-    power = (a_t @ b_t.transpose(-1, -2)).masked_fill(~strict_lower, 0)
-    inverse = eye + power
-    for _ in range(CHUNK.bit_length() - 2):
-        power = power @ power
-        inverse = inverse @ (eye + power)
-    x_v = inverse @ ((a_t @ k_t.transpose(-1, -2)).masked_fill(~strict_lower, 0) @ v)
-    x_s = inverse @ a_t
-    qb = (q_t @ b_t.transpose(-1, -2)).masked_fill(~lower, 0)
-    qk = (q_t @ k_t.transpose(-1, -2)).masked_fill(~lower, 0)
-    b_end, k_end = b * (g_last - g).exp(), k * (g_last - g).exp()
-    outputs = []
-    for i in range(n):
-        x = x_v[:, :, i] + x_s[:, :, i] @ state.transpose(-1, -2)
-        outputs.append(q_t[:, :, i] @ state.transpose(-1, -2) + qb[:, :, i] @ x + qk[:, :, i] @ v[:, :, i])
-        state = (
-            state * g_last[:, :, i].exp()
-            + x.transpose(-1, -2) @ b_end[:, :, i]
-            + v[:, :, i].transpose(-1, -2) @ k_end[:, :, i]
-        )
-    return torch.stack(outputs, 2).flatten(2, 3), state
+    return dplr_chunked_from(state, q, k, v, log_w, a, b, use_triangular_solve=False)
 
 
 class _Graph(nn.Module):
@@ -241,9 +213,16 @@ class RecurrentOnnxBackend:
     Args:
         sessions (`dict[str, onnxruntime.InferenceSession]`):
             Sessions keyed by graph name in `GRAPHS` (`'step'`, `'body_step'`, `'chunk_64'`, `'chunk_16'`).
+        scratch (`tempfile.TemporaryDirectory`, *optional*):
+            Temporary directory holding in-memory exported external weights (`weights.bin`) kept alive with the
+            backend.
     """
 
-    def __init__(self, sessions: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        sessions: dict[str, Any],
+        scratch: tempfile.TemporaryDirectory[str] | None = None,
+    ) -> None:
         self.sessions = sessions
         inputs = sessions['step'].get_inputs()
         self._names = [i.name for i in inputs[1:]]
@@ -261,7 +240,12 @@ class RecurrentOnnxBackend:
         self._chunks = [(n, sessions[f'chunk_{n}']) for n in CHUNK_LENGTHS]
         self._states: list[np.ndarray] | None = None
         # Kept while the backend lives: a set made in memory, whose weight file the sessions may map.
-        self._scratch: tempfile.TemporaryDirectory[str] | None = None
+        self._scratch = scratch
+
+    @property
+    def num_threads(self) -> int:
+        """Intra-op thread count configured on the recurrent step ONNX Runtime session."""
+        return int(self.sessions['step'].get_session_options().intra_op_num_threads)
 
     @classmethod
     def from_pretrained(
@@ -270,6 +254,7 @@ class RecurrentOnnxBackend:
         *,
         revision: str | None = None,
         token: str | bool | None = None,
+        file_name: str | None = None,
         quantize: Literal['output'] | None = None,
         provider: str = 'CPUExecutionProvider',
         provider_options: dict[str, Any] | None = None,
@@ -286,6 +271,9 @@ class RecurrentOnnxBackend:
                 The Hub revision.
             token (`str` or `bool`, *optional*):
                 The Hub token.
+            file_name (`str`, *optional*):
+                Unsupported on `RecurrentOnnxBackend` (which loads the four-graph set under `onnx/`); passing a non-
+                `None` value raises `ValueError`.
             quantize (`Literal['output']`, *optional*):
                 Run the graphs with the output layer in int8, which `export_dynamic_quantized_onnx_model(...,
                 layers='output')` writes. When they are missing, they are made the same way in a temporary directory
@@ -305,24 +293,24 @@ class RecurrentOnnxBackend:
 
         Raises:
             ImportError: onnxruntime is not installed, or, to export, onnx or onnxscript.
-            ValueError: `num_threads` is negative, or given with `session_options`; `quantize` is not `'output'`.
+            ValueError: `file_name` is passed; `num_threads` is negative, or given with `session_options`; or
+                `quantize` is not `'output'`.
             ValueError: The files were not written by `export_onnx_model` for this model: `export_config.json` names
                 another graph format or opset, or records other weights than the model's `model.safetensors`, or a
                 file whose SHA-256 differs from the one it records.
             ValueError: The model is exported here, and the export refuses it or its check against PyTorch fails.
         """
-        ort = _import_onnxruntime()
-        if session_options is not None and num_threads is not None:
+        if file_name is not None:
             raise ValueError(
-                'pass num_threads or session_options, not both: set intra_op_num_threads on the session options'
+                f'file_name={file_name!r} is not supported for a mixer_body, whose ONNX export is a 4-graph set '
+                'under onnx/; omit file_name'
             )
+        ort = _import_onnxruntime()
+        session_options = _make_session_options(ort, session_options, num_threads)
         if quantize not in (None, 'output'):
             raise ValueError(
                 f"quantize must be 'output' (the int8 output layer) or None for a mixer_body, not {quantize!r}"
             )
-        if session_options is None:
-            session_options = ort.SessionOptions()
-            session_options.intra_op_num_threads = _intra_op_threads(num_threads)
 
         def open_set(directory: Path) -> dict[str, Any]:
             return {
@@ -340,23 +328,26 @@ class RecurrentOnnxBackend:
         if saved is not None:
             return cls(open_set(saved))
         scratch = tempfile.TemporaryDirectory()
-        onnx_dir = Path(scratch.name) / ONNX_DIR
-        floats = None if export or quantize is None else _saved_set(model_name_or_path, None, revision, token)
-        if floats is not None:
-            onnx_dir.mkdir()
-            for file in (*_files(None).values(), EXPORT_CONFIG_NAME):
-                shutil.copy(floats / file, onnx_dir / file)
-        else:
-            if not export:
-                logger.warning(f'No ONNX export found in {model_name_or_path!r}. Exporting the model to ONNX.')
-            model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
-            export_recurrent(model, Path(scratch.name), _weights_sha256(model_name_or_path, revision, token))
-        if quantize is not None:
-            if floats is not None and not export:
-                logger.warning(f'No int8 graphs found in {model_name_or_path!r}. Quantizing the exported graphs.')
-            quantize_recurrent(onnx_dir, quantize)
-        backend = cls(open_set(onnx_dir))
-        backend._scratch = scratch
+        try:
+            onnx_dir = Path(scratch.name) / ONNX_DIR
+            floats = None if export or quantize is None else _saved_set(model_name_or_path, None, revision, token)
+            if floats is not None:
+                onnx_dir.mkdir()
+                for file in (*_files(None).values(), EXPORT_CONFIG_NAME):
+                    shutil.copy(floats / file, onnx_dir / file)
+            else:
+                if not export:
+                    logger.warning(f'No ONNX export found in {model_name_or_path!r}. Exporting the model to ONNX.')
+                model = StaticLMForCausalLM.from_pretrained(model_name_or_path, revision=revision, token=token)
+                export_recurrent(model, Path(scratch.name), _weights_sha256(model_name_or_path, revision, token))
+            if quantize is not None:
+                if floats is not None and not export:
+                    logger.warning(f'No int8 graphs found in {model_name_or_path!r}. Quantizing the exported graphs.')
+                quantize_recurrent(onnx_dir, quantize)
+            backend = cls(open_set(onnx_dir), scratch=scratch)
+        except BaseException:
+            scratch.cleanup()
+            raise
         if quantize is not None:
             call = f'export_dynamic_quantized_onnx_model({model_name_or_path!r}, layers={quantize!r}'
         else:
@@ -369,8 +360,15 @@ class RecurrentOnnxBackend:
         """Score the token after the last of `input_ids` `(B, T)`, given the tokens read since the last `reset`: the
         longest chunks first, then one token at a time."""
         ids = np.asarray(input_ids, dtype=np.int64)
+        if ids.ndim != 2 or ids.shape[0] == 0 or ids.shape[1] == 0:
+            raise ValueError(f'input_ids must be a non-empty (batch, length) array, got shape {ids.shape}')
         if self._states is None:
             self._states = [np.zeros((len(ids), *shape), dtype=np.float32) for shape in self._shapes]
+        elif len(ids) != len(self._states[0]):
+            raise ValueError(
+                f'batch size {len(ids)} differs from cached batch size {len(self._states[0])}; call reset() before '
+                'changing batch size'
+            )
         scores: np.ndarray | None = None
         start, length = 0, ids.shape[1]
         for size, session in self._chunks:
@@ -435,27 +433,18 @@ def export_recurrent(model: StaticLMForCausalLM, directory: Path, weights_sha256
         ValueError: If the body does not consist solely of `rwkv7` mixers or exported logits diverge from `model`.
         ImportError: If `onnx`, `onnxscript`, or `onnxruntime` is not installed.
     """
-    for module in ('onnx', 'onnxscript', 'onnxruntime'):
-        try:
-            __import__(module)
-        except ImportError as e:
-            raise ImportError(f'exporting to ONNX needs {module}: {_INSTALL}') from e
-    refusal = _refusal(model)
+    _check_export_size_and_deps(model)
+    refusal = recurrent_onnx_refusal(model.config.get_text_config())
     if refusal is not None:
         raise ValueError(f'{refusal}; run this model with the torch backend')
-    size = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
-    if size >= _MAX_ONNX_BYTES:
-        raise ValueError(
-            f'the model has {size} bytes of weights, more than an ONNX graph holds before they are moved out'
-        )
-    model = model.float().eval()
+    model = copy.deepcopy(model).cpu().float().eval()
     with tempfile.TemporaryDirectory() as scratch:
         inline = {graph: Path(scratch) / f'{graph}.inline.onnx' for graph in GRAPHS}
         for graph, path in inline.items():
             export_graph(model, graph, path)
         staged = Path(scratch) / ONNX_DIR
         _write_set(inline, staged, None)
-        _check(model, staged)
+        _check_recurrent_graphs(model, staged)
         onnx_dir = directory / ONNX_DIR
         onnx_dir.mkdir(parents=True, exist_ok=True)
         files = list(_files(None).values())
@@ -512,7 +501,7 @@ def quantize_recurrent(onnx_dir: Path, layers: QuantizedLayers) -> None:
     config_path.write_text(json.dumps(config, indent=2) + '\n')
 
 
-def _check(model: StaticLMForCausalLM, directory: Path) -> None:
+def _check_recurrent_graphs(model: StaticLMForCausalLM, directory: Path) -> None:
     """Refuse the float32 graphs in `directory` unless they score as `model`'s forward over the whole sequence: a
     batch of 2 random prompts of each length of `_CHECK_PROMPTS` within the position limit (so that every graph a
     prompt can reach scores a last token), the longest followed by up to `_CHECK_STEPS` tokens one at a time.

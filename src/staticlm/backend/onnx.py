@@ -1,5 +1,6 @@
 """The `onnx` generation backend: a `StaticLMForCausalLM` exported to ONNX and run in ONNX Runtime."""
 
+import copy
 import json
 import logging
 import os
@@ -19,13 +20,15 @@ from transformers import DynamicCache, GPT2Model
 from transformers.models.gpt2.modeling_gpt2 import GPT2Block
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
+from staticlm.models.mixer_body.modeling_mixer_body import heads
 from staticlm.models.static_lm import StaticLMForCausalLM
 from staticlm.static_table import file_sha256
 
 logger = logging.getLogger(__name__)
 
 ONNX_OPSET = 20
-"""The opset of the exported graph: the dynamo exporter's own, which ONNX Runtime 1.20 and later run."""
+"""ONNX opset version passed to `torch.onnx.export` for rotary and attention operators (supported by ONNX Runtime
+1.20 and later)."""
 ONNX_FORMAT = 2
 """The version of the inputs and outputs of an exported graph, which `export_config.json` records and `OnnxBackend`
 checks. A file without it is of format 1, whose graph took and returned the whole cache at every step."""
@@ -61,6 +64,13 @@ def _import_onnxruntime() -> Any:
     return onnxruntime
 
 
+def usable_cpus() -> int:
+    """Return the number of CPUs this process may use (`os.sched_getaffinity` when available, else `os.cpu_count`)."""
+    if hasattr(os, 'sched_getaffinity'):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
 def _intra_op_threads(num_threads: int | None) -> int:
     """The `intra_op_num_threads` for `num_threads`: `None` is the smaller of 4 and the CPUs this process may use.
 
@@ -68,16 +78,36 @@ def _intra_op_threads(num_threads: int | None) -> int:
     slow when the process may use only some of the CPUs, as in a Slurm job or a container with a CPU set.
     """
     if num_threads is None:
-        usable = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
-        return min(4, usable or 1)
+        return min(4, usable_cpus())
     if num_threads < 0:
         raise ValueError(f'num_threads must be 0 or more, got {num_threads}')
     return num_threads
 
 
-def _heads(states: torch.Tensor, head_dim: int) -> torch.Tensor:
-    """`(B, T, heads * head_dim)` states as `(B, heads, T, head_dim)`."""
-    return states.unflatten(-1, (-1, head_dim)).transpose(1, 2)
+def _make_session_options(ort: Any, session_options: Any, num_threads: int | None) -> Any:
+    """Validate `session_options` vs. `num_threads` and build default `ort.SessionOptions` when unset."""
+    if session_options is not None and num_threads is not None:
+        raise ValueError(
+            'pass num_threads or session_options, not both: set intra_op_num_threads on the session options'
+        )
+    if session_options is None:
+        session_options = ort.SessionOptions()
+        session_options.intra_op_num_threads = _intra_op_threads(num_threads)
+    return session_options
+
+
+def _check_export_size_and_deps(model: StaticLMForCausalLM) -> None:
+    """Verify ONNX exporter dependencies and that `model`'s float32 weights fit inside the 2 GiB protobuf limit."""
+    for module in ('onnx', 'onnxscript', 'onnxruntime'):
+        try:
+            __import__(module)
+        except ImportError as e:
+            raise ImportError(f'exporting to ONNX needs {module}: {_INSTALL}') from e
+    size = sum(
+        t.numel() * (4 if t.is_floating_point() else t.element_size()) for t in (*model.parameters(), *model.buffers())
+    )
+    if size >= _MAX_ONNX_BYTES:
+        raise ValueError(f'the model has {size} bytes of weights, more than an ONNX graph holds inline')
 
 
 def _attend(
@@ -145,7 +175,7 @@ def _layer_states(text_config: Any) -> list[tuple[str, ...]]:
     return [('key', 'value')] * text_config.num_hidden_layers
 
 
-def _refusal(text_config: Any) -> str | None:
+def transformer_onnx_refusal(text_config: Any) -> str | None:
     """Why `export_onnx_model` does not export a Transformer of `text_config`, or `None` when it does."""
     if text_config.model_type == 'mixer_body':
         return (
@@ -205,8 +235,11 @@ class _Step(torch.nn.Module):
 
     def __init__(self, model: StaticLMForCausalLM, chosen: bool) -> None:
         super().__init__()
-        refusal = _refusal(model.config.get_text_config())
+        text_config = model.config.get_text_config()
+        refusal = transformer_onnx_refusal(text_config)
         if refusal is not None:
+            if text_config.model_type == 'mixer_body':
+                raise ValueError(refusal)
             raise ValueError(f'{refusal}; run this model with the torch backend')
         self.model = model
         self.chosen = chosen
@@ -239,7 +272,7 @@ class _Step(torch.nn.Module):
             for block, past_key, past_value in zip(cast(list[GPT2Block], text.h), past[::2], past[1::2], strict=True):
                 attn = block.attn
                 query, key, value = (
-                    _heads(t, attn.head_dim) for t in _conv1d(attn.c_attn, block.ln_1(x)).split(attn.split_size, -1)
+                    heads(t, attn.head_dim) for t in _conv1d(attn.c_attn, block.ln_1(x)).split(attn.split_size, -1)
                 )
                 out = _attend(query * attn.scaling, key, value, past_key, past_value, past_bias, new_bias)
                 x = x + _conv1d(attn.c_proj, out)
@@ -259,10 +292,10 @@ class _Step(torch.nn.Module):
                 else:
                     attn = layer.self_attn
                     query, key = (
-                        norm(_heads(p(h), attn.head_dim))
+                        norm(heads(p(h), attn.head_dim))
                         for p, norm in ((attn.q_proj, attn.q_layernorm), (attn.k_proj, attn.k_layernorm))
                     )
-                    value = _heads(attn.v_proj(h), attn.head_dim)
+                    value = heads(attn.v_proj(h), attn.head_dim)
                     query, key = apply_rotary_pos_emb(query, key, cos, sin)
                     out = _attend(query * attn.scaling, key, value, next(states), next(states), past_bias, new_bias)
                     x = x + attn.out_proj(out)
@@ -274,7 +307,7 @@ class _Step(torch.nn.Module):
             for layer, past_key, past_value in zip(text.layers, past[::2], past[1::2], strict=True):
                 attn = layer.self_attn
                 h = layer.input_layernorm(x)
-                query, key, value = (_heads(p(h), attn.head_dim) for p in (attn.q_proj, attn.k_proj, attn.v_proj))
+                query, key, value = (heads(p(h), attn.head_dim) for p in (attn.q_proj, attn.k_proj, attn.v_proj))
                 query, key = apply_rotary_pos_emb(query, key, cos, sin)
                 x = x + attn.o_proj(
                     _attend(query * attn.scaling, key, value, past_key, past_value, past_bias, new_bias)
@@ -381,16 +414,10 @@ def _export(
     prefill and single-token decode. `weights_sha256` records the SHA-256 of `model.safetensors`, and `scores` selects
     which positions the graph scores (`_Step`).
     """
-    for module in ('onnx', 'onnxscript', 'onnxruntime'):
-        try:
-            __import__(module)
-        except ImportError as e:
-            raise ImportError(f'exporting to ONNX needs {module}: {_INSTALL}') from e
-    model = model.float().eval()
+    _check_export_size_and_deps(model)
+    _ = _ChosenStep(model) if scores == 'chosen' else _DecodeStep(model)
+    model = copy.deepcopy(model).cpu().float().eval()
     step = (_ChosenStep(model) if scores == 'chosen' else _DecodeStep(model)).eval()
-    size = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
-    if size >= _MAX_ONNX_BYTES:
-        raise ValueError(f'the model has {size} bytes of weights, more than an ONNX file holds without external data')
     text_config = model.config.get_text_config()
     states = _layer_states(text_config)
     kv_heads = getattr(text_config, 'num_key_value_heads', None) or text_config.num_attention_heads
@@ -491,18 +518,12 @@ def export_onnx_model(
     """
     if scores not in get_args(ScoredPositions):
         raise ValueError(f"scores must be 'last' or 'chosen', not {scores!r}")
-    # Imported here: staticlm.backend.recurrent_onnx imports this module.
-    from staticlm.backend.recurrent_onnx import export_recurrent, is_recurrent
+    from staticlm.backend import onnx_family
 
     def write(directory: Path) -> None:
         weights_sha256 = _weights_sha256(model_name_or_path, None, None)
         model = StaticLMForCausalLM.from_pretrained(model_name_or_path)
-        if not is_recurrent(model.config):
-            _export(model, directory, weights_sha256, scores)
-        elif scores != 'last':
-            raise ValueError(f"a mixer_body is exported with scores='last' only, not {scores!r}")
-        else:
-            export_recurrent(model, directory, weights_sha256)
+        onnx_family(model.config).export(model, directory, weights_sha256, scores)
 
     _write_or_push(model_name_or_path, push_to_hub, create_pr, write, 'Add the model exported to ONNX')
 
@@ -707,6 +728,11 @@ class OnnxBackend:
         self._bias = np.zeros((0, 0), dtype=np.float32)
         self._length = 0
 
+    @property
+    def num_threads(self) -> int:
+        """Intra-op thread count configured on the ONNX Runtime session."""
+        return int(self.session.get_session_options().intra_op_num_threads)
+
     @classmethod
     def from_pretrained(
         cls,
@@ -763,13 +789,7 @@ class OnnxBackend:
             huggingface_hub.errors.LocalEntryNotFoundError: If the Hub is unreachable and the file is not cached.
         """
         ort = _import_onnxruntime()
-        if session_options is not None and num_threads is not None:
-            raise ValueError(
-                'pass num_threads or session_options, not both: set intra_op_num_threads on the session options'
-            )
-        if session_options is None:
-            session_options = ort.SessionOptions()
-            session_options.intra_op_num_threads = _intra_op_threads(num_threads)
+        session_options = _make_session_options(ort, session_options, num_threads)
         if export and file_name != ONNX_FILE_NAME:
             # Exporting would return the float graph it exports in place of the file named.
             raise ValueError(f'pass file_name or export, not both: export exports {ONNX_FILE_NAME!r}')
@@ -865,9 +885,16 @@ class OnnxBackend:
             `np.ndarray`: `(B, V)` float32 scores.
 
         Raises:
-            ValueError: `attention_mask` pads a position and the model has short convolutions, which read every
-                position of a row.
+            ValueError: If `input_ids` is not a non-empty 2D array, `position_ids` has a different shape, the batch
+                size changes without `reset()`, or `attention_mask` pads a position and the model has short
+                convolutions, which read every position of a row.
         """
+        input_ids = np.asarray(input_ids, dtype=np.int64)
+        position_ids = np.asarray(position_ids, dtype=np.int64)
+        if input_ids.ndim != 2 or input_ids.shape[0] == 0 or input_ids.shape[1] == 0:
+            raise ValueError(f'input_ids must be a non-empty (batch, length) array, got shape {input_ids.shape}')
+        if position_ids.shape != input_ids.shape:
+            raise ValueError(f'position_ids shape {position_ids.shape} must match input_ids shape {input_ids.shape}')
         batch, length = input_ids.shape
         keep = np.ones((batch, length), dtype=bool) if attention_mask is None else np.asarray(attention_mask) == 1
         if any(self._conv) and not keep.all():
@@ -916,16 +943,27 @@ class OnnxBackend:
             `np.ndarray`: `(B, K, V)` float32 next-token logits.
 
         Raises:
-            ValueError: If `commit` or `positions` is out of range; if `new_bias` lets a kept token attend to an
-                uncommitted token; or if the graph was exported with `scores='last'` and `positions` selects non-final
-                positions or `commit` partially commits tokens on a model with short convolutions.
+            ValueError: If `input_ids` is not a non-empty 2D array or `position_ids` has a different shape; if `commit`
+                or `positions` is out of range; if `new_bias` lets a kept token attend to an uncommitted token; or if
+                the graph was exported with `scores='last'` and `positions` selects non-final positions or `commit`
+                partially commits tokens on a model with short convolutions.
         """
+        input_ids = np.asarray(input_ids, dtype=np.int64)
+        position_ids = np.asarray(position_ids, dtype=np.int64)
+        if input_ids.ndim != 2 or input_ids.shape[0] == 0 or input_ids.shape[1] == 0:
+            raise ValueError(f'input_ids must be a non-empty (batch, length) array, got shape {input_ids.shape}')
+        if position_ids.shape != input_ids.shape:
+            raise ValueError(f'position_ids shape {position_ids.shape} must match input_ids shape {input_ids.shape}')
         batch, length = input_ids.shape
         commit = length if commit is None else commit
         if not 0 <= commit <= length:
             raise ValueError(f'commit must be 0 to {length}, the new positions, not {commit}')
         if positions is None:
             positions = np.full((batch, 1), length - 1, dtype=np.int64)
+        else:
+            positions = np.asarray(positions, dtype=np.int64)
+        if positions.ndim != 2 or positions.shape[0] != batch or positions.shape[1] == 0:
+            raise ValueError(f'positions must be a non-empty ({batch}, K) array, got shape {positions.shape}')
         if not ((0 <= positions) & (positions < length)).all():
             raise ValueError(f'positions must be 0 to {length - 1}, indices among the new positions')
         if not self.scores_chosen:
@@ -940,9 +978,11 @@ class OnnxBackend:
         if new_bias is None:
             new_bias = np.where(np.tri(length, dtype=bool), np.float32(0), np.float32(-np.inf))
             new_bias = np.broadcast_to(new_bias, (batch, length, length))
-        elif not np.isneginf(new_bias[:, :commit, commit:]).all():
-            # Their keys, values and convolution states would carry the positions that are thrown away.
-            raise ValueError(f'a kept position (the first {commit}) attends to a new position that is not kept')
+        else:
+            new_bias = np.asarray(new_bias, dtype=np.float32)
+            if not np.isneginf(new_bias[:, :commit, commit:]).all():
+                # Their keys, values and convolution states would carry the positions that are thrown away.
+                raise ValueError(f'a kept position (the first {commit}) attends to a new position that is not kept')
         out = self._run(input_ids, position_ids, new_bias, positions)
         self._write(out[1:], commit, np.ones((batch, length), dtype=bool))
         return out[0] if self.scores_chosen else out[0][:, None]
@@ -956,6 +996,11 @@ class OnnxBackend:
             batch = input_ids.shape[0]
             self._past = [np.zeros((batch, *shape), dtype=np.float32) for shape in self._past_shapes]
             self._bias = np.zeros((batch, 0), dtype=np.float32)
+        elif input_ids.shape[0] != self._bias.shape[0]:
+            raise ValueError(
+                f'batch size {input_ids.shape[0]} differs from cached batch size {self._bias.shape[0]}; call reset() '
+                'before changing batch size'
+            )
         feed = {'input_ids': input_ids, 'position_ids': position_ids, 'past_bias': self._bias, 'new_bias': new_bias}
         if self.scores_chosen:
             feed['score_positions'] = positions

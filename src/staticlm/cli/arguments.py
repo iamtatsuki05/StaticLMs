@@ -477,9 +477,21 @@ class EvalArguments(BackendArguments):
         # Each value names its own metrics; a repeat would add the same blocks twice to one metric.
         if len(set(self.temperatures)) != len(self.temperatures):
             raise ValueError(f'temperatures must be distinct, got {self.temperatures}')
-        if self.backend is not None and self.evaluator_name_or_path is not None:
+        unused = [name for name in GENERATION_ARGUMENTS if getattr(self, name) != _eval_default(name)]
+        if unused and self.evaluator_name_or_path is None:
+            raise ValueError(f'{unused} only apply to generation, which needs evaluator_name_or_path')
+        if self.backend is not None and any(
+            getattr(self, name) != _eval_default(name)
+            for name in NOT_FOR_BACKENDS
+            if name in EvalArguments.__dataclass_fields__
+        ):
             raise ValueError('evaluator_name_or_path does not apply with backend, which generates nothing')
         super().__post_init__()
+
+
+def _eval_default(name: str) -> Any:
+    field = EvalArguments.__dataclass_fields__[name]
+    return field.default_factory() if field.default_factory is not dataclasses.MISSING else field.default
 
 
 def import_function(reference: str, name: str) -> Callable[..., Any]:
@@ -622,11 +634,19 @@ class ServeArguments(BackendArguments):
 
     def text_processors(self) -> dict[str, Callable[..., str]]:
         """`preprocess` and `postprocess` that are set, imported, as keyword arguments of `StaticLMTextGenerator`."""
-        return {
-            name: import_function(reference, name)
-            for name in ('preprocess', 'postprocess')
-            if (reference := getattr(self, name)) is not None
-        }
+        processors: dict[str, Callable[..., str]] = {}
+        for name in ('preprocess', 'postprocess'):
+            if (reference := getattr(self, name)) is not None:
+                fn = import_function(reference, name)
+                if getattr(fn, '__module__', None) == 'staticlm.truecasing' and fn.__name__ == 'restore_case':
+                    from staticlm.truecasing import _caser
+
+                    try:
+                        _caser()
+                    except Exception as error:
+                        raise ValueError(f'{name}: {type(error).__name__}: {error}') from error
+                processors[name] = fn
+        return processors
 
     def __post_init__(self) -> None:
         self.text_processors()

@@ -240,3 +240,17 @@ def test_push_to_hub_keeps_a_card_the_trainer_wrote(hub: FakeHub, tmp_path: Path
     card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
     assert MARKER in card.content and card.data.license == 'mit' and '- learning_rate: 0.002' in card.text
     assert card.data.tags == ['staticlm', 'static-embeddings', 'text-generation', 'mine']
+
+
+def test_rwkv7_card_includes_onnx_section_and_recorded_start_token(tmp_path: Path) -> None:
+    from tests.text_configs import SMALL_RWKV7
+
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7)
+    model = StaticLMForCausalLM(config, torch.randn(V, D))
+    model.config.text_start_token_id = 2
+    model.save_pretrained(tmp_path)
+
+    card = ModelCard.load(tmp_path / 'README.md')
+    assert "StaticLMGenerator.from_pretrained('<hub id or directory>', backend='onnx')" in card.text
+    assert 'use_cache=False' in card.text
+    assert "ids = [[2, *tokenizer('The history of', add_special_tokens=False)['input_ids']]]" in card.text

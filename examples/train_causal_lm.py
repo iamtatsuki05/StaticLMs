@@ -20,6 +20,7 @@ To export and run with ONNX Runtime afterwards:
 
 import argparse
 
+import torch
 from datasets import load_dataset
 from transformers import AutoTokenizer, DataCollatorForLanguageModeling
 
@@ -57,6 +58,7 @@ gpt2 = {
 }
 model = StaticLMForCausalLM.from_model2vec(args.model_name_or_path, input_embedding='static_small', text_config=gpt2)
 tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
+model.config.text_start_token_id = tokenizer.cls_token_id
 
 if args.train_file:
     train = load_dataset('text', data_files=args.train_file, split='train')
@@ -86,9 +88,13 @@ trainer = StaticLMTrainer(
     data_collator=DataCollatorForLanguageModeling(tokenizer, mlm=False),
 )
 trainer.train()
-trainer.save_model()  # writes weights, tokenizer, and model card to output_dir
+trainer.save_model()
+trainer.create_model_card()
 
-# Omit special tokens so the tokenizer does not append [SEP] to the prompt.
-inputs = tokenizer(args.prompt, add_special_tokens=False, return_tensors='pt').to(model.device)
-generated = model.generate(**inputs, max_new_tokens=20)
-print(tokenizer.decode(generated[0]))
+# Prepend [CLS] (matching training) and omit [SEP] at the end of the prompt.
+prompt_ids = tokenizer(args.prompt, add_special_tokens=False)['input_ids']
+if tokenizer.cls_token_id is not None:
+    prompt_ids = [tokenizer.cls_token_id, *prompt_ids]
+input_ids = torch.tensor([prompt_ids], device=model.device)
+generated = model.generate(input_ids, attention_mask=torch.ones_like(input_ids), max_new_tokens=20)
+print(tokenizer.decode(generated[0], skip_special_tokens=True))

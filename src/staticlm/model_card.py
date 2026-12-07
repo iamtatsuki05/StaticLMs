@@ -121,8 +121,9 @@ def write_model_card(
     # The name as given: resolving `.` would put the working directory's name, a user name in a home directory,
     # into the card.
     name = Path(directory).name
-    # Imported here: staticlm.backend.onnx imports the model, whose module imports this one.
-    from staticlm.backend.onnx import _refusal
+    # Imported here so `import staticlm` does not load `staticlm.backend`.
+    from staticlm.backend import onnx_export_refusal
+    from staticlm.models.static_lm.modeling_static_lm import OWN_CACHE_MODEL_TYPES
 
     text_config = config.get_text_config()
     table_values = sum(t.numel() for key, t in model.named_buffers() if key.endswith('static_table'))
@@ -136,7 +137,10 @@ def write_model_card(
         architecture=type(model).__name__,
         install=INSTALL,
         install_onnx=INSTALL_ONNX,
-        onnx_exports=_refusal(text_config) is None,
+        onnx_exports=onnx_export_refusal(text_config) is None,
+        start_token_id=getattr(config, 'text_start_token_id', None),
+        uses_dynamic_cache=text_config.model_type != 'mixer_body'
+        and text_config.model_type not in OWN_CACHE_MODEL_TYPES,
         transformer=f'`{text_config.model_type}`, hidden size {text_config.hidden_size}, '
         f'{text_config.num_hidden_layers} layer{"" if text_config.num_hidden_layers == 1 else "s"}',
         config=config,

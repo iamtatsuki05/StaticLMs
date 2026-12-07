@@ -140,6 +140,10 @@ class CountingBackend:
 
     calls: ClassVar[list[tuple[str, dict[str, Any]]]] = []
 
+    @property
+    def num_threads(self) -> int:
+        return 1
+
     @classmethod
     def from_pretrained(
         cls,
@@ -506,3 +510,30 @@ def test_a_generator_without_a_position_limit_checks_no_length() -> None:
     generator = StaticLMGenerator(CountingBackend(), GenerationConfig(), None)
 
     assert generator.generate([[0]], max_new_tokens=3 * MAX_POSITIONS).shape == (1, 1 + 3 * MAX_POSITIONS)
+
+
+def test_torch_backend_num_threads_input_validation_and_cache_dispatch(tmp_path: Path) -> None:
+    from transformers import DynamicCache
+
+    from staticlm import StaticLMConfig, StaticLMForCausalLM
+    from staticlm.generator import _make_model_cache
+    from staticlm.models.mixer_body import MixerCache
+    from tests.text_configs import SMALL_RWKV7
+
+    gpt_model = save_model(tmp_path / 'gpt')
+    backend = TorchBackend(gpt_model)
+    assert backend.num_threads == torch.get_num_threads()
+    assert isinstance(_make_model_cache(gpt_model), DynamicCache)
+
+    rwkv_cfg = StaticLMConfig(vocab_size=V, embedding_size=8, input_embedding='static', text_config=SMALL_RWKV7)
+    rwkv_model = StaticLMForCausalLM(rwkv_cfg, torch.randn(V, 8)).eval()
+    assert isinstance(_make_model_cache(rwkv_model), MixerCache)
+
+    for bad in (np.empty((2, 0), dtype=np.int64), np.empty((0, 2), dtype=np.int64), np.array([1, 2])):
+        with pytest.raises(ValueError, match='non-empty'):
+            backend.logits(bad, bad)
+    with pytest.raises(ValueError, match='position_ids shape'):
+        backend.logits(np.ones((1, 2), dtype=np.int64), np.zeros((1, 3), dtype=np.int64))
+    backend.logits(np.ones((2, 2), dtype=np.int64), np.array([[0, 1], [0, 1]], dtype=np.int64))
+    with pytest.raises(ValueError, match='batch size 1 differs from cached batch size 2'):
+        backend.logits(np.ones((1, 1), dtype=np.int64), np.array([[2]], dtype=np.int64))

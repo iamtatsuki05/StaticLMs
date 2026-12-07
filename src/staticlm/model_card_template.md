@@ -25,7 +25,7 @@ from transformers import pipeline
 {% if pipeline_tag == 'text-generation' -%}
 generator = pipeline('text-generation', model='{{ model_id }}')
 # Pass add_special_tokens=False so the tokenizer does not append [SEP] to the prompt.
-print(generator('The history of', max_new_tokens=32, add_special_tokens=False))
+print(generator('The history of', max_new_tokens=32, add_special_tokens=False{% if not uses_dynamic_cache %}, use_cache=False{% endif %}))
 {%- elif pipeline_tag == 'fill-mask' -%}
 fill = pipeline('fill-mask', model='{{ model_id }}')
 print(fill('The capital of France is [MASK].'))
@@ -47,7 +47,11 @@ from staticlm import StaticLMGenerator
 
 tokenizer = AutoTokenizer.from_pretrained('{{ model_id }}')
 generator = StaticLMGenerator.from_pretrained('{{ model_id }}', backend='onnx')
+{% if start_token_id is not none -%}
+ids = [[{{ start_token_id }}, *tokenizer('The history of', add_special_tokens=False)['input_ids']]]
+{% else -%}
 ids = tokenizer(['The history of'], add_special_tokens=False, return_tensors='np')['input_ids']
+{% endif -%}
 print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=32)))
 ```
 {% endif %}

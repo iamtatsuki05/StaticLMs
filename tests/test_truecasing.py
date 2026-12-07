@@ -35,6 +35,9 @@ def _truecasing() -> ModuleType:
         ('We went to', ' paris and london', ' Paris and London'),
         # WordPiece's spacing and the stripped accents stay; only the case changes.
         ('', "it ' s in zurich , isn ' t it ?", "It ' s in Zurich , isn ' t it ?"),
+        # Common abbreviations do not trigger sentence-start capitalization after their periods.
+        ('', 'fruits, e.g. apples, i.e. red ones, grow here.', 'Fruits, e.g. apples, i.e. red ones, grow here.'),
+        ('Fruits, e.g.', ' apples and oranges.', ' apples and oranges.'),
     ],
 )
 def test_capital_letters_come_back_and_nothing_else_changes(prompt: str, completion: str, expected: str) -> None:
@@ -106,12 +109,49 @@ def test_without_the_package_the_error_says_what_to_install(monkeypatch: pytest.
 
 def test_without_the_model_file_the_error_says_how_to_get_it_back(monkeypatch: pytest.MonkeyPatch) -> None:
     truecase = pytest.importorskip('truecase', reason='needs the truecase extra: uv sync --extra truecase')
+    calls = 0
 
     def missing(*args: object) -> None:
+        nonlocal calls
+        calls += 1
         raise FileNotFoundError(2, 'No such file or directory', 'truecase/data/english.dist')
 
     monkeypatch.setattr(truecase, 'TrueCaser', missing)
     monkeypatch.delitem(sys.modules, 'staticlm.truecasing', raising=False)
 
+    module = importlib.import_module('staticlm.truecasing')
+    assert calls == 0
     with pytest.raises(FileNotFoundError, match=r'no model file \(truecase/data/english.dist\); reinstall it'):
-        importlib.import_module('staticlm.truecasing')
+        module.restore_case('', 'the city')
+    with pytest.raises(ArgumentsError, match=r'postprocess: FileNotFoundError: .*no model file'):
+        parse_serve_arguments(['model', '--postprocess', 'staticlm.truecasing:restore_case'])
+
+
+def test_abbreviations_and_lazy_loading_without_external_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    inits = 0
+
+    class FakeCaser:
+        def __init__(self) -> None:
+            nonlocal inits
+            inits += 1
+            self.first_token_case = str.capitalize
+
+        def get_true_case_from_tokens(
+            self, tokens: list[str], out_of_vocabulary_token_option: str = 'as-is'
+        ) -> list[str]:
+            del out_of_vocabulary_token_option
+            return list(tokens)
+
+    monkeypatch.setitem(sys.modules, 'truecase', SimpleNamespace(TrueCaser=FakeCaser))
+    monkeypatch.delitem(sys.modules, 'staticlm.truecasing', raising=False)
+
+    module = importlib.import_module('staticlm.truecasing')
+    assert inits == 0
+    for abbr in ('mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'sr.', 'jr.', 'vs.', 'etc.', 'e.g.', 'i.e.', 'u.s.'):
+        assert module.restore_case('', f'see {abbr} next word. final sentence.') == (
+            f'See {abbr} next word. Final sentence.'
+        )
+        assert module.restore_case(f'See {abbr}', ' next word. final sentence.') == ' next word. Final sentence.'
+    assert inits == 1
