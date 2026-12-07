@@ -97,7 +97,7 @@ Limitations of `restore_case`:
 
 - Out-of-vocabulary words unseen during truecaser training stay lower-case (even if capitalized in the input), as do proper names that match common lower-case words in context.
 - Accents stripped by the tokenizer stay stripped (`zurich`, not `Zürich`).
-- Common English abbreviations (`Mr.`, `Dr.`, `vs.`, `etc.`, `e.g.`, `i.e.`, `U.S.`, including WordPiece-spaced forms such as `e. g.`) and decimal points between digits (`2. 0`) do not start a new sentence, whereas unlisted abbreviations (`fig.`) still trigger sentence-start capitalization.
+- Abbreviations read before what they abbreviate (`Mr.`, `Mrs.`, `Ms.`, `Dr.`, `Prof.`, `vs.`, `e.g.`, `i.e.`, including WordPiece-spaced forms such as `e. g.`) and decimal points between digits (`2. 0`) do not start a new sentence. After `etc.`, `U.S.`, `Jr.`, `Sr.`, the unit `ms` (after a number), and unlisted abbreviations (`fig.`), the next word is capitalized as a sentence start, also where the abbreviation stands inside a sentence (`the U.S. Economy`), because lower-cased text does not show which is meant.
 - `restore_case` receives the raw prompt passed by the caller, before `preprocess`.
 - The distribution targets English; non-English text receives English casing statistics or remains unchanged.
 - Decoded completions contain no line breaks or Markdown markers, so headings and list items without a preceding period are not treated as sentence starts.

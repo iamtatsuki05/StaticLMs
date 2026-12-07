@@ -41,7 +41,11 @@ def _caser() -> Any:
 
 
 _SENTENCE_ENDS = frozenset('.!?')
-_ABBREVIATIONS = frozenset({'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'sr.', 'jr.', 'vs.', 'etc.', 'e.g.', 'i.e.', 'u.s.'})
+# Read before what they abbreviate, so their full stop never ends a sentence.
+_LEADING_ABBREVIATIONS = frozenset({'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'vs.', 'e.g.', 'i.e.'})
+# Their full stop also ends a sentence where they end one; lower-cased text cannot tell where, so it always does.
+_TRAILING_ABBREVIATIONS = frozenset({'sr.', 'jr.', 'etc.', 'u.s.'})
+_ABBREVIATIONS = _LEADING_ABBREVIATIONS | _TRAILING_ABBREVIATIONS
 _ABBREVIATION_RE = (
     r'\b(?:'
     + '|'.join(
@@ -66,7 +70,12 @@ def _apply_case(raw: str, cased_token: str) -> str:
 
 
 def _is_sentence_end(tokens: list[str], index: int) -> bool:
-    token = tokens[index]
+    token = tokens[index].lower()
+    if token in _TRAILING_ABBREVIATIONS:
+        return True
+    if token == 'ms.':
+        # After a number, ms. is the unit, and its full stop ends a sentence.
+        return index > 0 and tokens[index - 1].isdigit()
     if token not in _SENTENCE_ENDS:
         return False
     # WordPiece decodes 2.0 as '2. 0': a full stop between numbers does not end a sentence.
@@ -80,14 +89,17 @@ def restore_case(prompt: str, completion: str) -> str:
 
     Applies the statistical truecaser from `truecase` (Lita et al., 2003) sentence by sentence. Capitalizes the first
     alphabetic token of each sentence, treating the start of `completion` as a new sentence only when `prompt` is empty
-    or ends a sentence (exempting common abbreviations in `_ABBREVIATIONS` and decimal dots). Preserves whitespace,
+    or ends a sentence. The full stop of an abbreviation read before what it abbreviates (`Dr.`, `e.g.`) or of a
+    decimal (`2. 0`) ends no sentence; that of `etc.`, `U.S.`, `Jr.`, `Sr.` and of the unit `ms` does. Preserves whitespace,
     punctuation, and character lengths, and is thread-safe across concurrent calls.
     """
     caser = _caser()
     words = [_compact(match.group()) for match in _TOKEN.finditer(prompt)]
-    context: list[str] = [] if not words or _is_sentence_end(words, len(words) - 1) else [words[-1].lower()]
     matches = list(_TOKEN.finditer(completion))
     tokens = [_compact(match.group()) for match in matches]
+    # The completion's first token joins the prompt's last ones, so that 2. + 0 is read as the number 2. 0.
+    ended = not words or _is_sentence_end(words + tokens[:1], len(words) - 1)
+    context: list[str] = [] if ended else [words[-1].lower()]
     cased: list[str] = []
     start = 0
     ends = [i + 1 for i in range(len(tokens)) if _is_sentence_end(tokens, i)]
