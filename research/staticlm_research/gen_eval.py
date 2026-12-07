@@ -24,11 +24,11 @@ alike; the scores on tokens do not change. The JSON records the function and wha
 without the option it has no such key. Scores with a function are not comparable with scores without one, nor with
 another function's.
 
-The judge reads the token its tokenizer puts before a text, the prompt and the continuation, with no other special
-token. For a judge whose tokenizer puts tokens around a text (a BERT or Llama tokenizer), the JSON records this under
-`judge_sequence`; earlier versions scored such a judge on the prompt and the continuation each wrapped in those tokens,
-so its `judge_nll` is not comparable with theirs. For a judge whose tokenizer adds none (GPT-2) the key is absent and
-the scores are those of earlier versions.
+The judge reads the token its tokenizer puts before a text (if any), the prompt and the continuation, with no other
+special token. For a judge whose tokenizer adds a token to a text (`[CLS]` and `[SEP]` of a BERT tokenizer, the BOS of
+a Llama one), the JSON records this under `judge_sequence`; earlier versions scored such a judge on the prompt and the
+continuation each wrapped in those tokens, so its `judge_nll` is not comparable with theirs. For a judge whose
+tokenizer adds none (GPT-2) the key is absent and the judge reads the sequence earlier versions read.
 """
 
 import argparse
@@ -239,10 +239,11 @@ def score(args: argparse.Namespace) -> None:
     scores = {name: text_scores(rows, prompt) for name, rows in systems.items()}
     if args.judge:
         judge_tokenizer = AutoTokenizer.from_pretrained(args.judge)
-        if text_boundary_tokens(judge_tokenizer) != (None, None):
+        judge_start, judge_end = text_boundary_tokens(judge_tokenizer)
+        if judge_start is not None or judge_end is not None:
             # Earlier versions scored such a judge on the prompt and the continuation each wrapped in its special
             # tokens; for a judge whose tokenizer adds none (GPT-2) the sequence, and so the output, is as before.
-            out['judge_sequence'] = 'start prompt continuation'
+            out['judge_sequence'] = 'prompt continuation' if judge_start is None else 'start prompt continuation'
         judge = AutoModelForCausalLM.from_pretrained(args.judge).eval().to(args.device)
         for name, rows in systems.items():
             scores[name]['judge_nll'] = judge_nll(judge, judge_tokenizer, *texts(tokenizer, rows, prompt, postprocess))

@@ -238,7 +238,7 @@ def test_a_postprocess_changes_the_text_the_judge_and_mauve_read_and_no_score_on
             assert after.endswith(']' + before.upper()) and after.startswith('[')
 
 
-def test_without_postprocess_there_is_no_new_key_and_the_judge_reads_the_decoded_text(
+def test_without_postprocess_there_is_no_postprocess_key_and_the_judge_reads_the_decoded_text(
     scored: Any, tmp_path: Path
 ) -> None:
     plain, read = scored()

@@ -90,8 +90,8 @@ def restore_case(prompt: str, completion: str) -> str:
     Applies the statistical truecaser from `truecase` (Lita et al., 2003) sentence by sentence. Capitalizes the first
     alphabetic token of each sentence, treating the start of `completion` as a new sentence only when `prompt` is empty
     or ends a sentence. The full stop of an abbreviation read before what it abbreviates (`Dr.`, `e.g.`) or of a
-    decimal (`2. 0`) ends no sentence; that of `etc.`, `U.S.`, `Jr.`, `Sr.` and of the unit `ms` does. Preserves whitespace,
-    punctuation, and character lengths, and is thread-safe across concurrent calls.
+    decimal (`2. 0`) ends no sentence; that of `etc.`, `U.S.`, `Jr.`, `Sr.` and of the unit `ms` does. Preserves
+    whitespace, punctuation, and character lengths, and is thread-safe across concurrent calls.
     """
     caser = _caser()
     words = [_compact(match.group()) for match in _TOKEN.finditer(prompt)]
