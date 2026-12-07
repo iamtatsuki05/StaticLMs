@@ -43,7 +43,6 @@ from staticlm.cli.train import (
     check_global_batch_size,
     end_distributed,
     log_model,
-    record_text_boundary_tokens,
     save_final_model,
 )
 from staticlm.data import JoinedBlocks, TextDataset
@@ -344,7 +343,6 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         if data_args.join_token_blocks:
             raise ValueError('a span_lm model is fitted on a sample of stored training blocks, not joined ones')
     inputs = build_training_inputs(model, model_args, data_args, args)
-    record_text_boundary_tokens(model, inputs)
     train_dataset = inputs.train_dataset
     count = data_args.max_train_samples
     if count is not None and isinstance(train_dataset, Dataset | JoinedBlocks) and len(train_dataset) < count:

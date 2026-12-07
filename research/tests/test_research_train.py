@@ -55,20 +55,15 @@ def test_the_trainer_and_arguments_are_the_research_ones(train_config: dict[str,
     assert isinstance(build_trainer(arguments), ResearchTrainer)
 
 
-def test_a_causal_research_run_records_text_boundary_tokens_like_staticlm_train(
-    train_config: dict[str, Any], parse: Parse
-) -> None:
-    rescan_trainer = build_trainer(parse(train_config | {'max_steps': 1}))
-    assert isinstance(rescan_trainer.model, ReScanDecoder)
-    assert not hasattr(rescan_trainer.model.config, TEXT_START_TOKEN_ID)
-
+def test_a_research_model_records_no_end_token_as_before(train_config: dict[str, Any], parse: Parse) -> None:
+    # The research trainer never wrote one; runs made with it keep the generation config they had.
     static_lm = {'model_type': 'static_lm', 'config_overrides': 'input_embedding=learned'}
     static_lm['text_config_overrides'] = small_gpt2_overrides(n_embd=32, n_positions=8)
     trainer = build_trainer(parse(train_config | static_lm | {'max_steps': 1}))
 
     assert isinstance(trainer.model, StaticLMForCausalLM) and trainer.model.generation_config is not None
-    assert trainer.model.generation_config.eos_token_id == 3
-    assert getattr(trainer.model.config, TEXT_START_TOKEN_ID) == 2
+    assert trainer.model.generation_config.eos_token_id is None
+    assert not hasattr(trainer.model.config, TEXT_START_TOKEN_ID)
 
 
 def test_tiny_training_loss_goes_down(train_config: dict[str, Any], parse: Parse) -> None:

@@ -56,7 +56,7 @@ print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 
 `preprocess` と `postprocess` を省略した場合の出力はページ冒頭の `AutoTokenizer` と `StaticLMGenerator.generate` の組み合わせを同じ手順で decode した結果と一致します。両関数とも `str` を 1 つ受け取って `str` を 1 つ返す関数です(別の型を返すと関数名を含む `TypeError` が送出されます)。呼び出し時には `generate` と同じ生成引数(`do_sample`、`temperature`、`top_k`、`top_p`、`eos_token_id`、`seed`)を渡せ、トークン長が等しい prompt は HTTP サーバと同様に 1 つの batch にまとめて生成されます。
 
-先頭に置く開始トークンは `staticlm train`(および `python -m staticlm_research.train`)がモデルの `config.json` に `text_start_token_id` として記録しており(特殊トークンなしなら `null`)、`StaticLMTextGenerator` と `staticlm serve` はこの値に従います。`add_start_token=True` または `False`(サーバでは `--add_start_token true` または `false`)を渡すと `config.json` の記録を上書きできます。この項目が導入される前に学習したモデルや、Python から `StaticLMTrainer` を直接呼んで保存したモデルには `text_start_token_id` が記録されていないため、どちらかを明示するまで受け付けません。`add_special_tokens: true` で学習したモデル(本プロジェクトの FineWeb モデルを含む)には `True`、`false` で学習したモデルには `False` を指定してください。なお、トークン ID を直接渡す `StaticLMGenerator.generate` と `model.generate` は渡された ID 列をそのまま使います。
+先頭に置く開始トークンは `staticlm train` がモデルの `config.json` に `text_start_token_id` として記録しており(特殊トークンなしなら `null`)、`StaticLMTextGenerator` と `staticlm serve` はこの値に従います。`add_start_token=True` または `False`(サーバでは `--add_start_token true` または `false`)を渡すと `config.json` の記録を上書きできます。この項目が導入される前に学習したモデル、`python -m staticlm_research.train` で学習したモデル、Python から `StaticLMTrainer` を直接呼んで保存したモデルには `text_start_token_id` が記録されていないため、どちらかを明示するまで受け付けません。`add_special_tokens: true` で学習したモデル(本プロジェクトの FineWeb モデルを含む)には `True`、`false` で学習したモデルには `False` を指定してください。なお、トークン ID を直接渡す `StaticLMGenerator.generate` と `model.generate` は渡された ID 列をそのまま使います。
 
 `preprocess` と `postprocess` を使う際は次の 4 点に注意してください。
 
