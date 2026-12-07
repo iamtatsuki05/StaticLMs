@@ -131,7 +131,7 @@ Each sequence stops at the checkpoint's `eos_token_id` (or an `eos_token_id` ove
 `StaticLMGenerator` does not support:
 
 - Padded input batches: all prompt rows must have equal length, and passing an `attention_mask` containing `0` raises `ValueError`.
-- Sequences where `prompt_length + max_new_tokens - 1` exceeds `max_position_embeddings` (the last new token needs no forward pass) (raises `ValueError` up front).
+- Sequences where `prompt_length + max_new_tokens - 1` exceeds `max_position_embeddings` (raises `ValueError` up front; the last new token needs no forward pass).
 - Extra `GenerationConfig` modifiers listed in `UNSUPPORTED_GENERATION_SETTINGS`: `repetition_penalty`, `no_repeat_ngram_size`, `bad_words_ids`, `sequence_bias`, `min_length`, `min_new_tokens`, `forced_bos_token_id`, `forced_eos_token_id`, `suppress_tokens`, `begin_suppress_tokens`, `exponential_decay_length_penalty`, `remove_invalid_values`, `guidance_scale`, `watermarking_config`, `min_p`, `top_h`, `typical_p`, `epsilon_cutoff`, `eta_cutoff`, beam search and alternative decoding modes, `num_return_sequences`, `max_time`, and `stop_strings`. If a checkpoint's `generation_config.json` sets any of these, `from_pretrained` raises `ValueError`; remove the field from `generation_config.json` or call `StaticLMForCausalLM.generate` instead.
 - Masked language models (`StaticLMForMaskedLM`).
 

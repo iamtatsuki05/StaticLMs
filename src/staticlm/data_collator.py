@@ -86,8 +86,8 @@ class PackedCausalLMCollator:
     """Collate packed causal LM rows (`input_ids` and `seq_lengths`) into right-padded batches with `document_ids`.
 
     Expands each row's `seq_lengths` into per-token `document_ids` (`-1` at padding) and sets `labels` to `input_ids`
-    with `-100` at padding positions (and at document starts when `mask_document_starts=True`, preventing predictions across
-    document boundaries).
+    with `-100` at padding positions (and at document starts when `mask_document_starts=True`, preventing predictions
+    across document boundaries).
 
     Requires a `static_lm` model: standard `transformers` models ignore `document_ids` and attend across packed
     documents.

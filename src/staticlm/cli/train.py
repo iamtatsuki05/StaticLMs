@@ -381,7 +381,7 @@ def end_distributed() -> None:
     exception`). In repeated two-process Gloo runs of the DDP tests in `research/tests/test_time_limit.py`, 3 of 60
     aborted without destroying the group and 6 of 240 without the barrier; with the barrier, 0 of 220. Which native
     thread aborts was not found, and NCCL was not measured. Non-main ranks wait at the barrier, up to the process
-    group's timeout, while rank 0 saves the final checkpoint and prunes old ones.
+    group's timeout, while rank 0 saves the final model (and, in the research trainer, removes the checkpoints).
     """
     if torch.distributed.is_available() and torch.distributed.is_initialized():
         torch.distributed.barrier()

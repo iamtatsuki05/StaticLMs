@@ -354,8 +354,8 @@ class StaticLMTrainer(Trainer):
 
     Injects throughput, memory, parameter-norm, and optimizer-state metrics in `log()` before `Trainer.log` dispatches
     to `state.log_history` and `report_to` trackers, records `num_input_tokens_seen` on device without per-microbatch
-    host synchronization (unless `include_num_input_tokens_seen` turns on the Trainer's own count), and raises `RuntimeError` if a logged training loss (`loss` or `train_loss`) is NaN or
-    infinite.
+    host synchronization (unless `include_num_input_tokens_seen` turns on the Trainer's own count), and raises
+    `RuntimeError` if a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
     Hub uploads (`push_to_hub` and intermediate `hub_strategy` pushes) exclude `NOT_PUSHED` (`runs/*`, `wandb/*`,
     `.wandb/*`, and `training_args.bin`) and preserve any Hub `README.md` that lacks the StaticLM marker comment

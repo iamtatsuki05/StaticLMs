@@ -156,7 +156,7 @@ transformers や torch と同じ名前の引数は、原則として元の既定
 - `packing` を有効にすると `ce` は詰めた行ごとの平均値の平均になるため、固定長ブロックの `ce` とは比較できません。`packing` は `streaming` や生成評価とは併用できません([training.md](training.md#packing)を参照)。
 - `temperatures` は 1 つのフラグの後ろに空白区切りで値を並べ(`--temperatures 1.0 0.7`)、重複する値は指定できません。
 - `prefix_length + max_new_tokens` はブロック長と評価用モデルの最大位置数の両方に収まる必要があります。超えている場合は評価用モデルの読み込み後にエラーで停止します(`prefix_length + max_new_tokens is <n>, but the blocks hold <block_size> tokens and the evaluator has max_position_embeddings=<m>`)。
-- `backend` を指定すると生成用 backend を経由してブロックを採点します([generation.md](generation.md#コマンドラインで-backend-を測る)を参照)。`num_threads`、`quantize`、`file_name`、`provider`、`export` は `backend: onnx` 専用の設定であり、既定値以外の値を `backend` なしで指定するとエラーになります(`backend: torch` に固有の設定はありません)。`backend` 指定時は `packing` と `evaluator_name_or_path` を併用できず(既定値でも不可)、`bf16` は CPU 実行時と同様に無視されます。
+- `backend` を指定すると生成用 backend を経由してブロックを採点します([generation.md](generation.md#コマンドラインで-backend-を測る)を参照)。`num_threads`、`quantize`、`file_name`、`provider`、`export` は `backend: onnx` 専用の設定であり、既定値以外の値を `backend` なしで指定するとエラーになります(`backend: torch` に固有の設定はありません)。`backend` 指定時は `packing` と `evaluator_name_or_path` を併用できず(既定値を明示しても不可)、`bf16` は CPU 実行時と同様に無視されます。
 
 `research/` の研究用モデルに固有の引数と指標(`noise_ratios`、`greedy`、`flow_steps`)は、`research/` 側の評価コマンドで扱います([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照)。
 

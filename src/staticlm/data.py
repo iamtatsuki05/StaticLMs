@@ -188,9 +188,9 @@ class DataArguments:
             'validation_blocks into single blocks of block_size tokens without copying on disk (for example forming '
             '2,048-token blocks from 512-token directories). block_size must be a multiple of the stored block size; '
             'a directory of n stored blocks yields n // k joined blocks, and the trailing stored blocks that do not '
-            'fill a complete group of k are skipped. Note that original tokenization dropped sub-block remainders at the end of each '
-            '1,000-text map batch (or worker shard), so joined blocks spanning those boundaries bridge a truncated '
-            'document.'
+            'fill a complete group of k are skipped. Note that original tokenization dropped sub-block remainders at '
+            'the end of each 1,000-text map batch (or worker shard), so joined blocks spanning those boundaries '
+            'bridge a truncated document.'
         ),
     ] = False
 

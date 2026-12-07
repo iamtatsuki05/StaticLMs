@@ -265,8 +265,8 @@ class DataTrainingArguments(DataArguments):
         bool,
         Field(
             description='Download remote Parquet files in train_sources whole into source_cache_dir (two files ahead '
-            'per source, about 2 GB per FineWeb file). Set false to fetch only needed row groups over the network without disk caching, '
-            'recommended when mixing many sources.'
+            'per source, about 2 GB per FineWeb file). Set false to fetch only needed row groups over the network '
+            'without disk caching, recommended when mixing many sources.'
         ),
     ] = True
     source_exclude_ids: Annotated[

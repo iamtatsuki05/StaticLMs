@@ -131,7 +131,7 @@ x86 CPU(AMD EPYC 7313P、4 物理コア)における decode 1 step あたりの�
 `StaticLMGenerator` は次の入力や設定には対応していません。
 
 - padding を含む batch(全行の長さをそろえる必要があり、`attention_mask` に `0` が含まれると `ValueError` を送出します)。
-- prompt 長 + 生成トークン数 - 1 が Transformer の `max_position_embeddings` を超える呼び出し(最後に生成するトークンには forward が要らないため - 1 です)(生成開始前に `ValueError` を送出します)。
+- prompt 長 + 生成トークン数 - 1 が Transformer の `max_position_embeddings` を超える呼び出し(生成開始前に `ValueError` を送出します。最後に生成するトークンには forward が要らないため - 1 です)。
 - `UNSUPPORTED_GENERATION_SETTINGS` に列挙された generation config の追加オプション(`repetition_penalty`、`no_repeat_ngram_size`、`bad_words_ids`、`sequence_bias`、`min_length`、`min_new_tokens`、`forced_bos_token_id`、`forced_eos_token_id`、`suppress_tokens`、`begin_suppress_tokens`、`exponential_decay_length_penalty`、`remove_invalid_values`、`guidance_scale`、`watermarking_config`、`min_p`、`top_h`、`typical_p`、`epsilon_cutoff`、`eta_cutoff`、beam search 等の別デコード方式、`num_return_sequences`、`max_time`、`stop_strings`)。`generation_config.json` にこれらが設定されていると `from_pretrained` が `ValueError` を送出するため、ファイルから削除するか `StaticLMForCausalLM.generate` を使ってください。
 - masked 言語モデル。
 
