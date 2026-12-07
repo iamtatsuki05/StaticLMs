@@ -2,7 +2,7 @@
 
 This directory holds the research models and experiment tools behind StaticLM. The wheel and sdist exclude `research/`, and `import staticlm` loads nothing from here.
 
-- `staticlm_research/`: the `staticlm_research` package. Includes the ReScan decoder (`ReScanDecoder`, `model_type: rescan`) and the two-stage language model (`SpanLM`, `model_type: span_lm`) with their backbones and conditioning modes; the `prelim_cosine` schedule (`schedulers.py`); `ResearchTrainingArguments` (`custom_lr_scheduler`, `decay_all_parameters`, DeepSpeed AutoTP) and `ResearchTrainer`; `ResearchEvalArguments` (`noise_ratios`, `greedy`, `flow_steps`) and research evaluation metrics (`evaluation.py`); and the CLI entry points `staticlm_research.train` and `staticlm_research.evaluate`. `import staticlm_research` registers `rescan` and `span_lm` with the Hugging Face Auto classes.
+- `staticlm_research/`: the `staticlm_research` package. Includes the ReScan decoder (`ReScanDecoder`, `model_type: rescan`) and the two-stage language model (`SpanLM`, `model_type: span_lm`) with their backbones and conditioning modes; the `prelim_cosine` schedule (`schedulers.py`); `ResearchTrainingArguments` (`custom_lr_scheduler`, `decay_all_parameters`, DeepSpeed AutoTP) and `ResearchTrainer`; `ResearchEvalArguments` (`noise_ratios`, `greedy`, `flow_steps`) and research evaluation metrics (`eval_metrics.py`); and the CLI entry points `staticlm_research.train` and `staticlm_research.evaluate`. `import staticlm_research` registers `rescan` and `span_lm` with the Hugging Face Auto classes.
 - `config/`: model JSON configs, training and evaluation YAML configs for these models, and the AutoTP DeepSpeed config `train/ds_config/ds_zero0_tp.json`.
 - `tools/check_prelim_parity.py`: numerical parity check against the preliminary prototype (section 1 below). The prototype is no longer on `main`; it is archived under `research/prelim/` at tag [`archive/prelim-2026-12-04`](https://github.com/iamtatsuki05/staticlm/tree/archive/prelim-2026-12-04/research/prelim).
 - `staticlm_research/sweep.py` and `config/sweep/`: Slurm sweep grid definitions and launcher ([Sweeps](#sweeps)). `staticlm_research/export.py` aggregates finished runs into a CSV summary table. `staticlm_research/analyses.py` runs post-training analyses on saved checkpoints without retraining (CPU latency, prefill, throughput, memory, int8 quantization, static-table storage precision, and per-token loss breakdowns). `staticlm_research/scaling.py` generates the causal-LM scaling grids and fits their learning-rate scaling laws. The ablations and controls of those grids use `staticlm_research/position_bodies.py` (positional-encoding variants), `staticlm_research/recurrent_body.py` (pre-norm residual LSTM backbones), and `staticlm_research/stratified_table.py` (norm-stratified permuted tables) ([Sweeps](#sweeps)).
@@ -312,7 +312,7 @@ research/staticlm_research/
   schedulers.py     prelim_cosine
   training_args.py  ResearchTrainingArguments, the AutoTP checks
   trainer.py        ResearchTrainer
-  evaluation.py     ResearchEvalArguments and the metrics of the research models
+  eval_metrics.py   ResearchEvalArguments and the metrics of the research models
   train.py, evaluate.py   the entry points
 ```
 

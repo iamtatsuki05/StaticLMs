@@ -2,7 +2,7 @@
 
 このディレクトリには StaticLM の開発で使った研究用モデルと実験ツールを置いています。`staticlm` パッケージには含まれません。wheel と sdist は `research/` を除いて作成され、`import staticlm` もここから何も読み込みません。
 
-- `staticlm_research/`: パッケージ `staticlm_research` です。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段構成の言語モデル(`SpanLM`、`model_type: span_lm`)、各モデルの backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用モデルの評価指標(`evaluation.py`)、さらに CLI エントリポイントの `staticlm_research.train` と `staticlm_research.evaluate` を備えています。`import staticlm_research` を実行すると `rescan` と `span_lm` が Auto クラスに登録されます。
+- `staticlm_research/`: パッケージ `staticlm_research` です。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段構成の言語モデル(`SpanLM`、`model_type: span_lm`)、各モデルの backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用モデルの評価指標(`eval_metrics.py`)、さらに CLI エントリポイントの `staticlm_research.train` と `staticlm_research.evaluate` を備えています。`import staticlm_research` を実行すると `rescan` と `span_lm` が Auto クラスに登録されます。
 - `config/`: これらのモデルの JSON 設定、学習・評価用の YAML 設定、および AutoTP 用の DeepSpeed 設定 `train/ds_config/ds_zero0_tp.json` です。
 - `tools/check_prelim_parity.py`: 予備実験の試作コードとの数値照合スクリプトです(下の 1 節)。試作コードは `main` ブランチにはなく、タグ [`archive/prelim-2026-12-04`](https://github.com/iamtatsuki05/staticlm/tree/archive/prelim-2026-12-04/research/prelim) の `research/prelim/` に保存しています。
 - `staticlm_research/sweep.py` と `config/sweep/`: Slurm 用の実験グリッド定義と launcher です([sweep](#sweep))。`staticlm_research/export.py` は完了した run を CSV の集計表にまとめます。`staticlm_research/analyses.py` は保存済みのチェックポイントを再学習なしで分析します(CPU での decode 遅延・prefill・スループット・メモリ、int8 量子化、静的テーブルの保存精度、token 頻度別の loss)。`staticlm_research/scaling.py` は因果言語モデルのスケーリング実験グリッドと学習率のべき乗則 fit を生成します。そのグリッドの ablation や対照実験では、`staticlm_research/position_bodies.py`(位置表現の変種)、`staticlm_research/recurrent_body.py`(残差 LSTM の backbone)、`staticlm_research/stratified_table.py`(ノルム層化シャッフル表)を使います([sweep](#sweep))。
@@ -312,7 +312,7 @@ research/staticlm_research/
   schedulers.py     prelim_cosine
   training_args.py  ResearchTrainingArguments、AutoTP の検査
   trainer.py        ResearchTrainer
-  evaluation.py     ResearchEvalArguments と研究用のモデルの指標
+  eval_metrics.py   ResearchEvalArguments と研究用のモデルの指標
   train.py、evaluate.py   エントリポイント
 ```
 
