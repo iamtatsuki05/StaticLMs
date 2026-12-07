@@ -160,7 +160,7 @@ backend 側は 64 位置単位で拡張するバッファにキャッシュを�
 - 双方向 attention(`is_causal: false`)や局所ウィンドウ attention(`sliding_window`、または LFM2 の `conv` を除き `full_attention` 以外を含む `layer_types`)。
 - 入力長に応じて周波数が変化する `rope_type: 'dynamic'` の rotary embedding。
 
-ファイル保存の直前に、4 トークンの prompt と 1 トークンずつ 3 step の入力を ONNX グラフに渡し、PyTorch モデルの `forward` が出すスコアと照合します。最大スコア(1 未満なら 1)の `1e-3` 倍を超える差が出た場合は `ValueError` で中断するため、グラフ側で未対応の Transformer 設定があっても誤ったスコアのまま保存されることはありません。正常に書き出されたモデルの誤差は最大スコアの `2e-6` 倍以下でした(Apple M1 Max で 4 層モデルを書き出した際の所要時間 4.5 秒のうち、この検証は 0.07 秒でした)。
+ファイル保存の直前に、62 トークンの prompt と 1 トークンずつ 4 step の入力を ONNX グラフに渡し、PyTorch モデルの `forward` が出すスコアと照合します。最大スコア(1 未満なら 1)の `1e-3` 倍を超える差が出た場合は `ValueError` で中断するため、グラフ側で未対応の Transformer 設定があっても誤ったスコアのまま保存されることはありません。正常に書き出されたモデルの誤差は最大スコアの `2e-6` 倍以下でした(Apple M1 Max で 4 層モデルを書き出した際の所要時間 4.5 秒のうち、この検証は 0.07 秒でした)。
 
 2 つの attention bias は行ごとに参照可能な位置を `0`、マスクする位置を負の無限大で表し、キャッシュバッファ用 `(batch, buffer の長さ)` と新規トークン間用 `(batch, 新規トークン数, 新規トークン数)` に分かれています。これにより batch 内の行ごとに履歴長が異なっていても処理できます。`OnnxBackend.logits(input_ids, position_ids, attention_mask)` に新規トークンの `attention_mask`(実トークン `1`、padding `0`)を渡すと、padding 位置もキャッシュ内のスロットを 1 つ使いますが、後続位置からは参照されません。ただし短い畳み込みを持つ LFM2 は行内の全位置を畳み込むため、padding を含むマスクを渡すと `ValueError` になります(長さが異なる行は 1 行ずつ採点してください)。`StaticLMGenerator` は全行の長さが等しいためマスクを渡しません。
 
