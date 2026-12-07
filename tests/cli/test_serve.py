@@ -591,8 +591,10 @@ def test_continuous_batching_evicts_cancelled_running_and_waiting_jobs(
     step_entered = threading.Event()
     step_release = threading.Event()
     real_step = DecodeBatch.step
+    rows_per_step: list[int] = []
 
     def gated_step(self: DecodeBatch, tokens: np.ndarray) -> np.ndarray:
+        rows_per_step.append(len(tokens))
         step_entered.set()
         assert step_release.wait(timeout=30)
         return real_step(self, tokens)
@@ -625,3 +627,5 @@ def test_continuous_batching_evicts_cancelled_running_and_waiting_jobs(
     out = asyncio.run(scenario())
     assert len(out) == 1 and len(out[0]) == 3
     assert engine._held == 0
+    # The cancelled running job's two rows leave the batch at the next step, rather than decoding to 20 tokens.
+    assert rows_per_step[0] == 2 and set(rows_per_step[1:]) == {1}
