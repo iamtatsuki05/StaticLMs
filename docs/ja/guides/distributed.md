@@ -11,7 +11,7 @@ global_batch_size: 1024          # per_device_train_batch_size の代わり
 gradient_accumulation_steps: 1
 ```
 
-StaticLM は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合や、`per_device_train_batch_size` を既定値の 8 以外に変更した場合はエラーになります。`examples/config/train/lm_static_distributed.yaml` は `lm_static.yaml` を `global_batch_size: 64` に変えた設定です。
+StaticLM は `per_device_train_batch_size = global_batch_size / (データ並列のプロセス数 x gradient_accumulation_steps)` を計算します。GPU 1 枚なら 1,024、2 枚なら 512、4 枚なら 256 です。割り切れない場合や、`per_device_train_batch_size` も指定した場合はエラーになります。CLI は値が既定の 8 でも 2 つの併用を拒否します。Python から `StaticLMTrainingArguments` を作る場合は、既定値の 8 以外を指定したときだけエラーになります。`examples/config/train/lm_static_distributed.yaml` は `lm_static.yaml` を `global_batch_size: 64` に変えた設定です。
 
 データ並列のプロセス数とは別々の batch を読むプロセスの数で、StaticLM は環境変数 `WORLD_SIZE` から取得します。`torchrun`、`accelerate launch`、`deepspeed` の各 launcher は全プロセスにこの変数を設定します(launcher なしで `staticlm train` を実行したときは 1 プロセスです)。Trainer の作成後には Trainer 側の全体 batch(`get_total_train_batch_size`)が `global_batch_size` と一致するかも検査します。1 つのプロセスから複数の GPU が見える状態で起動すると、Trainer がモデルを `nn.DataParallel` で包むため、この検査でエラーになります。
 

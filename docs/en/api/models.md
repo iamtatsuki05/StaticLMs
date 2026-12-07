@@ -2,7 +2,7 @@
 
 `StaticLMForCausalLM` is a causal language model over token blocks that pairs a StaticLM input and output layer with any Hugging Face Transformer backbone (`gpt2` by default) via `inputs_embeds`. You can configure its input embedding as a standard learned table (the baseline) or build it on a frozen static embedding table, alone or combined with a narrow trainable table. `StaticLMForMaskedLM` places the same input embedding in front of a bidirectional encoder such as BERT or ModernBERT; its trained `StaticLMModel` body loads into `sentence-transformers` as a sentence encoder, and `StaticLMForSequenceClassification` fine-tunes it on classification or regression tasks.
 
-Every model class inherits from Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` and `from_pretrained`, trains with `transformers.Trainer`, and integrates with `AutoModel` (`AutoModelForCausalLM`, `AutoModelForMaskedLM`, `AutoModelForSequenceClassification`, and `AutoModel` for the headless body).
+Every model class inherits from Hugging Face `PreTrainedModel`: it saves and loads with `save_pretrained` and `from_pretrained`, trains with `transformers.Trainer`, and integrates with `AutoModel` (`AutoModelForCausalLM`, `AutoModelForMaskedLM`, `AutoModelForSequenceClassification`, which adds a newly initialized classifier when it loads a trained body, and `AutoModel` for the headless body).
 
 To construct a fresh model from a model2vec checkpoint, call `from_model2vec`. StaticLM reads the model2vec matrix as the static table to set `vocab_size` and `embedding_size`, and forwards remaining keyword arguments to `StaticLMConfig` (see [Quickstart](../quickstart.md#python-api)).
 

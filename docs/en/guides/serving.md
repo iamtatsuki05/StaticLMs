@@ -50,7 +50,7 @@ When a request omits `temperature`, `top_p`, and `top_k`, the checkpoint's `gene
 
 Each choice's `text` contains the substring that the new tokens append to the decoded prompt, excluding special tokens and the end-of-sequence token. Concatenating the decoded prompt and `text` reproduces the decoded full sequence with WordPiece spacing and subword joins intact. `finish_reason` is `stop` when generation hits `generation_config.eos_token_id` and `length` when it reaches `max_tokens`.
 
-Before tokenizing a prompt, the server prepends the start token recorded as `text_start_token_id` in `config.json` (for example `[CLS]` on potion models trained with special tokens). Checkpoints without `text_start_token_id` require `--add_start_token true` or `false` at startup (see [Text in, text out, and your own text processing](generation.md#text-in-text-out-and-your-own-text-processing)). `usage` counts each prompt's tokens once (including the prepended start token) and sums generated tokens across all choices (including any end token). When you pass a list of prompts or `n > 1`, `choices[i * n + j]` holds the `j`-th completion of the `i`-th prompt, and prompts of identical token length run through `generate` as one batch.
+After tokenizing a prompt, the server prepends the ID of the start token recorded as `text_start_token_id` in `config.json` (for example `[CLS]` on potion models trained with special tokens). Checkpoints without `text_start_token_id` require `--add_start_token true` or `false` at startup (see [Text in, text out, and your own text processing](generation.md#text-in-text-out-and-your-own-text-processing)). `usage` counts each prompt's tokens once (including the prepended start token) and sums generated tokens across all choices (including any end token). When you pass a list of prompts or `n > 1`, `choices[i * n + j]` holds the `j`-th completion of the `i`-th prompt, and prompts of identical token length run through `generate` as one batch.
 
 The server returns 400 naming any unsupported field rather than ignoring it: `stream`, `logprobs`, `stop`, `echo`, `suffix`, `best_of`, `logit_bias`, `presence_penalty`, `frequency_penalty`, `stream_options`, `user`, and any non-OpenAI field. Clients that send all fields at no-op defaults (`null`, `false`, `0`, `1` for `best_of`, `{}` for `logit_bias`) still succeed. Error responses follow OpenAI's format: `{"error": {"message": ..., "type": ...}}`.
 
@@ -91,7 +91,7 @@ staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
 
 ## Concurrent requests
 
-One model instance serves all traffic. Without `--continuous_batching` (see [Continuous batching](#continuous-batching)), up to `max_running_requests` requests execute in parallel (default 1), each on its own worker thread with an independent KV cache over shared weights. Additional requests wait in arrival order. Once active plus queued requests exceed `max_concurrent_requests` (default 512, matching `text-embeddings-inference`), new requests receive 503. A single request can ask for at most `max_client_batch_size` completions (`len(prompt) * n`, default 32) before receiving 400.
+One model instance serves all traffic. Without `--continuous_batching` (see [Continuous batching](#continuous-batching)), up to `max_running_requests` requests execute in parallel (default 1), each on its own worker thread with an independent KV cache over shared weights. Additional requests wait in arrival order. Once active plus queued requests exceed `max_concurrent_requests` (default 512, matching `text-embeddings-inference`), new requests receive 503. A single request can ask for at most `max_client_batch_size` completions (the number of prompts times `n`, default 32) before receiving 400.
 
 On the `onnx` backend, `num_threads` sets threads per session (default: `min(4, usable CPUs)`). Pick a concurrency mode to match your traffic:
 
@@ -148,5 +148,5 @@ When bound to a loopback address, the server accepts only `Host` headers matchin
 Even behind valid JSON requests, unauthenticated callers can consume CPU and memory:
 
 - Requests larger than `payload_limit` bytes (default 2,000,000, matching `text-embeddings-inference`) receive 413 before JSON parsing, checked via `Content-Length` or while reading the body stream. Because a 2 MB payload can still spend seconds and hundreds of megabytes in tokenization before failing `max_position_embeddings`, lower `--payload_limit` to fit your expected prompt size.
-- Per-request compute scales with `len(prompt) * n * max_tokens`, bounded by `max_client_batch_size` and `max_position_embeddings`.
+- Per-request compute scales with the number of prompts times `n` times `max_tokens`, bounded by `max_client_batch_size` and `max_position_embeddings`.
 - `max_concurrent_requests` caps total active and queued requests in memory. Disconnected client requests still run to completion once started.

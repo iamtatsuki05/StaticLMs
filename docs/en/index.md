@@ -1,6 +1,6 @@
 # StaticLM
 
-StaticLM builds small text generation models on static (model2vec) embeddings, keeping language models light enough for fast CPU generation. Its main model is a causal language model that pairs a frozen static embedding table (or a learned baseline table) with a Transformer backbone. Models inherit from Hugging Face `PreTrainedModel` and train with `transformers.Trainer`.
+StaticLM builds small text generation models on static (model2vec) embeddings, aiming for language models light enough for fast CPU generation. Its main model is a causal language model that pairs a frozen static embedding table (or a learned baseline table) with a Transformer backbone. Models inherit from Hugging Face `PreTrainedModel` and train with `transformers.Trainer`.
 
 Two experimental models live outside the package in the repository's [research/](https://github.com/iamtatsuki05/staticlm/tree/main/research) directory: the ReScan decoder, which reconstructs a sentence from the sum of its static token embeddings, and a two-stage language model that predicts each span's sum vector before generating its tokens.
 

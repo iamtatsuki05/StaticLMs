@@ -117,8 +117,8 @@ class StaticLMTrainingArguments(TrainingArguments):
             Per-component learning-rate multipliers keyed by component name (`'input'`, `'body'`, `'output'`,
             `'classifier'`, or per-layer subcomponents such as `'body.conv'` and `'body.rwkv7'`). Scales each matching
             parameter's peak rate (`learning_rate`, or `muon_learning_rate` for Muon matrices) by the most specific
-            matching multiplier while keeping one shared schedule shape. Unknown or empty components raise
-            `ValueError`.
+            matching multiplier while keeping one shared schedule shape. A parameter that no name matches keeps its
+            rate. Unknown or empty components raise `ValueError`.
 
     All other arguments are inherited from `transformers.TrainingArguments`.
     """
@@ -165,7 +165,7 @@ class StaticLMTrainingArguments(TrainingArguments):
             'help': 'Per-component learning-rate multipliers (such as {"input": 3.0}) keyed by component name '
             '(input, body, output, classifier, or layer-kind subcomponents such as body.conv and body.rwkv7). Scales '
             'learning_rate (and muon_learning_rate under use_muon) by the most specific matching multiplier while '
-            'sharing the same schedule.'
+            'sharing the same schedule. A parameter that no name matches keeps the rate; an unknown name is an error.'
         },
     )
 

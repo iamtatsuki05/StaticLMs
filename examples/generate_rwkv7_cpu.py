@@ -10,7 +10,7 @@
 `--quantize output` also calls `export_dynamic_quantized_onnx_model(..., layers='output')` to quantize the output
 head to int8. On the `onnx` backend, `StaticLMTextGenerator` prefills the prompt in 64- and 16-token chunks and
 then decodes one token per step from the recurrent state. The script prints elapsed time, the generated text, and
-whether the `torch` and `onnx` outputs match (expected in float32).
+whether the `torch` and `onnx` outputs match (expected in float32). One run on your machine is not a benchmark.
 
 Pass `--add_start_token true` if the model was trained with `add_special_tokens: true` (which prepends `[CLS]` for
 potion tokenizers), or `false` otherwise. This flag is required so the script never guesses how training texts began.

@@ -88,9 +88,10 @@ class StaticLMConfig(PreTrainedConfig):
             Width of the learned output table for `output_embedding='static_small'` and `'small_only'`. Must be
             positive for those two modes and `0` for all others.
         output_embedding_size (`int`, *optional*):
-            Column width of a separate output static table. When `None` (default), static output modes reuse the input
-            static table. When set, `'static'` and `'static_small'` store the separate table in the
-            `output_static_table` buffer, and `'static_init'` copies it into `lm_head.rows_table` at initialization.
+            Column width of a separate output static table, only for output layers that use static rows (`'static'`,
+            `'static_small'`, `'static_init'`). When `None` (default), static output modes reuse the input static
+            table. When set, `'static'` and `'static_small'` store the separate table in the `output_static_table`
+            buffer, and `'static_init'` copies it into `lm_head.rows_table` at initialization.
         output_static_unit (`bool`, *optional*, defaults to `False`):
             Normalize frozen output static rows to unit L2 norm before scoring (`output_embedding='static'` or
             `'static_small'` only). For `'static'`, computes `logits[v] = (Q h) . E[v] / max(|E[v]|, 1e-12) + b[v]`;

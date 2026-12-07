@@ -22,7 +22,7 @@
 - Issues: <https://github.com/iamtatsuki05/staticlm/issues>
 - Changelog: [CHANGELOG.md](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)
 
-StaticLM builds small text generation models on static (model2vec) embeddings, keeping language models light enough for fast CPU generation. It provides two main model classes:
+StaticLM builds small text generation models on static (model2vec) embeddings, aiming for language models light enough for fast CPU generation. It provides two main model classes:
 
 - **Causal language model** (`StaticLMForCausalLM`, `model_type: static_lm`): a standard causal language model trained on contiguous blocks of tokens. Any Hugging Face Transformer that accepts `inputs_embeds` can serve as its backbone (GPT-2 by default). For the input embedding, you can choose a standard learned table (the baseline), a frozen static table on its own, or a frozen static table concatenated with a small learned table.
 - **Masked language model** (`StaticLMForMaskedLM`, `model_type: static_lm` trained with `mlm: true`): pairs the same input embedding modes with a bidirectional Transformer such as BERT or ModernBERT. Its trained body works as a sentence encoder in sentence-transformers, and `StaticLMForSequenceClassification` fine-tunes it on classification or regression tasks such as GLUE.
@@ -211,7 +211,7 @@ Set `model_type`, `input_embedding`, and `output_embedding` in the model config 
 - [Architecture](https://iamtatsuki05.github.io/staticlm/en/conceptual/architecture.html): tensor shapes, causal and masked language models, and embedding registries
 - [StaticLM, model2vec and sentence-transformers](https://iamtatsuki05.github.io/staticlm/en/conceptual/positioning.html): how each library uses the static table and how to convert models between them
 - [Configuration](https://iamtatsuki05.github.io/staticlm/en/guides/configuration.html): combining config files and CLI flags, argument reference locations, and JSON Schema
-- [Training and evaluation](https://iamtatsuki05.github.io/staticlm/en/guides/training.html): Trainer behavior, schedules, Muon optimizer, logged metrics, and evaluation output schema
+- [Training and evaluation](https://iamtatsuki05.github.io/staticlm/en/guides/training.html): Trainer behavior, schedules, optimizers (AdamW, Muon), logged metrics, and evaluation output schema
 - [Fast generation on a CPU](https://iamtatsuki05.github.io/staticlm/en/guides/generation.html): `StaticLMGenerator`, ONNX backend, int8 quantization, and thread count
 - [Serving over HTTP](https://iamtatsuki05.github.io/staticlm/en/guides/serving.html): `staticlm serve`, OpenAI-compatible completions API, and concurrent requests
 - [Experiment tracking](https://iamtatsuki05.github.io/staticlm/en/guides/tracking.html): W&B and TensorBoard setup, run names, and offline mode

@@ -53,7 +53,7 @@ Add a custom output layer when you want to change how hidden states `(B, T, H)` 
 3. In `forward`, run `self.model(input_ids, attention_mask=attention_mask, **kwargs).last_hidden_state` to obtain `(B, T, H)` hidden states, forwarding `**kwargs` so `StaticLMModel` receives arguments such as `token_type_ids`, and compute the loss via `self.loss_function`. When the input reads the static table, access it at `self.model.static_table`. If your class inherits from `StaticLMHeadModel`, call `self._add_lm_head(config, static_table, output_static_table, hidden_size)` between creating `self.model` and calling `self.post_init()` to set up `lm_head`, `output_table`, and any separate output static table. Keep `accepts_loss_kwargs = False` unless your loss consumes `num_items_in_batch` from `Trainer`.
 4. Register the new class with the corresponding `AutoModelFor...` mapping in `src/staticlm/__init__.py`.
 
-Tasks that attend to future tokens (such as masked language modeling or token classification) require a bidirectional `text_config` such as `bert`.
+Tasks that attend to future tokens (such as masked language modeling) require a bidirectional `text_config` such as `bert`.
 
 ## Add a generation backend
 
@@ -71,7 +71,7 @@ from staticlm import GENERATION_BACKENDS
 GENERATION_BACKENDS['openvino'] = OpenVINOBackend
 ```
 
-`StaticLMGenerator.from_pretrained(path, backend='openvino')` then loads your backend and applies the standard greedy or sampling token selection to its logits. Import runtime-specific packages inside `from_pretrained` so `import staticlm` stays fast when those packages are not installed.
+`StaticLMGenerator.from_pretrained(path, backend='openvino')` then loads your backend and applies the standard greedy or sampling token selection to its logits. Import runtime-specific packages inside `from_pretrained` so `import staticlm` neither loads nor requires those packages.
 
 ## Research models
 

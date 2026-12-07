@@ -73,7 +73,7 @@ embeddings = encoder.encode(['The cat sat on the mat.'])
 {%- endif %}
 - Input embedding: `{{ config.input_embedding }}`{% if pipeline_tag in ['text-generation', 'fill-mask'] %}; output layer: `{{ config.output_embedding }}`{% if config.output_static_unit %} (unit-norm static rows){% endif %}{% endif %}.
 - Transformer: {{ transformer }}.
-- Trained parameters: {{ trained_parameters }}. Values in the weight files: {{ saved_values }}, the tensor count shown on the Hub including frozen static tables ({{ table_values }} values).
+- Trained parameters: {{ trained_parameters }}. Values in the weight files: {{ saved_values }}, the parameter count shown on the Hub, including frozen static tables ({{ table_values }} values).
 {% if hyperparameters %}
 ## Training
 

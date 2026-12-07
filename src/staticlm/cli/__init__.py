@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> None:
     """Entry point for `staticlm tokenize|train|eval|serve|schema`."""
     parser = argparse.ArgumentParser(
         prog='staticlm',
-        description='Train, evaluate, tokenize data for, and serve language models built on static embedding tables.',
+        description='Tokenize data for, train, evaluate, and serve language models built on static embedding tables.',
         formatter_class=RichHelpFormatter,
     )
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
