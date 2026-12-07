@@ -73,6 +73,20 @@ def test_the_judge_nll_is_the_forward_over_prompt_and_continuation(tmp_path: Pat
     assert nll[0] == pytest.approx(expected, rel=1e-6)
 
 
+def test_a_judge_with_a_bert_tokenizer_scores_its_start_token_the_prompt_and_the_continuation(tmp_path: Path) -> None:
+    tokenizer = save_tokenizer(tmp_path, 40)
+    torch.manual_seed(0)
+    judge = GPT2LMHeadModel(GPT2Config(vocab_size=40, n_embd=16, n_layer=1, n_head=2)).eval()
+    read: list[list[int]] = []
+    judge.register_forward_pre_hook(lambda _module, args: read.append(args[0][0].tolist()))
+
+    nll = judge_nll(judge, tokenizer, ['w1 w2'], ['w3 w4 w5'])
+
+    # [CLS] w1 w2 w3 w4 w5; earlier versions read [CLS] w1 w2 [SEP] [CLS] w3 w4 w5 [SEP] and gave 3.7242.
+    assert read == [[CLS, 6, 7, 8, 9, 10]]
+    assert nll[0] == pytest.approx(3.6480, abs=1e-4)
+
+
 def test_the_continuation_text_is_what_the_row_adds_after_its_prompt(tmp_path: Path) -> None:
     tokenizer = save_tokenizer(tmp_path, 40)
     prompts, continuations = texts(tokenizer, np.array([[CLS, 6, 7, 8, 9]]), 3)
@@ -229,7 +243,9 @@ def test_without_postprocess_there_is_no_new_key_and_the_judge_reads_the_decoded
 ) -> None:
     plain, read = scored()
 
-    assert list(plain) == ['setting', 'samples', 'sample', 'reference', 'mauve']
+    # The judge's tokenizer is a BERT one, which puts [CLS] and [SEP] around a text.
+    assert list(plain) == ['setting', 'samples', 'judge_sequence', 'sample', 'reference', 'mauve']
+    assert plain['judge_sequence'] == 'start prompt continuation'
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
     judge_tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'judge')
     judge = GPT2LMHeadModel.from_pretrained(tmp_path / 'judge').eval()
