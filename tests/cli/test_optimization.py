@@ -7,10 +7,11 @@ from torch import nn
 from transformers import get_linear_schedule_with_warmup
 from transformers.pytorch_utils import Conv1D
 
+from staticlm import StaticLMConfig, StaticLMForSequenceClassification
 from staticlm.cli.arguments import ParsedArguments
 from staticlm.cli.train import build_trainer
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer, muon_parameter_names
-from staticlm.trainer import optimizer_state_metrics
+from staticlm.trainer import StaticLMTrainer, optimizer_state_metrics
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 
@@ -206,3 +207,87 @@ def test_muon_runs_with_schedules_that_read_optimizer_defaults(
     trainer.train()
     logs = [e for e in trainer.state.log_history if 'loss' in e]
     assert len(logs) == 3 and all(('muon_learning_rate' in e) == (scheduler == 'polynomial') for e in logs)
+
+
+def test_muon_excludes_the_sequence_classification_head() -> None:
+    bert = {
+        'model_type': 'bert',
+        'hidden_size': 16,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'intermediate_size': 32,
+        'max_position_embeddings': 16,
+        'vocab_size': 1,
+        'hidden_dropout_prob': 0.0,
+        'attention_probs_dropout_prob': 0.0,
+    }
+    config = StaticLMConfig(
+        vocab_size=20,
+        embedding_size=8,
+        input_embedding='static',
+        text_config=bert,
+    )
+    config.num_labels = 1
+    model = StaticLMForSequenceClassification(config, torch.randn(20, 8))
+
+    names = muon_parameter_names(model)
+    assert 'classifier.weight' not in names
+    assert 'model.input_embedding.proj.weight' in names
+    assert 'model.text_model.encoder.layer.0.attention.self.query.weight' in names
+
+    optimizer = build_muon_optimizer(model, torch.optim.AdamW, {'lr': 1e-3}, [], 0.01, 0.02, 0.95)
+    adam_ids = {id(p) for g in optimizer.optimizers['adam'].param_groups for p in g['params']}
+    muon_ids = {id(p) for g in optimizer.optimizers['muon'].param_groups for p in g['params']}
+    assert id(model.classifier.weight) in adam_ids and id(model.classifier.bias) in adam_ids
+    assert id(model.classifier.weight) not in muon_ids
+
+
+def test_next_micro_batch_seed_tracks_step_and_accumulation_without_double_advancing(
+    train_config: dict[str, Any], parse: Parse
+) -> None:
+    seen: list[int] = []
+
+    class _SeedRecordingTrainer(StaticLMTrainer):
+        def compute_loss(
+            self,
+            model: nn.Module,
+            inputs: dict[str, Any],
+            return_outputs: bool = False,
+            num_items_in_batch: torch.Tensor | int | None = None,
+        ) -> Any:
+            if model.training:
+                seen.append(self.next_micro_batch_seed())
+            return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
+
+    parsed = _lm_config(
+        train_config,
+        parse,
+        max_steps=2,
+        per_device_train_batch_size=2,
+        gradient_accumulation_steps=2,
+        seed=7,
+    )
+    base = build_trainer(parsed)
+    trainer = _SeedRecordingTrainer(
+        model=base.model,
+        args=base.args,
+        train_dataset=base.train_dataset,
+        eval_dataset=base.eval_dataset,
+        data_collator=base.data_collator,
+        processing_class=base.processing_class,
+    )
+    trainer.train()
+
+    expected = [
+        7 * 1_000_003 + 0 * 1_009 + 0,
+        7 * 1_000_003 + 0 * 1_009 + 1,
+        7 * 1_000_003 + 1 * 1_009 + 0,
+        7 * 1_000_003 + 1 * 1_009 + 1,
+    ]
+    assert seen == expected
+
+    trainer.state.global_step = 5
+    assert trainer.next_micro_batch_seed(base_seed=11) == 11 * 1_000_003 + 5 * 1_009 + 0
+    assert trainer.next_micro_batch_seed(base_seed=11) == 11 * 1_000_003 + 5 * 1_009 + 1
+    trainer.state.global_step = 6
+    assert trainer.next_micro_batch_seed(base_seed=11) == 11 * 1_000_003 + 6 * 1_009 + 0

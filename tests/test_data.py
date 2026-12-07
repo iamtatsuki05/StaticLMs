@@ -13,13 +13,19 @@ from transformers import BertTokenizer
 
 from staticlm.cli.arguments import DataTrainingArguments
 from staticlm.data import (
+    TOKEN_BLOCKS_INFO,
     DataArguments,
+    TokenBlocksInfo,
     first_blocks,
     group_texts,
     load_raw_dataset,
     resolve_block_size,
+    save_token_blocks,
     tokenize_into_blocks,
+    validate_token_blocks_info,
+    vocabulary_sha256,
 )
+from staticlm.parquet import SynchronousParquet
 from tests.slow_parquet import REPO_ROOT, write_parquet
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
@@ -183,7 +189,15 @@ def test_the_text_column_or_else_the_first_column_is_read(tmp_path: Path, tokeni
     ('fields', 'message'),
     [
         ({'dataset_name': 'd', 'validation_file': 'v.txt'}, 'set dataset_name or data files, not both'),
-        ({'validation_file': 'valid.bin'}, r"valid\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"),
+        (
+            {'validation_file': 'valid.bin'},
+            r"valid\.bin must end in one of \['csv', 'json', 'jsonl', 'parquet', 'txt'\]",
+        ),
+        ({'validation_file': 'parquet'}, r"parquet must end in one of \['csv', 'json', 'jsonl', 'parquet', 'txt'\]"),
+        (
+            {'validation_file': 'dir.v1/txt'},
+            r"dir\.v1/txt must end in one of \['csv', 'json', 'jsonl', 'parquet', 'txt'\]",
+        ),
         ({'validation_split_percentage': 0}, 'validation_split_percentage\n  Input should be greater than 0'),
         ({'validation_split_percentage': 100}, 'validation_split_percentage\n  Input should be less than 100'),
         ({'block_size': 0}, 'block_size\n  Input should be greater than or equal to 1'),
@@ -212,3 +226,89 @@ def test_first_blocks_takes_at_most_what_there_is() -> None:
     assert first_blocks(blocks, 2)['input_ids'] == [[1], [2]]
     assert len(first_blocks(blocks, 10)) == 3
     assert list(first_blocks(blocks.to_iterable_dataset(), 2)) == [{'input_ids': [1]}, {'input_ids': [2]}]
+
+
+def test_jsonl_files_load_and_pair_with_json_files(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    jsonl_path = tmp_path / 'valid.jsonl'
+    jsonl_path.write_text('{"text": "w0 w1 w2"}\n{"text": "w3 w4"}\n')
+    args = DataArguments(validation_file=str(jsonl_path))
+    blocks = _blocks(args, tokenizer, 4)
+    assert [b['input_ids'] for b in blocks] == [[2, 5, 6, 7], [3, 2, 8, 9]]
+
+    train_json = tmp_path / 'train.json'
+    train_json.write_text('[{"text": "w0 w1"}]')
+    both = DataTrainingArguments(train_file=str(train_json), validation_file=str(jsonl_path))
+    assert both.data_files() == {'train': str(train_json), 'validation': str(jsonl_path)}
+
+
+def test_synchronous_parquet_handles_empty_leading_row_groups_and_empty_files(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    leading_empty = tmp_path / 'leading_empty.parquet'
+    non_empty = tmp_path / 'non_empty.parquet'
+    schema = pa.schema([('text', pa.string())])
+    with pq.ParquetWriter(leading_empty, schema) as writer:
+        writer.write_table(pa.table({'text': pa.array([], type=pa.string())}))
+        writer.write_table(pa.table({'text': ['w0 w1 w2', 'w3 w4']}))
+        writer.write_table(pa.table({'text': ['w5 w6 w7']}))
+    with pq.ParquetWriter(non_empty, schema) as writer:
+        writer.write_table(pa.table({'text': ['w0 w1 w2', 'w3 w4']}))
+        writer.write_table(pa.table({'text': ['w5 w6 w7']}))
+
+    expected = _blocks(DataArguments(validation_file=str(non_empty)), tokenizer, 4)
+    streamed = _blocks(DataArguments(validation_file=str(leading_empty), streaming=True), tokenizer, 4)
+    assert streamed == expected and len(streamed) > 0
+
+    all_empty = tmp_path / 'all_empty.parquet'
+    with pq.ParquetWriter(all_empty, schema) as writer:
+        writer.write_table(pa.table({'text': pa.array([], type=pa.string())}))
+    assert (
+        list(SynchronousParquet(data_files={'validation': str(all_empty)}).as_streaming_dataset(split='validation'))
+        == []
+    )
+    assert _blocks(DataArguments(validation_file=str(all_empty), streaming=True), tokenizer, 4) == []
+
+
+def test_tokenize_into_blocks_handles_all_blank_and_nullable_rows(tokenizer: BertTokenizer) -> None:
+    all_blank = Dataset.from_dict({'text': ['', '   ']})
+    blocks = tokenize_into_blocks(all_blank, tokenizer, 4, DataArguments(overwrite_cache=True))
+    assert isinstance(blocks, Dataset)
+    assert list(blocks) == [] and blocks.features == {'input_ids': List(Value('int32'), length=4)}
+
+    stream_blank = tokenize_into_blocks(all_blank.to_iterable_dataset(), tokenizer, 4, DataArguments(streaming=True))
+    assert list(stream_blank) == []
+
+    packed_blank = tokenize_into_blocks(all_blank, tokenizer, 4, DataArguments(packing=True, overwrite_cache=True))
+    assert list(packed_blank) == [] and packed_blank.column_names == ['input_ids', 'seq_lengths']
+
+    nullable = Dataset(pa.table({'text': pa.array([None, '  ', 'w0 w1 w2', None], type=pa.string())}))
+    got = list(tokenize_into_blocks(nullable, tokenizer, 5, DataArguments(overwrite_cache=True)))
+    assert got == [{'input_ids': [2, 5, 6, 7, 3]}]
+
+
+def test_validate_token_blocks_info_checks_metadata_and_join_constraints(
+    tmp_path: Path, tokenizer: BertTokenizer
+) -> None:
+    info = TokenBlocksInfo(
+        text_file='a.txt',
+        tokenizer='tok',
+        tokenizer_revision=None,
+        vocab_size=len(tokenizer),
+        vocab_sha256=vocabulary_sha256(tokenizer),
+        block_size=4,
+        add_special_tokens=True,
+        keep_linebreaks=True,
+        preprocessing_num_workers=None,
+        blocks=1,
+    )
+    directory = tmp_path / 'blocks'
+    save_token_blocks(Dataset.from_dict({'input_ids': [[2, 5, 6, 3]]}), info, directory)
+
+    assert validate_token_blocks_info(directory, tokenizer, 4, True, False) == info
+    assert validate_token_blocks_info(directory, tokenizer, 8, True, False, join=True) == info
+    with pytest.raises(ValueError, match='join_token_blocks true reads 2'):
+        validate_token_blocks_info(directory, tokenizer, 8, True, False)
+    with pytest.raises(ValueError, match=r'block_size 4 where the run has 8$'):
+        validate_token_blocks_info(directory, tokenizer, 8, True, False, join_hint=False)
+    with pytest.raises(FileNotFoundError, match=TOKEN_BLOCKS_INFO):
+        validate_token_blocks_info(tmp_path / 'missing', tokenizer, 4, True, False)

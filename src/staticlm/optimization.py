@@ -95,14 +95,16 @@ class LinearOrientedMuon(torch.optim.Muon):
 
 def muon_parameter_names(model: nn.Module) -> list[str]:
     """Names of the trained weight matrices Muon updates: every `nn.Linear` weight, and every `Conv1D` weight of a
-    GPT-2 Transformer, except the vocabulary projection.
+    GPT-2 Transformer, except task output heads (`model.lm_head` and `model.classifier`).
 
-    Embedding tables, the projection to the vocabulary (`model.lm_head` when it is an `nn.Linear`), recurrent
-    weights, biases and normalization weights stay with the Trainer's optimizer, as in the Muon reference setups.
+    Embedding tables, the vocabulary or classification head (`model.lm_head` or `model.classifier` when it is an
+    `nn.Linear`), recurrent weights, biases and normalization weights stay with the Trainer's optimizer, as in the
+    Muon reference setups.
     """
+    excluded = {getattr(model, 'lm_head', None), getattr(model, 'classifier', None)}
     names = []
     for module_name, module in model.named_modules():
-        if not isinstance(module, (nn.Linear, Conv1D)) or module is getattr(model, 'lm_head', None):
+        if not isinstance(module, (nn.Linear, Conv1D)) or module in excluded:
             continue
         if module.weight.requires_grad:
             names.append(f'{module_name}.weight')

@@ -13,7 +13,8 @@ import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMGenerator, StaticLMTextGenerator
-from staticlm.models.mixer_body import MixerCache, MixerStep
+from staticlm.models.mixer_body import MixerBody, MixerBodyConfig, MixerCache, MixerStep
+from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, dplr_chunked_from, dplr_step
 from tests.test_text_generator import _guide
 from tests.text_configs import SMALL_RWKV7
 from tests.text_data import save_tokenizer
@@ -256,3 +257,135 @@ def test_the_text_generator_needs_add_start_token_for_a_model_of_the_research_tr
     text_generator = StaticLMTextGenerator.from_pretrained(str(tmp_path), add_start_token=True)
 
     assert text_generator('w1 w2', max_new_tokens=6)[0] == _guide(tmp_path, 'w1 w2', 6)[1]
+
+
+@pytest.mark.parametrize('dtype', [torch.bfloat16, torch.float16], ids=str)
+def test_half_precision_runs_forward_prefill_step_and_mixer_step(dtype: torch.dtype) -> None:
+    torch.manual_seed(0)
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7)
+    reference = StaticLMForCausalLM(config, torch.randn(V, D)).eval()
+    with torch.no_grad():
+        for p in reference.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    torch.manual_seed(0)
+    half_cfg = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7)
+    half = StaticLMForCausalLM(half_cfg, torch.randn(V, D)).eval()
+    with torch.no_grad():
+        for p in half.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    torch.nn.Module.to(half, dtype)
+    ids = torch.randint(0, V, (2, 19), generator=torch.Generator().manual_seed(4))
+
+    with torch.no_grad():
+        expected = reference(ids).logits
+        uncached = half(ids).logits
+        cache = half.model.make_cache()
+        assert isinstance(cache, MixerCache)
+        prefill = half(ids[:, :17], cache=cache, use_cache=True).logits
+        step1 = half(ids[:, 17:18], cache=cache, use_cache=True).logits
+        step2 = half(ids[:, 18:19], cache=cache, use_cache=True).logits
+        carried = torch.cat([prefill, step1, step2], dim=1)
+        mixer_step = MixerStep(half)
+        states = mixer_step.initial_states(2)
+        stepped = []
+        for t in range(ids.shape[1]):
+            out = mixer_step(ids[:, t : t + 1], *states)
+            stepped.append(out[0])
+            states = list(out[1:])
+        stepped_logits = torch.stack(stepped, 1)
+
+    assert expected.abs().max() > 1
+    assert uncached.dtype == carried.dtype == stepped_logits.dtype == dtype
+    assert cache.states is not None
+    assert all(state[1].dtype == torch.float32 for state in cache.states)
+    assert [s.dtype for s in states if s.ndim == 4] == [torch.float32] * len(cache.states)
+    torch.testing.assert_close(carried, uncached, rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(stepped_logits, uncached, rtol=1e-3, atol=1e-3)
+    tol = 5e-2 if dtype == torch.bfloat16 else 1e-2
+    torch.testing.assert_close(uncached.float(), expected, rtol=tol, atol=tol)
+    torch.testing.assert_close(carried.float(), expected, rtol=tol, atol=tol)
+    torch.testing.assert_close(stepped_logits.float(), expected, rtol=tol, atol=tol)
+
+
+def test_empty_inputs_leave_a_carried_state_unchanged() -> None:
+    model = _random_model()
+    empty = torch.empty((2, 0), dtype=torch.long)
+    cache = MixerCache()
+    with torch.no_grad():
+        assert model(empty).logits.shape == (2, 0, V)
+        assert model.model(empty, cache=cache, use_cache=True).last_hidden_state.shape == (
+            2,
+            0,
+            SMALL_RWKV7['hidden_size'],
+        )
+        assert cache.get_seq_length() == 0 and cache.states is None
+        ids = torch.randint(0, V, (2, 7), generator=torch.Generator().manual_seed(5))
+        first = model(ids[:, :4], cache=cache, use_cache=True).logits
+        assert model(empty, cache=cache, use_cache=True).logits.shape == (2, 0, V)
+        assert cache.get_seq_length() == 4
+        rest = model(ids[:, 4:], cache=cache, use_cache=True).logits
+        expected = model(ids).logits
+
+    torch.testing.assert_close(torch.cat([first, rest], dim=1), expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize('head_dim', [0, 1, -2])
+def test_head_dim_below_two_is_refused(head_dim: int) -> None:
+    with pytest.raises((ValueError, StrictDataclassClassValidationError), match='head_dim must be at least 2'):
+        config = MixerBodyConfig(**(SMALL_RWKV7 | {'hidden_size': 8, 'head_dim': head_dim}))
+        config.validate_architecture()
+
+
+def test_head_dim_two_initializes_finite_parameters() -> None:
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=D,
+        input_embedding='static',
+        text_config=SMALL_RWKV7 | {'hidden_size': 8, 'head_dim': 2},
+    )
+    model = StaticLMForCausalLM(config, torch.randn(V, D)).eval()
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+    with torch.no_grad():
+        assert torch.isfinite(model(torch.zeros(1, 5, dtype=torch.long)).logits).all()
+
+
+@pytest.mark.parametrize('length', [CHUNK, 2 * CHUNK + 5, 0])
+def test_polynomial_chunk_inverse_matches_triangular_solve(length: int) -> None:
+    devices = ['cpu', *(['mps'] if torch.backends.mps.is_available() else [])]
+    for device in devices:
+        gen = torch.Generator().manual_seed(7)
+        q = torch.randn(2, 2, length, 4, generator=gen).to(device)
+        k = (torch.randn(2, 2, length, 4, generator=gen) / 2.0).to(device)
+        v = torch.randn(2, 2, length, 4, generator=gen).to(device)
+        log_w = (-0.5 * torch.sigmoid(torch.randn(2, 2, length, 4, generator=gen))).to(device)
+        removal = torch.nn.functional.normalize(torch.randn(2, 2, length, 4, generator=gen), dim=-1).to(device)
+        a = -removal
+        b = removal * torch.sigmoid(torch.randn(2, 2, length, 4, generator=gen)).to(device)
+        start = (torch.randn(2, 2, 4, 4, generator=gen) * 0.2).to(device)
+
+        solved_out, solved_state = dplr_chunked_from(start, q, k, v, log_w, a, b, use_triangular_solve=True)
+        poly_out, poly_state = dplr_chunked_from(start, q, k, v, log_w, a, b, use_triangular_solve=False)
+
+        torch.testing.assert_close(poly_out, solved_out, rtol=1e-4, atol=1e-4)
+        torch.testing.assert_close(poly_state, solved_state, rtol=1e-4, atol=1e-4)
+        if length > 0 and device == 'cpu':
+            state = start
+            stepped = []
+            for t in range(length):
+                out_t, state = dplr_step(
+                    state, q[:, :, t], k[:, :, t], v[:, :, t], log_w[:, :, t], a[:, :, t], b[:, :, t]
+                )
+                stepped.append(out_t)
+            torch.testing.assert_close(poly_out, torch.stack(stepped, 2), rtol=1e-4, atol=1e-4)
+
+
+def test_make_cache_checks_whether_all_mixers_are_rwkv7(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _random_model()
+    body = model.model.text_model
+    assert isinstance(body, MixerBody)
+    assert isinstance(body.make_cache(), MixerCache)
+    assert isinstance(model.model.make_cache(), MixerCache)
+
+    monkeypatch.setattr(body.layers[0], 'mixer', torch.nn.Identity())
+    assert body.make_cache() is None
+    assert model.model.make_cache() is None

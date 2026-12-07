@@ -24,7 +24,7 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 from transformers import initialization as init
-from transformers.cache_utils import Cache
+from transformers.cache_utils import Cache, DynamicCache
 from transformers.integrations.sdpa_attention import sdpa_attention_forward
 from transformers.masking_utils import AttentionMaskInterface, sdpa_mask
 from transformers.modeling_outputs import (
@@ -404,7 +404,7 @@ OUTPUT_EMBEDDINGS: dict[str, OutputSpec] = {
 }
 """Registry mapping `StaticLMConfig.output_embedding` names to `OutputSpec` definitions."""
 
-BODY_LAYER_KINDS: dict[str, str] = {}
+BODY_LAYER_KINDS: dict[str, str] = {'mixer_body': 'mixers'}
 """Maps `text_config.model_type` to the config attribute listing per-layer block kinds when not `layer_types`."""
 
 
@@ -608,11 +608,38 @@ AttentionInterface.register(FULL_BLOCK_SDPA, _full_block_sdpa)
 AttentionMaskInterface.register(FULL_BLOCK_SDPA, sdpa_mask)
 
 
+def _uses_attention_functions(text_model: nn.Module) -> bool:
+    for cls in type(text_model).__mro__:
+        if cls.__module__.startswith('transformers.models.') and issubclass(cls, PreTrainedModel):
+            return bool(cls._can_set_attn_implementation())
+    return False
+
+
 def _full_blocks_need_no_mask(text_config: Any) -> bool:
     layer_types = getattr(text_config, 'layer_types', None)
     if layer_types is not None and not set(layer_types) <= FULL_BLOCK_LAYER_TYPES:
         return False
     return getattr(text_config, 'sliding_window', None) is None
+
+
+def _requested_attn_names(attn_implementation: str | dict[str, Any] | None) -> set[str | None]:
+    if isinstance(attn_implementation, dict):
+        return {name for value in attn_implementation.values() for name in _requested_attn_names(value)}
+    return {attn_implementation}
+
+
+def _validate_attn_implementation(
+    config: PreTrainedConfig, attn_implementation: str | dict[str, Any] | None, *, include_text_config: bool
+) -> None:
+    requested = _requested_attn_names(attn_implementation)
+    text = config.get_text_config()
+    if include_text_config and text is not config:
+        requested.add(text._attn_implementation)
+    for name in requested:
+        if name not in (None, FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
+            raise ValueError(f'attn_implementation must be one of {list(ATTENTION_IMPLEMENTATIONS)}, got {name!r}')
+    if FLASH_ATTENTION_2 in requested:
+        _check_flash_attention_2(config)
 
 
 def _packed_attention(
@@ -679,16 +706,17 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         `flash_attention_2` needs a Transformer whose `transformers` class supports it and the `flash-attn` package;
         it is never silently replaced (`transformers` would take a Hub kernel instead).
         """
-        # A dict names one per sub-config; transformers hands this method only the parent's value.
-        named = attn_implementation.values() if isinstance(attn_implementation, dict) else [attn_implementation]
-        text = self.config.get_text_config()
-        requested = {*named, text._attn_implementation} if text is not self.config else set(named)
-        for name in requested:
-            if name not in (None, FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
-                raise ValueError(f'attn_implementation must be one of {list(ATTENTION_IMPLEMENTATIONS)}, got {name!r}')
-        if FLASH_ATTENTION_2 in requested:
-            _check_flash_attention_2(self.config)
+        _validate_attn_implementation(self.config, attn_implementation, include_text_config=is_init_check)
         return super()._check_and_adjust_attn_implementation(attn_implementation, is_init_check, allow_all_kernels)
+
+    def set_attn_implementation(
+        self, attn_implementation: str | dict[str, Any], allow_all_kernels: bool = False
+    ) -> None:
+        _validate_attn_implementation(self.config, attn_implementation, include_text_config=False)
+        super().set_attn_implementation(attn_implementation, allow_all_kernels=allow_all_kernels)
+        body = self if isinstance(self, StaticLMModel) else getattr(self, 'model', None)
+        if isinstance(body, StaticLMModel):
+            body._apply_full_block_sdpa()
 
     def __init__(self, config: StaticLMConfig, *args: Any, **kwargs: Any) -> None:
         super().__init__(config, *args, **kwargs)
@@ -698,19 +726,26 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def component_modules(self) -> dict[str, tuple[str, ...]]:
         """Return named parameter components for `learning_rate_multipliers`, including `body.<kind>` subcomponents.
 
-        When the backbone config defines per-layer block kinds (`layer_types`, or the field registered in
-        `BODY_LAYER_KINDS`), adds `body.<kind>` entries (such as `body.conv` and `body.full_attention` on LFM2, or
-        `body.rwkv7` on `mixer_body`) covering each layer block's norms, mixer/attention, and feed-forward modules.
-        Backbone parameters outside `layers` (such as the final norm) remain under `body`.
+        When the backbone config defines per-layer block kinds (`layer_types`, `text_model.layer_kinds_attr`, or the
+        field registered in `BODY_LAYER_KINDS`), adds `body.<kind>` entries (such as `body.conv` and
+        `body.full_attention` on LFM2, or `body.rwkv7` on `mixer_body`) covering each layer block's norms,
+        mixer/attention, and feed-forward modules. Backbone parameters outside `layers` (such as the final norm)
+        remain under `body`.
         """
         modules: dict[str, tuple[str, ...]] = {}
         for name, paths in self.components.items():
             modules[name] = paths
             if name == 'body':
                 [body] = paths
+                text_model = self.get_submodule(body)
                 text_config = self.config.get_text_config()
-                kinds = getattr(text_config, BODY_LAYER_KINDS.get(text_config.model_type, 'layer_types'), None)
-                layers = getattr(self.get_submodule(body), 'layers', None)
+                kinds_attr = (
+                    BODY_LAYER_KINDS.get(text_config.model_type)
+                    or getattr(text_model, 'layer_kinds_attr', None)
+                    or 'layer_types'
+                )
+                kinds = getattr(text_config, kinds_attr, None)
+                layers = getattr(text_model, 'layers', None)
                 if isinstance(kinds, list) and isinstance(layers, nn.ModuleList) and len(kinds) == len(layers):
                     for kind in dict.fromkeys(kinds):
                         modules[f'body.{kind}'] = tuple(
@@ -1027,12 +1062,28 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 f'the Transformer would run attention {resolved!r}; StaticLM takes {list(ATTENTION_IMPLEMENTATIONS)} '
                 f'only (for flash_attention_2: {FLASH_ATTN_INSTALL})'
             )
-        if resolved == 'sdpa' and _full_blocks_need_no_mask(text_config):
-            self.text_model.config._attn_implementation = FULL_BLOCK_SDPA
+        self._apply_full_block_sdpa()
         # The input embedding replaces the Transformer's token table. Kept, the table would be a trained parameter
         # that never gets a gradient, which DDP rejects.
         self.text_model.set_input_embeddings(None)
         self.post_init()
+
+    def _apply_full_block_sdpa(self) -> None:
+        if (
+            self.text_model.config._attn_implementation == 'sdpa'
+            and _uses_attention_functions(self.text_model)
+            and _full_blocks_need_no_mask(self.config.get_text_config())
+        ):
+            self.text_model.config._attn_implementation = FULL_BLOCK_SDPA
+
+    def make_cache(self) -> Cache | None:
+        """Build a fresh decoding cache for `text_model`, or `None` when the backbone accepts no external cache."""
+        maker = getattr(self.text_model, 'make_cache', None)
+        if maker is not None:
+            return cast(Cache | None, maker())
+        if self.text_model.config.model_type in OWN_CACHE_MODEL_TYPES:
+            return None
+        return DynamicCache(config=self.config)
 
     @property
     def input_table(self) -> torch.Tensor | None:
@@ -1052,10 +1103,12 @@ class StaticLMModel(StaticLMPreTrainedModel):
         """
         text_config = self.config.get_text_config()
         layer_types = getattr(text_config, 'layer_types', None)
-        if layer_types is not None:
-            windowed = sorted(set(layer_types) - {'full_attention'})
-        else:
-            windowed = ['sliding_window'] if getattr(text_config, 'sliding_window', None) is not None else []
+        windowed = sorted(set(layer_types) - {'full_attention'}) if layer_types is not None else []
+        has_sliding_window = getattr(text_config, 'sliding_window', None) is not None and not isinstance(
+            getattr(type(text_config), 'sliding_window', None), property
+        )
+        if not windowed and has_sliding_window:
+            windowed = ['sliding_window']
         if windowed:
             raise ValueError(
                 f'packing needs full attention in every layer, but {text_config.model_type} has layers of '
@@ -1139,13 +1192,14 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 f'{type(self.text_model).__name__} keeps its state in a cache of its own, which generate does not '
                 'build: it cannot generate here, but it can be trained and scored'
             )
-        # The longest sequence of a padded batch has no padding, so its positions run up to this count.
-        positions = (cache.get_seq_length() if cache is not None else 0) + input_ids.shape[1]
         limit = getattr(self.config.get_text_config(), 'max_position_embeddings', None)
-        if limit is not None and positions > limit:
-            raise ValueError(
-                f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
-            )
+        if limit is not None:
+            # The longest sequence of a padded batch has no padding, so its positions run up to this count.
+            positions = (cache.get_seq_length() if cache is not None else 0) + input_ids.shape[1]
+            if positions > limit:
+                raise ValueError(
+                    f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
+                )
         inputs_embeds = self.input_embedding(input_ids, self.input_table)
         if document_ids is not None:
             if cache is not None:

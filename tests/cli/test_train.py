@@ -774,7 +774,11 @@ def test_training_from_a_dataset_directory_with_streaming(
     ('key', 'value', 'error'),
     [
         ('train_windows', 'epoch', 'train_windows: unknown argument'),
-        ('train_file', 'data/train.bin', r"train\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"),
+        (
+            'train_file',
+            'data/train.bin',
+            r"train\.bin must end in one of \['csv', 'json', 'jsonl', 'parquet', 'txt'\]",
+        ),
         ('validation_file', 'data/valid.bin', r'valid\.bin must end in one of'),
         ('dataset_name', 'Salesforce/wikitext', 'set dataset_name or data files, not both'),
     ],
@@ -855,3 +859,33 @@ def test_a_table_or_tokenizer_of_its_own_needs_a_static_lm_model(
     train_config.update(model_type='gpt2', **{name: train_config['static_model_name_or_path']})
     with pytest.raises(ValueError, match=f"{name} needs a static_lm model, got model_type='gpt2'"):
         build_model(parse(train_config).model_args, mlm=False)
+
+
+def test_record_text_boundary_tokens_sets_eos_and_start_for_causal_models_only(tmp_path: Path) -> None:
+    from staticlm import StaticLMConfig
+    from staticlm.cli.train import TrainingInputs, record_text_boundary_tokens
+    from staticlm.data_collator import causal_lm_collator
+
+    save_tokenizer(tmp_path, V)
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path)
+    ds = Dataset.from_dict({'input_ids': [[1, 2]]})
+    inputs = TrainingInputs(tokenizer, causal_lm_collator, ds, None, end_token=3, start_token=2)
+
+    causal = StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=8, text_config=SMALL_GPT2))
+    record_text_boundary_tokens(causal, inputs)
+    assert causal.generation_config.eos_token_id == 3
+    assert causal.config.text_start_token_id == 2
+
+    bert = {
+        'model_type': 'bert',
+        'hidden_size': 16,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'intermediate_size': 32,
+        'vocab_size': 1,
+        'hidden_dropout_prob': 0.0,
+        'attention_probs_dropout_prob': 0.0,
+    }
+    masked = StaticLMForMaskedLM(StaticLMConfig(vocab_size=V, embedding_size=8, text_config=bert))
+    record_text_boundary_tokens(masked, inputs)
+    assert not hasattr(masked.config, 'text_start_token_id')

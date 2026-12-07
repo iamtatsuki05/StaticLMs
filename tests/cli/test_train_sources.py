@@ -182,3 +182,76 @@ def test_a_mixture_of_many_sources_killed_without_warning_resumes_to_the_same_lo
     unbroken, after = _logged_losses(tmp_path / 'unbroken'), _logged_losses(killed)
     assert {s: v for s, v in after.items() if s > step} == {s: v for s, v in unbroken.items() if s > step}
     assert len([s for s in after if s > step]) == 40 - step
+
+
+def test_tokenize_rows_handles_nulls_all_blank_units_and_rejects_non_strings(tmp_path: Path) -> None:
+    from tests.text_data import save_tokenizer
+
+    tokenizer = save_tokenizer(tmp_path / 'tok', V)
+    blank_and_null = tmp_path / 'blank_null.parquet'
+    pq.write_table(pa.table({'text': pa.array([None, '', '   ', None], type=pa.string())}), blank_and_null)
+    empty_blocks = sources.tokenize_rows(str(blank_and_null), 0, tokenizer, 8, True)
+    assert empty_blocks.shape == (0, 8) and empty_blocks.dtype == np.uint16
+
+    mixed_null = tmp_path / 'mixed_null.parquet'
+    pq.write_table(
+        pa.table({'text': pa.array([None, 'w0 w1 w2 w3 w4 w5 w6', '  '], type=pa.string()), 'id': ['a', 'b', 'c']}),
+        mixed_null,
+    )
+    got = sources.tokenize_rows(str(mixed_null), 0, tokenizer, 8, True)
+    assert got.shape == (1, 8)
+    excluded_all = sources.tokenize_rows(str(mixed_null), 0, tokenizer, 8, True, exclude=frozenset({'b'}))
+    assert excluded_all.shape == (0, 8)
+
+    bad_type = tmp_path / 'ints.parquet'
+    pq.write_table(pa.table({'text': [1, 2, 3]}), bad_type)
+    with pytest.raises(sources.SourceDataError, match='must hold strings'):
+        sources.tokenize_rows(str(bad_type), 0, tokenizer, 8, True)
+
+
+def test_remote_unit_reads_fail_immediately_on_data_errors_without_retrying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.text_data import save_tokenizer
+
+    tokenizer = save_tokenizer(tmp_path / 'tok', V)
+    sleeps: list[float] = []
+    monkeypatch.setattr(sources.time, 'sleep', sleeps.append)
+
+    bad_parquet = tmp_path / 'corrupt.parquet'
+    bad_parquet.write_bytes(b'not a parquet file')
+    non_string = tmp_path / 'ints.parquet'
+    pq.write_table(pa.table({'text': [10, 20]}), non_string)
+
+    sources._start_worker(tokenizer, 8, True, None, (10, 1024), frozenset(), footers=2)
+    try:
+        with pytest.raises(pa.ArrowInvalid):
+            sources._unit_blocks(f'simplecache::file://{bad_parquet}', False, 0)
+        with pytest.raises(sources.SourceDataError, match='must hold strings'):
+            sources._unit_blocks(f'simplecache::file://{non_string}', False, 0)
+    finally:
+        sources._WORKER = None
+    assert sleeps == []
+
+
+def test_source_stream_supports_vocabularies_above_uint16(tmp_path: Path) -> None:
+    from transformers import BertTokenizer
+
+    vocab_size = 65540
+    vocab = ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]', *(f'w{i}' for i in range(vocab_size - 5))]
+    tokenizer = BertTokenizer(vocab={token: i for i, token in enumerate(vocab)})
+    assert sources.id_dtype(len(tokenizer)) is np.uint32
+
+    path = tmp_path / 'high.parquet'
+    pq.write_table(pa.table({'text': ['w65530 w65531 w65532 w65533 w65534'] * 4}), path)
+    stream = sources.SourceStream(
+        [sources.Source('web', (str(path),))],
+        tokenizer,
+        block_size=4,
+        add_special_tokens=True,
+        seed=0,
+        total_blocks=3,
+        workers=1,
+    )
+    rows = [row['input_ids'] for row in stream]
+    assert len(rows) == 3 and any((row > 65535).any() for row in rows)

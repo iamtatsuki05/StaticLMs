@@ -52,7 +52,7 @@ import torch
 from datasets import Dataset, load_from_disk
 from transformers import PreTrainedTokenizerBase
 
-from staticlm.data import TOKEN_BLOCKS_INFO, TokenBlocksInfo, vocabulary_sha256
+from staticlm.data import TOKEN_BLOCKS_INFO, validate_token_blocks_info, vocabulary_sha256
 from staticlm.special_tokens import appended_eos_token
 
 logger = logging.getLogger(__name__)
@@ -196,21 +196,26 @@ def tokenize_rows(
     return _tokenized_unit(path, unit, tokenizer, block_size, add_special_tokens, eos, unit_rows, exclude)[0]
 
 
-def _tokenized_unit(
-    path: str,
-    unit: int,
-    tokenizer: PreTrainedTokenizerBase,
-    block_size: int,
-    add_special_tokens: bool,
-    eos: int | None,
-    unit_rows: int,
-    exclude: frozenset[str],
-) -> tuple[np.ndarray, tuple[str, ...]]:
-    """`tokenize_rows` and the ids of the rows it left out by `exclude`."""
+def _is_text_type(field_type: pa.DataType) -> bool:
+    if pa.types.is_dictionary(field_type):
+        field_type = field_type.value_type
+    return bool(
+        pa.types.is_string(field_type)
+        or pa.types.is_large_string(field_type)
+        or pa.types.is_string_view(field_type)
+        or pa.types.is_null(field_type)
+    )
+
+
+def _read_unit_table(path: str, unit: int, unit_rows: int, exclude: bool) -> tuple[pa.Table, str]:
     first, last = unit * unit_rows, (unit + 1) * unit_rows
     with _parquet(path) as parquet:
         names = parquet.schema_arrow.names
+        if not names:
+            raise SourceDataError(f'{path} has no columns')
         column = 'text' if 'text' in names else names[0]
+        if not _is_text_type(parquet.schema_arrow.field(column).type):
+            raise SourceDataError(f'column {column!r} of {path} must hold strings')
         groups: list[int] = []
         start = offset = 0
         for group in range(parquet.metadata.num_row_groups):
@@ -228,51 +233,111 @@ def _tokenized_unit(
             # Non-string IDs would never match string entries in `exclude` and would silently retain every row.
             raise SourceDataError(f'{path} has no string column id, so documents cannot be excluded by id')
         columns = [column, 'id'] if exclude else [column]
-        table = parquet.read_row_groups(groups, columns=columns).slice(offset, last - first)
-    texts = table[column].to_pylist()
+        return parquet.read_row_groups(groups, columns=columns).slice(offset, last - first), column
+
+
+def _tokenize_unit_table(
+    table: pa.Table,
+    column: str,
+    path: str,
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    eos: int | None,
+    exclude: frozenset[str],
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    raw_texts = table[column].to_pylist()
+    if any(text is not None and not isinstance(text, str) for text in raw_texts):
+        raise SourceDataError(f'column {column!r} of {path} must hold strings')
     dropped: tuple[str, ...] = ()
     if exclude:
         documents = table['id'].to_pylist()
         dropped = tuple(doc for doc in documents if doc in exclude)
-        texts = [text for text, doc in zip(texts, documents, strict=True) if doc not in exclude]
-    texts = [text for text in texts if text.strip()]
+        raw_texts = [text for text, doc in zip(raw_texts, documents, strict=True) if doc not in exclude]
+    texts = [text for text in raw_texts if isinstance(text, str) and text.strip()]
+    dtype = id_dtype(len(tokenizer))
+    if not texts:
+        return np.empty((0, block_size), dtype=dtype), dropped
     encoded = tokenizer(
         texts, add_special_tokens=add_special_tokens, return_attention_mask=False, return_token_type_ids=False
     )['input_ids']
     if eos is not None:
         encoded = [[*text, eos] for text in encoded]
-    ids = np.fromiter((token for text in encoded for token in text), dtype=id_dtype(len(tokenizer)))
+    ids = np.fromiter((token for text in encoded for token in text), dtype=dtype)
     return ids[: len(ids) // block_size * block_size].reshape(-1, block_size), dropped
+
+
+def _tokenized_unit(
+    path: str,
+    unit: int,
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    eos: int | None,
+    unit_rows: int,
+    exclude: frozenset[str],
+    *,
+    retry_remote: bool = False,
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    """`tokenize_rows` and the ids of the rows it left out by `exclude`."""
+    read = partial(_read_unit_table, path, unit, unit_rows, bool(exclude))
+    table, column = _retried(f'unit {unit} of {path}', read) if retry_remote and _is_remote(path) else read()
+    return _tokenize_unit_table(table, column, path, tokenizer, block_size, add_special_tokens, eos, exclude)
 
 
 class SourceDataError(ValueError):
     """A source's data cannot be read as asked (not a failure of the network, so not tried again)."""
 
 
+_NON_RETRYABLE_ERRORS = (SourceDataError, pa.ArrowInvalid, AttributeError, IndexError, KeyError, TypeError, ValueError)
+
+
+def _run_with_backoff[T](
+    description: str,
+    action: Callable[[], T],
+    on_retry: Callable[[int, Exception, float], None],
+    closed: threading.Event | None = None,
+    on_abandoned: Callable[[Exception | None], None] | None = None,
+) -> T:
+    start, pause, attempt = time.monotonic(), 2.0, 0
+    while True:
+        if closed is not None and closed.is_set() and on_abandoned is not None:
+            on_abandoned(None)
+        attempt += 1
+        try:
+            return action()
+        except _NON_RETRYABLE_ERRORS as error:
+            if not isinstance(error, OSError):
+                raise
+            err: Exception = error
+        except Exception as error:  # noqa: BLE001
+            err = error
+        if closed is not None and closed.is_set() and on_abandoned is not None:
+            on_abandoned(err)
+        waited = time.monotonic() - start
+        if waited > RETRY_SECONDS or (closed is not None and closed.is_set()):
+            raise OSError(f'could not {description}: {attempt} attempts over {waited:.0f} s') from err
+        on_retry(attempt, err, pause)
+        if closed is not None:
+            closed.wait(pause)
+        else:
+            time.sleep(pause)
+        pause = min(2 * pause, 300.0)
+
+
 def _retried[T](what: str, read: Callable[[], T], closed: threading.Event | None = None) -> T:
     """`read()`, tried again after a failure, with the pauses and the limit of `Downloads`; each failure is written to
     standard error (a tokenizing process has no logging of the run's)."""
-    start, pause, attempt = time.monotonic(), 2.0, 0
-    while True:
-        attempt += 1
-        try:
-            return read()
-        except SourceDataError:
-            raise  # what the data is, not a failure of the network
-        except Exception as error:
-            waited = time.monotonic() - start
-            if waited > RETRY_SECONDS or (closed is not None and closed.is_set()):
-                raise OSError(f'could not read {what}: {attempt} attempts over {waited:.0f} s') from error
-            print(
-                f'reading {what} failed (attempt {attempt}): {error!r}; trying again in {pause:.0f} s',
-                file=sys.stderr,
-                flush=True,
-            )
-            if closed is not None:
-                closed.wait(pause)
-            else:
-                time.sleep(pause)
-            pause = min(2 * pause, 300.0)
+    return _run_with_backoff(
+        f'read {what}',
+        read,
+        lambda attempt, error, pause: print(
+            f'reading {what} failed (attempt {attempt}): {error!r}; trying again in {pause:.0f} s',
+            file=sys.stderr,
+            flush=True,
+        ),
+        closed=closed,
+    )
 
 
 def _ids_sha256(ids: frozenset[str]) -> str:
@@ -287,7 +352,7 @@ def _parquet(path: str) -> Iterator[pq.ParquetFile]:
         with pq.ParquetFile(path) as parquet:
             yield parquet
         return
-    footer = _WORKER['footers'](path) if 'footers' in _WORKER else _read_footer(path)
+    footer = _WORKER.footers(path) if isinstance(_WORKER, _WorkerState) else _read_footer(path)
     # No read-ahead buffer: fsspec's default keeps megabytes per open file.
     with fsspec.open(path, 'rb', cache_type='none') as file, pq.ParquetFile(file, metadata=footer) as parquet:
         yield parquet
@@ -313,8 +378,20 @@ def _worker_context() -> multiprocessing.context.BaseContext:
     return context
 
 
-# The settings of a tokenizing process, set by _start_worker.
-_WORKER: dict[str, Any] = {}
+@dataclass
+class _WorkerState:
+    tokenizer: PreTrainedTokenizerBase
+    block_size: int
+    special: bool
+    eos: int | None
+    unit_rows: int
+    unit_blocks: int
+    exclude: frozenset[str]
+    footers: Callable[[str], pq.FileMetaData]
+    directories: dict[str, Dataset]
+
+
+_WORKER: _WorkerState | None = None
 
 
 def _start_worker(
@@ -326,42 +403,47 @@ def _start_worker(
     exclude: frozenset[str],
     footers: int,
 ) -> None:
+    global _WORKER
     # One thread a process: the processes are the parallelism.
     os.environ['TOKENIZERS_PARALLELISM'] = 'false'
-    _WORKER.update(
-        tokenizer=tokenizer,
-        block_size=block_size,
-        special=special,
-        eos=eos,
-        units=units,
-        exclude=exclude,
-        directories={},
-    )
     # Every process reads every source, and a FineWeb footer takes about 10 MB parsed: keep one per source (the file
     # it is reading) and one more (the next file of a source that just moved on), so that memory does not grow as the
     # sources move on to later files. A small source's footer can be pushed out while large ones change files, and is
     # read again: 1.2 to 1.6 reads per file and process in a simulation of 110 weighted sources, a few MB each,
     # against about 2 GB of row groups per FineWeb file.
-    _WORKER['footers'] = functools.lru_cache(maxsize=footers)(_read_footer)
+    _WORKER = _WorkerState(
+        tokenizer=tokenizer,
+        block_size=block_size,
+        special=special,
+        eos=eos,
+        unit_rows=units[0],
+        unit_blocks=units[1],
+        exclude=exclude,
+        footers=functools.lru_cache(maxsize=footers)(_read_footer),
+        directories={},
+    )
 
 
 def _unit_blocks(path: str, directory: bool, unit: int) -> tuple[np.ndarray, tuple[str, ...]]:
     """The blocks of a unit and the ids its exclusion list left out (none from a token block directory)."""
-    unit_rows, unit_blocks = _WORKER['units']
+    assert isinstance(_WORKER, _WorkerState)
     if not directory:
-        tokenizer, block_size, special, eos = (_WORKER[key] for key in ('tokenizer', 'block_size', 'special', 'eos'))
-        if not _is_remote(path):
-            return _tokenized_unit(path, unit, tokenizer, block_size, special, eos, unit_rows, _WORKER['exclude'])
-        return _retried(
-            f'unit {unit} of {path}',
-            lambda: _tokenized_unit(path, unit, tokenizer, block_size, special, eos, unit_rows, _WORKER['exclude']),
+        return _tokenized_unit(
+            path,
+            unit,
+            _WORKER.tokenizer,
+            _WORKER.block_size,
+            _WORKER.special,
+            _WORKER.eos,
+            _WORKER.unit_rows,
+            _WORKER.exclude,
+            retry_remote=True,
         )
-    directories: dict[str, Dataset] = _WORKER['directories']
-    if path not in directories:
-        directories[path] = load_from_disk(path)
-    table = directories[path].data.table.slice(unit * unit_blocks, unit_blocks)
+    if path not in _WORKER.directories:
+        _WORKER.directories[path] = load_from_disk(path)
+    table = _WORKER.directories[path].data.table.slice(unit * _WORKER.unit_blocks, _WORKER.unit_blocks)
     ids = table['input_ids'].combine_chunks().flatten().to_numpy()
-    return ids.astype(id_dtype(len(_WORKER['tokenizer'])), copy=False).reshape(-1, _WORKER['block_size']), ()
+    return ids.astype(id_dtype(len(_WORKER.tokenizer)), copy=False).reshape(-1, _WORKER.block_size), ()
 
 
 def is_block_directory(path: str) -> bool:
@@ -376,22 +458,7 @@ def check_block_directory(
     Raises:
         ValueError: It was made with another vocabulary, block size, `add_special_tokens` or `append_eos_token`.
     """
-    info = TokenBlocksInfo.model_validate_json((Path(path) / TOKEN_BLOCKS_INFO).read_text())
-    expected = {
-        'vocab_size': len(tokenizer),
-        'vocab_sha256': vocabulary_sha256(tokenizer),
-        'block_size': block_size,
-        'add_special_tokens': special,
-        'append_eos_token': append_eos_token,
-    }
-    wrong = [
-        f'{key} {getattr(info, key)!r} where the run has {value!r}'
-        for key, value in expected.items()
-        if getattr(info, key) != value
-    ]
-    if wrong:
-        raise ValueError(f'{path} was made for another run: {"; ".join(wrong)}')
-    return info.blocks
+    return validate_token_blocks_info(path, tokenizer, block_size, special, append_eos_token, join_hint=False).blocks
 
 
 class Downloads:
@@ -412,32 +479,29 @@ class Downloads:
 
     def _fetch(self, url: str) -> str:
         target = self.cache_dir / (hashlib.sha256(url.encode()).hexdigest()[:16] + '.parquet')
-        partial = target.with_suffix('.part')
-        start, pause, attempt = time.monotonic(), 2.0, 0
-        while True:
-            attempt += 1
-            try:
-                fs, path = fsspec.core.url_to_fs(url)
-                size = fs.info(path)['size']
-                fs.get_file(path, str(partial))
-                if partial.stat().st_size != size:
-                    raise OSError(f'got {partial.stat().st_size} bytes of {size}')
-                if self.closed.is_set():
-                    partial.unlink()
-                    raise OSError('closed')
-                partial.rename(target)
-                return str(target)
-            except Exception as error:
-                if self.closed.is_set():
-                    partial.unlink(missing_ok=True)
-                    raise OSError(f'the download of {url} was abandoned') from error
-                waited = time.monotonic() - start
-                if waited > RETRY_SECONDS:
-                    raise OSError(f'could not download {url}: {attempt} attempts over {waited:.0f} s') from error
-                self.status = f'the download of {url} failed (attempt {attempt}): {error!r}'
-                logger.warning(f'{self.status}; trying again in {pause:.0f} s')
-                self.closed.wait(pause)
-                pause = min(2 * pause, 300.0)
+        partial_file = target.with_suffix('.part')
+
+        def download_once() -> str:
+            fs, path = fsspec.core.url_to_fs(url)
+            size = fs.info(path)['size']
+            fs.get_file(path, str(partial_file))
+            if partial_file.stat().st_size != size:
+                raise OSError(f'got {partial_file.stat().st_size} bytes of {size}')
+            if self.closed.is_set():
+                partial_file.unlink(missing_ok=True)
+                raise OSError('closed')
+            partial_file.rename(target)
+            return str(target)
+
+        def log_retry(attempt: int, error: Exception, pause: float) -> None:
+            self.status = f'the download of {url} failed (attempt {attempt}): {error!r}'
+            logger.warning(f'{self.status}; trying again in {pause:.0f} s')
+
+        def abandon(error: Exception | None) -> None:
+            partial_file.unlink(missing_ok=True)
+            raise OSError(f'the download of {url} was abandoned') from error
+
+        return _run_with_backoff(f'download {url}', download_once, log_retry, self.closed, abandon)
 
     def prefetch(self, urls: Sequence[str]) -> None:
         for url in urls:
@@ -729,7 +793,8 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                 self._source_blocks(index, starts[index], limits[index], pool, downloads, stop)
                 for index in range(len(self.sources))
             ]
-            buffers = [np.empty((0, self.block_size), np.uint16) for _ in readers]
+            empty_dtype = id_dtype(len(self.tokenizer))
+            buffers = [np.empty((0, self.block_size), empty_dtype) for _ in readers]
             offsets = [0] * len(readers)
             position, chunk, filled = self.start_block, [], 0
             while self.total_blocks is None or position < self.total_blocks:

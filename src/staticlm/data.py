@@ -56,12 +56,12 @@ logger = logging.getLogger(__name__)
 type Split = Literal['train', 'validation']
 type TextDataset = Dataset | IterableDataset
 
-FILE_BUILDERS = {'txt': 'text', 'csv': 'csv', 'json': 'json', 'parquet': 'parquet'}
+FILE_BUILDERS = {'txt': 'text', 'csv': 'csv', 'json': 'json', 'jsonl': 'json', 'parquet': 'parquet'}
 """File extension -> `datasets` builder that reads it."""
 
 
 def _extension(path: str) -> str:
-    return path.rsplit('.', 1)[-1]
+    return Path(path).suffix.removeprefix('.').lower()
 
 
 @dataclass(config=ConfigDict(extra='forbid'))
@@ -220,7 +220,7 @@ class DataArguments:
         for path in files.values():
             if _extension(path) not in FILE_BUILDERS:
                 raise ValueError(f'{path} must end in one of {sorted(FILE_BUILDERS)}')
-        if len({_extension(path) for path in files.values()}) > 1:
+        if len({FILE_BUILDERS[_extension(path)] for path in files.values()}) > 1:
             raise ValueError(f'the data files are read by one datasets builder, so need one extension: {files}')
         if self.streaming and (self.preprocessing_num_workers is not None or self.overwrite_cache):
             raise ValueError(
@@ -329,6 +329,11 @@ def pack_documents(documents: Dataset, block_size: int, strategy: str, map_kwarg
     Each row holds `input_ids` and `seq_lengths`, the lengths of its documents in order. Documents are packed within
     each `datasets.map` batch of 1,000. Logs how many tokens `bfd` cut off and how full the rows are.
     """
+    if len(documents) == 0:
+        return Dataset.from_dict(
+            {'input_ids': [], 'seq_lengths': []},
+            features=Features({'input_ids': List(Value('int32')), 'seq_lengths': List(Value('int32'))}),
+        )
     from trl.data_utils import pack_dataset
 
     rows = pack_dataset(documents, block_size, strategy=strategy, map_kwargs=map_kwargs)
@@ -349,16 +354,22 @@ def tokenize_into_blocks(
     Each block holds `input_ids`, declared as a list of exactly `block_size` ids; the collators make the labels. With
     `args.packing`, the texts are packed instead (`pack_documents`): each row holds `input_ids` and `seq_lengths`.
     """
+    features = Features({'input_ids': List(Value('int32'), length=block_size)})
     # A stream may learn its columns only from its first row.
-    column_names = list(raw.features or next(iter(raw)))
+    first_row = None if raw.features else next(iter(raw), None)
+    if not raw.features and first_row is None:
+        return raw.map(lambda _: {'input_ids': []}, batched=True, features=features)
+    column_names = list(raw.features or first_row or ())
     text_column_name = 'text' if 'text' in column_names else column_names[0]
     # datasets keys its cache by what the function reads, so it reads this setting alone, not all of `args`.
     add_special_tokens = args.add_special_tokens
 
-    def tokenize_function(examples: dict[str, list[str]]) -> dict[str, list[list[int]]]:
+    def tokenize_function(examples: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
         # An empty or blank line would add a block of special tokens only. The model reads input_ids, so the
         # tokenizer's attention_mask and token_type_ids are not kept.
-        texts = [text for text in examples[text_column_name] if text.strip()]
+        texts = [text for text in examples[text_column_name] if isinstance(text, str) and text.strip()]
+        if not texts:
+            return {'input_ids': []}
         return dict(
             tokenizer(
                 texts,
@@ -373,20 +384,22 @@ def tokenize_into_blocks(
         # A function of its own, so that without the setting the cache key (the map's fingerprint) is unchanged.
         eos = appended_eos_token(tokenizer, add_special_tokens)
 
-        def function(examples: dict[str, list[str]]) -> dict[str, list[list[int]]]:
+        def function(examples: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
             return {'input_ids': [row + [eos] for row in tokenize_function(examples)['input_ids']]}
 
-    features = Features({'input_ids': List(Value('int32'), length=block_size)})
+    token_features = Features({'input_ids': List(Value('int32'))})
     map_kwargs: dict[str, Any] = {}
     if not args.streaming:
         map_kwargs = {'num_proc': args.preprocessing_num_workers, 'load_from_cache_file': not args.overwrite_cache}
-    tokenized = raw.map(function, batched=True, remove_columns=column_names, **map_kwargs)
+    tokenized = raw.map(function, batched=True, remove_columns=column_names, features=token_features, **map_kwargs)
     if args.packing:
         assert isinstance(tokenized, Dataset)  # packing refuses streaming
         return pack_documents(tokenized, block_size, args.packing_strategy, map_kwargs)
     blocks = tokenized.with_format('arrow').map(
         partial(group_texts, block_size=block_size), batched=True, features=features, **map_kwargs
     )
+    if isinstance(blocks, Dataset) and len(blocks) == 0 and blocks.features != features:
+        return Dataset.from_dict({'input_ids': []}, features=features)
     return blocks.with_format(None)
 
 
@@ -520,6 +533,48 @@ def compact_token_blocks(directory: str) -> list[str]:
     return kept
 
 
+def validate_token_blocks_info(
+    path: str | Path,
+    tokenizer: PreTrainedTokenizerBase,
+    block_size: int,
+    add_special_tokens: bool,
+    append_eos_token: bool,
+    *,
+    join: bool = False,
+    join_hint: bool = True,
+    vocab_sha256: str | None = None,
+) -> TokenBlocksInfo:
+    """Load `TOKEN_BLOCKS_INFO` from `path` and verify vocabulary, block size, and special-token settings."""
+    info_file = Path(path) / TOKEN_BLOCKS_INFO
+    if not info_file.is_file():
+        raise FileNotFoundError(f'{path} has no {TOKEN_BLOCKS_INFO}: not a token block directory written to the end')
+    info = TokenBlocksInfo.model_validate_json(info_file.read_text())
+    if join and block_size % info.block_size:
+        raise ValueError(
+            f'{path} holds blocks of {info.block_size} tokens, so cannot be joined into blocks of '
+            f'{block_size}: block_size must be a multiple of {info.block_size}'
+        )
+    expected: dict[str, Any] = {
+        'vocab_size': len(tokenizer),
+        'vocab_sha256': vocabulary_sha256(tokenizer) if vocab_sha256 is None else vocab_sha256,
+        'add_special_tokens': add_special_tokens,
+        'append_eos_token': append_eos_token,
+    }
+    if not join:
+        expected['block_size'] = block_size
+    wrong = [
+        f'{name} {getattr(info, name)!r} where the run has {value!r}'
+        for name, value in expected.items()
+        if getattr(info, name) != value
+    ]
+    if wrong:
+        hint = ''
+        if join_hint and not join and info.block_size != block_size and block_size % info.block_size == 0:
+            hint = f'; join_token_blocks true reads {block_size // info.block_size} of its blocks as one'
+        raise ValueError(f'{path} was made for another run: {"; ".join(wrong)}{hint}')
+    return info
+
+
 def _token_block_parts(
     directories: Sequence[str],
     tokenizer: PreTrainedTokenizerBase,
@@ -530,35 +585,18 @@ def _token_block_parts(
 ) -> list[Dataset]:
     """The blocks of each token block directory, memory-mapped, after the checks of `read_token_blocks` (with `join`,
     of `read_joined_token_blocks`)."""
-    expected = {
-        'vocab_size': len(tokenizer),
-        'vocab_sha256': vocabulary_sha256(tokenizer),
-        'add_special_tokens': add_special_tokens,
-        'append_eos_token': append_eos_token,
-    }
+    digest = vocabulary_sha256(tokenizer)
     parts = []
     for directory in directories:
-        info_file = Path(directory) / TOKEN_BLOCKS_INFO
-        if not info_file.is_file():
-            raise FileNotFoundError(
-                f'{directory} has no {TOKEN_BLOCKS_INFO}: not a token block directory written to the end'
-            )
-        info = TokenBlocksInfo.model_validate_json(info_file.read_text())
-        if join and block_size % info.block_size:
-            raise ValueError(
-                f'{directory} holds blocks of {info.block_size} tokens, so cannot be joined into blocks of '
-                f'{block_size}: block_size must be a multiple of {info.block_size}'
-            )
-        wrong = [
-            f'{name} {getattr(info, name)!r} where the run has {value!r}'
-            for name, value in (expected if join else expected | {'block_size': block_size}).items()
-            if getattr(info, name) != value
-        ]
-        if wrong:
-            hint = ''
-            if not join and info.block_size != block_size and block_size % info.block_size == 0:
-                hint = f'; join_token_blocks true reads {block_size // info.block_size} of its blocks as one'
-            raise ValueError(f'{directory} was made for another run: {"; ".join(wrong)}{hint}')
+        info = validate_token_blocks_info(
+            directory,
+            tokenizer,
+            block_size,
+            add_special_tokens,
+            append_eos_token,
+            join=join,
+            vocab_sha256=digest,
+        )
         part = load_from_disk(directory)
         if len(part) != info.blocks:
             raise ValueError(f'{directory} holds {len(part)} blocks, but its {TOKEN_BLOCKS_INFO} says {info.blocks}')

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,7 @@ def test_a_dataset_name_replaces_the_validation_file() -> None:
 
 def test_a_token_file_of_the_old_pipeline_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(
-        ArgumentsError, match=r"\(data\): valid\.bin must end in one of \['csv', 'json', 'parquet', 'txt'\]"
+        ArgumentsError, match=r"\(data\): valid\.bin must end in one of \['csv', 'json', 'jsonl', 'parquet', 'txt'\]"
     ):
         _parse(tmp_path, REQUIRED | {'validation_file': 'valid.bin'})
 
@@ -159,3 +160,17 @@ def test_generation_arguments_need_an_evaluator(
         ArgumentsError, match=rf'\(eval\): \[{unused}\] only apply to generation, which needs evaluator_name_or_path'
     ):
         _parse(tmp_path, REQUIRED | config, *flags)
+
+
+@pytest.mark.parametrize(
+    ('fields', 'unused'),
+    [
+        ({'max_new_tokens': 8}, "['max_new_tokens']"),
+        ({'prefix_length': 16, 'temperatures': [0.8]}, "['prefix_length', 'temperatures']"),
+    ],
+)
+def test_python_eval_arguments_reject_generation_fields_without_evaluator(fields: dict[str, Any], unused: str) -> None:
+    with pytest.raises(
+        ValueError, match=rf'{re.escape(unused)} only apply to generation, which needs evaluator_name_or_path'
+    ):
+        EvalArguments('model', 'eval.json', **fields)
