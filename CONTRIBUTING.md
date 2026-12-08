@@ -38,7 +38,7 @@ Two GitHub Actions workflows handle publishing. `deploy-pages.yml` is active and
 
 ### Before the first PyPI release: the package name
 
-The distribution name `staticlms` was free on PyPI when checked on 2026-11-30. Because PyPI reserves a name only at the first upload, check availability again before publishing. If another project has claimed `staticlms` by then, set a new distribution name in `[project].name` in `pyproject.toml`; the Python import name (`import staticlms`) can stay unchanged. Update the distribution name in `importlib.metadata.version('staticlms')` in `src/staticlms/__init__.py`, in the `pip install` commands of the READMEs, and in the PyPI settings below. `publish-pypi.yml` reads the name from `pyproject.toml` and needs no changes.
+The distribution name `staticlms` was free on PyPI when checked on 2026-12-08. Because PyPI reserves a name only at the first upload, check availability again before publishing. If another project has claimed `staticlms` by then, set a new distribution name in `[project].name` in `pyproject.toml`; the Python import name (`import staticlms`) can stay unchanged. Update the distribution name in `importlib.metadata.version('staticlms')` in `src/staticlms/__init__.py`, in the `pip install` commands of the READMEs, and in the PyPI settings below. `publish-pypi.yml` reads the name from `pyproject.toml` and needs no changes.
 
 ### Build and check locally
 
