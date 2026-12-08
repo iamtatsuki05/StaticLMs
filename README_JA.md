@@ -54,7 +54,7 @@ pip install 'staticlms[serve] @ git+https://github.com/iamtatsuki05/StaticLMs.gi
 
 ```bash
 git clone https://github.com/iamtatsuki05/StaticLMs.git
-cd staticlms
+cd StaticLMs
 uv sync
 ```
 

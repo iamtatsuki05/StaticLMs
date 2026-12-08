@@ -1,7 +1,7 @@
 """Check that staticlms' own CPU path for an RWKV-7 model (`StaticLMGenerator` with `backend='onnx'`) picks the greedy
 tokens of PyTorch and of the research tool `cpu_speed.py`, and runs as fast per token as that tool.
 
-    git clone https://github.com/iamtatsuki05/StaticLMs.git && cd staticlms && uv sync --extra onnx
+    git clone https://github.com/iamtatsuki05/StaticLMs.git && cd StaticLMs && uv sync --extra onnx
     PYTHONPATH=research:research/tools uv run python research/tools/library_parity.py MODEL_DIR --data DEV.parquet \
         [--quantize output] [--prompt 128] [--tokens 256] [--reps 5] [--threads 1] [--out parity.json]
 

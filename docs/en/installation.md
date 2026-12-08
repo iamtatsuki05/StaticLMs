@@ -16,7 +16,7 @@ To set up a local development environment:
 
 ```bash
 git clone https://github.com/iamtatsuki05/StaticLMs.git
-cd staticlms
+cd StaticLMs
 uv sync
 ```
 

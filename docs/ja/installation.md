@@ -16,7 +16,7 @@ pip install --no-build-isolation 'staticlms[flash-attn] @ git+https://github.com
 
 ```bash
 git clone https://github.com/iamtatsuki05/StaticLMs.git
-cd staticlms
+cd StaticLMs
 uv sync
 ```
 
