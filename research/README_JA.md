@@ -34,7 +34,7 @@ StaticLMs は 1 ファイルの試作コード `sd.py` から切り出した実�
 
 ### 1. 同じ重みで同じ logits
 
-`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを組み立て、全重みを乱数で初期化して StaticLMs 側の対応モデルへコピーし、1 バッチ分の logits と loss を float32 で比較します。
+`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを組み立て、全重みを乱数で初期化して StaticLM 側の対応モデルへコピーし、1 バッチ分の logits と loss を float32 で比較します。
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
@@ -368,7 +368,7 @@ research/staticlms_research/
 | `downstream_eval_suite` | `null` | dev loss 評価の直後に `staticlms_research.downstream.SUITES`(`training`、`training_wide`)を採点し、スコアを `eval_<task>_<shots>shot/<metric>`、モデルの最大長に切り詰めた文脈の割合を `eval_<task>_<shots>shot/truncated_share`(W&B では `eval/...`)として `eval_downstream_seconds` とともに記録する。extra `downstream` が必要 |
 | `downstream_eval_steps` | `null` | step がこの値の倍数にあたる評価時のみ suite を採点する。未指定なら毎回の評価で採点する |
 | `downstream_eval_first_step` | `null` | `downstream_eval_steps` の代わりに、指定 step とその約 1.41 倍ごとの step(dev loss も同時に評価)および最終 step で採点し、log token 軸上で等間隔かつ同一開始 step の run 間で揃った評価点を取る |
-| `input_lr_multiplier` | `null` | 入力層パラメータ(`model.input_embedding.*`)を専用 parameter group に分け、主スケジュールと同じ減衰比を保ったまま学習率をこの倍率にする。対象は比較用の学習可能埋め込みモデル(`twin` family)の埋め込み表、`static_small` の射影と小さな学習表、および入出力で表を共有する `tied` の両層。`use_muon` やパラメータ名が変わる FSDP とは併用できない。内部で StaticLM の `learning_rate_multipliers: {input: m}` を同じ parameter group 構成で設定するため、`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のいずれかに限られる。新規 run では `learning_rate_multipliers` を直接指定できる |
+| `input_lr_multiplier` | `null` | 入力層パラメータ(`model.input_embedding.*`)を専用 parameter group に分け、主スケジュールと同じ減衰比を保ったまま学習率をこの倍率にする。対象は比較用の学習可能埋め込みモデル(`twin` family)の埋め込み表、`static_small` の射影と小さな学習表、および入出力で表を共有する `tied` の両層。`use_muon` やパラメータ名が変わる FSDP とは併用できない。内部で StaticLMs の `learning_rate_multipliers: {input: m}` を同じ parameter group 構成で設定するため、`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のいずれかに限られる。新規 run では `learning_rate_multipliers` を直接指定できる |
 
 `custom_lr_scheduler: prelim_cosine` は予備実験の scheduler で、step `s` の係数は `min(1, (s+1)/warmup) * 0.5 * (1 + cos(pi * s / max_steps))` です。transformers の `cosine` が warmup 完了後に減衰を始めるのに対し、こちらは step 0 から cosine が始まります。`lr_scheduler_type` の代わりに使うため、`lr_scheduler_type` と `lr_scheduler_kwargs` は未指定のままにしてください(既定以外の `lr_scheduler_type` や空でない `lr_scheduler_kwargs` を渡すとエラーになります)。`prelim_repro.yaml` から transformers 標準の scheduler に戻す際は `custom_lr_scheduler` の行を削除します。コマンドラインから `--custom_lr_scheduler None` を渡すと文字列 `None` と解釈されてエラーになるため、フラグで `null` には戻せません。
 

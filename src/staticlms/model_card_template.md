@@ -6,7 +6,7 @@
 
 # {{ model_name }}
 
-A [StaticLMs](https://github.com/iamtatsuki05/StaticLMs) model (`{{ architecture }}`) built on the vocabulary and static embedding table of a [model2vec](https://github.com/MinishLab/model2vec) model for fast CPU inference.
+A [StaticLM](https://github.com/iamtatsuki05/StaticLMs) model (`{{ architecture }}`) built on the vocabulary and static embedding table of a [model2vec](https://github.com/MinishLab/model2vec) model for fast CPU inference.
 
 ## Installation
 

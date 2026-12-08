@@ -235,7 +235,7 @@ class Runner(Protocol):
 
 
 class LibraryRunner:
-    """staticlm's `OnnxBackend`: a prompt in one call, then one token per call, its cache bookkeeping included."""
+    """staticlms' `OnnxBackend`: a prompt in one call, then one token per call, its cache bookkeeping included."""
 
     def __init__(self, backend: Any) -> None:
         self.backend, self.length = backend, 0

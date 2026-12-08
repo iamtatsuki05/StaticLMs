@@ -21,7 +21,7 @@ TEMPLATE = Path(__file__).with_name('model_card_template.md')
 INSTALL = 'pip install git+https://github.com/iamtatsuki05/StaticLMs'
 INSTALL_ONNX = "pip install 'staticlms[onnx] @ git+https://github.com/iamtatsuki05/StaticLMs'"
 
-MARKER = '<!-- Written by staticlms, which rewrites this card when it saves the model here. Remove this line to keep '
+MARKER = '<!-- Written by staticlm, which rewrites this card when it saves the model here. Remove this line to keep '
 MARKER += 'your edits. -->'
 """HTML comment marking a StaticLMs-generated model card; `README.md` files without this marker are preserved."""
 
