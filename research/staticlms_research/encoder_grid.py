@@ -1,11 +1,11 @@
 """The grids of the encoder paper (P2): masked-language-model pretraining of StaticLM encoders.
 
-    python -m staticlm_research.encoder_grid table                      # parameters of the ladder (design 4.2)
-    python -m staticlm_research.encoder_grid grid canary > p2canary.yaml  # PP1's 300-step canary, masked-only or not
-    python -m staticlm_research.encoder_grid grid pp2 > p2pp2.yaml        # PP2: learning-rate centre, three bodies
-    python -m staticlm_research.encoder_grid grid pp1 --lr eurobert=3e-3 modernbert=2e-3 bert=1e-3 twin=3e-3
-    python -m staticlm_research.encoder_grid grid lr_sweep > p2lr.yaml    # B1a: five rates per size, both families
-    python -m staticlm_research.encoder_grid grid schedule --lr eurobert=3e-3 --schedule wsd:0.3  # PP2's cell, P1's WSD
+    python -m staticlms_research.encoder_grid table                      # parameters of the ladder (design 4.2)
+    python -m staticlms_research.encoder_grid grid canary > p2canary.yaml  # PP1's 300-step canary, masked-only or not
+    python -m staticlms_research.encoder_grid grid pp2 > p2pp2.yaml        # PP2: learning-rate centre, three bodies
+    python -m staticlms_research.encoder_grid grid pp1 --lr eurobert=3e-3 modernbert=2e-3 bert=1e-3 twin=3e-3
+    python -m staticlms_research.encoder_grid grid lr_sweep > p2lr.yaml    # B1a: five rates per size, both families
+    python -m staticlms_research.encoder_grid grid schedule --lr eurobert=3e-3 --schedule wsd:0.3  # PP2's cell, P1's WSD
 
 The rules come from the P2 design (sections 2, 4 and 8.2). The ladder is P1's eight sizes (`scaling.SIZES`) with a
 bidirectional Llama-type body (`eurobert`: RoPE, RMSNorm, SwiGLU, no biases), so N_body is P1's (P1's own ladder body
@@ -14,8 +14,8 @@ transformers). The data, budgets and batch are P1's; the schedule is a cosine to
 min(N_trainable tokens of the StaticLM masked LM, 20% of the budget) (`--schedule wsd:0.3` gives P1's instead); the rate centre is P1's law
 3e-3 x (N_trainable / 12.85M)^-0.36 read at the masked LM's trainable count. `modernbert` and `bert` are PP1's
 alternative bodies, at S2 only. Every run trains with `score_masked_only` unless a grid says otherwise, is scored at
-the end on the masked dev CE with a fixed mask (`staticlm_research.evaluate`), and runs the cheap probes
-(`staticlm_research.probes`) at 25, 50, 75 and 100% of its steps.
+the end on the masked dev CE with a fixed mask (`staticlms_research.evaluate`), and runs the cheap probes
+(`staticlms_research.probes`) at 25, 50, 75 and 100% of its steps.
 """
 
 import argparse
@@ -29,7 +29,7 @@ from typing import Any
 
 import yaml
 
-from staticlm_research.scaling import (
+from staticlms_research.scaling import (
     BATCH,
     BLOCKS,
     BUDGETS,
@@ -46,7 +46,7 @@ from staticlm_research.scaling import (
     steps,
     train_files,
 )
-from staticlm_research.scaling import schedule_flags as scaling_schedule_flags
+from staticlms_research.scaling import schedule_flags as scaling_schedule_flags
 
 GROUP = 'p2-pilot'
 SCHEDULES = ('cosine', 'wsd:0.3')
@@ -368,7 +368,7 @@ def main(argv: list[str] | None = None) -> None:
         out = schedule_grid(_rates(args.lr, ('eurobert',))['eurobert'], args.schedule, args.budget or '0.353')
     else:
         out = lr_sweep_grid(args.budget or '0.353', tuple(args.sizes or SIZE_NAMES), args.schedule)
-    print(f'# Written by python -m staticlm_research.encoder_grid {" ".join(sys.argv[1:] if argv is None else argv)}')
+    print(f'# Written by python -m staticlms_research.encoder_grid {" ".join(sys.argv[1:] if argv is None else argv)}')
     print(yaml.safe_dump(in_checkout(out, args.code), sort_keys=False, width=1000), end='')
 
 

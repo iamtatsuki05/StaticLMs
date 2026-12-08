@@ -1,15 +1,15 @@
 # Serving over HTTP
 
-`staticlm serve` loads a saved causal language model into `StaticLMGenerator` and exposes an OpenAI-compatible `/v1/completions` HTTP endpoint, playing the same role for StaticLM checkpoints that `transformers serve` plays for Hugging Face models. Install the `serve` extra (FastAPI and Uvicorn) to use it:
+`staticlms serve` loads a saved causal language model into `StaticLMGenerator` and exposes an OpenAI-compatible `/v1/completions` HTTP endpoint, playing the same role for StaticLM checkpoints that `transformers serve` plays for Hugging Face models. Install the `serve` extra (FastAPI and Uvicorn) to use it:
 
 ```bash
-pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'
+pip install 'staticlms[serve] @ git+https://github.com/iamtatsuki05/StaticLMs.git'
 ```
 
 Start the server on a trained checkpoint (here using the `onnx` backend with an int8 output layer; see [Fast generation on a CPU](generation.md)) and request a completion:
 
 ```bash
-staticlm serve outputs/lm_static --backend onnx --quantize output --port 8000
+staticlms serve outputs/lm_static --backend onnx --quantize output --port 8000
 curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
     -d '{"prompt": "The history of", "max_tokens": 64}'
 ```
@@ -25,7 +25,7 @@ curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
 }
 ```
 
-You can query the server from the OpenAI Python client with `base_url='http://localhost:8000/v1'` and any non-empty `api_key`. Run `staticlm serve --help` to see all flags, or pass a YAML, JSON, or TOML config file as with `staticlm train` (`staticlm schema serve` prints the JSON Schema). Backend flags match `staticlm eval --backend`.
+You can query the server from the OpenAI Python client with `base_url='http://localhost:8000/v1'` and any non-empty `api_key`. Run `staticlms serve --help` to see all flags, or pass a YAML, JSON, or TOML config file as with `staticlms train` (`staticlms schema serve` prints the JSON Schema). Backend flags match `staticlms eval --backend`.
 
 ## The API
 
@@ -33,7 +33,7 @@ You can query the server from the OpenAI Python client with `base_url='http://lo
 - `GET /v1/models` lists the loaded model under the `model_name_or_path` passed at startup. If a request specifies `model`, it must match that string or the server returns 404.
 - `GET /health` returns `{"status": "ok"}`.
 
-The server provides no `/v1/chat/completions` endpoint because StaticLM trains base language models without chat templates, and it omits token streaming because generating a few hundred tokens takes a fraction of a second.
+The server provides no `/v1/chat/completions` endpoint because StaticLMs trains base language models without chat templates, and it omits token streaming because generating a few hundred tokens takes a fraction of a second.
 
 `POST /v1/completions` accepts these OpenAI completions fields plus `top_k`:
 
@@ -76,17 +76,17 @@ Pass each hook as `module:function` on the command line or in your config file:
 
 ```bash
 export PYTHONPATH=.
-staticlm serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
+staticlms serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
 ```
 
-`staticlm serve` imports both functions while parsing arguments, before loading the language model. Startup aborts with an error naming the flag if the spec lacks `module:function` syntax (top-level module attributes only, not class methods), if Python cannot import the module (add its directory to `PYTHONPATH`, since the server does not add the working directory on its own), or if the target attribute is not callable. Because worker threads invoke these hooks in parallel, even at the default `max_running_requests`, both functions must be thread-safe.
+`staticlms serve` imports both functions while parsing arguments, before loading the language model. Startup aborts with an error naming the flag if the spec lacks `module:function` syntax (top-level module attributes only, not class methods), if Python cannot import the module (add its directory to `PYTHONPATH`, since the server does not add the working directory on its own), or if the target attribute is not callable. Because worker threads invoke these hooks in parallel, even at the default `max_running_requests`, both functions must be thread-safe.
 
 Importing a hook executes its module inside the server process with the server's permissions, so point these flags only at trusted code; HTTP clients cannot specify or override them. `usage.prompt_tokens` counts the tokens of the preprocessed prompt plus any prepended start token. If a hook raises an exception or returns a non-`str` value, that request fails with 500 and the server logs the traceback. When omitted, the server runs standard tokenization and decoding.
 
-StaticLM includes a statistical truecaser hook, `staticlm.truecasing:restore_case`, for uncased tokenizers (see [Restore capital letters](generation.md#restore-capital-letters) for memory cost, latency, and accuracy). Passing it loads the truecase distribution (about 0.9 s and 520 MB) during argument parsing, before loading the language model or accepting requests. If the `truecase` extra is missing, startup exits with an error naming `postprocess` and the install command:
+StaticLMs includes a statistical truecaser hook, `staticlms.truecasing:restore_case`, for uncased tokenizers (see [Restore capital letters](generation.md#restore-capital-letters) for memory cost, latency, and accuracy). Passing it loads the truecase distribution (about 0.9 s and 520 MB) during argument parsing, before loading the language model or accepting requests. If the `truecase` extra is missing, startup exits with an error naming `postprocess` and the install command:
 
 ```bash
-staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
+staticlms serve outputs/lm_static --postprocess staticlms.truecasing:restore_case
 ```
 
 ## Concurrent requests
@@ -141,7 +141,7 @@ Each cell reports total generated tokens/s and median request latency for the tw
 
 ## Deployment
 
-`staticlm serve` implements neither authentication nor TLS and binds to `127.0.0.1` by default. Before exposing it over a network, place a reverse proxy in front of it (such as nginx, Caddy, or a cloud load balancer) to terminate TLS and enforce authentication, and bind `--host` to an interface reachable only by that proxy.
+`staticlms serve` implements neither authentication nor TLS and binds to `127.0.0.1` by default. Before exposing it over a network, place a reverse proxy in front of it (such as nginx, Caddy, or a cloud load balancer) to terminate TLS and enforce authentication, and bind `--host` to an interface reachable only by that proxy.
 
 When bound to a loopback address, the server accepts only `Host` headers matching `localhost` or a loopback IP such as `127.0.0.1` or `[::1]` (with any port) to block browser DNS-rebinding attacks. Binding to a non-loopback address disables this `Host` check. That includes `--host 0.0.0.0` inside a container whose port is published only on the host's loopback interface, where local browser pages could otherwise reach it via DNS rebinding, so configure your proxy to validate `Host`. Any `POST` whose `Content-Type` is not `application/json` receives 415: browsers can send form-encoded cross-origin POSTs without permission, whereas `application/json` triggers a CORS preflight request that the server declines.
 

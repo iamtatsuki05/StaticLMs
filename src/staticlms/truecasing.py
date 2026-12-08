@@ -1,14 +1,14 @@
 """`restore_case`: `postprocess` hook restoring capitalization to completions from lower-casing tokenizers.
 
-Requires the `truecase` extra (`pip install 'staticlm[truecase]'`). Loads the statistical truecaser model lazily on
-first use (or when `staticlm serve` validates `--postprocess staticlm.truecasing:restore_case`).
+Requires the `truecase` extra (`pip install 'staticlms[truecase]'`). Loads the statistical truecaser model lazily on
+first use (or when `staticlms serve` validates `--postprocess staticlms.truecasing:restore_case`).
 """
 
 import re
 import threading
 from typing import Any
 
-TRUECASE_INSTALL = "staticlm.truecasing needs the truecase package: pip install 'staticlm[truecase]'"
+TRUECASE_INSTALL = "staticlms.truecasing needs the truecase package: pip install 'staticlms[truecase]'"
 
 try:
     from truecase import TrueCaser
@@ -31,7 +31,7 @@ def _caser() -> Any:
         except FileNotFoundError as error:
             raise FileNotFoundError(
                 f'the truecase package has no model file ({error.filename}); reinstall it: '
-                "pip install --force-reinstall 'staticlm[truecase]'"
+                "pip install --force-reinstall 'staticlms[truecase]'"
             ) from error
         # restore_case capitalizes sentence starts itself: TrueCaser's str.capitalize lowers the rest of the word
         # ('USA' -> 'Usa'), and the first token it sees is not a sentence start when the prompt runs on.

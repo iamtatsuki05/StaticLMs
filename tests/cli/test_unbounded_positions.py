@@ -8,11 +8,11 @@ import pytest
 import torch
 from transformers import AutoConfig
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.cli.arguments import EvalArguments
-from staticlm.cli.evaluate import evaluate
-from staticlm.cli.train import train
-from staticlm.data import DataArguments, resolve_block_size
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.cli.arguments import EvalArguments
+from staticlms.cli.evaluate import evaluate
+from staticlms.cli.train import train
+from staticlms.data import DataArguments, resolve_block_size
 from tests.cli.conftest import Parse
 
 BLOCK = 8

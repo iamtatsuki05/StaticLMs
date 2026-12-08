@@ -13,11 +13,11 @@ import pytest
 from datasets import Dataset, load_from_disk
 from transformers import BertTokenizer
 
-from staticlm import sources
-from staticlm.cli.arguments import TokenizeArguments
-from staticlm.cli.tokenize import tokenize
-from staticlm.data import DataArguments, tokenize_into_blocks
-from staticlm.sources import (
+from staticlms import sources
+from staticlms.cli.arguments import TokenizeArguments
+from staticlms.cli.tokenize import tokenize
+from staticlms.data import DataArguments, tokenize_into_blocks
+from staticlms.sources import (
     RECORD,
     Source,
     SourceStream,
@@ -119,7 +119,7 @@ def test_a_unit_is_cut_as_tokenize_into_blocks_cuts_a_batch(tmp_path: Path, toke
         np.testing.assert_array_equal(tokenize_rows(path, unit, tokenizer, BLOCK, True, 10), expected['input_ids'])
 
 
-def test_a_budget_reads_the_blocks_staticlm_tokenize_stores(
+def test_a_budget_reads_the_blocks_staticlms_tokenize_stores(
     tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sources, 'UNIT_ROWS', 1000)  # the batch of datasets.map
@@ -332,7 +332,7 @@ def test_remote_files_are_downloaded_with_retries(
     monkeypatch.setattr(type(memory), 'get_file', flaky)
     monkeypatch.setattr(sources.time, 'sleep', lambda seconds: None)
     cache = tmp_path / 'cache'
-    with caplog.at_level(logging.WARNING, logger='staticlm.sources'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.sources'):
         got = _blocks(_stream(tokenizer, [Source('web', tuple(remote))], total_blocks=30, cache_dir=cache))
     np.testing.assert_array_equal(got, _blocks(_stream(tokenizer, [Source('web', tuple(local))], total_blocks=30)))
     assert sum('trying again' in record.message for record in caplog.records) == 2

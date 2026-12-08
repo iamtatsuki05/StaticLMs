@@ -8,8 +8,8 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.mixer_body.modeling_mixer_body import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.models.mixer_body.modeling_mixer_body import (
     CHUNK,
     RWKV7_KERNELS,
     MixerBody,
@@ -22,10 +22,10 @@ from staticlm.models.mixer_body.modeling_mixer_body import (
     heads,
     log_decay,
 )
-from staticlm.optimization import parameter_components
-from staticlm_research.front_conv import LlamaFrontConvModel
-from staticlm_research.mixer_body import body_parameters, decode, matched_intermediate
-from staticlm_research.scaling import (
+from staticlms.optimization import parameter_components
+from staticlms_research.front_conv import LlamaFrontConvModel
+from staticlms_research.mixer_body import body_parameters, decode, matched_intermediate
+from staticlms_research.scaling import (
     ABLATION_FAMILIES,
     ARCH2_BODIES,
     ARCH2_CONFIG,
@@ -38,8 +38,8 @@ from staticlm_research.scaling import (
     arch2_grid,
     lr_centre,
 )
-from staticlm_research.sweep import expand
-from staticlm_research.train import parse_arguments, train
+from staticlms_research.sweep import expand
+from staticlms_research.train import parse_arguments, train
 from tests.text_data import FIRST_WORD_ID
 
 V, D, H = 13, 4, 32
@@ -347,7 +347,7 @@ def test_the_fla_kernel_trains_as_the_plain_kernel(
         q, k, v, a, b = (inputs[i].to(torch.bfloat16) for i in (0, 1, 2, 4, 5))
         return dplr_chunked(q, k, v, inputs[3], a, b)
 
-    monkeypatch.setattr('staticlm.models.mixer_body.modeling_mixer_body.dplr_chunked', rounded)
+    monkeypatch.setattr('staticlms.models.mixer_body.modeling_mixer_body.dplr_chunked', rounded)
     rounded_logits, rounded_grads = _train_step(models['dplr_chunked'], x)
     assert fla_grads.keys() == grads.keys()
     assert _relative(fla_logits, logits) < 2 * _relative(rounded_logits, logits)

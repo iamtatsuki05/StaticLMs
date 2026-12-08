@@ -9,7 +9,7 @@ from typing import Any, cast
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoConfig
 
-from staticlm.backend.onnx import (
+from staticlms.backend.onnx import (
     OnnxBackend,
     QuantizedLayers,
     ScoredPositions,
@@ -18,15 +18,15 @@ from staticlm.backend.onnx import (
     transformer_onnx_refusal,
     usable_cpus,
 )
-from staticlm.backend.quantize import _quantize_model
-from staticlm.backend.recurrent_onnx import (
+from staticlms.backend.quantize import _quantize_model
+from staticlms.backend.recurrent_onnx import (
     RecurrentOnnxBackend,
     export_recurrent,
     recurrent_onnx_refusal,
     write_quantized,
 )
-from staticlm.models.mixer_body.modeling_mixer_body import MixerBody
-from staticlm.models.static_lm import StaticLMForCausalLM
+from staticlms.models.mixer_body.modeling_mixer_body import MixerBody
+from staticlms.models.static_lm import StaticLMForCausalLM
 
 
 @dataclass(frozen=True)

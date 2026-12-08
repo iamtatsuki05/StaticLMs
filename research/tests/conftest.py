@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from safetensors.numpy import save_file
 
-from staticlm.cli.arguments import ParsedArguments
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from staticlm_research.train import parse_arguments
+from staticlms.cli.arguments import ParsedArguments
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms_research.train import parse_arguments
 from tests.cli.conftest import Parse, plain_wide_help  # noqa: F401 (autouse: the help of the entry points)
 from tests.config_files import write_config
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
@@ -42,9 +42,9 @@ def restore_input_embeddings() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def no_waiting_for_absent_run_directories(monkeypatch: pytest.MonkeyPatch) -> None:
     """A new run's directory is absent; the tests need not look for it again for 20 s."""
-    import staticlm_research.train
+    import staticlms_research.train
 
-    monkeypatch.setattr(staticlm_research.train, 'ABSENT_WAIT', 0.0)
+    monkeypatch.setattr(staticlms_research.train, 'ABSENT_WAIT', 0.0)
 
 
 @pytest.fixture
@@ -84,7 +84,7 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
 @pytest.fixture
 def parse(tmp_path: Path) -> Parse:
     """`parse(config, *flags, suffix='.yaml')`: write `config` to a config file of that suffix and parse it the way
-    `python -m staticlm_research.train` does."""
+    `python -m staticlms_research.train` does."""
 
     def parse(config: dict[str, Any], *flags: str, suffix: str = '.yaml') -> ParsedArguments:
         path = write_config(tmp_path / f'train{suffix}', config)

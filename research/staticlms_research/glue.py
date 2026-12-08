@@ -1,12 +1,12 @@
 """GLUE dev scores of an encoder: fine-tuning, the CBoW baseline on frozen sentence vectors, and the table of results.
 
-`python -m staticlm_research.glue finetune MODEL --output_dir runs --learning_rates 1e-4 --seeds 0 1 2` fine-tunes
+`python -m staticlms_research.glue finetune MODEL --output_dir runs --learning_rates 1e-4 --seeds 0 1 2` fine-tunes
 any model `AutoModelForSequenceClassification` loads (a StaticLM masked-LM checkpoint, ELECTRA, BERT) on each
 (task, learning rate, seed) and writes one JSON per run; `--holdout 0.1` trains on 90% of the training split and scores
 the other 10% instead of dev, which is how the fine-tuning rate is chosen; `--shard i/k` runs every k-th item, so k
-processes share one GPU. `python -m staticlm_research.glue cbow MODEL --features static|encoder --output_dir runs`
+processes share one GPU. `python -m staticlms_research.glue cbow MODEL --features static|encoder --output_dir runs`
 runs GLUE's CBoW protocol on the mean of a model2vec table's rows or on an encoder's frozen mean-pooled states.
-`python -m staticlm_research.glue table runs --output_file table.json` takes the median over seeds and adds GLUE-8
+`python -m staticlms_research.glue table runs --output_file table.json` takes the median over seeds and adds GLUE-8
 and GLUE-L4. A run whose JSON exists is skipped, so a job can be rerun as is.
 """
 
@@ -40,8 +40,8 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
-from staticlm import load_static_table
-from staticlm_research import input_variants
+from staticlms import load_static_table
+from staticlms_research import input_variants
 
 logger = logging.getLogger(__name__)
 

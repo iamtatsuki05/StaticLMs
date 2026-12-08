@@ -1,4 +1,4 @@
-"""`python -m staticlm_research.train`: the research models and the options of the preliminary experiment."""
+"""`python -m staticlms_research.train`: the research models and the options of the preliminary experiment."""
 
 import json
 import logging
@@ -13,12 +13,12 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoModel, BertTokenizer
 
-from staticlm import StaticLMForCausalLM
-from staticlm.special_tokens import TEXT_START_TOKEN_ID
-from staticlm_research import ReScanDecoder, SpanLM
-from staticlm_research.train import build_trainer, check_whole_spans, fit_sample, main, train
-from staticlm_research.trainer import ResearchTrainer
-from staticlm_research.training_args import ResearchTrainingArguments
+from staticlms import StaticLMForCausalLM
+from staticlms.special_tokens import TEXT_START_TOKEN_ID
+from staticlms_research import ReScanDecoder, SpanLM
+from staticlms_research.train import build_trainer, check_whole_spans, fit_sample, main, train
+from staticlms_research.trainer import ResearchTrainer
+from staticlms_research.training_args import ResearchTrainingArguments
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 
@@ -43,7 +43,7 @@ def test_main_trains_from_a_config_file_and_flags(
     parse(train_config)  # writes tmp_path / 'train.yaml'
     output_dir = tmp_path / 'from_flags'
     monkeypatch.setattr(
-        'sys.argv', ['staticlm-research-train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)]
+        'sys.argv', ['staticlms-research-train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)]
     )
     main()
     assert (output_dir / 'model.safetensors').exists()
@@ -291,7 +291,7 @@ def test_fit_sample_draws_the_same_blocks_for_a_seed(train_config: dict[str, Any
 
 
 class _ScaledOutput(torch.nn.Module):
-    """An output layer registered outside staticlm, without `cost()`: the static rows times a learned scale."""
+    """An output layer registered outside staticlms, without `cost()`: the static rows times a learned scale."""
 
     def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int, small_size: int) -> None:
         super().__init__()
@@ -303,7 +303,7 @@ class _ScaledOutput(torch.nn.Module):
         return torch.nn.functional.linear(self.proj(hidden), static_table) * self.scale
 
 
-@pytest.mark.parametrize('entry', ['staticlm', 'research'])
+@pytest.mark.parametrize('entry', ['staticlms', 'research'])
 def test_both_entry_points_train_an_output_layer_without_cost(
     train_config: dict[str, Any],
     parse: Parse,
@@ -312,9 +312,9 @@ def test_both_entry_points_train_an_output_layer_without_cost(
     caplog: pytest.LogCaptureFixture,
     entry: str,
 ) -> None:
-    from staticlm.cli.arguments import parse_arguments as parse_staticlm
-    from staticlm.cli.train import build_trainer as build_staticlm_trainer
-    from staticlm.models.static_lm.modeling_static_lm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
+    from staticlms.cli.arguments import parse_arguments as parse_staticlms
+    from staticlms.cli.train import build_trainer as build_staticlms_trainer
+    from staticlms.models.static_lm.modeling_static_lm import OUTPUT_EMBEDDINGS, OutputSpec, TableUse
     from tests.config_files import write_config
 
     monkeypatch.setitem(OUTPUT_EMBEDDINGS, 'scaled', OutputSpec(TableUse.READ, small=False, build=_ScaledOutput))
@@ -327,8 +327,8 @@ def test_both_entry_points_train_an_output_layer_without_cost(
         max_steps=2,
     )
     with caplog.at_level(logging.INFO):
-        if entry == 'staticlm':
-            trainer = build_staticlm_trainer(parse_staticlm([str(write_config(tmp_path / 'lm.yaml', train_config))]))
+        if entry == 'staticlms':
+            trainer = build_staticlms_trainer(parse_staticlms([str(write_config(tmp_path / 'lm.yaml', train_config))]))
         else:
             trainer = build_trainer(parse(train_config))
     trainer.train()

@@ -17,7 +17,7 @@ from transformers import LlamaConfig, LlamaModel
 from transformers.cache_utils import Cache
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
-from staticlm_research.position_bodies import _InitializedAsTransformers
+from staticlms_research.position_bodies import _InitializedAsTransformers
 
 
 class LlamaFrontConvConfig(LlamaConfig):
@@ -53,7 +53,7 @@ class LlamaFrontConvModel(_InitializedAsTransformers, LlamaModel):
         inputs_embeds: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> BaseModelOutputWithPast:
-        """`LlamaModel.forward` on `inputs_embeds + conv(inputs_embeds)` (staticlm passes no ids).
+        """`LlamaModel.forward` on `inputs_embeds + conv(inputs_embeds)` (staticlms passes no ids).
 
         Raises:
             ValueError: With a cache that already holds positions: the convolution would need their inputs.

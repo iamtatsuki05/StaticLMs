@@ -57,11 +57,11 @@ from typing import Any
 import numpy as np
 import torch
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
-from staticlm.backend.onnx import OnnxBackend
-from staticlm_research import input_variants
-from staticlm_research.block_sampler import Commit, OnnxDenoiser, ar_generate, block_generate, sample_rows
-from staticlm_research.scaling import SIZE, Size
+from staticlms import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms.backend.onnx import OnnxBackend
+from staticlms_research import input_variants
+from staticlms_research.block_sampler import Commit, OnnxDenoiser, ar_generate, block_generate, sample_rows
+from staticlms_research.scaling import SIZE, Size
 
 FIELDS = ['model', 'body', 'quantize', 'threads', 'what', 'context', 'positions', 'calls', 'round', 'ms']
 BATCH_FIELDS = [*FIELDS[:-2], 'batch', 'round', 'ms', 'tokens_per_s']

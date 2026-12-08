@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from staticlm.backend.onnx import (
+from staticlms.backend.onnx import (
     _STEP_TOLERANCE,
     EXPORT_CONFIG_NAME,
     ONNX_DIR,
@@ -38,10 +38,10 @@ from staticlm.backend.onnx import (
     _optional_file,
     _weights_sha256,
 )
-from staticlm.backend.quantize import _quantize
-from staticlm.models.mixer_body.modeling_mixer_body import MixerBody, MixerLayer, Shared, dplr_chunked_from
-from staticlm.models.static_lm import StaticLMForCausalLM
-from staticlm.static_table import file_sha256
+from staticlms.backend.quantize import _quantize
+from staticlms.models.mixer_body.modeling_mixer_body import MixerBody, MixerLayer, Shared, dplr_chunked_from
+from staticlms.models.static_lm import StaticLMForCausalLM
+from staticlms.static_table import file_sha256
 
 logger = logging.getLogger(__name__)
 

@@ -1,7 +1,7 @@
 """Likelihood of a block-diffusion StaticLM (p3-design.md sections 5.1 and 5.3, code step 9): the test bound, and the
 bound of a continuation given a context, which `BlockHarnessModel` gives lm-evaluation-harness as a log-likelihood.
 
-    python -m staticlm_research.block_likelihood bound MODEL BLOCKS_DIR --start -40000 --count 40000 --draws 64 \
+    python -m staticlms_research.block_likelihood bound MODEL BLOCKS_DIR --start -40000 --count 40000 --draws 64 \
         --bytes_per_token 4.6 > bound.json
 
 Both are the NELBO of `block_diffusion.draw_bound_masks` (the U[0, 1] schedule's bound in its uniform-k form), a mean
@@ -19,10 +19,10 @@ import numpy as np
 import torch
 from datasets import load_from_disk
 
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research import input_variants
-from staticlm_research.block_diffusion import block_bound, draw_bound_masks, weighted_loss
-from staticlm_research.block_sampler import TorchDenoiser, max_probability
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research import input_variants
+from staticlms_research.block_diffusion import block_bound, draw_bound_masks, weighted_loss
+from staticlms_research.block_sampler import TorchDenoiser, max_probability
 
 
 def block_diffusion_spec(model: StaticLMForCausalLM) -> tuple[int, int]:
@@ -113,7 +113,7 @@ def is_greedy(model: StaticLMForCausalLM, context: list[int], continuation: list
 
 def harness_class() -> type:
     """`BlockHarnessModel`, defined on first use: lm_eval is the downstream extra."""
-    from staticlm_research.downstream import StaticLMHarnessModel
+    from staticlms_research.downstream import StaticLMHarnessModel
 
     class BlockHarnessModel(StaticLMHarnessModel):
         """`StaticLMHarnessModel` whose log-likelihood of a continuation is minus `continuation_nll`, with

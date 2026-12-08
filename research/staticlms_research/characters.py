@@ -1,10 +1,10 @@
 """The characters of the text the post-training evaluation scores, so that runs of different tokenizers compare in bits
 per character.
 
-    python -m staticlm_research.characters --tokenizer RUN_DIR --validation_file DEV.parquet --block_size 2048 \
+    python -m staticlms_research.characters --tokenizer RUN_DIR --validation_file DEV.parquet --block_size 2048 \
         --max_eval_samples 4033 > characters_potion8m.json
 
-The evaluation (`staticlm eval` or `staticlm_research.evaluate` on a `validation_file`) tokenises the texts, cuts each
+The evaluation (`staticlms eval` or `staticlms_research.evaluate` on a `validation_file`) tokenises the texts, cuts each
 batch of tokenised texts into blocks of `block_size`, drops the rest of the batch, keeps the first
 `max_eval_samples` blocks, and scores every position of a block but the first. This cuts the same blocks (and checks
 that they are the library's, token for token) and adds up the characters of the scored tokens. A token's characters are
@@ -15,7 +15,7 @@ run scored on these blocks, with eval.json's mean block cross-entropy `ce` (nats
 
     bits per character = ce x (block_size - 1) x blocks / (ln 2 x scored_characters)
 
-`staticlm_research.export --characters` adds that column to each run whose tokenizer the file was made with. The
+`staticlms_research.export --characters` adds that column to each run whose tokenizer the file was made with. The
 file is read whole, so give the evaluation's own extract (the run roots score `fineweb-007-first3000.parquet`, the
 first 3,000 documents of the held-out file); `token_characters` and `text_characters` then describe all of it, the
 first a check (equal to the second up to trailing whitespace), `scored_characters` the scored part.
@@ -31,7 +31,7 @@ from typing import Any
 from datasets import Dataset
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks, vocabulary_sha256
+from staticlms.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks, vocabulary_sha256
 
 
 def _token_characters(
@@ -56,7 +56,7 @@ def _token_characters(
 
 
 def _blocks(rows: dict[str, list[list[int]]], block_size: int) -> dict[str, list[list[int]]]:
-    # `staticlm.data.group_texts`: a batch's tokens joined and cut, the rest of the batch dropped.
+    # `staticlms.data.group_texts`: a batch's tokens joined and cut, the rest of the batch dropped.
     joined = {name: [value for row in rows[name] for value in row] for name in ('input_ids', 'characters')}
     whole = len(joined['input_ids']) // block_size * block_size
     return {
@@ -87,7 +87,7 @@ def character_counts(
     library = first_blocks(tokenize_into_blocks(raw, tokenizer, block_size, data_args), count)
     assert isinstance(blocks, Dataset) and isinstance(library, Dataset)
     if blocks['input_ids'] != library['input_ids']:
-        raise ValueError('the blocks differ from those staticlm cuts from the file; this count no longer applies')
+        raise ValueError('the blocks differ from those staticlms cuts from the file; this count no longer applies')
     every_token = sum(sum(row) for row in texts['characters'])
     return {
         'vocab_sha256': vocabulary_sha256(tokenizer),

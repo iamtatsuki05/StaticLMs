@@ -1,4 +1,4 @@
-"""The base of the research models' static tables, held as frozen parameters, which DeepSpeed AutoTP saves. staticlm's
+"""The base of the research models' static tables, held as frozen parameters, which DeepSpeed AutoTP saves. staticlms'
 own models hold their tables as buffers."""
 
 from typing import Any, cast
@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from transformers import PreTrainedConfig, PreTrainedModel
 
-from staticlm.models.static_lm.modeling_static_lm import TableSlot, check_table_shape, missing_table_error
+from staticlms.models.static_lm.modeling_static_lm import TableSlot, check_table_shape, missing_table_error
 
 
 class StaticTablePreTrainedModel(PreTrainedModel):

@@ -6,7 +6,7 @@ gives one run per combination, named `<name>_<label>_<label>...`, so a run keeps
 
     name: p0
     group: p1-pilot                 # W&B group
-    entry: research                 # staticlm or research, as the run root's runner takes it
+    entry: research                 # staticlms or research, as the run root's runner takes it
     evals: '512'
     train_config: code/examples/config/train/lm_baseline_fineweb.yaml
     flags: --max_steps 300 ...      # every run's flags
@@ -19,7 +19,7 @@ gives one run per combination, named `<name>_<label>_<label>...`, so a run keeps
       - when: {size: [S7]}
         tier: 1                     # submitted only when no run of a lower tier waits to be submitted
 
-`python -m staticlm_research.sweep launch GRID --root ROOT --job_prefix slm-v10-w3 --max_jobs 4 --script RUNNER`
+`python -m staticlms_research.sweep launch GRID --root ROOT --job_prefix slm-v10-w3 --max_jobs 4 --script RUNNER`
 writes one runs file per run (`ROOT/runs/<grid name>/<run>.txt`, the line format of the root's runner) and submits
 the runs that are neither done nor queued, in tier and file order, until `max_jobs` jobs with the prefix are queued.
 It is idempotent: a done run (`outputs/<run>/<done_file>`) is skipped, a queued one is left alone, a failed one is
@@ -41,7 +41,7 @@ from typing import Any
 
 import yaml
 
-from staticlm_research.train import INCOMPLETE
+from staticlms_research.train import INCOMPLETE
 
 LABEL = re.compile(r'[A-Za-z0-9.-]+')
 

@@ -1,4 +1,4 @@
-"""`staticlm.truecasing.restore_case`. All but the tests of a missing package need the truecase extra; none needs the
+"""`staticlms.truecasing.restore_case`. All but the tests of a missing package need the truecase extra; none needs the
 network: the model comes with the package."""
 
 import importlib
@@ -9,12 +9,12 @@ from types import ModuleType
 
 import pytest
 
-from staticlm.cli.arguments import ArgumentsError, parse_serve_arguments
+from staticlms.cli.arguments import ArgumentsError, parse_serve_arguments
 
 
 def _truecasing() -> ModuleType:
     pytest.importorskip('truecase', reason='needs the truecase extra: uv sync --extra truecase')
-    return importlib.import_module('staticlm.truecasing')
+    return importlib.import_module('staticlms.truecasing')
 
 
 @pytest.mark.parametrize(
@@ -88,7 +88,7 @@ def test_concurrent_calls_give_the_answers_of_serial_ones() -> None:
 
 def test_it_is_a_postprocess_of_the_text_generator_and_the_server(tmp_path: Path) -> None:
     truecasing = _truecasing()
-    from staticlm import StaticLMTextGenerator
+    from staticlms import StaticLMTextGenerator
     from tests.backend.models import V, save_model
     from tests.text_data import save_tokenizer
 
@@ -100,22 +100,22 @@ def test_it_is_a_postprocess_of_the_text_generator_and_the_server(tmp_path: Path
     for prompt in ('w1 w2.', 'w1 w2'):
         expected = truecasing.restore_case(prompt, plain(prompt, max_new_tokens=8)[0])
         assert cased(prompt, max_new_tokens=8) == [expected]
-    args = parse_serve_arguments(['model', '--postprocess', 'staticlm.truecasing:restore_case'])
+    args = parse_serve_arguments(['model', '--postprocess', 'staticlms.truecasing:restore_case'])
     assert args.text_processors() == {'postprocess': truecasing.restore_case}
 
 
 def test_without_the_package_the_error_says_what_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, 'truecase', None)
-    monkeypatch.delitem(sys.modules, 'staticlm.truecasing', raising=False)
+    monkeypatch.delitem(sys.modules, 'staticlms.truecasing', raising=False)
 
-    with pytest.raises(ImportError, match=r"pip install 'staticlm\[truecase\]'"):
-        importlib.import_module('staticlm.truecasing')
+    with pytest.raises(ImportError, match=r"pip install 'staticlms\[truecase\]'"):
+        importlib.import_module('staticlms.truecasing')
     # The server stops when it reads its arguments, naming the argument.
     with pytest.raises(ArgumentsError) as error:
-        parse_serve_arguments(['model', '--postprocess', 'staticlm.truecasing:restore_case'])
+        parse_serve_arguments(['model', '--postprocess', 'staticlms.truecasing:restore_case'])
     assert any(
-        'postprocess: importing staticlm.truecasing failed: ImportError: staticlm.truecasing needs the truecase '
-        "package: pip install 'staticlm[truecase]'" in problem
+        'postprocess: importing staticlms.truecasing failed: ImportError: staticlms.truecasing needs the truecase '
+        "package: pip install 'staticlms[truecase]'" in problem
         for problem in error.value.problems
     ), error.value.problems
 
@@ -130,14 +130,14 @@ def test_without_the_model_file_the_error_says_how_to_get_it_back(monkeypatch: p
         raise FileNotFoundError(2, 'No such file or directory', 'truecase/data/english.dist')
 
     monkeypatch.setattr(truecase, 'TrueCaser', missing)
-    monkeypatch.delitem(sys.modules, 'staticlm.truecasing', raising=False)
+    monkeypatch.delitem(sys.modules, 'staticlms.truecasing', raising=False)
 
-    module = importlib.import_module('staticlm.truecasing')
+    module = importlib.import_module('staticlms.truecasing')
     assert calls == 0
     with pytest.raises(FileNotFoundError, match=r'no model file \(truecase/data/english.dist\); reinstall it'):
         module.restore_case('', 'the city')
     with pytest.raises(ArgumentsError, match=r'postprocess: FileNotFoundError: .*no model file'):
-        parse_serve_arguments(['model', '--postprocess', 'staticlm.truecasing:restore_case'])
+        parse_serve_arguments(['model', '--postprocess', 'staticlms.truecasing:restore_case'])
 
 
 def test_abbreviations_and_lazy_loading_without_external_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -158,9 +158,9 @@ def test_abbreviations_and_lazy_loading_without_external_model(monkeypatch: pyte
             return list(tokens)
 
     monkeypatch.setitem(sys.modules, 'truecase', SimpleNamespace(TrueCaser=FakeCaser))
-    monkeypatch.delitem(sys.modules, 'staticlm.truecasing', raising=False)
+    monkeypatch.delitem(sys.modules, 'staticlms.truecasing', raising=False)
 
-    module = importlib.import_module('staticlm.truecasing')
+    module = importlib.import_module('staticlms.truecasing')
     assert inits == 0
     barrier = threading.Barrier(4)
     results: list[str] = []

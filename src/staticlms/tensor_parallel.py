@@ -21,7 +21,7 @@ from transformers.distributed.parallel_utils import ALL_PARALLEL_STYLES, _AllRed
 from transformers.distributed.tensor_parallel import PackedColwiseParallel, TensorParallelLayer
 from transformers.distributed.utils import TransformersDeviceMesh
 
-from staticlm.models.static_lm.modeling_static_lm import LearnedOutput, StaticLMForCausalLM
+from staticlms.models.static_lm.modeling_static_lm import LearnedOutput, StaticLMForCausalLM
 
 
 class _GradSummedParams(TensorParallelLayer):
@@ -67,11 +67,11 @@ def _swapped(module: nn.Module, view: Any) -> Iterator[None]:
 
 
 STYLES: dict[str, TensorParallelLayer] = {
-    'staticlm_grad_summed': _GradSummedParams(),
-    'staticlm_channel_shard': _ChannelShard(),
-    'staticlm_local_conv': _LocalConv(),
+    'staticlms_grad_summed': _GradSummedParams(),
+    'staticlms_channel_shard': _ChannelShard(),
+    'staticlms_local_conv': _LocalConv(),
     # B, C and x of the short convolution's input projection, each split over the group.
-    'staticlm_packed_colwise_3': PackedColwiseParallel(split_factor=3),
+    'staticlms_packed_colwise_3': PackedColwiseParallel(split_factor=3),
 }
 for _name, _style in STYLES.items():
     # transformers registers its styles, instances like these, under a Callable annotation.
@@ -93,14 +93,14 @@ BODY_PLANS: dict[str, dict[str, str]] = {
     'lfm2': _ATTENTION
     | {
         'layers.*.self_attn.out_proj': 'rowwise',
-        'layers.*.self_attn.q_layernorm': 'staticlm_grad_summed',
-        'layers.*.self_attn.k_layernorm': 'staticlm_grad_summed',
+        'layers.*.self_attn.q_layernorm': 'staticlms_grad_summed',
+        'layers.*.self_attn.k_layernorm': 'staticlms_grad_summed',
         'layers.*.feed_forward.w1': 'colwise',
         'layers.*.feed_forward.w3': 'colwise',
         'layers.*.feed_forward.w2': 'rowwise',
-        'layers.*.conv': 'staticlm_local_conv',
-        'layers.*.conv.in_proj': 'staticlm_packed_colwise_3',
-        'layers.*.conv.conv': 'staticlm_channel_shard',
+        'layers.*.conv': 'staticlms_local_conv',
+        'layers.*.conv.in_proj': 'staticlms_packed_colwise_3',
+        'layers.*.conv.conv': 'staticlms_channel_shard',
         'layers.*.conv.out_proj': 'rowwise',
     },
 }

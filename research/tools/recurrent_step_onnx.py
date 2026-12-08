@@ -7,15 +7,15 @@
 
 1. Exports the step (token ids and states in, next-token scores and states out, the model's own input and output
    layers) to ONNX in float32, to a temporary directory: the model directory is only read.
-2. Checks it: the cross-entropy of the first `--check_blocks` blocks of 512 tokens of the data, cut as `staticlm eval`
+2. Checks it: the cross-entropy of the first `--check_blocks` blocks of 512 tokens of the data, cut as `staticlms eval`
    cuts them with `add_special_tokens: true` (`group_texts` over batches of 1,000 texts), fed one token at a time through the
    graph, against the PyTorch model on the whole blocks in float32. Exits 1 above 1e-4.
 3. Makes the output layer's matrix int8 with ONNX Runtime's `quantize_dynamic` restricted to that one `MatMul` node:
-   staticlm's `export_dynamic_quantized_onnx_model` exports its own graph with a key and value cache and does not
+   staticlms' `export_dynamic_quantized_onnx_model` exports its own graph with a key and value cache and does not
    take this one. Prints the int8 graph's cross-entropy on the same blocks, each block scored alone as a single
    request decodes: dynamic quantization scales a layer's input over the whole batch, so a row's scores would depend
    on the other rows.
-4. Times the step as `staticlm_research.step_time` defines it (one call of `RnnStepRunner.logits`, the states
+4. Times the step as `staticlms_research.step_time` defines it (one call of `RnnStepRunner.logits`, the states
    passed back included): one 512-token text (the first of the data with 512 tokens, without special tokens) fed one
    token at a time from zero states, every graph and thread count in turn, in an order reversed every round, a warm-up
    round and `--reps` rounds; the median over passes of the mean step time per context range, and the range.
@@ -32,12 +32,12 @@ import pyarrow.parquet as pq
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
-import staticlm_research  # noqa: F401 (registers the recurrent body)
-from staticlm.backend.onnx import ONNX_OPSET
-from staticlm_research import input_variants
-from staticlm_research.onnx_step import BLOCK, RANGES, dev_blocks, ort_session, quantize_output_onnx
-from staticlm_research.recurrent_body import RecurrentStep
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
+import staticlms_research  # noqa: F401 (registers the recurrent body)
+from staticlms.backend.onnx import ONNX_OPSET
+from staticlms_research import input_variants
+from staticlms_research.onnx_step import BLOCK, RANGES, dev_blocks, ort_session, quantize_output_onnx
+from staticlms_research.recurrent_body import RecurrentStep
+from staticlms_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
 STEP_RANGES = {label: span for label, span in RANGES.items() if label != 'ctx1-510'}
 TOLERANCE = 1e-4

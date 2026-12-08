@@ -11,15 +11,15 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoConfig, AutoTokenizer, DataCollatorForLanguageModeling
 
-from staticlm import StaticLMForMaskedLM
-from staticlm_research import encoder_grid, probes
-from staticlm_research.encoder_grid import BODIES, SIZES, canary_grid, lr_centre, pp1_grid, pp2_grid, trainable
-from staticlm_research.evaluate import evaluate, masked_lm_metrics
-from staticlm_research.evaluate import parse_arguments as parse_eval_arguments
-from staticlm_research.sweep import expand
-from staticlm_research.train import build_trainer, train
-from staticlm_research.train import parse_arguments as parse_train_arguments
-from staticlm_research.training_args import ResearchTrainingArguments
+from staticlms import StaticLMForMaskedLM
+from staticlms_research import encoder_grid, probes
+from staticlms_research.encoder_grid import BODIES, SIZES, canary_grid, lr_centre, pp1_grid, pp2_grid, trainable
+from staticlms_research.evaluate import evaluate, masked_lm_metrics
+from staticlms_research.evaluate import parse_arguments as parse_eval_arguments
+from staticlms_research.sweep import expand
+from staticlms_research.train import build_trainer, train
+from staticlms_research.train import parse_arguments as parse_train_arguments
+from staticlms_research.training_args import ResearchTrainingArguments
 from tests.cli.conftest import Parse
 
 ROOT = Path(__file__).resolve().parents[2]

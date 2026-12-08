@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "staticlm[model2vec] @ git+https://github.com/iamtatsuki05/staticlm",
+#     "staticlms[model2vec] @ git+https://github.com/iamtatsuki05/StaticLMs",
 # ]
 # ///
 """Export the input token embeddings of a saved StaticLM model to model2vec format and encode sample sentences.
@@ -19,7 +19,7 @@ import argparse
 from model2vec import StaticModel
 from transformers import AutoModel, AutoTokenizer
 
-import staticlm  # noqa: F401  # registers the staticlm models with transformers' Auto classes
+import staticlms  # noqa: F401  # registers the staticlms models with transformers' Auto classes
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('model', help='directory or Hub id of a saved StaticLM model, with its tokenizer')

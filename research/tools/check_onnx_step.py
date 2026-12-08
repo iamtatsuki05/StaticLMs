@@ -9,7 +9,7 @@ The model's weights, config and tokenizer are copied to a temporary directory an
 1. Greedy tokens: for each prompt length, the first text of the data with enough tokens, cut to that length, is
    continued by `--new_tokens` tokens with `StaticLMGenerator` on the torch and the onnx backend (float graph). The
    tokens must be identical.
-2. Cross-entropy of the first `--blocks` blocks of 512 tokens, cut as `staticlm eval` cuts them with
+2. Cross-entropy of the first `--blocks` blocks of 512 tokens, cut as `staticlms eval` cuts them with
    `add_special_tokens: true` (`group_texts` over batches of 1,000 texts): the PyTorch model on whole blocks in
    float32, and each graph fed one token at a time from an empty cache, the int8 graph one block at a time as a
    single request decodes (dynamic quantization scales a layer's input over the whole batch). The float graph must be
@@ -33,16 +33,16 @@ for _root in (Path(__file__).resolve().parents[1], Path(__file__).resolve().pare
     if _root.is_dir() and str(_root) not in sys.path:
         sys.path.insert(0, str(_root))
 
-import staticlm_research  # noqa: F401 (registers the research bodies)
-from staticlm import (
+import staticlms_research  # noqa: F401 (registers the research bodies)
+from staticlms import (
     StaticLMForCausalLM,
     StaticLMGenerator,
     export_dynamic_quantized_onnx_model,
     export_onnx_model,
 )
-from staticlm.backend.onnx import OnnxBackend, QuantizedLayers
-from staticlm_research import input_variants
-from staticlm_research.onnx_step import BLOCK, dev_blocks
+from staticlms.backend.onnx import OnnxBackend, QuantizedLayers
+from staticlms_research import input_variants
+from staticlms_research.onnx_step import BLOCK, dev_blocks
 
 TOLERANCE = 1e-4
 

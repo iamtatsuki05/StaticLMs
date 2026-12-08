@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 
-from staticlm_research.step_time import session_options
+from staticlms_research.step_time import session_options
 
 BLOCK = 512
 RANGES: dict[str, tuple[int, int]] = {
@@ -22,7 +22,7 @@ def dev_blocks(
     tokenizer: PreTrainedTokenizerBase, texts: Sequence[str | None], count: int, block_size: int = BLOCK
 ) -> np.ndarray:
     """`(count, block_size)` int64 token ids cut from non-empty `texts` in 1,000-text batches with special tokens,
-    matching `staticlm eval` (`group_texts`)."""
+    matching `staticlms eval` (`group_texts`)."""
     if count < 1:
         raise ValueError(f'count must be positive, got {count}')
     if any(t is not None and not isinstance(t, str) for t in texts):

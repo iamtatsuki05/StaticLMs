@@ -1,5 +1,5 @@
 """Evaluate causal language models on token blocks, reporting each metric's mean and 95% bootstrap confidence interval
-(`evaluate_language_model`, used by `staticlm eval`)."""
+(`evaluate_language_model`, used by `staticlms eval`)."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -15,14 +15,14 @@ from torch.utils.data import DataLoader
 from torch.utils.data import Dataset as TorchDataset
 from transformers import PreTrainedModel, default_data_collator
 
-from staticlm import __version__
-from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
+from staticlms import __version__
+from staticlms.data_collator import PackedCausalLMCollator
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
 
 if TYPE_CHECKING:
-    # For the type alias only: docs/conf.py parses every imported staticlm module to document a variable, and
-    # Sphinx's parser fails on staticlm.data (an f-string in a Field).
-    from staticlm.data import JoinedBlocks
+    # For the type alias only: docs/conf.py parses every imported staticlms module to document a variable, and
+    # Sphinx's parser fails on staticlms.data (an f-string in a Field).
+    from staticlms.data import JoinedBlocks
 
 PerBlockMetrics = Iterator[tuple[str, torch.Tensor]]
 """What a metric function yields: `(name, (B,) values)`, one value per block."""
@@ -37,11 +37,11 @@ class Interval(TypedDict):
 
 
 class EvaluationResult(BaseModel):
-    """Evaluation summary returned by `evaluate_language_model` and serialized as JSON by `staticlm eval`.
+    """Evaluation summary returned by `evaluate_language_model` and serialized as JSON by `staticlms eval`.
 
     Dataset provenance fields (`dataset_name`, `dataset_config_name`, `validation_file`, `validation_blocks`, and
     `packing_strategy`) remain `None` when returned directly by `evaluate_language_model` and are populated by
-    `staticlm eval`.
+    `staticlms eval`.
 
     Args:
         model_name_or_path (`str` or `None`):
@@ -59,11 +59,11 @@ class EvaluationResult(BaseModel):
         num_blocks (`int`):
             Number of evaluated blocks (packed rows with zero scored tokens are excluded).
         block_size (`int`):
-            Tokens per block (maximum row length evaluated, or configured `block_size` in `staticlm eval`).
+            Tokens per block (maximum row length evaluated, or configured `block_size` in `staticlms eval`).
         device (`str`):
             CUDA device name or PyTorch device type.
         staticlm_version (`str`):
-            Installed `staticlm` version used for evaluation.
+            Installed `staticlms` version used for evaluation.
         metrics (`dict[str, dict[str, float]]`):
             Mapping from metric name (such as `ce`) to `{'mean', 'ci_low', 'ci_high'}` over blocks (95% percentile
             bootstrap interval). When `backend` is set, includes `decode_step_ms` (mean and interval over batches).
@@ -73,7 +73,7 @@ class EvaluationResult(BaseModel):
             Recorded for packed rows (`ce` is computed intra-document and is not directly comparable to fixed-block
             `ce`).
         backend (`str`, *optional*):
-            `StaticLMGenerator` backend name used for step-by-step cached CPU evaluation (`staticlm eval --backend`);
+            `StaticLMGenerator` backend name used for step-by-step cached CPU evaluation (`staticlms eval --backend`);
             omitted from JSON for standard full-sequence forward passes.
         backend_settings (`dict[str, int | str | bool]`, *optional*):
             Backend keyword settings passed (such as `num_threads` and `quantize`); omitted without `backend`.
@@ -107,10 +107,10 @@ class EvaluationResult(BaseModel):
     )
     num_blocks: int = Field(description='Number of evaluated blocks (packed rows without scored tokens are excluded).')
     block_size: int = Field(
-        description='Tokens per block: longest row evaluated, or configured block_size in staticlm eval.'
+        description='Tokens per block: longest row evaluated, or configured block_size in staticlms eval.'
     )
     device: str = Field(description='CUDA GPU name or PyTorch device type.')
-    staticlm_version: str = Field(description='staticlm version used to compute the result.')
+    staticlm_version: str = Field(description='staticlms version used to compute the result.')
     metrics: dict[str, Interval] = Field(
         description='Metrics keyed by name (such as ce), each with its mean over blocks and 95% bootstrap interval. '
         'With backend, includes decode_step_ms, the time of one step of a batch, with mean and interval over batches.'
@@ -340,7 +340,7 @@ def evaluate_language_model(
             Causal language model to evaluate.
         dataset (`Sequence[Mapping]` or `datasets.Dataset`):
             Rows containing `input_ids`: either equal-length token blocks (such as output from
-            `staticlm.data.tokenize_into_blocks`) or packed document rows paired with a `PackedCausalLMCollator`. Any
+            `staticlms.data.tokenize_into_blocks`) or packed document rows paired with a `PackedCausalLMCollator`. Any
             existing `labels` column is ignored.
         batch_size (`int`, *optional*, defaults to `16`):
             Number of blocks per forward pass.
@@ -407,7 +407,7 @@ def score_blocks(
 ) -> EvaluationResult:
     """The result of the metrics that `score` yields for each batch of `dataset`, moved to `device`: the part of
     `evaluate_language_model` that needs no model, for scores that come from elsewhere, such as a generation backend
-    (`staticlm eval --backend`).
+    (`staticlms eval --backend`).
 
     Args:
         dataset: Rows with `input_ids`, as `evaluate_language_model` takes them.

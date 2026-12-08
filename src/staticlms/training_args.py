@@ -13,7 +13,7 @@ from transformers.trainer_pt_utils import AcceleratorConfig
 from transformers.training_args import OptimizerNames
 from transformers.utils import is_accelerate_available, strtobool
 
-DISTRIBUTED_EXTRA = "pip install 'staticlm[distributed]'"
+DISTRIBUTED_EXTRA = "pip install 'staticlms[distributed]'"
 # Sections with which DeepSpeed builds its own optimizer or schedule in place of the Trainer's.
 REPLACING_SECTIONS = ('optimizer', 'scheduler')
 ACCELERATE_FOR_TENSOR_PARALLEL = '1.12.0'
@@ -37,12 +37,12 @@ def autotp_size(deepspeed_config: dict[str, Any] | None) -> int:
 
 def world_size() -> int:
     """Number of processes. `torchrun`, `accelerate launch` and the `deepspeed` launcher set `WORLD_SIZE` in every
-    process; a plain `python` or `staticlm train` run is one process."""
+    process; a plain `python` or `staticlms train` run is one process."""
     return int(os.environ.get('WORLD_SIZE', '1'))
 
 
 def check_deepspeed_config(deepspeed_config: dict[str, Any]) -> None:
-    """Reject a DeepSpeed config that would silently override StaticLM's settings, then check DeepSpeed is installed.
+    """Reject a DeepSpeed config that would silently override StaticLMs' settings, then check DeepSpeed is installed.
 
     Raises:
         ValueError: The config has an `optimizer` or `scheduler` section.
@@ -92,7 +92,7 @@ MUON_COMPANION_OPTIMIZERS = frozenset({'adamw_torch', 'adamw_torch_fused', 'adaf
 
 @dataclass
 class StaticLMTrainingArguments(TrainingArguments):
-    """`transformers.TrainingArguments` with StaticLM's batch, schedule, and optimizer options.
+    """`transformers.TrainingArguments` with StaticLMs' batch, schedule, and optimizer options.
 
     Args:
         lr_scheduler_type (`str` or `SchedulerType`, *optional*, defaults to `'warmup_stable_decay'`):
@@ -182,7 +182,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         if self.deepspeed is None and strtobool(os.environ.get('ACCELERATE_USE_DEEPSPEED', 'false')):
             raise ValueError(
                 'DeepSpeed was chosen through accelerate (accelerate config or --use_deepspeed), which bypasses '
-                "StaticLM's checks; pass the DeepSpeed config with the deepspeed argument instead"
+                "StaticLMs' checks; pass the DeepSpeed config with the deepspeed argument instead"
             )
         if self.deepspeed is not None:
             deepspeed_config = load_deepspeed_config(self.deepspeed)
@@ -246,7 +246,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
         if tensor_parallel != 1:
             raise ValueError(
-                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) is not supported by StaticLM '
+                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) is not supported by StaticLMs '
                 'models; set parallelism_config.tp_size instead, without deepspeed'
             )
         return 1 if self.parallelism_config is None else self.parallelism_config.tp_size

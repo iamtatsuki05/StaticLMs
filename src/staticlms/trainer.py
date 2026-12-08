@@ -34,9 +34,9 @@ from transformers.modelcard import extract_hyperparameters_from_trainer
 from transformers.trainer import TRAINER_STATE_NAME, TRAINING_ARGS_NAME
 from transformers.trainer_utils import EvalLoopOutput, get_last_checkpoint
 
-from staticlm.data_collator import mask_tokens, unmasked_collator
-from staticlm.model_card import MARKER, write_model_card
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms.data_collator import mask_tokens, unmasked_collator
+from staticlms.model_card import MARKER, write_model_card
+from staticlms.models.static_lm.modeling_static_lm import (
     FULL_BLOCK_SDPA,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
@@ -44,15 +44,15 @@ from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMPreTrainedModel,
     _uses_attention_functions,
 )
-from staticlm.optimization import (
+from staticlms.optimization import (
     MUON,
     ChainedOptimizer,
     build_muon_optimizer,
     parameter_components,
     scale_component_rates,
 )
-from staticlm.sources import SourceStream
-from staticlm.training_args import StaticLMTrainingArguments, wsd_kwargs
+from staticlms.sources import SourceStream
+from staticlms.training_args import StaticLMTrainingArguments, wsd_kwargs
 
 RESULT_KEYS = ('train_loss', 'eval_loss', 'eval_perplexity', 'num_input_tokens_seen')
 """The logged values a model card lists, each the last one logged."""
@@ -193,7 +193,7 @@ class MicroBatchCounter:
 def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     """The attention a training run takes: the attention implementation by the name a user selects it with (`eager`,
     `sdpa`, ...), and whether a batch of full blocks reaches it without a mask, which lets SDPA take its flash kernel
-    on a GPU (StaticLM's `sdpa` path since `staticlm_sdpa`).
+    on a GPU (StaticLMs' `sdpa` path since `staticlms_sdpa`).
 
     Both are `None` unless the model is a `StaticLMModel` (or holds one as `model`) over a transformers Transformer
     whose attention goes through transformers' attention functions. A body of another library, such as the research
@@ -203,7 +203,7 @@ def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     if not isinstance(body, StaticLMModel) or not _uses_attention_functions(body.text_model):
         return {'attn_implementation': None, 'full_blocks_without_mask': None}
     implementation = body.text_model.config._attn_implementation
-    # The name a user chooses: StaticLM's full-block SDPA is what `sdpa` selects. FlashAttention 2 through the
+    # The name a user chooses: StaticLMs' full-block SDPA is what `sdpa` selects. FlashAttention 2 through the
     # flash-attn package takes no mask for a batch without padding either.
     return {
         'attn_implementation': 'sdpa' if implementation == FULL_BLOCK_SDPA else implementation,
@@ -354,7 +354,7 @@ def perplexity(loss: float) -> float:
 
 
 class StaticLMTrainer(Trainer):
-    """`transformers.Trainer` with StaticLM optimizer support, throughput/state logging, Hub card protection, and
+    """`transformers.Trainer` with StaticLMs optimizer support, throughput/state logging, Hub card protection, and
     deterministic checkpoint resumption.
 
     Injects throughput, memory, parameter-norm, and optimizer-state metrics in `log()` before `Trainer.log` dispatches
@@ -363,7 +363,7 @@ class StaticLMTrainer(Trainer):
     `RuntimeError` if a logged training loss (`loss` or `train_loss`) is NaN or infinite.
 
     Hub uploads (`push_to_hub` and intermediate `hub_strategy` pushes) exclude `NOT_PUSHED` (`runs/*`, `wandb/*`,
-    `.wandb/*`, and `training_args.bin`) and preserve any Hub `README.md` that lacks the StaticLM marker comment
+    `.wandb/*`, and `training_args.bin`) and preserve any Hub `README.md` that lacks the StaticLMs marker comment
     (`keeps_hub_card`).
 
     Resuming from a checkpoint reproduces an uninterrupted run's exact batches and random draws, including on
@@ -451,7 +451,7 @@ class StaticLMTrainer(Trainer):
             state = json.loads((Path(resume) / TRAINER_STATE_NAME).read_text())
             if self.masks_by_step() and not (Path(resume) / MASKS_BY_STEP).exists():
                 raise ValueError(
-                    f'{resume} was written by an older staticlm, which drew the masks of training from generators '
+                    f'{resume} was written by an older staticlms, which drew the masks of training from generators '
                     'that its checkpoints do not hold: resumed, this run would draw other masks than it would have '
                     'drawn unbroken. Finish it with the code it started with, or train it again from the start'
                 )
@@ -512,7 +512,7 @@ class StaticLMTrainer(Trainer):
         dataset: str | list[str] | None = None,
         dataset_args: str | list[str] | None = None,
     ) -> None:
-        """Write a StaticLM `README.md` model card into `output_dir` with training hyperparameters and metrics.
+        """Write a StaticLMs `README.md` model card into `output_dir` with training hyperparameters and metrics.
 
         Replaces `Trainer.create_model_card` (which sets `library_name: transformers`) while leaving any user-written
         `README.md` untouched. Uses `hub_model_id` in usage snippets and `card_datasets` (unless `dataset` is passed)
@@ -588,7 +588,7 @@ class StaticLMTrainer(Trainer):
     def keeps_hub_card(self, repo_id: str, token: str | None) -> bool:
         """Check whether Hub pushes should skip uploading `README.md` to preserve the remote repository's card.
 
-        Returns `True` if `repo_id` already has a `README.md` on its default branch without the StaticLM marker
+        Returns `True` if `repo_id` already has a `README.md` on its default branch without the StaticLMs marker
         comment, or if fetching the remote card fails (logging a warning and continuing training without overwriting
         the remote card). Re-checks on every card-bearing push so edits made on the Hub mid-run are preserved.
 
@@ -620,7 +620,7 @@ class StaticLMTrainer(Trainer):
             self._hub_card_kept_logged = True
             output_dir = self.args.output_dir
             logger.warning(
-                f'the card of {repo_id} was not written by StaticLM, so the pushes of this run leave README.md out; '
+                f'the card of {repo_id} was not written by StaticLMs, so the pushes of this run leave README.md out; '
                 f'the card of this run is {output_dir}/README.md'
             )
         return True

@@ -1,4 +1,4 @@
-"""One process of a DDP run of `staticlm_research.train.train`, started by `torchrun` from `test_time_limit.py`.
+"""One process of a DDP run of `staticlms_research.train.train`, started by `torchrun` from `test_time_limit.py`.
 
 Usage: `torchrun --nproc_per_node N research_resume_worker.py CONFIG_JSON OUT_DIR CLOCK`. With CLOCK 1, the time
 limit's clock of rank 0 ticks one second each time it is read and the other ranks' clocks stand still, so only rank 0
@@ -13,8 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import staticlm_research.train as module
-from staticlm_research.trainer import ResearchTrainer
+import staticlms_research.train as module
+from staticlms_research.trainer import ResearchTrainer
 from tests.cli.distributed_worker import run_workers
 
 ROOT = Path(__file__).parents[2]

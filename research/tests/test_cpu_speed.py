@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, MixerStep
-from staticlm_research.scaling import SIZE, Family
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.models.mixer_body.modeling_mixer_body import CHUNK, MixerStep
+from staticlms_research.scaling import SIZE, Family
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'tools'))
 import cpu_speed
@@ -39,7 +39,7 @@ def sessions(tmp_path: Path, model: StaticLMForCausalLM, lengths: tuple[int, ...
     import onnxruntime as ort
     from mixer_step_onnx import export_step
 
-    from staticlm.backend.recurrent_onnx import export_graph
+    from staticlms.backend.recurrent_onnx import export_graph
 
     step = MixerStep(model).eval()
     export_step(step, tmp_path / 'step.onnx')
@@ -78,7 +78,7 @@ def test_a_prompt_read_in_chunks_scores_and_continues_as_one_read_token_by_token
 
 def test_the_memory_probe_decodes_a_recurrent_step_graph(tmp_path: Path) -> None:
     onnx_extra()
-    from staticlm_research import ort_probe
+    from staticlms_research import ort_probe
 
     model = tiny_rwkv7()
     step, _ = sessions(tmp_path, model, ())
@@ -126,7 +126,7 @@ def test_models_built_at_a_size_train_the_counts_of_the_grid_and_keep_the_table(
 
 def test_a_template_of_another_body_or_input_is_refused(tmp_path: Path) -> None:
     saved = templates(tmp_path)
-    with pytest.raises(ValueError, match='template of staticlm'):
+    with pytest.raises(ValueError, match='template of staticlms'):
         cpu_speed.model_config(json.loads((saved['rwkv7'] / 'config.json').read_text()), 'staticlm', 'S2')
 
 
@@ -195,7 +195,7 @@ def test_a_graph_with_its_table_stored_smaller_scores_as_the_model_reading_that_
     onnx_extra()
     import onnxruntime as ort
 
-    from staticlm_research.analyses import TABLE_KEY, stored_table
+    from staticlms_research.analyses import TABLE_KEY, stored_table
 
     model = tiny_rwkv7()
     sessions(tmp_path, model, ())
@@ -314,7 +314,7 @@ def test_the_body_step_drops_the_output_layer_and_nothing_else(tmp_path: Path) -
     onnx_extra()
     from mixer_step_onnx import export_step
 
-    from staticlm.backend.recurrent_onnx import export_graph
+    from staticlms.backend.recurrent_onnx import export_graph
 
     model = tiny_rwkv7()
     export_step(MixerStep(model).eval(), tmp_path / 'step.onnx')

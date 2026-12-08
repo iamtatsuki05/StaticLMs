@@ -11,7 +11,7 @@ from safetensors.numpy import load_file
 if TYPE_CHECKING:
     from transformers import PreTrainedConfig
 
-    from staticlm.models.static_lm.modeling_static_lm import TableSlot
+    from staticlms.models.static_lm.modeling_static_lm import TableSlot
 
 
 def file_sha256(path: Path) -> str:
@@ -93,7 +93,7 @@ def read_static_table(file: Path, random_seed: int | None = None, rows: int | No
     others = sorted(tensors.keys() - {'embeddings', 'weights', 'mapping'})
     if others:
         raise ValueError(
-            f'{file} holds {others}, which StaticLM does not read; it reads a model2vec table from embeddings, '
+            f'{file} holds {others}, which StaticLMs does not read; it reads a model2vec table from embeddings, '
             'weights and mapping'
         )
     vectors = tensors['embeddings'].astype(np.float32)

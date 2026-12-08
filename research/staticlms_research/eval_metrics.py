@@ -14,12 +14,12 @@ import torch.nn.functional as F
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 
-from staticlm.cli.arguments import EvalArguments
-from staticlm.evaluation import PerBlockMetrics, continuation_metrics, token_cross_entropy
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research.rescan.modeling_rescan import ReScanDecoder
-from staticlm_research.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource
-from staticlm_research.span_lm.modeling_span_lm import SpanLM
+from staticlms.cli.arguments import EvalArguments
+from staticlms.evaluation import PerBlockMetrics, continuation_metrics, token_cross_entropy
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research.rescan.modeling_rescan import ReScanDecoder
+from staticlms_research.span_lm.configuration_span_lm import REGRESSED_PLANS, PlanSource
+from staticlms_research.span_lm.modeling_span_lm import SpanLM
 
 
 @dataclass

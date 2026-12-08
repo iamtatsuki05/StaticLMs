@@ -9,8 +9,8 @@ import pytest
 from huggingface_hub import ModelCard, constants
 from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
 
-from staticlm.cli.train import train
-from staticlm.model_card import MARKER
+from staticlms.cli.train import train
+from staticlms.model_card import MARKER
 from tests.cli.conftest import Parse
 from tests.hub import FakeHub
 
@@ -42,13 +42,13 @@ def test_a_hand_written_hub_card_stays_through_every_push(
 ) -> None:
     hub.repos['user/tiny'] = {'README.md': HAND_WRITTEN}
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.trainer'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.trainer'):
         output_dir = train(parse(_push_config(train_config, strategy)))
 
     assert hub.repos['user/tiny']['README.md'] == HAND_WRITTEN and _uploaded_cards(hub) == 0
     assert 'model.safetensors' in hub.files('user/tiny')
     assert MARKER in (output_dir / 'README.md').read_text()
-    kept = [r.message for r in caplog.records if 'was not written by StaticLM' in r.message]
+    kept = [r.message for r in caplog.records if 'was not written by StaticLMs' in r.message]
     assert len(kept) == 1 and f'{output_dir}/README.md' in kept[0]
 
 
@@ -128,7 +128,7 @@ def test_a_card_that_cannot_be_read_is_left_out_and_training_goes_on(
 
     monkeypatch.setattr('huggingface_hub.HfApi.hf_hub_download', failing)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.trainer'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.trainer'):
         output_dir = train(parse(_push_config(train_config, strategy)))
 
     assert (output_dir / 'checkpoint-4').exists() and 'model.safetensors' in hub.files('user/tiny')

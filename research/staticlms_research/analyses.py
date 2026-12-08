@@ -1,15 +1,15 @@
 """The analyses of the scaling paper (P1) that need no training (review experiments E8 and E9), one saved run each.
 
-    python -m staticlm_research.analyses latency RUN_DIR --validation_file DEV.parquet --train_blocks BLOCKS_000
-    python -m staticlm_research.analyses tokens RUN_DIR --validation_file DEV.parquet --train_blocks BLOCKS_000
+    python -m staticlms_research.analyses latency RUN_DIR --validation_file DEV.parquet --train_blocks BLOCKS_000
+    python -m staticlms_research.analyses tokens RUN_DIR --validation_file DEV.parquet --train_blocks BLOCKS_000
 
 Each writes `RUN_DIR/analysis_<name>.json` (`{"analysis", "applies", "metrics", "conditions"}`), which
-`staticlm_research.export` joins to the run's row as columns `<name>/<metric>`. An analysis that does not apply to the
+`staticlms_research.export` joins to the run's row as columns `<name>/<metric>`. An analysis that does not apply to the
 run (`table` and the norm share of `tokens` on a model without a static table) writes `applies: false` and no metric,
 so that one command runs on every cell of a grid. The analyses of the ONNX graphs stop with the export's error on a
 body whose decode step the ONNX export does not write (the position and recurrent ablations).
 
-The ONNX graphs (`GRAPHS`), each the decode step of `staticlm.export_onnx_model`: `fp32`; `int8_output` and
+The ONNX graphs (`GRAPHS`), each the decode step of `staticlms.export_onnx_model`: `fp32`; `int8_output` and
 `int8_linear`, ONNX Runtime's dynamic quantization of the output layer or of every linear layer (signed int8 weights
 per tensor; each call quantizes a linear layer's input with one scale computed from the whole input tensor, so a row's
 scores depend on the other rows of its batch); `int8_static`, ONNX Runtime's static quantization of every linear layer
@@ -18,7 +18,7 @@ scores depend on the other rows of its batch); `int8_static`, ONNX Runtime's sta
 as the dynamic graphs' do). The embedding tables stay float32 in all. Every analysis of the graphs needs
 `--train_blocks`.
 
-The timed analyses time a step as `staticlm_research.step_time` defines it (one call of `OnnxBackend.logits`), run
+The timed analyses time a step as `staticlms_research.step_time` defines it (one call of `OnnxBackend.logits`), run
 every graph in turn, the order reversed every round, a warm-up round and `REPS` timed rounds, and report the median
 over rounds and the rounds' range over it (`_spread`), at 1 and 4 intra-op threads. `REPS` is even, so that every
 graph takes each place in the order as often as the place opposite it.
@@ -34,7 +34,7 @@ graph takes each place in the order as often as the place opposite it.
 - `throughput`: the decode step at batch `BATCHES` (one dev text of 512 tokens per row, all fed together), its time
   per step and the tokens per second it gives, `1000 * batch / ms`, by range of context.
 - `memory`: the peak resident memory of a process that runs one graph with onnxruntime and numpy alone
-  (`staticlm_research.ort_probe`, one intra-op thread): the peak so far after the imports, after opening the session
+  (`staticlms_research.ort_probe`, one intra-op thread): the peak so far after the imports, after opening the session
   and after decoding 512 positions at batch `MEMORY_BATCHES`; the bytes of the cache those positions fill, and of the
   graph's weights. The probe allocates the cache once for all positions; `OnnxBackend` grows it with copies.
 - `profile` (E8): ONNX Runtime's profile of one decode pass after a warm-up pass, one thread, each graph: the
@@ -45,7 +45,7 @@ graph takes each place in the order as often as the place opposite it.
   position at a time at batch 1 as a single request decodes, its change from `fp32` with a 95% bootstrap interval over
   the blocks, and the cross-entropy of the model in PyTorch (`ce_torch`); `fp32` more than `FP32_TOLERANCE` from it is
   an error.
-- `int8_suite`: the `training` downstream suite of `staticlm_research.downstream` (the subsets scored during
+- `int8_suite`: the `training` downstream suite of `staticlms_research.downstream` (the subsets scored during
   training) scored through each graph at batch 1 and through PyTorch (`torch_...`). Needs the `downstream` extra.
 - `table` (E8): the frozen static table stored in fp16 and in int8 (symmetric, one fp32 scale per row): the size of
   `model.safetensors` with the table so stored, and the change of dev cross-entropy when the model reads the table
@@ -56,7 +56,7 @@ graph takes each place in the order as often as the place opposite it.
   that comes from the static rows, `|P_E e| / (|P_E e| + |P_S s|)` for the parts of `e(x) = P [e; s] + b` (bias left
   out), over the input tokens and by their bucket.
 
-The dev blocks are those `staticlm eval` scores in the grid: the first `DEV_BLOCKS` blocks of `BLOCK` tokens of the
+The dev blocks are those `staticlms eval` scores in the grid: the first `DEV_BLOCKS` blocks of `BLOCK` tokens of the
 validation file, with the special tokens around every text. Cross-entropy here is float32 on whatever device runs it,
 so it differs from `eval.json` (bf16 on a GPU) by the precision; compare differences within one file.
 """
@@ -85,15 +85,15 @@ from datasets import Dataset
 from safetensors.torch import load_file, save_file
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-import staticlm
-from staticlm import StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
-from staticlm.backend.onnx import ONNX_DIR, ONNX_FILE_NAME, OnnxBackend, QuantizedLayers
-from staticlm.data import DataArguments, load_blocks, load_raw_dataset, read_token_blocks
-from staticlm.evaluation import bootstrap_interval, token_cross_entropy
-from staticlm.models.static_lm.modeling_static_lm import ProjectedInput
-from staticlm_research import input_variants, ort_probe
-from staticlm_research.onnx_step import BLOCK, RANGES, check_finite_scores, ort_session
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
+import staticlms
+from staticlms import StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms.backend.onnx import ONNX_DIR, ONNX_FILE_NAME, OnnxBackend, QuantizedLayers
+from staticlms.data import DataArguments, load_blocks, load_raw_dataset, read_token_blocks
+from staticlms.evaluation import bootstrap_interval, token_cross_entropy
+from staticlms.models.static_lm.modeling_static_lm import ProjectedInput
+from staticlms_research import input_variants, ort_probe
+from staticlms_research.onnx_step import BLOCK, RANGES, check_finite_scores, ort_session
+from staticlms_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
 DEV_BLOCKS = 4033
 """The dev set of the grid: the first 4,033 blocks of 512 of `fineweb-007-first3000.parquet` (its 3,000 texts)."""
@@ -135,7 +135,7 @@ TABLE_KEY = 'model.static_table'
 
 
 def dev_blocks(validation_file: str, tokenizer: PreTrainedTokenizerBase, count: int = DEV_BLOCKS) -> torch.Tensor:
-    """`(N, BLOCK)` ids of the first `count` blocks of the file, cut as `staticlm eval` cuts them."""
+    """`(N, BLOCK)` ids of the first `count` blocks of the file, cut as `staticlms eval` cuts them."""
     args = DataArguments(validation_file=validation_file, block_size=BLOCK)
     blocks = load_blocks(args, 'validation', tokenizer, BLOCK, count)
     assert isinstance(blocks, Dataset)  # cut from text
@@ -564,7 +564,7 @@ def int8_metrics(directory: Path, model: StaticLMForCausalLM, blocks: torch.Tens
 def int8_suite_metrics(
     directory: Path, model: StaticLMForCausalLM, tokenizer: PreTrainedTokenizerBase, threads: int
 ) -> dict[str, float]:
-    from staticlm_research import downstream
+    from staticlms_research import downstream
 
     specs = downstream.SUITES['training']
     harnesses = {'torch': downstream.StaticLMHarnessModel(model, tokenizer, SUITE_BATCH)}
@@ -657,7 +657,7 @@ def run(analysis: str, run_dir: Path, validation_file: str, train_blocks: str | 
     conditions: dict[str, Any] = {
         'model': run_dir.name,
         'validation_file': Path(validation_file).name,
-        'staticlm_version': staticlm.__version__,
+        'staticlm_version': staticlms.__version__,
         'torch_version': torch.__version__,
         'torch_threads': torch.get_num_threads(),
         **cpu_conditions(),

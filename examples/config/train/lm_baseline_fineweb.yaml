@@ -9,7 +9,7 @@
 config_name: examples/config/model/lm_baseline.json
 static_model_name_or_path: minishlab/potion-base-8M
 train_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/000_00000.parquet
-# Explicit validation file so staticlm does not split train_file via validation_split_percentage; read only when
+# Explicit validation file so staticlms does not split train_file via validation_split_percentage; read only when
 # eval_strategy is enabled.
 validation_file: hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet
 

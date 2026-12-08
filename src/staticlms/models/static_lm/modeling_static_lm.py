@@ -38,9 +38,9 @@ from transformers.models.auto.modeling_auto import MODEL_MAPPING
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 from transformers.utils import is_flash_attn_2_available
 
-from staticlm.model_card import write_model_card
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
-from staticlm.static_table import read_static_table, static_model_file, static_table_rows
+from staticlms.model_card import write_model_card
+from staticlms.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
+from staticlms.static_table import read_static_table, static_model_file, static_table_rows
 
 if TYPE_CHECKING:
     from model2vec import StaticModel
@@ -547,7 +547,7 @@ def _fill_trained_rows(module: nn.Module, table: torch.Tensor) -> None:
         module.get_parameter('rows_table').copy_(table)
 
 
-FULL_BLOCK_SDPA = 'staticlm_sdpa'
+FULL_BLOCK_SDPA = 'staticlms_sdpa'
 """The attention implementation `StaticLMModel` gives a Transformer that asks for `sdpa`: transformers' SDPA attention
 and SDPA mask, except that a forward over full blocks passes no mask, so that SDPA's `is_causal` reaches its flash
 kernel. Under `torch.compile`, transformers builds a causal mask even for a batch without padding: it cannot read the
@@ -558,7 +558,7 @@ ATTENTION_IMPLEMENTATIONS = ('eager', 'sdpa', FLASH_ATTENTION_2)
 """The `attn_implementation` values StaticLM models take. `sdpa` over a Transformer without windowed attention runs
 as `FULL_BLOCK_SDPA`; `flash_attention_2` needs the `flash-attn` package."""
 FLASH_ATTN_INSTALL = (
-    "pip install 'staticlm[flash-attn]' --no-build-isolation, which compiles flash-attn against the installed torch "
+    "pip install 'staticlms[flash-attn]' --no-build-isolation, which compiles flash-attn against the installed torch "
     'and CUDA (it needs nvcc and can take hours)'
 )
 
@@ -727,7 +727,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
     def __init__(self, config: StaticLMConfig, *args: Any, **kwargs: Any) -> None:
         super().__init__(config, *args, **kwargs)
         # The tags transformers adds to a card when it pushes; a list per model, since push_to_hub appends to it.
-        self.model_tags = ['staticlm']
+        self.model_tags = ['staticlms']
 
     def component_modules(self) -> dict[str, tuple[str, ...]]:
         """Return named parameter components for `learning_rate_multipliers`, including `body.<kind>` subcomponents.
@@ -768,12 +768,12 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         *args: Any,
         **kwargs: Any,
     ) -> None:
-        """Save model weights and configuration to `save_directory`, and write a StaticLM `README.md` model card.
+        """Save model weights and configuration to `save_directory`, and write a StaticLMs `README.md` model card.
 
-        When `push_to_hub=False`, preserves any existing `README.md` that lacks the StaticLM marker comment, and skips
+        When `push_to_hub=False`, preserves any existing `README.md` that lacks the StaticLMs marker comment, and skips
         writing a card inside Trainer `checkpoint-*` directories. Saving again into a directory where `StaticLMTrainer`
         wrote a training card overwrites it with a card without training metrics unless the marker comment was removed.
-        When `push_to_hub=True`, generates a StaticLM card only if the target Hub repository's default branch has no
+        When `push_to_hub=True`, generates a StaticLMs card only if the target Hub repository's default branch has no
         `README.md`, and writes the uploaded or remote Hub card to `save_directory/README.md` (replacing any existing
         local `README.md`).
         """
@@ -928,7 +928,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         Raises:
             TypeError: If `tokenizer` is not a `PreTrainedTokenizerFast`.
             ValueError: If the tokenizer vocabulary size does not equal `self.config.vocab_size`.
-            ImportError: If `model2vec` is not installed (`pip install 'staticlm[model2vec]'`).
+            ImportError: If `model2vec` is not installed (`pip install 'staticlms[model2vec]'`).
         """
         if not isinstance(tokenizer, PreTrainedTokenizerFast):
             raise TypeError(
@@ -943,7 +943,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         try:
             from model2vec import StaticModel
         except ImportError as error:
-            raise ImportError("to_static_model needs model2vec: pip install 'staticlm[model2vec]'") from error
+            raise ImportError("to_static_model needs model2vec: pip install 'staticlms[model2vec]'") from error
         model = self.base_model
         assert isinstance(model, StaticLMModel)
         ids = torch.arange(self.config.vocab_size, device=model.device)
@@ -1026,7 +1026,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
             other modes. Omit (`None`) when loading weights afterwards via `from_pretrained`.
 
     Raises:
-        ValueError: If `config` violates any `StaticLMConfig.validate_staticlm` constraint. `from_pretrained` keyword
+        ValueError: If `config` violates any `StaticLMConfig.validate_static_lm` constraint. `from_pretrained` keyword
             arguments and attribute assignments skip this check.
     """
 
@@ -1040,7 +1040,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
 
     def __init__(self, config: StaticLMConfig, static_table: torch.Tensor | None = None) -> None:
         super().__init__(config)
-        config.validate_staticlm()
+        config.validate_static_lm()
         # Held so that forward follows the module as built, whatever the registry holds later.
         self.table_plan = plan = TablePlan.of(config)
         held = check_table_shape(config, static_table, TableSlot.INPUT) if plan.body_holds_table else None
@@ -1065,7 +1065,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
         if resolved not in (FULL_BLOCK_SDPA, *ATTENTION_IMPLEMENTATIONS):
             # transformers takes a Hub kernel for flash_attention_2 when flash-attn is missing and `kernels` is not.
             raise ValueError(
-                f'the Transformer would run attention {resolved!r}; StaticLM takes {list(ATTENTION_IMPLEMENTATIONS)} '
+                f'the Transformer would run attention {resolved!r}; StaticLMs takes {list(ATTENTION_IMPLEMENTATIONS)} '
                 f'only (for flash_attention_2: {FLASH_ATTN_INSTALL})'
             )
         self._apply_full_block_sdpa()

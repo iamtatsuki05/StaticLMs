@@ -2,7 +2,7 @@
 
 ## 学習のループ
 
-学習には `transformers.Trainer` をそのまま使い、StaticLM 独自のループは持ちません。checkpoint・再開・logging(`report_to`)・seed・評価間隔・bf16 混合精度はいずれも Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使うときは `tracking` extra をインストールしてください(`pip install 'staticlm[tracking]'`。[tracking.md](tracking.md)を参照)。`StaticLMTrainer` で拡張しているのは次の 1 点です。
+学習には `transformers.Trainer` をそのまま使い、StaticLMs 独自のループは持ちません。checkpoint・再開・logging(`report_to`)・seed・評価間隔・bf16 混合精度はいずれも Trainer の機能です。`report_to: wandb` や `report_to: tensorboard` を使うときは `tracking` extra をインストールしてください(`pip install 'staticlms[tracking]'`。[tracking.md](tracking.md)を参照)。`StaticLMTrainer` で拡張しているのは次の 1 点です。
 
 - `log`: 毎回の log に throughput・入力トークン数・パラメータのノルム・perplexity・GPU メモリ使用量を追加し、記録する学習 loss が NaN または無限大になった時点で `RuntimeError` を送出します([log する指標](#log-する指標)を参照)。
 
@@ -10,7 +10,7 @@ optimizer の 1 step あたりのトークン数は `per_device_train_batch_size
 
 ## データ
 
-`staticlm train` と `staticlm eval` は transformers の example script `run_clm.py` および `run_mlm.py`(v4.55.0)と同じ手順と引数名でテキストを前処理します([configuration.md](configuration.md#各引数の説明の参照先)を参照)。
+`staticlms train` と `staticlms eval` は transformers の example script `run_clm.py` および `run_mlm.py`(v4.55.0)と同じ手順と引数名でテキストを前処理します([configuration.md](configuration.md#各引数の説明の参照先)を参照)。
 
 1. `datasets.load_dataset` でテキストを読み込みます。指定方法は `dataset_name`(および `dataset_config_name`)による Hub の id またはローカルディレクトリ、あるいは `train_file` と `validation_file` によるファイル指定です。`.txt` は 1 行 1 テキストとして読み、`.csv`・`.json`・`.jsonl`・`.parquet` は `text` 列(なければ最初の列)を読みます。ローカルパスと `hf://` パスの両方に対応しており、validation split がない場合は train split の先頭 `validation_split_percentage` %(既定は 5)を validation 用に分けます。
 2. `static_model_name_or_path` の tokenizer(`AutoTokenizer`)で各テキストをトークン化します。既定の `add_special_tokens: true` では `tokenizer(text)` と同じく tokenizer 自身の template に従って前後に特殊トークンを付けます。potion の tokenizer では前に `[CLS]`(id 2)と後ろに `[SEP]`(id 3)、Llama の tokenizer では前に BOS が付き、GPT-2 の tokenizer では何も付きません。`append_eos_token: true` を指定すると、さらに各テキストの末尾に tokenizer の EOS を付与します([テキストの終わり](#テキストの終わり)を参照)。
@@ -23,20 +23,20 @@ optimizer の 1 step あたりのトークン数は `per_device_train_batch_size
 
 - 空文字列や空白のみのテキストは除外します。`run_clm.py` ではそれぞれが `[CLS] [SEP]` に変換されてしまいます(wikitext-2 の validation split では 3,760 行のうち 1,299 行が空行です)。
 - `add_special_tokens: false` にすると `[CLS]` や `[SEP]` を挟まず本文トークンだけを残します。同梱の WikiText-103 用設定はこの指定を使っています。
-- ブロックには `input_ids` のみを保持し、tokenizer の `attention_mask` と `token_type_ids` は保存しません。全ブロックが固定長で埋まるため mask はすべて 1 になり、GPT-2 の Transformer に `token_type_ids` を渡すと不要な token type 埋め込みが加算されるためです。また `run_clm.py` はキャッシュ内に `labels` も重複保存しますが、StaticLM は collator で batch ごとに作るため、キャッシュにはブロックを 1 回だけ保存します。
+- ブロックには `input_ids` のみを保持し、tokenizer の `attention_mask` と `token_type_ids` は保存しません。全ブロックが固定長で埋まるため mask はすべて 1 になり、GPT-2 の Transformer に `token_type_ids` を渡すと不要な token type 埋め込みが加算されるためです。また `run_clm.py` はキャッシュ内に `labels` も重複保存しますが、StaticLMs は collator で batch ごとに作るため、キャッシュにはブロックを 1 回だけ保存します。
 - `block_size` の既定値は Transformer の `max_position_embeddings`(同梱の言語モデルでは 512)であり、これを超える値は指定できません。`run_clm.py` は tokenizer の `model_max_length` を上限 1,024 で使います。
 - `.parquet`(FineWeb など)を入力ファイルに指定できます。また `dataset_name` とファイル指定を併用した場合は、ファイルを無視せずエラーにします。`train_file` と `validation_file` は独立に読むため、評価を行わない run では `validation_file` を読み込みません。
-- `streaming` には validation split(`validation_file` または validation split を持つ dataset)が必須で、ない場合はエラーになります。`run_clm.py` のようにストリームの行番号で振り分けると、dataloader の各 worker が担当 shard を 0 から数えてしまい、学習時と `staticlm eval` で異なる行が選ばれるためです。
+- `streaming` には validation split(`validation_file` または validation split を持つ dataset)が必須で、ない場合はエラーになります。`run_clm.py` のようにストリームの行番号で振り分けると、dataloader の各 worker が担当 shard を 0 から数えてしまい、学習時と `staticlms eval` で異なる行が選ばれるためです。
 - トークン化するのはその run で実際に使う split のみです(train split と、`eval_strategy` で評価を行う場合の validation split)。`run_clm.py` は全 split をトークン化します。
 - 各ブロックは長さ `block_size` の int32 id の list として保存されます。
 
 切り捨てられる末尾トークン数は、テキストが 1,000 件ずつの batch にどう区切られるかで決まります(`preprocessing_num_workers` もテキストをその個数の連続 shard に分割するため影響します)。平均では 1 batch あたり半ブロック分が切り捨てられます。FineWeb の 1,048,581 文書(約 706M トークン)のファイルでは約 `1,049 batch x 256 = 270k` トークンで全体の約 0.04% にあたります(先頭 20,000 文書の標本での実測は 1 batch 平均 320 トークンでした)。
 
-以前のバージョンの StaticLM ではファイル全体を 1 本に連結してから分割していたため切り捨ては 512 トークン未満で、ランダム位置から重複ありで切り出す `train_windows: random` も備えていました。現在のバージョンでは各 batch 内で `block_size` の倍数位置から切り出し、1 epoch で各ブロックを 1 回ずつ読む方式に統一しており、`train_windows: random` は廃止されています。
+以前のバージョンの StaticLMs ではファイル全体を 1 本に連結してから分割していたため切り捨ては 512 トークン未満で、ランダム位置から重複ありで切り出す `train_windows: random` も備えていました。現在のバージョンでは各 batch 内で `block_size` の倍数位置から切り出し、1 epoch で各ブロックを 1 回ずつ読む方式に統一しており、`train_windows: random` は廃止されています。
 
 ### テキストの終わり
 
-因果言語モデルが文末で生成を止めることを学習するには、学習データの各テキストが何らかの終端トークンで終わっている必要があります。特殊トークンの属性名と実際の挙動は一致しないことがあるため、`staticlm train` は tokenizer がサンプルテキストの前後に実際に付与するトークンから終端トークンを判定します。たとえば BERT の tokenizer は EOS 属性を持たず `[SEP]` で文を終え、GPT-2 の tokenizer は EOS 属性を持っていても自動では付与しません。Llama の tokenizer が EOS を付与するのは `add_eos_token=True` で構築された場合のみです。`tokenizer.json` から読み込んだ保存済みの Llama tokenizer に対して後から `tokenizer.add_eos_token = True` を代入すると、`add_bos_token`(読み込み時は false)をもとに template が再構築されて先頭の BOS が消えてしまいます。
+因果言語モデルが文末で生成を止めることを学習するには、学習データの各テキストが何らかの終端トークンで終わっている必要があります。特殊トークンの属性名と実際の挙動は一致しないことがあるため、`staticlms train` は tokenizer がサンプルテキストの前後に実際に付与するトークンから終端トークンを判定します。たとえば BERT の tokenizer は EOS 属性を持たず `[SEP]` で文を終え、GPT-2 の tokenizer は EOS 属性を持っていても自動では付与しません。Llama の tokenizer が EOS を付与するのは `add_eos_token=True` で構築された場合のみです。`tokenizer.json` から読み込んだ保存済みの Llama tokenizer に対して後から `tokenizer.add_eos_token = True` を代入すると、`add_bos_token`(読み込み時は false)をもとに template が再構築されて先頭の BOS が消えてしまいます。
 
 | tokenizer | トークン化結果 | 学習される終了トークン |
 |---|---|---|
@@ -61,28 +61,28 @@ export HF_DATASETS_CACHE=/local/scratch/$USER/hf_datasets
 
 ### トークンブロックのディレクトリ
 
-`staticlm tokenize` はテキストファイルを一度だけ固定長ブロックに分割してディレクトリに保存します。`staticlm train` と `staticlm eval` は生テキストの代わりにこのディレクトリを直接読み込めます。
+`staticlms tokenize` はテキストファイルを一度だけ固定長ブロックに分割してディレクトリに保存します。`staticlms train` と `staticlms eval` は生テキストの代わりにこのディレクトリを直接読み込めます。
 
 ```bash
-staticlm tokenize examples/config/tokenize/fineweb.yaml        # data/token_blocks/fineweb_000
-staticlm tokenize examples/config/tokenize/fineweb.yaml \
+staticlms tokenize examples/config/tokenize/fineweb.yaml        # data/token_blocks/fineweb_000
+staticlms tokenize examples/config/tokenize/fineweb.yaml \
   --text_file hf://datasets/HuggingFaceFW/fineweb/sample/10BT/007_00000.parquet \
   --output_dir data/token_blocks/fineweb_007
-staticlm train examples/config/train/lm_baseline_fineweb_blocks.yaml
+staticlms train examples/config/train/lm_baseline_fineweb_blocks.yaml
 ```
 
 生成されるブロックは同じ `static_model_name_or_path`・`block_size`・`add_special_tokens`・`append_eos_token`・`keep_linebreaks`・`preprocessing_num_workers` で上の手順 1〜3 をファイル全体に適用したものと一致します。`validation_file` 未指定の `train_file` のような先頭 5% の分割は行いません(常にファイル全体を格納)。保存形式は `datasets.Dataset.save_to_disk` の Arrow ディレクトリで、長さ `block_size` の `input_ids` 列 1 つを語彙サイズに応じた最小の符号なし整数型(potion の 29,528 語彙なら uint16)で格納します。最後にメタデータ `token_blocks.json`(元ファイル・静的モデル・語彙数とトークン列の SHA-256・各種設定・総ブロック数)を書き出します。FineWeb の `000_00000.parquet` 先頭 19,990 文書(512 トークン × 26,726 ブロック、13.7M トークン)での実測容量は 1 トークンあたり 2.0 バイトでした(生テキスト学習時に残る `datasets` キャッシュは 12.6 バイト/トークン)。
 
 作業用の `cache_dir` には `datasets` の中間 Arrow ファイル(同標本で 14.6 バイト/トークン)および tokenizer や `hf://` ファイルのダウンロード(`cache_dir/hub`)が置かれます(オフライン環境では事前に `cache_dir/hub` へ配置してください)。`HF_DATASETS_CACHE` や Hub キャッシュには一切書き込まず、`output_dir`(未作成または空ディレクトリが必須)には完成データだけが残ります。`cache_dir` はローカルディスク上に取り、完了後に削除してください。
 
-`train_blocks` と `validation_blocks` には 1 つ以上のディレクトリを指定でき、指定順に連結して memory map で読みます。取り出される id は通常の Python int になるため学習 batch は生テキスト時と同一です。`max_train_samples` と `max_eval_samples` は連結後の先頭からブロックを切り出し、`staticlm eval` は使用した `validation_blocks` を結果 JSON に記録します。
+`train_blocks` と `validation_blocks` には 1 つ以上のディレクトリを指定でき、指定順に連結して memory map で読みます。取り出される id は通常の Python int になるため学習 batch は生テキスト時と同一です。`max_train_samples` と `max_eval_samples` は連結後の先頭からブロックを切り出し、`staticlms eval` は使用した `validation_blocks` を結果 JSON に記録します。
 
 - テキスト読み込み・分割・packing 系の引数(`dataset_name`、`dataset_config_name`、`train_file`、`validation_file`、`validation_split_percentage`、`keep_linebreaks`、`streaming`、`preprocessing_num_workers`、`overwrite_cache`、`packing`)は併用できません。packing には分割前の文書単位が必要であり、すでに memory map されているデータに streaming を重ねる意味もないためです。
 - `train_blocks` での学習中に評価も行う場合は `validation_blocks` の指定が必須です。
 - ディレクトリに `token_blocks.json` がない場合、記録されたブロック数と実データ数が食い違う場合、または語彙・`block_size`・`add_special_tokens`・`append_eos_token` が実行設定と異なる場合は、学習や評価を始める前に停止します。語彙照合はトークン列で行うため、語彙を変えずに tokenizer の template だけを変更した場合(`add_eos_token=True` での再保存など)はディレクトリを作り直してください。また `block_size` 未指定時はモデルの `max_position_embeddings` が使われるため、より短いブロックを読むときはその長さを `block_size` に明示してください。
 - 読み込み対象のブロック(`max_train_samples` 指定時はその範囲)に語彙外の id が含まれている場合も起動時に停止します。
-- 起動のたびに全ブロックを走査すると、ネットワーク上の volume では時間がかかります(512 トークンの 74 ディレクトリ、計 45.2B トークン・84 GiB で、page cache なしでは走査に 286 秒・オープンに 152 秒、キャッシュ済みでも 10 秒と 8 秒)。そのため `staticlm tokenize` は書き出し直後に一度だけ全ブロックを検査し、最大 id と各 Arrow ファイルのサイズ・更新時刻を `token_blocks_verified.json` に保存します。以降の run はブロック本体を読まずにこの記録からディレクトリ全体を即座に検証します。Arrow ファイルのサイズや更新時刻が変わっていたり記録が破損していたりすると停止し、再検証コマンドを案内します。ナノ秒精度で更新時刻を保つコピー(`cp -a` や 3.1 以降の `rsync -a`)なら記録は有効なままですが、`cp -r` では無効になります。以前のバージョンで作成したディレクトリには `staticlm.data.verify_token_blocks(directory)` で検証記録を追加できます(記録がなければ従来どおり起動時に走査します)。
-- Arrow ディレクトリを開く際は record batch ごとのヘッダを読み込みます。`save_to_disk` の既定である 1,000 行単位では FineWeb 1 ファイル(139 万ブロック)で 1,392 個の batch ができ、ネットワーク volume 上のコールド状態で 1 ディレクトリあたり 2.55 秒かかりましたが、10 万行単位なら 0.05 秒で済みます。そのため `staticlm tokenize` は検証記録を書く前に 10 万行単位(`BATCH_ROWS`)で Arrow ファイルを書き直します。以前のバージョンで作成したディレクトリも `staticlm.data.compact_token_blocks(directory)` で同じ形式に再編成でき、元の行データは変わりません。元のファイルは `<name>.uncompacted` にリネームしてパス一覧を返します(NFS 上で上書き rename すると他ノードの実行中プロセスからファイルが消えるため、既存の学習プロセスが終了してから削除してください)。有効な検証記録があればファイル単位で更新し、なければ最後に全件検査して記録を作ります。
+- 起動のたびに全ブロックを走査すると、ネットワーク上の volume では時間がかかります(512 トークンの 74 ディレクトリ、計 45.2B トークン・84 GiB で、page cache なしでは走査に 286 秒・オープンに 152 秒、キャッシュ済みでも 10 秒と 8 秒)。そのため `staticlms tokenize` は書き出し直後に一度だけ全ブロックを検査し、最大 id と各 Arrow ファイルのサイズ・更新時刻を `token_blocks_verified.json` に保存します。以降の run はブロック本体を読まずにこの記録からディレクトリ全体を即座に検証します。Arrow ファイルのサイズや更新時刻が変わっていたり記録が破損していたりすると停止し、再検証コマンドを案内します。ナノ秒精度で更新時刻を保つコピー(`cp -a` や 3.1 以降の `rsync -a`)なら記録は有効なままですが、`cp -r` では無効になります。以前のバージョンで作成したディレクトリには `staticlms.data.verify_token_blocks(directory)` で検証記録を追加できます(記録がなければ従来どおり起動時に走査します)。
+- Arrow ディレクトリを開く際は record batch ごとのヘッダを読み込みます。`save_to_disk` の既定である 1,000 行単位では FineWeb 1 ファイル(139 万ブロック)で 1,392 個の batch ができ、ネットワーク volume 上のコールド状態で 1 ディレクトリあたり 2.55 秒かかりましたが、10 万行単位なら 0.05 秒で済みます。そのため `staticlms tokenize` は検証記録を書く前に 10 万行単位(`BATCH_ROWS`)で Arrow ファイルを書き直します。以前のバージョンで作成したディレクトリも `staticlms.data.compact_token_blocks(directory)` で同じ形式に再編成でき、元の行データは変わりません。元のファイルは `<name>.uncompacted` にリネームしてパス一覧を返します(NFS 上で上書き rename すると他ノードの実行中プロセスからファイルが消えるため、既存の学習プロセスが終了してから削除してください)。有効な検証記録があればファイル単位で更新し、なければ最後に全件検査して記録を作ります。
 
 `join_token_blocks: true` を指定すると、ディレクトリを作り直さずに保存時より長い `block_size` で `train_blocks` や `validation_blocks` を読めます(`train_sources` は生テキストを `block_size` で切るため結合読み込みには非対応です)。`block_size` が保存ブロック長の整数倍 `k`(たとえば 512 トークンのディレクトリに対して 2048)であれば、バッチ取得時に連続する `k` ブロックを memory map から 1 ブロックとして読み出します。`n` ブロックのディレクトリからは `n // k` 個のブロックが得られ、ディレクトリ境界をまたぐ結合は行いません(`max_train_samples` と `max_eval_samples` は結合後のブロック数で数えます)。`block_size` が整数倍でない場合やブロック長の異なるディレクトリを混ぜた場合は起動前に停止し、`join_token_blocks` 未指定で短いブロックを読もうとした場合は必要な倍率 `k` をエラーで案内します。
 
@@ -92,7 +92,7 @@ staticlm train examples/config/train/lm_baseline_fineweb_blocks.yaml
 
 ### 学習しながらソースを読む
 
-`train_sources` を使うと、トークン化済みデータ全体をディスクに保存せず、複数データソースを読みながら学習できます。各要素は `NAME=PATH[,PATH...]` の形式で、ローカルや `hf://datasets/HuggingFaceFW/fineweb/sample/100BT/*.parquet` のような URL の Parquet ファイル(glob は名前順展開)やトークンブロックのディレクトリを並べたリストです(先頭から順に読み込み)。バックグラウンドの worker プロセス(`source_workers`、既定は使用可能 CPU 数 - 1)が 1,000 行単位で上の手順 1〜3 と同じ規則でブロックを作るため、空行を含まないファイルからは `staticlm tokenize` と同一のブロックが得られます。専用スレッドが固定長キューへ先回りして積み、リモートファイルは 2 本分まで `source_cache_dir`(既定は一時ディレクトリ)へダウンロードして読み終わり次第削除する仕組みです。
+`train_sources` を使うと、トークン化済みデータ全体をディスクに保存せず、複数データソースを読みながら学習できます。各要素は `NAME=PATH[,PATH...]` の形式で、ローカルや `hf://datasets/HuggingFaceFW/fineweb/sample/100BT/*.parquet` のような URL の Parquet ファイル(glob は名前順展開)やトークンブロックのディレクトリを並べたリストです(先頭から順に読み込み)。バックグラウンドの worker プロセス(`source_workers`、既定は使用可能 CPU 数 - 1)が 1,000 行単位で上の手順 1〜3 と同じ規則でブロックを作るため、空行を含まないファイルからは `staticlms tokenize` と同一のブロックが得られます。専用スレッドが固定長キューへ先回りして積み、リモートファイルは 2 本分まで `source_cache_dir`(既定は一時ディレクトリ)へダウンロードして読み終わり次第削除する仕組みです。
 
 ```yaml
 train_sources:
@@ -122,12 +122,12 @@ dataloader_num_workers: 0         # ソースは自前のプロセスで読む
   </picture>
 </p>
 
-`packing: true` を指定すると、連結トークン列を固定長で切る代わりに文書単位で行へ詰め込み、各トークンが同じ文書内のトークンだけに attention を向けるようにマスクします。trl 1.19 以降(`pip install 'staticlm[packing]'`)と、全層で系列全体に attention を向ける `static_lm` モデル(GPT-2 や BERT など)が必要です。ModernBERT の `local_attention` や `sliding_window` のように局所窓を持つ Transformer は、`sliding_window` が `block_size` 以上であってもトークン化前に拒否されます。その場合は `packing: false` にするか、ModernBERT なら `text_config` で `global_attn_every_n_layers: 1` を指定してください。因果言語モデルと masked language model の両方で利用できます。
+`packing: true` を指定すると、連結トークン列を固定長で切る代わりに文書単位で行へ詰め込み、各トークンが同じ文書内のトークンだけに attention を向けるようにマスクします。trl 1.19 以降(`pip install 'staticlms[packing]'`)と、全層で系列全体に attention を向ける `static_lm` モデル(GPT-2 や BERT など)が必要です。ModernBERT の `local_attention` や `sliding_window` のように局所窓を持つ Transformer は、`sliding_window` が `block_size` 以上であってもトークン化前に拒否されます。その場合は `packing: false` にするか、ModernBERT なら `text_config` で `global_attn_every_n_layers: 1` を指定してください。因果言語モデルと masked language model の両方で利用できます。
 
 ```bash
-staticlm train examples/config/train/lm_baseline_fineweb_packed.yaml   # FineWeb の因果言語モデル
-staticlm train examples/config/train/mlm_static_fineweb_packed.yaml    # FineWeb の masked language model
-staticlm train examples/config/train/lm_baseline.yaml --packing true
+staticlms train examples/config/train/lm_baseline_fineweb_packed.yaml   # FineWeb の因果言語モデル
+staticlms train examples/config/train/mlm_static_fineweb_packed.yaml    # FineWeb の masked language model
+staticlms train examples/config/train/lm_baseline.yaml --packing true
 ```
 
 1. 上の手順 2 で各テキストをトークン化したあと、手順 3 の代わりに `trl.data_utils.pack_dataset` が 1,000 テキストの batch ごとに best fit decreasing(BFD)で長さ `block_size` 以下の行へ詰めます。各行は `input_ids` と各テキスト長を並べた `seq_lengths` を持ちます。1 テキストは入力データの 1 行にあたり、FineWeb では 1 文書、WikiText では 1 行(段落や見出し)です。BFD は長いテキストから順に配置するため、`max_train_samples` や `max_eval_samples` で先頭行を切り出すと先頭 batch 内の長いテキストから優先して残ります。
@@ -135,11 +135,11 @@ staticlm train examples/config/train/lm_baseline.yaml --packing true
 3. collator は batch 内の最長行に合わせて padding し、行内の何番目のテキストかを表す `(B, T)` 整数 tensor `document_ids`(padding は -1)をモデルに渡します。`StaticLMModel.forward` はモデルの device 上で入力と同じ dtype のまま、テキストごとに 0 から始まる `position_ids` と `(B, 1, T, T)` の加算型 attention mask(参照可が 0、不可がその dtype の最小値)を構築します。attention の向きは単一テキスト入力時と同じで、`text_config` が `is_causal: false` の場合や `is_causal: true` を持つ attention module がない場合(BERT)は双方向、それ以外(GPT-2)は因果方向です。同じ id の連続区間を 1 テキストとみなし、離れた位置に同じ id が再登場すれば別テキストとして扱います(padding も独立した 1 区間になります)。GPT-2 と BERT の `sdpa`・`eager` 両実装で、float32・bf16 autocast・bf16 重みの各条件において、同行の他テキストを書き換えても対象テキストの logits が不変であり単独入力時と一致すること(float32 で差 1e-5 以内)をテストで確認しています。
 4. 因果言語モデルのラベルは `input_ids` をもとに、padding 位置と、`packing_mask_document_starts: true`(既定)のときの各テキスト先頭トークンを -100 にマスクします(前のテキストの末尾トークンが無関係な次テキストの先頭を予測させられるのを防ぐためです)。loss は batch 内の採点対象トークン全体の平均となるため、各テキストは採点トークン数で重み付けされます(単独入力時との一致をテストで確認済み)。masked language model では通常時と同様にマスクされ([masked language model](#masked-language-model)を参照)、padding は特殊トークン扱いでマスク対象から除外されます。
 
-文書境界を表す `document_ids` を解釈できるのは `StaticLMModel` のみであり、`attention_mask`・`position_ids`・key と value の cache との併用はエラーになります(`generate` でも未使用引数として拒否されます)。素の transformers モデルへ `document_ids` を直接渡すと未知の引数として警告なしに無視され、別の文書に attention が向いてしまうため、packing 用 collator は `static_lm` モデル専用です。本実装のもとになった [MIREI](https://github.com/iamtatsuki05/MIREI)(MIT License)では、0 に戻る `position_ids` だけを decoder に渡して key と value の cache を切ることで transformers 側に mask を導出させていますが、transformers はモデルが cache を持つと導出を省き(`use_cache` が有効なままだと GPT-2 は学習中も cache を作って別の文書を参照してしまいます)、encoder ではそもそも導出されません。StaticLM では cache 設定に依存しないよう `document_ids` で境界を明示しています。
+文書境界を表す `document_ids` を解釈できるのは `StaticLMModel` のみであり、`attention_mask`・`position_ids`・key と value の cache との併用はエラーになります(`generate` でも未使用引数として拒否されます)。素の transformers モデルへ `document_ids` を直接渡すと未知の引数として警告なしに無視され、別の文書に attention が向いてしまうため、packing 用 collator は `static_lm` モデル専用です。本実装のもとになった [MIREI](https://github.com/iamtatsuki05/MIREI)(MIT License)では、0 に戻る `position_ids` だけを decoder に渡して key と value の cache を切ることで transformers 側に mask を導出させていますが、transformers はモデルが cache を持つと導出を省き(`use_cache` が有効なままだと GPT-2 は学習中も cache を作って別の文書を参照してしまいます)、encoder ではそもそも導出されません。StaticLMs では cache 設定に依存しないよう `document_ids` で境界を明示しています。
 
-collator が 1 batch あたり転送するのは `B x T` 個の整数 id のみです(512 トークン × 128 行で 1.5 MiB、因果モデル用 collator の CPU 1 スレッド処理時間は 9 ms であり、CPU 側で 4D mask を作っていた旧方式では 130 MiB・74 ms でした)。`B x T x T` の mask は forward ごとにモデルの device 上で生成します。collator が `seq_lengths` 列を使うため `staticlm train` は `remove_unused_columns: false` を設定し、log 上のトークン数は padding を除いた実トークン数で集計します([トークン数](#トークン数)を参照)。
+collator が 1 batch あたり転送するのは `B x T` 個の整数 id のみです(512 トークン × 128 行で 1.5 MiB、因果モデル用 collator の CPU 1 スレッド処理時間は 9 ms であり、CPU 側で 4D mask を作っていた旧方式では 130 MiB・74 ms でした)。`B x T x T` の mask は forward ごとにモデルの device 上で生成します。collator が `seq_lengths` 列を使うため `staticlms train` は `remove_unused_columns: false` を設定し、log 上のトークン数は padding を除いた実トークン数で集計します([トークン数](#トークン数)を参照)。
 
-packing 有効時の `eval_loss` や `staticlm eval` の `ce` は各文書を位置 0 から文書内文脈のみで採点するため、文書境界をまたいで前文脈も参照する固定長ブロックの `ce` とは直接比較できません。packing したモデル同士で比較してください。`packing: true` の `staticlm eval` は行ごとに採点対象トークンの平均交差エントロピーを求め、その行平均の単純平均と信頼区間を報告します(1 トークン断片のみで採点対象がない行は指標と `num_blocks` から除外されます)。結果 JSON には `packing_strategy` と `packing_mask_document_starts` も記録されます。生成評価や `streaming` とは併用できないため、`examples/config/eval/lm_fineweb.yaml` で評価するときは `--packing true --streaming false` を指定して validation ファイル全体をトークン化してください。
+packing 有効時の `eval_loss` や `staticlms eval` の `ce` は各文書を位置 0 から文書内文脈のみで採点するため、文書境界をまたいで前文脈も参照する固定長ブロックの `ce` とは直接比較できません。packing したモデル同士で比較してください。`packing: true` の `staticlms eval` は行ごとに採点対象トークンの平均交差エントロピーを求め、その行平均の単純平均と信頼区間を報告します(1 トークン断片のみで採点対象がない行は指標と `num_blocks` から除外されます)。結果 JSON には `packing_strategy` と `packing_mask_document_starts` も記録されます。生成評価や `streaming` とは併用できないため、`examples/config/eval/lm_fineweb.yaml` で評価するときは `--packing true --streaming false` を指定して validation ファイル全体をトークン化してください。
 
 なお packing 有効時の GPU 速度・メモリ使用量、および DDP・DeepSpeed との組み合わせは未計測です。
 
@@ -148,22 +148,22 @@ packing 有効時の `eval_loss` や `staticlm eval` の `ce` は各文書を位
 `mlm: true` を指定すると、因果言語モデルの代わりに masked language model(`static_lm` では `StaticLMForMaskedLM`。[architecture.md](../conceptual/architecture.md#masked-language-model)を参照)を学習します。引数名は transformers の `run_mlm.py` と共通です。
 
 ```bash
-staticlm train examples/config/train/mlm_static.yaml
-staticlm train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
+staticlms train examples/config/train/mlm_static.yaml
+staticlms train examples/config/train/mlm_static.yaml --mlm_probability 0.3 --text_config_overrides num_hidden_layers=4
 ```
 
-データブロックの作り方は因果言語モデルと同じで、batch ごとに transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` がマスク処理を行います。特殊トークン以外のうち `mlm_probability`(既定 0.15)の割合を選び、その 80% を `[MASK]`、10% をランダムなトークンに置換し、残り 10% を元のトークンのまま残します(非選択位置のラベルは -100)。ブロックに `special_tokens_mask` を持たせない代わりに collator が特殊トークン id を直接照会するため、`[CLS]`・`[SEP]`・`[PAD]`・`[UNK]`・`[MASK]` は一切選ばれません(`run_mlm.py` は template が付与した `[CLS]`・`[SEP]` しか印を付けない `special_tokens_mask` を使うため、wikitext-2 validation の 243,578 トークン中 107 個ある `[UNK]` や本文中の `[MASK]` もマスク対象になります)。評価時も含めてブロックを読むたびにマスクを作り直すため、同一 checkpoint を 2 回評価すると値がわずかに変化します。学習時は `StaticLMTrainer` が micro-batch ごとに `(seed, step, micro-batch 番号, データ並列 rank)` から乱数状態を初期化してマスクを作るため、data loader worker 使用時も含めて checkpoint からの再開時に中断なしの場合と同一のマスクが再現されます(決定論的なマスク生成に対応する前のバージョンで保存した masked language model の checkpoint は再開を拒否します)。log に出る `perplexity` はマスク位置の loss の指数であり、因果言語モデルの perplexity とは別物です。また因果言語モデル専用の `staticlm eval` は masked language model の checkpoint を起動時に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。
+データブロックの作り方は因果言語モデルと同じで、batch ごとに transformers の `DataCollatorForLanguageModeling(tokenizer, mlm=True, mlm_probability=...)` がマスク処理を行います。特殊トークン以外のうち `mlm_probability`(既定 0.15)の割合を選び、その 80% を `[MASK]`、10% をランダムなトークンに置換し、残り 10% を元のトークンのまま残します(非選択位置のラベルは -100)。ブロックに `special_tokens_mask` を持たせない代わりに collator が特殊トークン id を直接照会するため、`[CLS]`・`[SEP]`・`[PAD]`・`[UNK]`・`[MASK]` は一切選ばれません(`run_mlm.py` は template が付与した `[CLS]`・`[SEP]` しか印を付けない `special_tokens_mask` を使うため、wikitext-2 validation の 243,578 トークン中 107 個ある `[UNK]` や本文中の `[MASK]` もマスク対象になります)。評価時も含めてブロックを読むたびにマスクを作り直すため、同一 checkpoint を 2 回評価すると値がわずかに変化します。学習時は `StaticLMTrainer` が micro-batch ごとに `(seed, step, micro-batch 番号, データ並列 rank)` から乱数状態を初期化してマスクを作るため、data loader worker 使用時も含めて checkpoint からの再開時に中断なしの場合と同一のマスクが再現されます(決定論的なマスク生成に対応する前のバージョンで保存した masked language model の checkpoint は再開を拒否します)。log に出る `perplexity` はマスク位置の loss の指数であり、因果言語モデルの perplexity とは別物です。また因果言語モデル専用の `staticlms eval` は masked language model の checkpoint を起動時に拒否します。`mlm: true` なしで `mlm_probability` に 0.15 以外を指定するとエラーになります。
 
-`examples/config/train/mlm_static.yaml` は幅 256・1 層の BERT 本体(`examples/config/model/mlm_static.json`)を static な入力埋め込み上で学習する設定で、幅・ブロック長・総トークン数・schedule を `lm_static.yaml` に揃えています。BERT の config では言語モデルと同様に `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 とし(BERT 標準は 0.1)、`type_vocab_size: 1` に設定しています(StaticLM は `token_type_ids` を渡さないため常に 1 行目の token type 埋め込みが使われ、2 行目以降は学習されないためです)。
+`examples/config/train/mlm_static.yaml` は幅 256・1 層の BERT 本体(`examples/config/model/mlm_static.json`)を static な入力埋め込み上で学習する設定で、幅・ブロック長・総トークン数・schedule を `lm_static.yaml` に揃えています。BERT の config では言語モデルと同様に `hidden_dropout_prob` と `attention_probs_dropout_prob` を 0.0 とし(BERT 標準は 0.1)、`type_vocab_size: 1` に設定しています(StaticLMs は `token_type_ids` を渡さないため常に 1 行目の token type 埋め込みが使われ、2 行目以降は学習されないためです)。
 
 モデルの config に `score_masked_only: true`(または `--config_overrides score_masked_only=true`)を指定すると、学習 step ではマスクされた位置だけに対して transform と出力層を計算します。loss と勾配は変わらず、小規模モデルで計算量の大部分を占める出力層を `mlm_probability` 分の位置だけに絞れる設定です。training mode かつ `labels` 指定時の出力 logits が `(N, V)` になり、eval mode(評価や `Trainer.predict`)や `labels` なしの呼び出しでは通常どおり全位置の `(B, T, V)` を返します。
 
 ### 文埋め込みモデルとして使う
 
-学習済み masked language model の本体は、[sentence-transformers](https://sbert.net) の文埋め込みモデルとしてそのまま利用できます。`staticlm train` が重みと同じディレクトリに tokenizer を保存し、sentence-transformers の `Transformer` モジュールが `AutoModel` 経由で本体を読み込むため、`import staticlm` を実行するだけで動作します(`trust_remote_code` は不要です)。
+学習済み masked language model の本体は、[sentence-transformers](https://sbert.net) の文埋め込みモデルとしてそのまま利用できます。`staticlms train` が重みと同じディレクトリに tokenizer を保存し、sentence-transformers の `Transformer` モジュールが `AutoModel` 経由で本体を読み込むため、`import staticlms` を実行するだけで動作します(`trust_remote_code` は不要です)。
 
 ```python
-import staticlm  # static_lm を Auto クラスに登録する
+import staticlms  # static_lm を Auto クラスに登録する
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
@@ -177,14 +177,14 @@ encoder.save('outputs/mlm_static/sentence_encoder')  # SentenceTransformer(こ�
 
 `AutoModel` で本体を読む際、transformers は masked language model 用の head(`transform.*`、`lm_head.*`)を想定外の重みとして表示しますが、本体パラメータはすべて読み込まれます。mean pooling は padding を除外し、双方向 Transformer も padding へ attention を向けないため、単独入力でも padding つき batch 入力でも同じ埋め込みベクトルが得られます。sentence-transformers は標準依存に含まれないため別途インストールしてください。6.3.0 で動作確認しており、未導入時は該当テストが skip されます。対照学習による追加学習機能は未搭載です。
 
-学習から埋め込みモデルとしての保存までを行う例は [examples/train_masked_lm.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/train_masked_lm.py)、STS-B での評価例は [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/evaluate_embeddings.py) を参照してください。
+学習から埋め込みモデルとしての保存までを行う例は [examples/train_masked_lm.py](https://github.com/iamtatsuki05/StaticLMs/blob/main/examples/train_masked_lm.py)、STS-B での評価例は [examples/evaluate_embeddings.py](https://github.com/iamtatsuki05/StaticLMs/blob/main/examples/evaluate_embeddings.py) を参照してください。
 
 ### 分類のタスクで fine-tuning する
 
 `StaticLMForSequenceClassification` は学習済み masked language model の本体の上に分類器を載せたクラスです。padding を除くトークンの hidden state 平均(`classifier_pooling: mean`、既定)または先頭トークンの state(`cls`)を取り、dropout(`classifier_dropout`、既定 0.0)と線形層 1 層に入力します。`num_labels` が 1 のときは回帰タスク(STS-B など)として平均二乗誤差を計算し、2 以上のときはクラス分類の cross-entropy を計算します。`AutoModelForSequenceClassification` で masked language model のディレクトリを指定すると本体を読み込み、分類器をランダム初期化します(transformers は `transform.*`・`lm_head.*` を想定外の重み、分類器を新規初期化として表示します)。2 文ペアは tokenizer の連結結果(`[CLS] A [SEP] B [SEP]`)のまま入力してください(`token_type_ids` は使用しません)。
 
 ```python
-import staticlm  # static_lm を Auto クラスに登録する
+import staticlms  # static_lm を Auto クラスに登録する
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 model = AutoModelForSequenceClassification.from_pretrained('outputs/mlm_static', num_labels=2, classifier_dropout=0.1)
@@ -195,10 +195,10 @@ logits = model(**batch).logits  # (2, 2)。ほかの分類器と同じく transf
 
 ### トークンの行を model2vec に書き出す
 
-`to_static_model(tokenizer, normalize=False)` は、任意の `static_lm` モデル(`StaticLMModel`・`StaticLMForCausalLM`・`StaticLMForMaskedLM`)のトークン入力表現を [model2vec](https://github.com/MinishLab/model2vec) の `StaticModel` として書き出します。`StaticModel` は Transformer を使わずトークンベクトルの平均で文を埋め込みます。利用には `model2vec` extra が必要です(`pip install 'staticlm[model2vec]'`)。
+`to_static_model(tokenizer, normalize=False)` は、任意の `static_lm` モデル(`StaticLMModel`・`StaticLMForCausalLM`・`StaticLMForMaskedLM`)のトークン入力表現を [model2vec](https://github.com/MinishLab/model2vec) の `StaticModel` として書き出します。`StaticModel` は Transformer を使わずトークンベクトルの平均で文を埋め込みます。利用には `model2vec` extra が必要です(`pip install 'staticlms[model2vec]'`)。
 
 ```python
-import staticlm  # static_lm を Auto クラスに登録する
+import staticlms  # static_lm を Auto クラスに登録する
 from model2vec import StaticModel
 from transformers import AutoModel, AutoTokenizer
 
@@ -209,17 +209,17 @@ static_model = StaticModel.from_pretrained('outputs/lm_baseline/model2vec')
 embeddings = static_model.encode(['the cat sat on the mat'])  # (1, 256)
 ```
 
-保存済みモデルに対してこの書き出しを行うスクリプトは [examples/export_model2vec.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/export_model2vec.py) にあります。
+保存済みモデルに対してこの書き出しを行うスクリプトは [examples/export_model2vec.py](https://github.com/iamtatsuki05/StaticLMs/blob/main/examples/export_model2vec.py) にあります。
 
 書き出されるのは入力埋め込み層のみで、出力層(`output_static_table` を含む)は含まれません。model2vec 独自の `config.json` が生成されて元のモデル設定を上書きしてしまうため、必ず専用のサブディレクトリに保存してください。書き出したディレクトリは sentence-transformers でも `StaticEmbedding` モジュール(`normalize=True` の場合は直後に `Normalize` 付き)としてそのまま読み込めます(sentence-transformers 6.3.0・model2vec 0.11.0 で確認済み)。
 
 生成される `StaticModel` は tokenizer の id ごとに 1 行、計 `vocab_size` 行(幅はいずれの `input_embedding` でも Transformer の `hidden_size`)を持ちます。トークン `x` の行は入力埋め込みモジュールに `x` 単独を入れたときの出力ベクトルです([architecture.md](../conceptual/architecture.md#言語モデル)の表を参照)。具体的には `learned` が学習済みベクトル `W_e[x]`、`static` が `P E[x]`、`static_small` が `P [E[x]; S[x]]`、`static_init` が `P E'[x]`(学習後の表に射影 `P` をかけた値)となるため、`static` であっても学習済みの射影が反映された表が出力されます。
 
-位置埋め込み(GPT-2)や位置・token type 埋め込みと LayerNorm(BERT)は入力埋め込みモジュールの後段で加算されるため、書き出される行には位置情報は含まれません。この処理は入力層の行をそのまま取り出すものであり、Transformer 全体の出力から蒸留する model2vec の `distill` とは異なります(`model2vec` 0.11.0 の `distill` extra は transformers 5.4 未満を要求するため StaticLM とは共存できません)。
+位置埋め込み(GPT-2)や位置・token type 埋め込みと LayerNorm(BERT)は入力埋め込みモジュールの後段で加算されるため、書き出される行には位置情報は含まれません。この処理は入力層の行をそのまま取り出すものであり、Transformer 全体の出力から蒸留する model2vec の `distill` とは異なります(`model2vec` 0.11.0 の `distill` extra は transformers 5.4 未満を要求するため StaticLMs とは共存できません)。
 
 ## 学習率の scheduler
 
-`lr_scheduler_type` で学習率 schedule を選択します。StaticLM の既定は WSD(`warmup_stable_decay`)で、Trainer 標準の `linear` とは別の設定です。`lr_scheduler_kwargs` を省略すると、`warmup_steps`(既定 0)の warmup 後に一定値を保ち、終盤 30% の step で 0 まで線形に減衰します。同梱の学習設定では全項目を明示しています。
+`lr_scheduler_type` で学習率 schedule を選択します。StaticLMs の既定は WSD(`warmup_stable_decay`)で、Trainer 標準の `linear` とは別の設定です。`lr_scheduler_kwargs` を省略すると、`warmup_steps`(既定 0)の warmup 後に一定値を保ち、終盤 30% の step で 0 まで線形に減衰します。同梱の学習設定では全項目を明示しています。
 
 ```yaml
 lr_scheduler_type: warmup_stable_decay
@@ -230,9 +230,9 @@ lr_scheduler_kwargs:
   min_lr_ratio: 0.0
 ```
 
-`num_decay_steps` には step 数の整数、または総学習 step 数に対する比率(1 未満の小数)を指定できます。`decay_type: linear` ではピーク値から最終 step の `min_lr_ratio` × ピーク値まで直線的に下がります。`lr_scheduler_kwargs` で `num_decay_steps` や `decay_type` を省略した場合は staticlm が `num_decay_steps: 0.3` と `decay_type: linear` を補完します(素の transformers では `num_decay_steps` が必須で既定は cosine です)。cosine 減衰にするには `decay_type: cosine` を指定してください(コマンドラインなら `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`)。transformers が提供する `1-sqrt` も選べます。
+`num_decay_steps` には step 数の整数、または総学習 step 数に対する比率(1 未満の小数)を指定できます。`decay_type: linear` ではピーク値から最終 step の `min_lr_ratio` × ピーク値まで直線的に下がります。`lr_scheduler_kwargs` で `num_decay_steps` や `decay_type` を省略した場合は staticlms が `num_decay_steps: 0.3` と `decay_type: linear` を補完します(素の transformers では `num_decay_steps` が必須で既定は cosine です)。cosine 減衰にするには `decay_type: cosine` を指定してください(コマンドラインなら `--lr_scheduler_kwargs '{"num_decay_steps": 3000, "decay_type": "cosine", "min_lr_ratio": 0.0}'`)。transformers が提供する `1-sqrt` も選べます。
 
-以前のバージョンの同梱設定では cosine 減衰を使っていました([changelog](https://github.com/iamtatsuki05/staticlm/blob/main/CHANGELOG.md)を参照)。当時の設定で学習したモデルや [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md) に記載された WSD の実測値は cosine 減衰によるものです。
+以前のバージョンの同梱設定では cosine 減衰を使っていました([changelog](https://github.com/iamtatsuki05/StaticLMs/blob/main/CHANGELOG.md)を参照)。当時の設定で学習したモデルや [research/README_JA.md](https://github.com/iamtatsuki05/StaticLMs/blob/main/research/README_JA.md) に記載された WSD の実測値は cosine 減衰によるものです。
 
 一定区間を持たない通常の transformers 製 scheduler(`cosine`・`linear`・`constant_with_warmup`・`cosine_with_min_lr` など)へ切り替える場合は、WSD 専用の `lr_scheduler_kwargs` を空にします。
 
@@ -245,9 +245,9 @@ lr_scheduler_kwargs: {}
 
 ## optimizer
 
-既定の optimizer は Trainer 標準の AdamW で、bias と LayerNorm の重みには weight decay をかけません。bias 等を含めた全パラメータに weight decay をかける `decay_all_parameters` オプションは `research/` 側の学習スクリプトで用意しています([research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定)を参照)。
+既定の optimizer は Trainer 標準の AdamW で、bias と LayerNorm の重みには weight decay をかけません。bias 等を含めた全パラメータに weight decay をかける `decay_all_parameters` オプションは `research/` 側の学習スクリプトで用意しています([research/README_JA.md](https://github.com/iamtatsuki05/StaticLMs/blob/main/research/README_JA.md#設定)を参照)。
 
-`use_muon: true` を指定すると 2 つの optimizer を併用します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)の更新対象は、語彙サイズへの射影を除くすべての `nn.Linear` 重みと GPT-2 の `Conv1D` 重み(attention・MLP の各行列、入力射影、および `learned` と `tied` 以外の `output_embedding` における `lm_head.proj`)です。残りのパラメータ(埋め込み表、語彙射影、出力層の語彙サイズ表 `lm_head.small`・`lm_head.rows_table`、再帰層の重み、bias、LayerNorm 重み)は `optim`(`adamw_torch`・`adamw_torch_fused`・`adafactor`・`sgd` のいずれか)で指定した optimizer が更新します。`muon_learning_rate`(既定 1e-3)と `muon_momentum`(既定 0.95)は `torch.optim.Muon` の既定値に揃えてあり、`weight_decay` は Muon 側の行列ともう一方の decay 対象パラメータの両方に適用されます。Muon は毎 step 行列に `1 - muon_learning_rate x weight_decay` を掛けるため、同じ `weight_decay` 値でも実質的な減衰強度はもう一方の optimizer の `muon_learning_rate / learning_rate` 倍です(`muon_learning_rate: 0.02`・`learning_rate: 1e-3` なら 20 倍)。また torch は層ごとに `sqrt(max(1, 出力次元 / 入力次元))` のスケーリングをかけますが、`muon_learning_rate` と log 出力値はその補正前の基準学習率です。転置形状(入力 × 出力)で重みを持つ GPT-2 の `Conv1D` に対しても、StaticLM は `nn.Linear` 相当の倍率(MLP 幅 4 倍の既定構成で attention `c_attn` が `sqrt(3)`、`c_proj` が 1、MLP `c_fc` が 2、`c_proj` が 1)を適用します。単一の schedule で両方の学習率を連動して変化させ(`reduce_lr_on_plateau` 使用時のみ `muon_learning_rate` の log が省略されます)、checkpoint には両 optimizer の状態が保存・復元されます。`deepspeed` との併用や、`use_muon` の有無を変更しての checkpoint 再開はできません。
+`use_muon: true` を指定すると 2 つの optimizer を併用します。[Muon](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)(`torch.optim.Muon`)の更新対象は、語彙サイズへの射影を除くすべての `nn.Linear` 重みと GPT-2 の `Conv1D` 重み(attention・MLP の各行列、入力射影、および `learned` と `tied` 以外の `output_embedding` における `lm_head.proj`)です。残りのパラメータ(埋め込み表、語彙射影、出力層の語彙サイズ表 `lm_head.small`・`lm_head.rows_table`、再帰層の重み、bias、LayerNorm 重み)は `optim`(`adamw_torch`・`adamw_torch_fused`・`adafactor`・`sgd` のいずれか)で指定した optimizer が更新します。`muon_learning_rate`(既定 1e-3)と `muon_momentum`(既定 0.95)は `torch.optim.Muon` の既定値に揃えてあり、`weight_decay` は Muon 側の行列ともう一方の decay 対象パラメータの両方に適用されます。Muon は毎 step 行列に `1 - muon_learning_rate x weight_decay` を掛けるため、同じ `weight_decay` 値でも実質的な減衰強度はもう一方の optimizer の `muon_learning_rate / learning_rate` 倍です(`muon_learning_rate: 0.02`・`learning_rate: 1e-3` なら 20 倍)。また torch は層ごとに `sqrt(max(1, 出力次元 / 入力次元))` のスケーリングをかけますが、`muon_learning_rate` と log 出力値はその補正前の基準学習率です。転置形状(入力 × 出力)で重みを持つ GPT-2 の `Conv1D` に対しても、StaticLMs は `nn.Linear` 相当の倍率(MLP 幅 4 倍の既定構成で attention `c_attn` が `sqrt(3)`、`c_proj` が 1、MLP `c_fc` が 2、`c_proj` が 1)を適用します。単一の schedule で両方の学習率を連動して変化させ(`reduce_lr_on_plateau` 使用時のみ `muon_learning_rate` の log が省略されます)、checkpoint には両 optimizer の状態が保存・復元されます。`deepspeed` との併用や、`use_muon` の有無を変更しての checkpoint 再開はできません。
 
 ### 部分ごとの学習率
 
@@ -255,20 +255,20 @@ lr_scheduler_kwargs: {}
 
 倍率はパラメータ group のピーク学習率に直接掛かるため、あらゆる schedule(`cosine_with_min_lr` の下限や `warmup_stable_decay` の減衰区間を含む)、weight decay 有無による group 分割、`use_muon`(対象部位の行列が `muon_learning_rate` × 倍率で更新される)とそのまま組み合わせられます。log に記録される `learning_rate` と `muon_learning_rate` は倍率適用前の基準値です。group 構成と順序はモデルと倍率のみで決まるため checkpoint 再開時も同じ group が復元され、学習率は checkpoint 側の値を引き継ぎます。`optim` は `adamw_torch`・`adamw_torch_fused`・`adafactor`・`sgd` のいずれかを指定してください。
 
-部位名は各モデルクラスの `components` 辞書(部位名から module パスへの対応)で定義され、層種別は `staticlm.models.static_lm.modeling_static_lm.BODY_LAYER_KINDS` の登録名、backbone クラスの `layer_kinds_attr`(例: `MixerBody.layer_kinds_attr = 'mixers'`)、または config の `layer_types` の順で取得します。
+部位名は各モデルクラスの `components` 辞書(部位名から module パスへの対応)で定義され、層種別は `staticlms.models.static_lm.modeling_static_lm.BODY_LAYER_KINDS` の登録名、backbone クラスの `layer_kinds_attr`(例: `MixerBody.layer_kinds_attr = 'mixers'`)、または config の `layer_types` の順で取得します。
 
 ## GPU を待つ step
 
 通常の学習では、GPU が現在の step を実行している間に CPU が次の step のカーネルを先行してキューに積む仕組みです。しかし step 内で GPU 上の値を CPU 側へ読み出すと、そこで GPU の完了待ちが生じます。同梱の学習設定では毎 step で GPU 読み出しを行う Trainer の次の 2 項目を無効にしています。
 
 - `logging_nan_inf_filter`: 毎 step の loss が NaN や inf でないか検査します(既定は Trainer と同じ `true`、同梱の学習設定は `false`)。`false` にすると、NaN や無限大が発生したときは次の log 出力タイミングで停止します([NaN や無限大の loss で学習が止まる](#nan-や無限大の-loss-で学習が止まる)を参照)。
-- `include_num_input_tokens_seen`: batch ごとに `.item()` を呼んでトークン数を数えます(Trainer の既定は `no`)。StaticLM は代わりに device 上の tensor へ累積し、log 出力時と checkpoint 保存時だけ読み出して同じ項目名で記録します([トークン数](#トークン数)を参照)。
+- `include_num_input_tokens_seen`: batch ごとに `.item()` を呼んでトークン数を数えます(Trainer の既定は `no`)。StaticLMs は代わりに device 上の tensor へ累積し、log 出力時と checkpoint 保存時だけ読み出して同じ項目名で記録します([トークン数](#トークン数)を参照)。
 
 RTX 3090 上で交互に 3 回ずつ測定した結果では、両方有効の 442.5k トークン/秒に対して両方無効では 450.6k トークン/秒(+1.8%)となり、loss と重みはビット単位で一致しました。Trainer 本来の挙動に戻したい場合は `logging_nan_inf_filter: true` または `include_num_input_tokens_seen: true` を指定してください。
 
 ## batch size とメモリ
 
-以下のうち最初の 2 つは Trainer 標準の機能(StaticLM 側でモデルの checkpointing 対応を実装)、3 つ目は StaticLM 固有の引数です。
+以下のうち最初の 2 つは Trainer 標準の機能(StaticLMs 側でモデルの checkpointing 対応を実装)、3 つ目は StaticLMs 固有の引数です。
 
 - `gradient_accumulation_steps: k` は、`per_device_train_batch_size` ブロックの micro-batch を `k` 回計算してから optimizer を 1 step 更新します。ブロック長が揃っており micro-batch ごとの loss が `k` で割られるため、サイズ `B/4` を 4 回累積した勾配はサイズ `B` を 1 回で計算した勾配と一致します(SGD によるテストで重み差 1e-7 以内を確認)。`max_steps`・`logging_steps`・`save_steps`・scheduler の step 数はすべて optimizer の更新回数で数えます。
 - `activation_checkpointing: true`(transformers 5 での名称であり `gradient_checkpointing` は非推奨の別名)は、Transformer 各層の activation を保存せず backward 時に再計算します(loss と勾配の一致をテストで確認済み)。`activation_checkpointing_kwargs: {every_n_layers: 2}` を渡すと 1 層おきに再計算し、全層再計算時の半分強(CPU 上の 4 x 256 および 8 x 512 実測で 0.55)のメモリを削減できます。対象は Transformer 層のみであり、小規模モデルで backward メモリの大半を占める出力層の語彙 logits は loss 計算に全体が必要なため削減されません。語彙 logits は 1 トークン・1 語彙あたり約 4 byte を要し、たとえば 512 トークン × 8 ブロック・語彙 29,528 なら約 484 MB になります。
@@ -282,11 +282,11 @@ optimizer 1 step あたりのトークン数は `per_device_train_batch_size x �
 
 ## attention の kernel
 
-attention 計算には PyTorch の `scaled_dot_product_attention`(SDPA)を使います。GPU の bf16 実行で SDPA が高速な flash kernel を選ぶのは明示的な mask を渡さない場合だけです。padding も cache も packing もない固定長ブロックの学習では decoder は `is_causal=True` のみ、encoder は引数なしで足りるため、既定の `sdpa` 指定時には StaticLM が `staticlm_sdpa`(該当条件の batch で mask を省略する SDPA 実装)を割り当てています。素の `sdpa` は `torch_compile: true` 下で packing の有無を判定できず因果 mask を生成してしまい、memory-efficient kernel に切り替わってしまいます(同じ理由で masked language model 用の `staticlm.data_collator.BlockMaskedLMCollator` も全要素 1 の `attention_mask` を外します)。一方、padding・packing・cache を含む batch や局所窓を持つモデル(`sliding_window` や、`full_attention`・`conv` 以外の `layer_types`)では mask を維持します。計算される logits と勾配は mask ありの経路と一致し、float32 の 50 step で差 1e-6 以内、bf16 では丸め方の違いで 200 step 後に千分の数ほど前後します。RTX PRO 6000 Blackwell 1 枚(bf16、`torch_compile: true`、512 トークン × 128 ブロック、交互 3 回測定の中央値)では、幅 128・320・768(2・5・12 層)の Llama 型で step 時間が 4.6%・9.7%・13.1%、LFM2 型で 2.4%・7.8%・5.7% 短縮され、peak メモリ差は 0.06 GiB 以内でした。学習開始時には `attention: {'attn_implementation': ..., 'full_blocks_without_mask': ...}` が log に出力されます(W&B 利用時は run config の `staticlm_attention` にも記録)。実際に呼ばれた kernel は `torch.profiler` の CUDA activities で確認でき、flash 経路なら `aten::_scaled_dot_product_flash_attention`、memory-efficient 経路なら `aten::_scaled_dot_product_efficient_attention` が記録されます。
+attention 計算には PyTorch の `scaled_dot_product_attention`(SDPA)を使います。GPU の bf16 実行で SDPA が高速な flash kernel を選ぶのは明示的な mask を渡さない場合だけです。padding も cache も packing もない固定長ブロックの学習では decoder は `is_causal=True` のみ、encoder は引数なしで足りるため、既定の `sdpa` 指定時には StaticLMs が `staticlms_sdpa`(該当条件の batch で mask を省略する SDPA 実装)を割り当てています。素の `sdpa` は `torch_compile: true` 下で packing の有無を判定できず因果 mask を生成してしまい、memory-efficient kernel に切り替わってしまいます(同じ理由で masked language model 用の `staticlms.data_collator.BlockMaskedLMCollator` も全要素 1 の `attention_mask` を外します)。一方、padding・packing・cache を含む batch や局所窓を持つモデル(`sliding_window` や、`full_attention`・`conv` 以外の `layer_types`)では mask を維持します。計算される logits と勾配は mask ありの経路と一致し、float32 の 50 step で差 1e-6 以内、bf16 では丸め方の違いで 200 step 後に千分の数ほど前後します。RTX PRO 6000 Blackwell 1 枚(bf16、`torch_compile: true`、512 トークン × 128 ブロック、交互 3 回測定の中央値)では、幅 128・320・768(2・5・12 層)の Llama 型で step 時間が 4.6%・9.7%・13.1%、LFM2 型で 2.4%・7.8%・5.7% 短縮され、peak メモリ差は 0.06 GiB 以内でした。学習開始時には `attention: {'attn_implementation': ..., 'full_blocks_without_mask': ...}` が log に出力されます(W&B 利用時は run config の `staticlm_attention` にも記録)。実際に呼ばれた kernel は `torch.profiler` の CUDA activities で確認でき、flash 経路なら `aten::_scaled_dot_product_flash_attention`、memory-efficient 経路なら `aten::_scaled_dot_product_efficient_attention` が記録されます。
 
 ### FlashAttention 2
 
-PyTorch 同梱の SDPA flash kernel は内部で FlashAttention 2 を実行しているため(torch 2.15 の `torch/include/ATen/native/transformers/cuda/flash_attn/flash_api.h`、profile 名 `pytorch_flash::flash_fwd_kernel`)、既定の `sdpa` のままで追加パッケージなしに FlashAttention 2 が使われます。外部の `flash-attn` パッケージを transformers 経由で直接使いたい場合は、`attn_implementation: flash_attention_2` を設定ファイルまたは `StaticLMForCausalLM.from_pretrained(path, attn_implementation='flash_attention_2')` で指定してください。パッケージ未導入時(パッケージ名と `flash-attn` extra を案内)、非対応モデル(`research/` の recurrent body や mixer body など独自 attention を持つモデル)、および packing 行や 4D attention mask 使用時には、別の実装へ自動フォールバックせずエラーで停止します(packing と 4D mask には `sdpa` または `eager` を使用してください)。対応ボディは Llama・LFM2・GPT-2・EuroBERT・ModernBERT・BERT で、精度は bf16 または fp16 専用です(`bf16: true` を指定)。`flash-attn` は全環境分のビルド済み wheel がないため、`pip install 'staticlm[flash-attn]' --no-build-isolation` で `nvcc` を使って環境に合わせてビルドします(torch 2.15・CUDA 13.2 環境での 2.8.3.post2 は C++20 指定も要し、head dim 64 カーネルだけで 4 コア 27 分を要しました)。文脈長 2,048・32 系列/step・幅 128/320/768(2/5/12 層)の Llama 型ボディ(`bf16`・`torch_compile: true`・交互 3 回の中央値)では、`sdpa` に対する step 時間の短縮は A100 PCIe 40GB で 0.9%・0.5%・1.8%、RTX PRO 6000 Blackwell で 0.2%・0.5%・0.6%、peak メモリは同等で、200 step での平均 loss 差も勾配累積 2 分割時と同程度以下の 0.002〜0.003 でした(同じ FlashAttention 2 カーネルと tile 形状が使われ、float32 非対応のため float32 比較は不可)。改善幅が最大 2% 未満であり環境ごとのビルドも必要なため、既定値は `sdpa` としています。
+PyTorch 同梱の SDPA flash kernel は内部で FlashAttention 2 を実行しているため(torch 2.15 の `torch/include/ATen/native/transformers/cuda/flash_attn/flash_api.h`、profile 名 `pytorch_flash::flash_fwd_kernel`)、既定の `sdpa` のままで追加パッケージなしに FlashAttention 2 が使われます。外部の `flash-attn` パッケージを transformers 経由で直接使いたい場合は、`attn_implementation: flash_attention_2` を設定ファイルまたは `StaticLMForCausalLM.from_pretrained(path, attn_implementation='flash_attention_2')` で指定してください。パッケージ未導入時(パッケージ名と `flash-attn` extra を案内)、非対応モデル(`research/` の recurrent body や mixer body など独自 attention を持つモデル)、および packing 行や 4D attention mask 使用時には、別の実装へ自動フォールバックせずエラーで停止します(packing と 4D mask には `sdpa` または `eager` を使用してください)。対応ボディは Llama・LFM2・GPT-2・EuroBERT・ModernBERT・BERT で、精度は bf16 または fp16 専用です(`bf16: true` を指定)。`flash-attn` は全環境分のビルド済み wheel がないため、`pip install 'staticlms[flash-attn]' --no-build-isolation` で `nvcc` を使って環境に合わせてビルドします(torch 2.15・CUDA 13.2 環境での 2.8.3.post2 は C++20 指定も要し、head dim 64 カーネルだけで 4 コア 27 分を要しました)。文脈長 2,048・32 系列/step・幅 128/320/768(2/5/12 層)の Llama 型ボディ(`bf16`・`torch_compile: true`・交互 3 回の中央値)では、`sdpa` に対する step 時間の短縮は A100 PCIe 40GB で 0.9%・0.5%・1.8%、RTX PRO 6000 Blackwell で 0.2%・0.5%・0.6%、peak メモリは同等で、200 step での平均 loss 差も勾配累積 2 分割時と同程度以下の 0.002〜0.003 でした(同じ FlashAttention 2 カーネルと tile 形状が使われ、float32 非対応のため float32 比較は不可)。改善幅が最大 2% 未満であり環境ごとのビルドも必要なため、既定値は `sdpa` としています。
 
 ## log する指標
 
@@ -312,11 +312,11 @@ Trainer 標準の `train_tokens_per_second` が起動時からの通算平均で
 
 ### トークン数
 
-StaticLM は各 batch の入力トークンのうち padding を除いた実トークン数を数えます。`attention_mask` で除外された位置や packing 行(`packing: true`、[packing](#packing)を参照)の末尾 padding を除き、どちらも持たない固定長ブロックは全トークンが対象です。したがって満杯のブロック batch では `global_step x batch_size x block_size` に一致し、epoch 末尾の端数 batch や任意の可変長 `datasets` でも正確なトークン数が得られます。
+StaticLMs は各 batch の入力トークンのうち padding を除いた実トークン数を数えます。`attention_mask` で除外された位置や packing 行(`packing: true`、[packing](#packing)を参照)の末尾 padding を除き、どちらも持たない固定長ブロックは全トークンが対象です。したがって満杯のブロック batch では `global_step x batch_size x block_size` に一致し、epoch 末尾の端数 batch や任意の可変長 `datasets` でも正確なトークン数が得られます。
 
 micro-batch ごとのトークン数は device 上の tensor に加算するだけにとどめ、step ごとの CPU 読み出しは行いません。log 出力時と checkpoint 保存直前にのみ値を読み出して `state.num_input_tokens_seen` に加算しカウンタを 0 に戻すため、log と `trainer_state.json` の値が一致し、再開時も続きから集計されます。DDP や DeepSpeed ZeRO では各プロセスのカウントを 1 回の all-reduce で合算し、transformers と同じくテンソル並列・コンテキスト並列・系列並列のサイズで割った値です。各 step のトークン数は optimizer 更新完了後に確定するため、step 途中で保存された checkpoint(`enable_jit_checkpoint`)には未完了 step 分は含まれず、再開後の再実行時に計上されます。カウンタ読み出しは集団通信を伴うため、独自コードから `trainer.log` を呼ぶ場合は必ず全プロセスで同時に呼んでください。
 
-Trainer 標準のカウント方式(micro-batch ごとに `.item()` を呼んで GPU 待ちが発生する方式。[GPU を待つ step](#gpu-を待つ-step)を参照)に戻すには、`include_num_input_tokens_seen: true`(padding も計上)または `non_padding` を指定します。packing 行には `attention_mask` がないため、`non_padding` は `[PAD]` 以外の id を数える仕様です(potion のように id 0 を持つ `[PAD]` が本文中になければ実トークン数と一致)。これらを指定した場合は StaticLM 側のカウントを止め、Trainer の `num_input_tokens_seen`・`train_runtime`・`train_tokens_per_second` を記録し、区間ごとの `tokens_per_second` も Trainer 側のカウントから算出します。
+Trainer 標準のカウント方式(micro-batch ごとに `.item()` を呼んで GPU 待ちが発生する方式。[GPU を待つ step](#gpu-を待つ-step)を参照)に戻すには、`include_num_input_tokens_seen: true`(padding も計上)または `non_padding` を指定します。packing 行には `attention_mask` がないため、`non_padding` は `[PAD]` 以外の id を数える仕様です(potion のように id 0 を持つ `[PAD]` が本文中になければ実トークン数と一致)。これらを指定した場合は StaticLMs 側のカウントを止め、Trainer の `num_input_tokens_seen`・`train_runtime`・`train_tokens_per_second` を記録し、区間ごとの `tokens_per_second` も Trainer 側のカウントから算出します。
 
 ### NaN や無限大の loss で学習が止まる
 
@@ -328,17 +328,17 @@ Trainer 標準のカウント方式(micro-batch ごとに `.item()` を呼んで
 
 ## 保存と共有
 
-`staticlm train` は学習完了後に `output_dir` 直下(`checkpoint-*` と同じ階層)へ `config.json`・`generation_config.json`・`model.safetensors`・tokenizer・model card(`README.md`)を保存します。`push_to_hub: true` を指定すると学習終了時にこのディレクトリを `hub_model_id` へアップロードします。
+`staticlms train` は学習完了後に `output_dir` 直下(`checkpoint-*` と同じ階層)へ `config.json`・`generation_config.json`・`model.safetensors`・tokenizer・model card(`README.md`)を保存します。`push_to_hub: true` を指定すると学習終了時にこのディレクトリを `hub_model_id` へアップロードします。
 
 - 学習時には tokenizer の pad token(potion では `[PAD]`、id 0)を Transformer の config と `generation_config.json` に書き込むため、`generate` や `pipeline` がそのまま参照でき整合警告も出ません。またデータの各テキストが終端トークンで終わる因果言語モデル([テキストの終わり](#テキストの終わり))では、その id(potion では `[SEP]`、id 3)を `generation_config.eos_token_id` に記録して `generate` が文末で止まるようにします(`add_special_tokens: false` かつ `append_eos_token` なしの場合は書き込まず、tokenizer に EOS があれば Trainer 標準の処理で設定されます)。
-- StaticLM の全モデルで `save_pretrained` は `checkpoint-*` 以外への保存時に基本の `README.md` を生成し、`staticlm train` や `Trainer.push_to_hub` が呼ぶ `StaticLMTrainer.create_model_card` は学習条件(学習率・batch サイズ・step 数・optimizer・schedule・`bf16`)と最終 loss(`load_best_model_at_end` 時は最良 step の評価値)入りの model card を生成します。自動生成された card は先頭に専用の HTML コメントを持ち、StaticLM が上書きするのはこのコメントがある card のみです。コメントを消すか独自の `README.md` を置けば、ローカル保存の `save_pretrained`(`push_to_hub=False`)でも Trainer(再開時を含む)でも上書きされません。なお学習済みモデルを読み込んで同じディレクトリへ `save_pretrained` し直すと、学習記録のない基本 card に置き換わります。
+- StaticLMs の全モデルで `save_pretrained` は `checkpoint-*` 以外への保存時に基本の `README.md` を生成し、`staticlms train` や `Trainer.push_to_hub` が呼ぶ `StaticLMTrainer.create_model_card` は学習条件(学習率・batch サイズ・step 数・optimizer・schedule・`bf16`)と最終 loss(`load_best_model_at_end` 時は最良 step の評価値)入りの model card を生成します。自動生成された card は先頭に専用の HTML コメントを持ち、StaticLMs が上書きするのはこのコメントがある card のみです。コメントを消すか独自の `README.md` を置けば、ローカル保存の `save_pretrained`(`push_to_hub=False`)でも Trainer(再開時を含む)でも上書きされません。なお学習済みモデルを読み込んで同じディレクトリへ `save_pretrained` し直すと、学習記録のない基本 card に置き換わります。
 - card 内のコード例には `hub_model_id` 指定時はその名前、未指定時はプレースホルダ `<hub id or directory>` が入り、タイトルには対象ディレクトリ末尾の名前が使われます。ローカルファイルパスは一切出力されず、ローカルのデータセットや静的モデルは metadata から省かれ、ローカルの埋め込み表は SHA-256 のみで記録されます。
-- card の metadata には `library_name: staticlm`、タスク種別(`pipeline_tag`: `text-generation`・`fill-mask`・`text-classification`・`feature-extraction`)、Hub 由来の埋め込み表なら `base_model` が入り、パラメータ数は学習対象数(`num_parameters()`)と重みファイル総要素数(固定された静的テーブルを含み、Hub 上のモデルサイズ表示に使われる値)の 2 通りを記載します。
-- `library_name: staticlm` により Hub 上では次の 3 点が変わります。1 つ目に Hub の対応ライブラリ一覧へ `staticlm` が登録されるまではモデルページに "Use this model" ボタンが出ません。2 つ目にタスク省略の `pipeline(model=id)` は `"This model is meant to be used with staticlm"` で止まりますが、`pipeline('text-generation', model=id)` のようにタスクを指定すれば動作します。3 つ目に transformers で読み込む前に `import staticlm` が必要になるため、card 冒頭のコード例には `pip install` と `import staticlm` を記載しています。ダウンロード数は通常の transformers モデルと同じく `config.json` の取得数で集計されます。
+- card の metadata には `library_name: staticlms`、タスク種別(`pipeline_tag`: `text-generation`・`fill-mask`・`text-classification`・`feature-extraction`)、Hub 由来の埋め込み表なら `base_model` が入り、パラメータ数は学習対象数(`num_parameters()`)と重みファイル総要素数(固定された静的テーブルを含み、Hub 上のモデルサイズ表示に使われる値)の 2 通りを記載します。
+- `library_name: staticlms` により Hub 上では次の 3 点が変わります。1 つ目に Hub の対応ライブラリ一覧へ `staticlms` が登録されるまではモデルページに "Use this model" ボタンが出ません。2 つ目にタスク省略の `pipeline(model=id)` は `"This model is meant to be used with staticlms"` で止まりますが、`pipeline('text-generation', model=id)` のようにタスクを指定すれば動作します。3 つ目に transformers で読み込む前に `import staticlms` が必要になるため、card 冒頭のコード例には `pip install` と `import staticlms` を記載しています。ダウンロード数は通常の transformers モデルと同じく `config.json` の取得数で集計されます。
 - Trainer による push(終了時の `push_to_hub`、および `hub_strategy` の `every_save`・`checkpoint`・`all_checkpoints`)は、`output_dir` から `checkpoint-*`・`_` 始まりの項目・`runs/`・`wandb/`(`.wandb/` を含む)・`training_args.bin` を除いたファイルをアップロードします(除外ファイルもローカルディスクには残ります)。アップロードされた checkpoint からも `training_args.bin` なしでそのまま再開可能です。`runs/` はホスト名をパスに含む TensorBoard の既定ディレクトリ(`TENSORBOARD_LOGGING_DIR` で `output_dir` 内の別パスに変えた場合はアップロード対象)、`wandb/` は作業ディレクトリや `WANDB_DIR` が重なったときに作られる W&B ディレクトリ([実験の追跡](tracking.md)を参照)です。`training_args.bin` には指定したままの `output_dir` 文字列や `--hub_token` が残るため除外されます。また `checkpoint` や `all_checkpoints` で `metric_for_best_model` を使う場合、`trainer_state.json` の `best_model_checkpoint` に指定どおりの `output_dir` パスが記録されるため、`output_dir` は相対 path にし、認証 token は環境変数 `HF_TOKEN` で渡してください(transformers 5.24 で同梱設定を実行した際、残る直下ファイルにホスト名・ユーザー名・ホームディレクトリが含まれないことを確認済み)。log や `training_args.bin` を公開したい場合は `HfApi().upload_folder(repo_id=..., folder_path='out/runs', path_in_repo='runs')` などで個別にアップロードしてください。
 - Hub への push はファイルの追加・上書きのみを行い削除はしないため、過去の push で上がった `runs/`・`wandb/`・`training_args.bin` はリポジトリに残ります。既定 branch の最新 revision(別 branch は `revision` を指定)から消すには `HfApi().delete_files(repo_id=..., delete_patterns=['runs/*', 'wandb/*', '.wandb/*', '*training_args.bin'])` を実行し、過去 commit の履歴からも消す必要がある場合は `HfApi().super_squash_history(repo_id=...)`(全履歴を 1 commit に統合、取り消し不可)を実行してください。
 - `model.push_to_hub(repo_id)` や `model.save_pretrained(directory, push_to_hub=True, repo_id=...)` は既定 branch に `README.md` がないリポジトリに対してのみ基本 card(tags 付き)をアップロードします(別の `revision` へ push する場合も確認対象は既定 branch の `README.md` です)。すでに card(Trainer 製や手書きを問わず)がある場合は本文を残して tag だけを追記します。なお `save_pretrained(directory, push_to_hub=True, ...)` の実行後は、リモートの card 有無にかかわらず手元の `directory/README.md` がアップロードされた(またはリモート側の)card で置き換わり、独自の `README.md` を置いていても上書きされます。基本 card で作り直したい場合は push 前にリポジトリ側の `README.md` を削除してください。
-- Trainer による push はリポジトリの既定 branch に card がない場合または StaticLM 自動生成コメント付きの card がある場合のみ新しい Trainer card で更新し(基本 card や前回 run の card を今回の学習結果で更新し、card をアップロードしうる各 push の直前に既定 branch の card を再確認します)、コメントのない手書き card がある場合は全 push で `README.md` をスキップして log に 1 回記録します(オフライン等で確認できない場合も警告を出してスキップし学習を継続します)。この 2 つの経路を合わせると、リモートの手書き card が上書きされることはなく、StaticLM の自動生成 card はより情報量の多い Trainer card によってのみ更新されます。
+- Trainer による push はリポジトリの既定 branch に card がない場合または StaticLMs 自動生成コメント付きの card がある場合のみ新しい Trainer card で更新し(基本 card や前回 run の card を今回の学習結果で更新し、card をアップロードしうる各 push の直前に既定 branch の card を再確認します)、コメントのない手書き card がある場合は全 push で `README.md` をスキップして log に 1 回記録します(オフライン等で確認できない場合も警告を出してスキップし学習を継続します)。この 2 つの経路を合わせると、リモートの手書き card が上書きされることはなく、StaticLMs の自動生成 card はより情報量の多い Trainer card によってのみ更新されます。
 
 ## 任意の step で保存する
 
@@ -347,8 +347,8 @@ Trainer 標準のカウント方式(micro-batch ごとに `.item()` を呼んで
 ```python
 from transformers import TrainerCallback
 
-from staticlm.cli.arguments import parse_arguments
-from staticlm.cli.train import build_trainer
+from staticlms.cli.arguments import parse_arguments
+from staticlms.cli.train import build_trainer
 
 
 class SaveAtSteps(TrainerCallback):
@@ -366,17 +366,17 @@ trainer.train()
 
 ## 評価
 
-`staticlm eval` はモデルと同じディレクトリに保存された tokenizer を使って `staticlm train` と同じ手順でブロックを切り出し([データ](#データ)を参照)、validation split の先頭 `max_eval_samples` 個(未指定時は全ブロック、`examples/config/eval/lm.yaml` では最大 480 個)を採点します。学習時の `block_size` と `add_special_tokens` はモデル側に保存されないため、評価設定でも学習時と同じ値を明示してください(`add_special_tokens` は常に明示し、`block_size` はモデルの `max_position_embeddings` から変えたときに指定します)。たとえば `examples/config/train/lm_baseline.yaml` のモデルは `examples/config/eval/lm.yaml` で、`examples/config/train/lm_baseline_fineweb.yaml` のモデルは `examples/config/eval/lm_fineweb.yaml` で評価します。各指標はブロック単位で計算し、全ブロックの平均値と 95% bootstrap 信頼区間(`seed` で初期化した NumPy の乱数でブロックを `bootstrap_samples` 回 resample した平均の 2.5 および 97.5 percentile、`numpy.percentile`)を出力します。
+`staticlms eval` はモデルと同じディレクトリに保存された tokenizer を使って `staticlms train` と同じ手順でブロックを切り出し([データ](#データ)を参照)、validation split の先頭 `max_eval_samples` 個(未指定時は全ブロック、`examples/config/eval/lm.yaml` では最大 480 個)を採点します。学習時の `block_size` と `add_special_tokens` はモデル側に保存されないため、評価設定でも学習時と同じ値を明示してください(`add_special_tokens` は常に明示し、`block_size` はモデルの `max_position_embeddings` から変えたときに指定します)。たとえば `examples/config/train/lm_baseline.yaml` のモデルは `examples/config/eval/lm.yaml` で、`examples/config/train/lm_baseline_fineweb.yaml` のモデルは `examples/config/eval/lm_fineweb.yaml` で評価します。各指標はブロック単位で計算し、全ブロックの平均値と 95% bootstrap 信頼区間(`seed` で初期化した NumPy の乱数でブロックを `bootstrap_samples` 回 resample した平均の 2.5 および 97.5 percentile、`numpy.percentile`)を出力します。
 
 | 指標 | 意味 |
 |---|---|
 | `ce` | トークンあたりの平均 cross-entropy(単位: nats) |
 
-因果言語モデルでは長さ `block_size`(既定は `max_position_embeddings`)のブロックに対して `ce` を計算します。`static_lm` では `logits[:, t]` が次トークン `t + 1` を予測するため、各ブロック先頭のトークンは採点対象外です。`examples/config/eval/lm.yaml` は WikiText-103 の validation split(512 トークンのブロック計 465 個)を batch サイズ 16・`max_eval_samples: 480` で全件採点します。`research/` の研究用モデルの評価指標については [research/README_JA.md](https://github.com/iamtatsuki05/staticlm/blob/main/research/README_JA.md#設定) を参照してください。
+因果言語モデルでは長さ `block_size`(既定は `max_position_embeddings`)のブロックに対して `ce` を計算します。`static_lm` では `logits[:, t]` が次トークン `t + 1` を予測するため、各ブロック先頭のトークンは採点対象外です。`examples/config/eval/lm.yaml` は WikiText-103 の validation split(512 トークンのブロック計 465 個)を batch サイズ 16・`max_eval_samples: 480` で全件採点します。`research/` の研究用モデルの評価指標については [research/README_JA.md](https://github.com/iamtatsuki05/StaticLMs/blob/main/research/README_JA.md#設定) を参照してください。
 
 ### 生成の質
 
-`evaluator_name_or_path` に別途学習した評価用の `static_lm` モデルを指定すると、`staticlm eval` は各ブロックから続きのテキストを生成して評価用モデルで採点します。各ブロックの先頭 `prefix_length` トークンを prompt とし、評価対象モデルが生成するのは続く `max_new_tokens` トークンです。ブロック内の正解テキストは次の文書へまたがって続くことがあるため、生成時も checkpoint の `eos_token_id`(`add_special_tokens: true` で学習した場合は `[SEP]`)では停止せず、すべてのサンプルをちょうど `max_new_tokens` トークン生成します。`examples/config/eval/lm_generation.yaml` では 256 ブロックに対し、256 トークンの prompt から 64 トークンを生成します。
+`evaluator_name_or_path` に別途学習した評価用の `static_lm` モデルを指定すると、`staticlms eval` は各ブロックから続きのテキストを生成して評価用モデルで採点します。各ブロックの先頭 `prefix_length` トークンを prompt とし、評価対象モデルが生成するのは続く `max_new_tokens` トークンです。ブロック内の正解テキストは次の文書へまたがって続くことがあるため、生成時も checkpoint の `eos_token_id`(`add_special_tokens: true` で学習した場合は `[SEP]`)では停止せず、すべてのサンプルをちょうど `max_new_tokens` トークン生成します。`examples/config/eval/lm_generation.yaml` では 256 ブロックに対し、256 トークンの prompt から 64 トークンを生成します。
 
 | 指標 | 意味 |
 |---|---|
@@ -408,21 +408,21 @@ trainer.train()
 }
 ```
 
-`metrics` 内の全指標は `mean`・`ci_low`・`ci_high` の 3 項目を持ちます(上の数値は出力例です)。`validation_blocks` 使用時は `validation_file` の直後に `validation_blocks` が追加され、`backend` 使用時は `metrics` の後ろに `backend`・`backend_settings`(指定した設定値)・`backend_batch_size`・`backend_num_threads` が追加されます。JSON の型定義は `staticlm.evaluation.EvaluationResult`(`EvaluationResult.model_json_schema()`)です。
+`metrics` 内の全指標は `mean`・`ci_low`・`ci_high` の 3 項目を持ちます(上の数値は出力例です)。`validation_blocks` 使用時は `validation_file` の直後に `validation_blocks` が追加され、`backend` 使用時は `metrics` の後ろに `backend`・`backend_settings`(指定した設定値)・`backend_batch_size`・`backend_num_threads` が追加されます。JSON の型定義は `staticlms.evaluation.EvaluationResult`(`EvaluationResult.model_json_schema()`)です。
 
 ### Python から評価する
 
-`staticlm.evaluation.evaluate_language_model(model, blocks)` を使うと、`input_ids` を持つ行データ(dict の list または `datasets.Dataset`)に対して Python から直接モデルを評価し、同じ `EvaluationResult` を取得できます(コマンドライン用のデータ指定項目 `dataset_name`・`dataset_config_name`・`validation_file`・`validation_blocks`・`packing_strategy` は含まれません)。次のコードは `examples/config/eval/lm.yaml` と同じブロックを評価する例です。
+`staticlms.evaluation.evaluate_language_model(model, blocks)` を使うと、`input_ids` を持つ行データ(dict の list または `datasets.Dataset`)に対して Python から直接モデルを評価し、同じ `EvaluationResult` を取得できます(コマンドライン用のデータ指定項目 `dataset_name`・`dataset_config_name`・`validation_file`・`validation_blocks`・`packing_strategy` は含まれません)。次のコードは `examples/config/eval/lm.yaml` と同じブロックを評価する例です。
 
 ```python
 from itertools import chain
 
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMForCausalLM
-from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
-from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.evaluation import causal_lm_metrics, distinct_ratio, evaluate_language_model
+from staticlms import StaticLMForCausalLM
+from staticlms.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
+from staticlms.data_collator import PackedCausalLMCollator
+from staticlms.evaluation import causal_lm_metrics, distinct_ratio, evaluate_language_model
 
 model = StaticLMForCausalLM.from_pretrained('outputs/lm_baseline')
 tokenizer = AutoTokenizer.from_pretrained('outputs/lm_baseline')
@@ -453,4 +453,4 @@ rows = tokenize_into_blocks(load_raw_dataset(packed_args, 'validation'), tokeniz
 result = evaluate_language_model(model, rows, data_collator=PackedCausalLMCollator(tokenizer))
 ```
 
-固定長ブロックはすべて同じ長さに揃え、packing 行を評価するときは `data_collator=PackedCausalLMCollator(tokenizer)` を必ず渡してください。同一デバイス・同一モデル・同一ブロックに対し `staticlm eval` と同じ `seed`(`staticlm eval` の既定は 42、この関数の既定は 0)を渡せば出力値が一致します。CUDA 上で `bf16: true` の結果と合わせるには呼び出しを `torch.autocast(dtype=torch.bfloat16)` で囲んでください。なお packing 行では `staticlm eval` が設定上の `block_size` を記録するのに対し、この関数は評価した最長行の長さを `block_size` に記録します。
+固定長ブロックはすべて同じ長さに揃え、packing 行を評価するときは `data_collator=PackedCausalLMCollator(tokenizer)` を必ず渡してください。同一デバイス・同一モデル・同一ブロックに対し `staticlms eval` と同じ `seed`(`staticlms eval` の既定は 42、この関数の既定は 0)を渡せば出力値が一致します。CUDA 上で `bf16: true` の結果と合わせるには呼び出しを `torch.autocast(dtype=torch.bfloat16)` で囲んでください。なお packing 行では `staticlms eval` が設定上の `block_size` を記録するのに対し、この関数は評価した最長行の長さを `block_size` に記録します。

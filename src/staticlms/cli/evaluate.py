@@ -10,10 +10,10 @@ import numpy as np
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
-from staticlm.cli.arguments import EvalArguments
-from staticlm.data import DataArguments, load_blocks, resolve_block_size
-from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.evaluation import (
+from staticlms.cli.arguments import EvalArguments
+from staticlms.data import DataArguments, load_blocks, resolve_block_size
+from staticlms.data_collator import PackedCausalLMCollator
+from staticlms.evaluation import (
     EvaluationResult,
     NoBlocksError,
     PerBlockMetrics,
@@ -24,9 +24,9 @@ from staticlm.evaluation import (
     score_blocks,
     token_cross_entropy,
 )
-from staticlm.generator import GenerationBackend, StaticLMGenerator, _make_model_cache
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
+from staticlms.generator import GenerationBackend, StaticLMGenerator, _make_model_cache
+from staticlms.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +84,8 @@ def evaluate(
 ) -> EvaluationResult:
     """Score a trained model on the first blocks of the validation data and write the result as JSON.
 
-    The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlm train` cuts
-    them, and scored with `staticlm.evaluation.evaluate_language_model`. See `docs/en/guides/training.md` for the
+    The blocks are cut from the validation split with the tokenizer saved with the model, as `staticlms train` cuts
+    them, and scored with `staticlms.evaluation.evaluate_language_model`. See `docs/en/guides/training.md` for the
     schema.
 
     With `args.backend`, the model is loaded with `StaticLMGenerator.from_pretrained` and the blocks are scored by
@@ -110,7 +110,7 @@ def evaluate(
     if type(model) not in metrics:
         scored = sorted(model_class.__name__ for model_class in metrics)
         raise ValueError(
-            f'{args.model_name_or_path} loads as a {type(model).__name__}, but staticlm eval scores causal language '
+            f'{args.model_name_or_path} loads as a {type(model).__name__}, but staticlms eval scores causal language '
             f'models: {scored}'
         )
     per_block_metrics, check_arguments = metrics[type(model)]
@@ -167,7 +167,7 @@ def _backend_metrics(backend: GenerationBackend, input_ids: torch.Tensor) -> Per
     """The metrics of blocks `(B, T)` scored by `backend`, fed one token at a time with its cache as
     `StaticLMGenerator` feeds it, the next token being the block's own.
 
-    Yields `ce` `(B,)`, defined as by `staticlm.evaluation.causal_lm_metrics`, and `decode_step_ms` `(1,)`, one value
+    Yields `ce` `(B,)`, defined as by `staticlms.evaluation.causal_lm_metrics`, and `decode_step_ms` `(1,)`, one value
     for the batch: the mean wall time of a `backend.logits` call over the steps after the first, whose contexts are 2
     to `T - 1` tokens. The first step, on an empty cache, is left out.
     """
@@ -196,7 +196,7 @@ def _evaluate_backend(
     model_type = AutoConfig.from_pretrained(args.model_name_or_path).model_type
     if model_type != StaticLMConfig.model_type:
         raise ValueError(
-            f'{args.model_name_or_path} holds a {model_type} model, but staticlm eval --backend scores '
+            f'{args.model_name_or_path} holds a {model_type} model, but staticlms eval --backend scores '
             f'{StaticLMConfig.model_type} causal language models (StaticLMForCausalLM)'
         )
     if check_arguments is not None:

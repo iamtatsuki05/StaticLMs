@@ -12,12 +12,12 @@ from accelerate.utils import DDPCommunicationHookType
 from torch import nn
 from transformers import PreTrainedModel
 
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMHeadModel
-from staticlm.trainer import MicroBatchCounter, StaticLMTrainer
-from staticlm_research.block_diffusion import block_bound, block_diffusion_loss, check_body
-from staticlm_research.objectives import mask_inputs, next_chunk_loss, next_chunk_targets
-from staticlm_research.schedulers import build_custom_scheduler
-from staticlm_research.training_args import ResearchTrainingArguments
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMHeadModel
+from staticlms.trainer import MicroBatchCounter, StaticLMTrainer
+from staticlms_research.block_diffusion import block_bound, block_diffusion_loss, check_body
+from staticlms_research.objectives import mask_inputs, next_chunk_loss, next_chunk_targets
+from staticlms_research.schedulers import build_custom_scheduler
+from staticlms_research.training_args import ResearchTrainingArguments
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def _fsync(path: Path) -> None:
 
 class ResearchTrainer(StaticLMTrainer):
     """`StaticLMTrainer` with `custom_lr_scheduler`, `decay_all_parameters` and the
-    training-only objectives of `staticlm_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
+    training-only objectives of `staticlms_research.objectives` (`next_chunk_loss_weight`, `input_mask_rate`).
 
     The next-chunk head is a module of the trainer, trained in an optimizer group of its own and left out of the saved
     model and of checkpoints, so a run with it cannot resume. Its gradient is clipped with the model's and cleared

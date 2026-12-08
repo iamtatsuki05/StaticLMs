@@ -21,9 +21,9 @@ from transformers import DynamicCache, GPT2Model
 from transformers.models.gpt2.modeling_gpt2 import GPT2Block
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
-from staticlm.models.mixer_body.modeling_mixer_body import heads
-from staticlm.models.static_lm import StaticLMForCausalLM
-from staticlm.static_table import file_sha256
+from staticlms.models.mixer_body.modeling_mixer_body import heads
+from staticlms.models.static_lm import StaticLMForCausalLM
+from staticlms.static_table import file_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ _CACHE_CHUNK = 64
 # magnitude of a score. Exports that score as the model differed by 2e-6 or less; a setting the step does not read
 # (a window, attention both ways) by 0.06 to 0.9.
 _STEP_TOLERANCE = 1e-3
-_INSTALL = "pip install 'staticlm[onnx]'"
+_INSTALL = "pip install 'staticlms[onnx]'"
 # protobuf, which holds an ONNX graph, refuses a message of 2 GiB or more.
 _MAX_ONNX_BYTES = 2**31
 # The errors on which hf_hub_download answers from the cache: the Hub cannot be reached.
@@ -563,11 +563,11 @@ def export_onnx_model(
             if the backbone is unsupported (supported: GPT-2 without cross-attention, Llama, or LFM2 with at least one
             attention layer, each causal with full attention and no dynamic RoPE, plus `mixer_body` with `rwkv7` mixers
             and `scores='last'`); or if exported logits diverge from PyTorch beyond `_STEP_TOLERANCE`.
-        ImportError: If `onnx`, `onnxscript`, or `onnxruntime` is not installed (`pip install 'staticlm[onnx]'`).
+        ImportError: If `onnx`, `onnxscript`, or `onnxruntime` is not installed (`pip install 'staticlms[onnx]'`).
     """
     if scores not in get_args(ScoredPositions):
         raise ValueError(f"scores must be 'last' or 'chosen', not {scores!r}")
-    from staticlm.backend import onnx_family
+    from staticlms.backend import onnx_family
 
     def write(directory: Path) -> None:
         weights_sha256 = _weights_sha256(model_name_or_path, None, None)
@@ -702,7 +702,7 @@ def _check_export_config(
     if config.get('format') != graph_format:
         raise ValueError(
             f'{onnx_file!r} in {model_name_or_path!r} has the graph format {config.get("format", 1)}, which this '
-            f'version of StaticLM does not run for this model (it runs format {graph_format}); {redo}'
+            f'version of StaticLMs does not run for this model (it runs format {graph_format}); {redo}'
         )
     if config.get('opset') != ONNX_OPSET:
         raise ValueError(
@@ -899,8 +899,8 @@ class OnnxBackend:
                 model = _load_for_export(model_name_or_path, revision=revision, token=token)
                 path = _export(model, Path(directory), None)
             else:
-                # Imported here: staticlm.backend.quantize imports this module.
-                from staticlm.backend.quantize import _quantize_model
+                # Imported here: staticlms.backend.quantize imports this module.
+                from staticlms.backend.quantize import _quantize_model
 
                 path = _quantize_model(model_name_or_path, Path(directory), quantize, revision, token, export)
             session = open_session(path)

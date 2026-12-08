@@ -1,4 +1,4 @@
-"""The research models' metrics, through `staticlm_research.evaluate.evaluate`."""
+"""The research models' metrics, through `staticlms_research.evaluate.evaluate`."""
 
 import json
 from pathlib import Path
@@ -8,13 +8,13 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.data import DataArguments
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
-from staticlm_research.eval_metrics import ResearchEvalArguments
-from staticlm_research.evaluate import evaluate, main
-from staticlm_research.input_variants import INPUT_VARIANTS
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.data import DataArguments
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
+from staticlms_research.eval_metrics import ResearchEvalArguments
+from staticlms_research.evaluate import evaluate, main
+from staticlms_research.input_variants import INPUT_VARIANTS
 from tests.config_files import write_config
 from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
@@ -150,7 +150,7 @@ def test_decoder_options_are_refused_for_a_language_model(
         evaluate(*_arguments(tmp_path, backend=backend, **overrides))
 
 
-def test_a_language_model_is_scored_as_by_staticlm_eval(tmp_path: Path) -> None:
+def test_a_language_model_is_scored_as_by_staticlms_eval(tmp_path: Path) -> None:
     torch.manual_seed(0)
     StaticLMForCausalLM(
         StaticLMConfig(vocab_size=20, embedding_size=4, text_config=SMALL_GPT2 | {'n_embd': 16, 'n_positions': 16}),
@@ -179,7 +179,7 @@ def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
 
 
 def test_masked_lm_with_backend_raises_clear_masked_lm_error(tmp_path: Path) -> None:
-    from staticlm import StaticLMForMaskedLM
+    from staticlms import StaticLMForMaskedLM
 
     torch.manual_seed(0)
     bert_cfg = {

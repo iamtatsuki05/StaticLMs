@@ -9,9 +9,9 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModel, AutoModelForCausalLM, AutoModelForMaskedLM, BertTokenizer
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from staticlm.optimization import ADAM, MUON, build_muon_optimizer
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM, StaticLMModel
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms.optimization import ADAM, MUON, build_muon_optimizer
 from tests.models.static_lm.test_modeling_static_lm import frozen_tables, read_rows
 from tests.text_configs import SMALL_GPT2
 
@@ -36,7 +36,7 @@ MODERNBERT = {
     'num_attention_heads': 2,
     'intermediate_size': 2 * H,
     'max_position_embeddings': 16,
-    # The body's token table is built before staticlm removes it, so its padding row must exist.
+    # The body's token table is built before staticlms removes it, so its padding row must exist.
     'vocab_size': 1,
     'pad_token_id': 0,
     'bos_token_id': None,
@@ -159,7 +159,7 @@ def test_masked_lm_attends_both_ways_and_ignores_padding(body: str) -> None:
 @pytest.mark.parametrize('body', sorted(BODIES))
 def test_every_trained_parameter_gets_a_gradient(body: str, input_embedding: str, checkpointing: bool) -> None:
     # With activation checkpointing the Trainer runs DDP with find_unused_parameters=False, which fails on a
-    # trained parameter without a gradient (BERT's pooler, before staticlm left it out).
+    # trained parameter without a gradient (BERT's pooler, before staticlms left it out).
     model = make_model(body, input_embedding).train()
     if checkpointing:
         model.gradient_checkpointing_enable()
@@ -387,7 +387,7 @@ def test_causal_model_warns_about_a_bidirectional_transformer(caplog: pytest.Log
     def build(text_config: dict[str, Any]) -> None:
         StaticLMForCausalLM(StaticLMConfig(vocab_size=V, embedding_size=D, text_config=text_config))
 
-    with caplog.at_level(logging.WARNING, logger='staticlm'):
+    with caplog.at_level(logging.WARNING, logger='staticlms'):
         build(SMALL_GPT2 | {'n_embd': H, 'n_head': 2, 'n_positions': 16})
         build(BERT | {'is_decoder': True})
         assert caplog.messages == []

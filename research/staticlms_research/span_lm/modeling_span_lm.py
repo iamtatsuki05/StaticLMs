@@ -7,11 +7,11 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.utils import ModelOutput
 
-from staticlm_research.backbones import TransformerBackbone
-from staticlm_research.base import ExperimentalPreTrainedModel
-from staticlm_research.rescan.conditioning import Conditioning, build_conditioning
-from staticlm_research.rescan.modeling_rescan import add_relative_noise
-from staticlm_research.span_lm.configuration_span_lm import (
+from staticlms_research.backbones import TransformerBackbone
+from staticlms_research.base import ExperimentalPreTrainedModel
+from staticlms_research.rescan.conditioning import Conditioning, build_conditioning
+from staticlms_research.rescan.modeling_rescan import add_relative_noise
+from staticlms_research.span_lm.configuration_span_lm import (
     REGRESSED_PLANS,
     TRUE_PLANS,
     PlanSource,

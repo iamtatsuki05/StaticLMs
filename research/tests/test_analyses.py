@@ -13,11 +13,11 @@ from datasets import Dataset
 from safetensors.numpy import save_file
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMForCausalLM
-from staticlm.data import TokenBlocksInfo, save_token_blocks, vocabulary_sha256
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, ProjectedInput
-from staticlm_research import analyses, ort_probe
-from staticlm_research.analyses import (
+from staticlms import StaticLMForCausalLM
+from staticlms.data import TokenBlocksInfo, save_token_blocks, vocabulary_sha256
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, ProjectedInput
+from staticlms_research import analyses, ort_probe
+from staticlms_research.analyses import (
     BLOCK,
     CALIBRATION_BLOCKS,
     GRAPHS,
@@ -325,7 +325,7 @@ def test_the_probe_decodes_as_the_backend_and_counts_the_cache(tmp_path: Path, b
     pytest.importorskip('onnxscript')
     import onnxruntime as ort
 
-    from staticlm.backend.onnx import OnnxBackend
+    from staticlms.backend.onnx import OnnxBackend
     from tests.backend.models import V as BACKEND_V
     from tests.backend.models import save_model
 
@@ -432,9 +432,9 @@ def test_ort_probe_decodes_recurrent_step_and_hymba_mixer_step_and_rejects_unkno
     onnx = pytest.importorskip('onnx')
     pytest.importorskip('onnxscript')
 
-    from staticlm import StaticLMConfig
-    from staticlm.models.mixer_body import MixerStep
-    from staticlm_research.recurrent_body import RecurrentStep
+    from staticlms import StaticLMConfig
+    from staticlms.models.mixer_body import MixerStep
+    from staticlms_research.recurrent_body import RecurrentStep
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
     import mixer_step_onnx

@@ -1,7 +1,7 @@
-"""Check that staticlm's own CPU path for an RWKV-7 model (`StaticLMGenerator` with `backend='onnx'`) picks the greedy
+"""Check that staticlms' own CPU path for an RWKV-7 model (`StaticLMGenerator` with `backend='onnx'`) picks the greedy
 tokens of PyTorch and of the research tool `cpu_speed.py`, and runs as fast per token as that tool.
 
-    git clone https://github.com/iamtatsuki05/staticlm.git && cd staticlm && uv sync --extra onnx
+    git clone https://github.com/iamtatsuki05/StaticLMs.git && cd staticlms && uv sync --extra onnx
     PYTHONPATH=research:research/tools uv run python research/tools/library_parity.py MODEL_DIR --data DEV.parquet \
         [--quantize output] [--prompt 128] [--tokens 256] [--reps 5] [--threads 1] [--out parity.json]
 
@@ -15,7 +15,7 @@ MODEL_DIR is a saved `StaticLMForCausalLM` with an RWKV-7 body (`mixer_body`) an
    and chunk graphs, the output layer quantized as `cpu_speed.py build` quantizes it), again when
    `model.safetensors` has changed since;
 2. takes the first `--prompt` tokens of the first block of `--data` (the text column, tokenized with the special
-   tokens, as `staticlm eval` cuts blocks) and generates `--tokens` tokens greedily, stopped only by the count, with
+   tokens, as `staticlms eval` cuts blocks) and generates `--tokens` tokens greedily, stopped only by the count, with
    the library's generator on the `onnx` backend, with the research tool's `RecurrentRunner`, and once with the
    library's `torch` backend (`share_of_tokens_as_torch`: 1.0 in float32);
 3. times the two ONNX sides in turn, the order reversed every round, after one untimed round, in one process with
@@ -55,11 +55,11 @@ def research_runner(model_dir: Path, quantize: str | None, threads: int) -> Any:
     from cpu_speed import CHUNK_CALLS, RecurrentRunner
     from mixer_step_onnx import export_step
 
-    from staticlm import StaticLMForCausalLM
-    from staticlm.backend.recurrent_onnx import export_graph
-    from staticlm.models.mixer_body import MixerStep
-    from staticlm.static_table import file_sha256
-    from staticlm_research.onnx_step import ort_session, quantize_output_onnx
+    from staticlms import StaticLMForCausalLM
+    from staticlms.backend.recurrent_onnx import export_graph
+    from staticlms.models.mixer_body import MixerStep
+    from staticlms.static_table import file_sha256
+    from staticlms_research.onnx_step import ort_session, quantize_output_onnx
 
     directory = model_dir / 'research_onnx'
     kinds = {'step': 'step', 'body': 'body_step', **{f'chunk{n}': f'chunk_{n}' for n in CHUNK_CALLS}}
@@ -117,9 +117,9 @@ def main() -> None:
 
     from cpu_speed import generate
 
-    from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
-    from staticlm.backend.onnx import QUANTIZED_FROM_KEY, _weights_sha256
-    from staticlm_research import input_variants
+    from staticlms import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+    from staticlms.backend.onnx import QUANTIZED_FROM_KEY, _weights_sha256
+    from staticlms_research import input_variants
 
     input_variants.register()
 

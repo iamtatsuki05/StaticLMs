@@ -1,4 +1,4 @@
-"""The sampler and the block decoder of `staticlm_research.block_sampler`, on PyTorch and on ONNX."""
+"""The sampler and the block decoder of `staticlms_research.block_sampler`, on PyTorch and on ONNX."""
 
 from pathlib import Path
 from typing import Any, Literal
@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMGenerator, export_onnx_model
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research.block_sampler import (
+from staticlms import StaticLMGenerator, export_onnx_model
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research.block_sampler import (
     Commit,
     OnnxDenoiser,
     TorchDenoiser,
@@ -198,7 +198,7 @@ class Fixed:
 
 
 def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
-    import staticlm_research.block_sampler as sampler
+    import staticlms_research.block_sampler as sampler
 
     sampled: list[int] = []
     real = sampler.draw_rows
@@ -220,7 +220,7 @@ def test_by_the_largest_probability_only_committed_positions_are_sampled(monkeyp
 def test_each_masked_position_s_distribution_is_computed_once_per_call(
     monkeypatch: pytest.MonkeyPatch, by: Literal['sample', 'max']
 ) -> None:
-    import staticlm_research.block_sampler as sampler
+    import staticlms_research.block_sampler as sampler
 
     exponentiated: list[int] = []
 

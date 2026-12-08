@@ -7,9 +7,9 @@ import pytest
 from test_export import make_run
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-from staticlm.data import DataArguments
-from staticlm_research.characters import bits_per_character, character_counts, main
-from staticlm_research.export import export
+from staticlms.data import DataArguments
+from staticlms_research.characters import bits_per_character, character_counts, main
+from staticlms_research.export import export
 from tests.text_data import save_tokenizer
 
 

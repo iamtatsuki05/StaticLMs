@@ -3,7 +3,7 @@ information (the position block of the scaling paper's ablations): `lfm2_norope`
 switched off: cos 1, sin 0), and `lfm2_sinusoidal` (no rotation, fixed sinusoids added to the inputs); and, for the
 preliminary GPT-2 runs, `gpt2_nopos` (no positions) and `gpt2_sinusoidal` (fixed sinusoids in place of the learned
 table). None of them has a trained position parameter, so `max_position_embeddings` (`n_positions` for GPT-2) bounds
-only the input length that staticlm accepts. LFM2's short convolutions see the order of the last three tokens
+only the input length that staticlms accepts. LFM2's short convolutions see the order of the last three tokens
 whatever the variant.
 """
 
@@ -124,7 +124,7 @@ class Lfm2SinusoidalModel(_InitializedAsTransformers, Lfm2Model):
         inputs_embeds: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> BaseModelOutputWithPast:
-        """`Lfm2Model.forward` on `inputs_embeds` plus the sinusoids of their positions (staticlm passes no ids)."""
+        """`Lfm2Model.forward` on `inputs_embeds` plus the sinusoids of their positions (staticlms passes no ids)."""
         assert inputs_embeds is not None and input_ids is None
         if position_ids is None:
             past = cache.get_seq_length() if cache is not None else 0

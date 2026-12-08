@@ -7,11 +7,11 @@ from torch import nn
 from transformers import get_linear_schedule_with_warmup
 from transformers.pytorch_utils import Conv1D
 
-from staticlm import StaticLMConfig, StaticLMForSequenceClassification
-from staticlm.cli.arguments import ParsedArguments
-from staticlm.cli.train import build_trainer
-from staticlm.optimization import ChainedOptimizer, build_muon_optimizer, muon_parameter_names
-from staticlm.trainer import MicroBatchCounter, optimizer_state_metrics
+from staticlms import StaticLMConfig, StaticLMForSequenceClassification
+from staticlms.cli.arguments import ParsedArguments
+from staticlms.cli.train import build_trainer
+from staticlms.optimization import ChainedOptimizer, build_muon_optimizer, muon_parameter_names
+from staticlms.trainer import MicroBatchCounter, optimizer_state_metrics
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 

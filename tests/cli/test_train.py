@@ -18,11 +18,11 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GenerationConfig
 
-from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.cli import main
-from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_model, build_trainer, card_datasets, save_final_model, train
-from staticlm.static_table import load_static_table
+from staticlms import StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms.cli import main
+from staticlms.cli.arguments import ArgumentsError
+from staticlms.cli.train import build_model, build_trainer, card_datasets, save_final_model, train
+from staticlms.static_table import load_static_table
 from tests.cli.conftest import Parse, V, run_card_usage
 from tests.hub import FakeHub
 from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
@@ -42,7 +42,7 @@ def test_train_saves_the_model_its_tokenizer_and_card_at_the_root_of_output_dir(
     assert AutoTokenizer.from_pretrained(saved).convert_tokens_to_ids(['[PAD]', '[SEP]']) == [0, 3]
     assert not (saved / 'final').exists()
     card = ModelCard.load(saved / 'README.md')
-    assert (card.data.library_name, card.data.pipeline_tag) == ('staticlm', 'text-generation')
+    assert (card.data.library_name, card.data.pipeline_tag) == ('staticlms', 'text-generation')
     # The table is a local directory, so no base model, and the card shows no path of this machine.
     assert card.data.base_model is None and card.data.datasets is None
     assert '- learning_rate: 0.002' in card.text and '- training_steps: 40' in card.text
@@ -60,7 +60,7 @@ def test_the_card_names_a_hub_dataset_but_not_a_local_one(
 
 # Without hub_model_id the Trainer creates a repository named after output_dir in the user's namespace.
 @pytest.mark.parametrize(
-    ('hub_model_id', 'repo_id'), [('someone/tiny-staticlm', 'someone/tiny-staticlm'), (None, 'someone/out')]
+    ('hub_model_id', 'repo_id'), [('someone/tiny-staticlms', 'someone/tiny-staticlms'), (None, 'someone/out')]
 )
 def test_the_card_a_push_uploads_is_the_card_written_in_output_dir(
     train_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch, hub_model_id: str | None, repo_id: str
@@ -106,14 +106,14 @@ def _files(directory: Path) -> set[str]:
     return {str(path.relative_to(directory)) for path in directory.rglob('*') if path.is_file()}
 
 
-@pytest.mark.parametrize('push', ['staticlm train', 'push_to_hub()', 'every_save', 'checkpoint', 'all_checkpoints'])
+@pytest.mark.parametrize('push', ['staticlms train', 'push_to_hub()', 'every_save', 'checkpoint', 'all_checkpoints'])
 def test_a_push_leaves_out_the_logs_and_the_training_arguments(
     train_config: dict[str, Any], parse: Parse, hub: FakeHub, push: str
 ) -> None:
     # hub_always_push: a push still running would otherwise skip the next one.
     train_config.update(max_steps=4, save_strategy='steps', save_steps=2, hub_always_push=True)
     if push != 'push_to_hub()':
-        strategy = 'end' if push == 'staticlm train' else push
+        strategy = 'end' if push == 'staticlms train' else push
         train_config.update(push_to_hub=True, hub_model_id='user/tiny', hub_strategy=strategy)
     output_dir = Path(train_config['output_dir'])
     for log in (RUNS, *WANDB):
@@ -246,7 +246,7 @@ def test_main_trains_from_a_config_file_and_flags(
     parse(train_config)  # writes tmp_path / 'train.yaml'
     output_dir = tmp_path / 'from_flags'
     monkeypatch.setattr(
-        'sys.argv', ['staticlm', 'train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)]
+        'sys.argv', ['staticlms', 'train', str(tmp_path / 'train.yaml'), '--output_dir', str(output_dir)]
     )
     main()
     assert (output_dir / 'model.safetensors').exists()
@@ -479,8 +479,8 @@ def test_static_model_revision_pins_the_hub_download_and_is_saved_with_the_model
         downloads.append((name, 'tokenizer', str(revision)))
         return load_tokenizer(local)
 
-    monkeypatch.setattr('staticlm.static_table.hf_hub_download', hub_download)
-    monkeypatch.setattr('staticlm.cli.train.AutoTokenizer.from_pretrained', hub_tokenizer)
+    monkeypatch.setattr('staticlms.static_table.hf_hub_download', hub_download)
+    monkeypatch.setattr('staticlms.cli.train.AutoTokenizer.from_pretrained', hub_tokenizer)
     del train_config['config_overrides']
     train_config.update(
         model_type='static_lm',
@@ -547,7 +547,7 @@ def test_language_model_trains_and_reloads_with_a_separate_output_table(
         output_static_model_name_or_path=output_model,
         max_steps=100,
     )
-    with caplog.at_level(logging.INFO, logger='staticlm'):
+    with caplog.at_level(logging.INFO, logger='staticlms'):
         trainer = build_trainer(parse(train_config))
     model = trainer.model
     assert isinstance(model, StaticLMForCausalLM)
@@ -661,7 +661,7 @@ BERT = {
         (StaticLMForMaskedLM, {'input_embedding': 'static', 'text_config': BERT}, False, None),
     ],
 )
-def test_from_model2vec_keywords_build_what_a_staticlm_train_config_file_builds(
+def test_from_model2vec_keywords_build_what_a_staticlms_train_config_file_builds(
     train_config: dict[str, Any],
     parse: Parse,
     tmp_path: Path,
@@ -796,11 +796,11 @@ def test_training_data_is_required(train_config: dict[str, Any], parse: Parse) -
         parse(train_config)
 
 
-def test_staticlm_train_waits_for_every_process_and_ends_the_process_group(
+def test_staticlms_train_waits_for_every_process_and_ends_the_process_group(
     train_config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A process that left with its group open could abort while exiting (staticlm.cli.train.end_distributed).
-    import staticlm.cli.train as module
+    # A process that left with its group open could abort while exiting (staticlms.cli.train.end_distributed).
+    import staticlms.cli.train as module
     from tests.config_files import write_config
 
     calls: list[str] = []
@@ -862,9 +862,9 @@ def test_a_table_or_tokenizer_of_its_own_needs_a_static_lm_model(
 
 
 def test_record_text_boundary_tokens_sets_eos_and_start_for_causal_models_only(tmp_path: Path) -> None:
-    from staticlm import StaticLMConfig
-    from staticlm.cli.train import TrainingInputs, record_text_boundary_tokens
-    from staticlm.data_collator import causal_lm_collator
+    from staticlms import StaticLMConfig
+    from staticlms.cli.train import TrainingInputs, record_text_boundary_tokens
+    from staticlms.data_collator import causal_lm_collator
 
     save_tokenizer(tmp_path, V)
     tokenizer = AutoTokenizer.from_pretrained(tmp_path)

@@ -1,7 +1,7 @@
-"""The research mixers of the P1 architecture exploration (round 2; research prototypes), for staticlm's `mixer_body`
-(`staticlm.models.mixer_body`).
+"""The research mixers of the P1 architecture exploration (round 2; research prototypes), for staticlms' `mixer_body`
+(`staticlms.models.mixer_body`).
 
-staticlm's `mixer_body` holds RWKV-7 (`rwkv7`). Importing this module adds the other mixers to its `MIXERS`: `conv`
+staticlms' `mixer_body` holds RWKV-7 (`rwkv7`). Importing this module adds the other mixers to its `MIXERS`: `conv`
 (LFM2's gated short convolution), `mlstm` (xLSTM 7B's mLSTM), `delta` (a gated delta rule with a decay per channel, the
 recurrence of Kimi Delta Attention without its short convolutions) and `hymba` (Hymba-type parallel heads: attention
 beside `delta`'s recurrence; the one mixer whose step reads a cache). Every mixer keeps a state of fixed size, except
@@ -16,7 +16,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from staticlm.models.mixer_body.modeling_mixer_body import (
+from staticlms.models.mixer_body.modeling_mixer_body import (
     MIXERS,
     NORMS,
     LowRank,
@@ -262,7 +262,7 @@ class ParallelHeads(nn.Module):
     (arXiv 2510.04800): half the heads (rounded down, at least one) are causal softmax attention without positional
     encoding, the rest run `GatedDelta`'s recurrence, both on the same input; the heads are concatenated, normalised
     per head (RMSNorm) and projected. The attention heads keep a key/value cache, so the step grows with position;
-    the decode step reads it from buffers the caller fills (as staticlm's exported Transformer steps do). Not taken
+    the decode step reads it from buffers the caller fills (as staticlms' exported Transformer steps do). Not taken
     from Hymba: its 128 meta tokens (a learned prefix, a change of input as much as of body), its key/value sharing
     between layers and its sliding windows (a window of 1,024 is full attention at our 512 positions)."""
 
@@ -289,7 +289,7 @@ class ParallelHeads(nn.Module):
         return self.out_proj(self.norm(torch.cat([attended, self.delta.recur(x)], dim=-1)))
 
     def step(self, x: torch.Tensor, state: State, shared: Shared) -> tuple[torch.Tensor, State]:
-        from staticlm.backend.onnx import _attend
+        from staticlms.backend.onnx import _attend
 
         q, k, v = (heads(t, self.head_dim)[:, :, None] for t in self.qkv(x).chunk(3, dim=-1))
         new_bias = x.new_zeros(x.shape[0], 1, 1, 1)

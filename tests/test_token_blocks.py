@@ -14,10 +14,10 @@ import pytest
 from datasets import Dataset, List, Value, load_from_disk
 from transformers import BertTokenizer
 
-import staticlm.data
-from staticlm.cli.arguments import DataTrainingArguments, TokenizeArguments
-from staticlm.cli.tokenize import tokenize
-from staticlm.data import (
+import staticlms.data
+from staticlms.cli.arguments import DataTrainingArguments, TokenizeArguments
+from staticlms.cli.tokenize import tokenize
+from staticlms.data import (
     TOKEN_BLOCKS_INFO,
     TOKEN_BLOCKS_VERIFIED,
     DataArguments,
@@ -218,7 +218,7 @@ def test_blocks_of_another_vocabulary_block_size_or_special_tokens_are_refused(
 
 
 def _info(tokenizer: BertTokenizer, blocks: int) -> TokenBlocksInfo:
-    from staticlm.data import vocabulary_sha256
+    from staticlms.data import vocabulary_sha256
 
     return TokenBlocksInfo(
         text_file='a.txt',
@@ -445,7 +445,7 @@ def test_a_verified_directory_is_not_read_again_until_its_files_change(
         read_token_blocks([directory], tokenizer, 4, True, None)
 
 
-def test_staticlm_tokenize_verifies_what_it_writes(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+def test_staticlms_tokenize_verifies_what_it_writes(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     directory = _tokenize(tmp_path, _write_lines(tmp_path / 'a.txt', 30, seed=1), 'a')
     record = json.loads((directory / TOKEN_BLOCKS_VERIFIED).read_text())
     assert record['largest_id'] == max(max(block) for block in _text_blocks(tmp_path / 'a.txt', tokenizer))
@@ -497,7 +497,7 @@ def _write_in_batches(directory: Path, rows: int) -> None:
 def test_compacting_a_directory_keeps_its_rows_and_its_record(
     tmp_path: Path, tokenizer: BertTokenizer, monkeypatch: pytest.MonkeyPatch, verified: bool
 ) -> None:
-    monkeypatch.setattr(staticlm.data, 'BATCH_ROWS', 1000)
+    monkeypatch.setattr(staticlms.data, 'BATCH_ROWS', 1000)
     rows = np.random.default_rng(0).integers(2, V, (2500, 4)).tolist()
     directory = tmp_path / 'old'
     Dataset.from_dict({'input_ids': rows}).save_to_disk(directory, num_shards=2)
@@ -510,7 +510,7 @@ def test_compacting_a_directory_keeps_its_rows_and_its_record(
     with monkeypatch.context() as patch:
         if verified:
             # A valid record is carried over file by file: the blocks are not read again.
-            patch.setattr(staticlm.data, '_largest_id', lambda blocks: pytest.fail('read the blocks again'))
+            patch.setattr(staticlms.data, '_largest_id', lambda blocks: pytest.fail('read the blocks again'))
         kept = compact_token_blocks(str(directory))
     assert _batch_rows(directory) == [[1000, 250], [1000, 250]]
     assert read_token_blocks([str(directory)], tokenizer, 4, True, None)['input_ids'] == rows

@@ -7,9 +7,9 @@ import pytest
 import torch
 from transformers.utils import is_flash_attn_2_available
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA, require_packing_support
-from staticlm.trainer import attention_record
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA, require_packing_support
+from staticlms.trainer import attention_record
 from tests.text_configs import SMALL_RWKV7
 
 V, D = 11, 4
@@ -48,7 +48,7 @@ def test_the_standard_names_reach_the_transformer(given: str | None, runs: str) 
 
 @no_flash_attn
 def test_flash_attention_2_without_the_package_names_the_package_and_the_extra() -> None:
-    with pytest.raises(ImportError, match=r'flash-attn package.*staticlm\[flash-attn\]'):
+    with pytest.raises(ImportError, match=r'flash-attn package.*staticlms\[flash-attn\]'):
         _model('flash_attention_2')
 
 

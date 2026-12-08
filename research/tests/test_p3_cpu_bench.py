@@ -11,10 +11,10 @@ from types import ModuleType
 import numpy as np
 import pytest
 
-from staticlm import StaticLMConfig
-from staticlm.backend.onnx import OnnxBackend
-from staticlm_research.block_sampler import Commit, OnnxDenoiser, ar_generate, block_generate
-from staticlm_research.scaling import SIZE, Size
+from staticlms import StaticLMConfig
+from staticlms.backend.onnx import OnnxBackend
+from staticlms_research.block_sampler import Commit, OnnxDenoiser, ar_generate, block_generate
+from staticlms_research.scaling import SIZE, Size
 from tests.backend.models import V, save_model
 
 for module in ('onnx', 'onnxruntime', 'onnxscript'):

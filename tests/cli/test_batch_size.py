@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from staticlm.cli.train import build_trainer
+from staticlms.cli.train import build_trainer
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 

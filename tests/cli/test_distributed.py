@@ -7,8 +7,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from staticlm.cli.train import build_trainer
-from staticlm.training_args import StaticLMTrainingArguments, per_device_batch_size
+from staticlms.cli.train import build_trainer
+from staticlms.training_args import StaticLMTrainingArguments, per_device_batch_size
 from tests.cli.conftest import Parse
 from tests.cli.distributed_worker import run_workers
 from tests.text_data import FIRST_WORD_ID, write_text
@@ -113,7 +113,7 @@ def test_global_batch_size_rejects_auto_find_batch_size(train_config: dict[str, 
 
 @pytest.mark.skipif(importlib.util.find_spec('deepspeed') is not None, reason='checks the error without DeepSpeed')
 def test_deepspeed_without_the_extra_names_it(tmp_path: Path) -> None:
-    with pytest.raises(ImportError, match=re.escape('staticlm[distributed]')):
+    with pytest.raises(ImportError, match=re.escape('staticlms[distributed]')):
         StaticLMTrainingArguments(
             output_dir=str(tmp_path), use_cpu=True, deepspeed=str(CONFIG_DIR / 'train/ds_config/ds_zero1.json')
         )

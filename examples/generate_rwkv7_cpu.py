@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12,<3.15"
 # dependencies = [
-#     "staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm",
+#     "staticlms[onnx] @ git+https://github.com/iamtatsuki05/StaticLMs",
 # ]
 # ///
 """Export a saved RWKV-7 (`mixer_body`) causal language model to ONNX and run greedy CPU generation.
@@ -24,7 +24,7 @@ import time
 
 import numpy as np
 
-from staticlm import StaticLMTextGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms import StaticLMTextGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('model', help='directory of a saved StaticLMForCausalLM with an RWKV-7 body, with its tokenizer')

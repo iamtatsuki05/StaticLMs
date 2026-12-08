@@ -8,7 +8,7 @@ rows into the input space that layer was trained on."""
 import torch
 from transformers import PreTrainedModel
 
-from staticlm.models.static_lm.modeling_static_lm import StaticLMHeadModel
+from staticlms.models.static_lm.modeling_static_lm import StaticLMHeadModel
 
 INPUT_PART = 'input_embedding.'
 LAYER0_PARTS = ('text_model.layers.0.', 'text_model.h.0.', 'text_model.encoder.layer.0.')

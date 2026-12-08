@@ -6,16 +6,16 @@ same).
     PYTHONPATH=src:research python research/tools/arch3_step_onnx.py [--threads 1 4] [--reps 5] [--output rows.jsonl]
 
 Each model is exported in float32 and with int8 weights in the output layer (`int8-output`) and in every linear
-layer (`int8-linear`), by ONNX Runtime's dynamic quantization. The Llama bodies go through staticlm's own export: the
+layer (`int8-linear`), by ONNX Runtime's dynamic quantization. The Llama bodies go through staticlms' own export: the
 looped body as `loop_body.unrolled`, the plain Llama body of 8 layers whose layers 4-7 hold the tensors of 0-3, so
-that its graph holds each weight once. The N-gram step is staticlm's Llama step with the input layer reading a window
+that its graph holds each weight once. The N-gram step is staticlms' Llama step with the input layer reading a window
 of the two tokens before the new one besides it (`input_ids` `(B, 3)`), which the runner keeps.
 
 Checks: every float graph, fed 66 random tokens one at a time, gives the PyTorch model's logits of the whole sequence
 within 1e-4 (exit 1 otherwise). Counts, from each float graph: multiply-adds per token in the matrices (every MatMul
 or Gemm with a weight runs once per decoded token), the attention's per earlier token, and the bytes of its weights
 (each stored tensor once). Timing as round 2's `mixer_step_onnx.py`: one pass of 512 random tokens from the empty
-cache, a step as `staticlm_research.step_time` defines it (one call of the backend's `logits`), the models, graphs and
+cache, a step as `staticlms_research.step_time` defines it (one call of the backend's `logits`), the models, graphs and
 thread counts interleaved in every round in an order reversed every round, the first round a warm-up; per model,
 graph and threads the median over rounds of the mean step over positions 1-64, 65-272, 448-510 and 1-510, and the
 range over rounds, with the definition and the protocol (`step_time.CONDITIONS`, `reps`).
@@ -33,15 +33,15 @@ import onnx
 import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
-import staticlm_research  # noqa: F401 (registers the looped body)
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend, _cache_names, _DecodeStep, _export, _layer_states
-from staticlm.backend.quantize import _output_layer
-from staticlm_research import input_variants
-from staticlm_research.input_variants import NgramInput
-from staticlm_research.loop_body import unrolled
-from staticlm_research.onnx_step import BLOCK, RANGES, node_count, ort_session
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
+import staticlms_research  # noqa: F401 (registers the looped body)
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.backend.onnx import ONNX_OPSET, OnnxBackend, _cache_names, _DecodeStep, _export, _layer_states
+from staticlms.backend.quantize import _output_layer
+from staticlms_research import input_variants
+from staticlms_research.input_variants import NgramInput
+from staticlms_research.loop_body import unrolled
+from staticlms_research.onnx_step import BLOCK, RANGES, node_count, ort_session
+from staticlms_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
 CONFIGS = Path(__file__).parents[1] / 'config' / 'model'
 LLAMA_S2 = {'hidden_size': 256, 'num_hidden_layers': 4, 'num_attention_heads': 4, 'num_key_value_heads': 4}
@@ -76,7 +76,7 @@ class _Window(torch.nn.Module):
 
 
 def export_window_step(model: StaticLMForCausalLM, path: Path) -> None:
-    """staticlm's Llama decode step of one new token, its `input_ids` the window `(B, 3)` that `_Window` reads."""
+    """staticlms' Llama decode step of one new token, its `input_ids` the window `(B, 3)` that `_Window` reads."""
     inner = model.model.input_embedding
     assert isinstance(inner, NgramInput)
     step = _DecodeStep(model).eval()
@@ -120,7 +120,7 @@ def export_window_step(model: StaticLMForCausalLM, path: Path) -> None:
 
 
 class WindowBackend(OnnxBackend):
-    """staticlm's backend for the N-gram step: it feeds the window of the two tokens before each new one, `vocab_size`
+    """staticlms' backend for the N-gram step: it feeds the window of the two tokens before each new one, `vocab_size`
     for a token before the first."""
 
     def __init__(self, session: Any, vocab_size: int) -> None:
@@ -284,7 +284,7 @@ def main() -> None:
                 float_path = directory / 'model.onnx'
                 export_window_step(model, float_path)
             else:
-                # staticlm's export, which also checks its step against the model's own decode with a cache.
+                # staticlms' export, which also checks its step against the model's own decode with a cache.
                 float_path = _export(unrolled(model) if name == 'llama-loop2' else model, directory, None)
             store_weights_once(float_path)
             graphs = {'float': float_path}

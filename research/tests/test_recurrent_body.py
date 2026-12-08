@@ -6,10 +6,10 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research import RecurrentBody
-from staticlm_research.recurrent_body import RecurrentStep
-from staticlm_research.train import parse_arguments, train
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms_research import RecurrentBody
+from staticlms_research.recurrent_body import RecurrentStep
+from staticlms_research.train import parse_arguments, train
 from tests.text_data import FIRST_WORD_ID
 
 V, D, H = 13, 4, 8

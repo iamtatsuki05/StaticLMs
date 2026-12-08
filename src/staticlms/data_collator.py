@@ -1,4 +1,4 @@
-"""Collators: `causal_lm_collator` for the blocks of `staticlm.data.tokenize_into_blocks`, and the packed collators.
+"""Collators: `causal_lm_collator` for the blocks of `staticlms.data.tokenize_into_blocks`, and the packed collators.
 
 Packing puts whole documents in rows of at most `block_size` tokens, kept apart in attention. Adapted from MIREI's
 `packing.py` (https://github.com/iamtatsuki05/MIREI, MIT License).
@@ -39,7 +39,7 @@ def causal_lm_collator(features: list[Any]) -> dict[str, Any]:
 
 
 class BlockMaskedLMCollator(DataCollatorForLanguageModeling):
-    """`DataCollatorForLanguageModeling` for the blocks of `staticlm.data.tokenize_into_blocks`, without the attention
+    """`DataCollatorForLanguageModeling` for the blocks of `staticlms.data.tokenize_into_blocks`, without the attention
     mask its padding adds when every row is as long as the longest: all ones, it changes no score.
 
     Under `torch.compile`, transformers cannot read a mask's values, so an all-ones mask becomes an attention mask in
@@ -161,7 +161,7 @@ class PackedMaskedLMCollator:
 def unmasked_collator(
     collator: Callable[..., Any],
 ) -> tuple[Callable[..., Any], DataCollatorForLanguageModeling] | None:
-    """For StaticLM's collators of a masked language model (`BlockMaskedLMCollator`, `PackedMaskedLMCollator`), the
+    """For StaticLMs' collators of a masked language model (`BlockMaskedLMCollator`, `PackedMaskedLMCollator`), the
     same collator without masking and the `DataCollatorForLanguageModeling` whose rates `mask_tokens` draws with; None
     for any other collator, which keeps masking as it does.
 

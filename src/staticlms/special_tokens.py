@@ -6,7 +6,7 @@ from typing import NamedTuple
 from transformers import PreTrainedConfig, PreTrainedTokenizerBase
 
 TEXT_START_TOKEN_ID = 'text_start_token_id'
-"""The field of a causal model's config (`config.json`) in which `staticlm train` records the id every training text
+"""The field of a causal model's config (`config.json`) in which `staticlms train` records the id every training text
 began with, or null where the texts began with no special token. A prompt is given the same start (`prompt_start_ids`).
 Not in the generation config, whose unknown fields transformers drops on loading one made from the model's config."""
 

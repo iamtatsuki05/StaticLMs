@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from staticlm_research import glue_wandb
-from staticlm_research.glue import TASKS
+from staticlms_research import glue_wandb
+from staticlms_research.glue import TASKS
 
 
 def write_results(directory: Path, model: str, variant: str, scores: dict[str, float], seeds: int = 2) -> None:

@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from transformers import AutoTokenizer, BertTokenizer, PreTrainedTokenizerBase
 
-from staticlm import StaticLMGenerator, StaticLMTextGenerator
-from staticlm.special_tokens import text_boundary_tokens
+from staticlms import StaticLMGenerator, StaticLMTextGenerator
+from staticlms.special_tokens import text_boundary_tokens
 from tests import text_processors, tokenizer_families
 from tests.backend.models import V, save_model
 from tests.text_data import save_tokenizer
@@ -34,7 +34,7 @@ def model(tmp_path: Path) -> Path:
 
 def _guide(path: Path, prompt: str, max_new_tokens: int, backend: str = 'torch', **settings: Any) -> tuple[Any, str]:
     """The new tokens and the text that the generation guide's tokenizer and `generate` calls give for `prompt`: what
-    `staticlm serve` returned as a choice's text before `StaticLMTextGenerator`."""
+    `staticlms serve` returned as a choice's text before `StaticLMTextGenerator`."""
     tokenizer = AutoTokenizer.from_pretrained(path)
     generator = StaticLMGenerator.from_pretrained(str(path), backend=backend)
     ids = np.array([[tokenizer.cls_token_id, *tokenizer(prompt, add_special_tokens=False)['input_ids']]])

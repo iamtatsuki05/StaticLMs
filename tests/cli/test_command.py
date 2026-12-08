@@ -1,4 +1,4 @@
-"""The `staticlm` command: `staticlm train`, `staticlm eval`, `staticlm serve` and `staticlm schema`."""
+"""The `staticlms` command: `staticlms train`, `staticlms eval`, `staticlms serve` and `staticlms schema`."""
 
 import dataclasses
 import json
@@ -14,9 +14,9 @@ import pytest
 import yaml
 from transformers.training_args import trainer_log_levels
 
-from staticlm.cli import main
-from staticlm.cli.arguments import EVAL_GROUPS, TOKENIZE_GROUPS, TRAIN_GROUPS
-from staticlm.evaluation import EvaluationResult
+from staticlms.cli import main
+from staticlms.cli.arguments import EVAL_GROUPS, TOKENIZE_GROUPS, TRAIN_GROUPS
+from staticlms.evaluation import EvaluationResult
 from tests.cli.test_evaluate import _lm_arguments
 from tests.slow_parquet import REPO_ROOT
 
@@ -38,17 +38,17 @@ def test_the_help_of_train_and_eval_has_a_short_usage_and_a_heading_per_group(
 ) -> None:
     out = _run([command, '--help'], capsys)
 
-    assert out.startswith(f'Usage: staticlm {command} [CONFIG] [--flag value ...]\n')
+    assert out.startswith(f'Usage: staticlms {command} [CONFIG] [--flag value ...]\n')
     assert [line for line in out.splitlines() if line in headings] == headings
     assert re.search(r'^  --seed SEED +\S.*\(default: 42\)$', out, re.MULTILINE)
 
 
 def test_the_help_of_schema_and_of_the_command_name_their_choices(capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(['schema', '--help'], capsys).startswith(
-        'Usage: staticlm schema [-h] {tokenize,train,eval,serve,result}\n'
+        'Usage: staticlms schema [-h] {tokenize,train,eval,serve,result}\n'
     )
     out = _run(['--help'], capsys)
-    assert out.startswith('Usage: staticlm [-h] COMMAND ...\n')
+    assert out.startswith('Usage: staticlms [-h] COMMAND ...\n')
     assert re.findall(r'^ {4}(\S+)', out, re.MULTILINE) == ['tokenize', 'train', 'eval', 'serve', 'schema']
 
 
@@ -97,7 +97,7 @@ def test_the_schema_of_a_config_file_describes_every_argument_and_checks_the_bun
 def test_the_schema_of_the_result_describes_every_field_and_checks_a_result(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from staticlm.cli.evaluate import evaluate
+    from staticlms.cli.evaluate import evaluate
 
     schema = _schema('result', capsys)
 
@@ -123,8 +123,9 @@ def test_a_flag_before_the_command_is_an_error_that_says_where_flags_go(
     with pytest.raises(SystemExit) as exit_info:
         main(argv)
     assert exit_info.value.code == 2
-    assert f'staticlm: error: {argv[0]}: flags go after the command: staticlm COMMAND [CONFIG] [--flag value ...]' in (
-        capsys.readouterr().err
+    assert (
+        f'staticlms: error: {argv[0]}: flags go after the command: staticlms COMMAND [CONFIG] [--flag value ...]'
+        in (capsys.readouterr().err)
     )
 
 
@@ -133,13 +134,13 @@ def test_a_flag_before_the_command_is_an_error_that_says_where_flags_go(
     [
         (
             ['schema'],
-            'staticlm schema: error: the following arguments are required: {tokenize,train,eval,serve,result}',
+            'staticlms schema: error: the following arguments are required: {tokenize,train,eval,serve,result}',
         ),
         (
             ['schema', 'training'],
-            "staticlm schema: error: argument {tokenize,train,eval,serve,result}: invalid choice: 'training'",
+            "staticlms schema: error: argument {tokenize,train,eval,serve,result}: invalid choice: 'training'",
         ),
-        (['schema', 'train', 'extra'], 'staticlm schema: error: unrecognized arguments: extra'),
+        (['schema', 'train', 'extra'], 'staticlms schema: error: unrecognized arguments: extra'),
     ],
 )
 def test_an_error_of_schema_names_its_choices_and_shows_its_usage(
@@ -149,7 +150,7 @@ def test_an_error_of_schema_names_its_choices_and_shows_its_usage(
         main(argv)
     assert exit_info.value.code == 2
     err = capsys.readouterr().err
-    assert err.startswith('Usage: staticlm schema [-h] {tokenize,train,eval,serve,result}\n')
+    assert err.startswith('Usage: staticlms schema [-h] {tokenize,train,eval,serve,result}\n')
     assert expected in err
 
 
@@ -176,9 +177,9 @@ def test_the_help_shows_no_default_for_a_required_argument_or_a_no_flag(capsys: 
     assert _entry(train, '--remove_unused_columns').endswith('(default: True)')
 
 
-def test_staticlm_is_the_only_command() -> None:
+def test_staticlms_is_the_only_command() -> None:
     pyproject = tomllib.loads((REPO_ROOT / 'pyproject.toml').read_text())
-    assert pyproject['project']['scripts'] == {'staticlm': 'staticlm.cli:main'}
+    assert pyproject['project']['scripts'] == {'staticlms': 'staticlms.cli:main'}
 
 
 def test_eval_takes_the_log_levels_of_transformers(capsys: pytest.CaptureFixture[str]) -> None:
@@ -197,7 +198,7 @@ def test_no_file_names_the_removed_commands() -> None:
             (part.startswith('.') and part != '.github') or part in skipped
             for part in path.relative_to(REPO_ROOT).parts
         )
-        and re.search(r'staticlm-(train|eval)\b', path.read_text(errors='replace'))
+        and re.search(r'staticlms-(train|eval)\b', path.read_text(errors='replace'))
     ]
     assert named == []
 
@@ -210,8 +211,8 @@ def test_eval_logs_at_its_log_level(tmp_path: Path, flags: list[str], logged: bo
         *('--output_file', args.output_file, '--max_eval_samples', '5', '--bootstrap_samples', '50', *flags),
     ]
     # A separate process: the command configures the root logger, which must not leak into other tests.
-    code = f'from staticlm.cli import main; main({argv!r})'
+    code = f'from staticlms.cli import main; main({argv!r})'
     run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_blocks'] == 5
-    assert (' - INFO - staticlm.cli.evaluate - {"ce": ' in run.stdout) is logged
+    assert (' - INFO - staticlms.cli.evaluate - {"ce": ' in run.stdout) is logged

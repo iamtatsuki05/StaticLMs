@@ -1,14 +1,14 @@
 """The grids of the scaling paper (P1) and the fit of its learning rate against model size.
 
-    python -m staticlm_research.scaling grid lr_sweep > p1_lr.yaml        # pilot P1: 5 learning rates per size
-    python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json > p1_d0.706.yaml
-    python -m staticlm_research.scaling fit TABLE.csv --budget 0.353 > fit.json
-    python -m staticlm_research.scaling grid column --budget 0.706 --lr_fit fit.json --families trained factored \
+    python -m staticlms_research.scaling grid lr_sweep > p1_lr.yaml        # pilot P1: 5 learning rates per size
+    python -m staticlms_research.scaling grid column --budget 0.706 --lr_fit fit.json > p1_d0.706.yaml
+    python -m staticlms_research.scaling fit TABLE.csv --budget 0.353 > fit.json
+    python -m staticlms_research.scaling grid column --budget 0.706 --lr_fit fit.json --families trained factored \
         --seeds 0 1 2 > p1_controls.yaml                                 # control families (FAMILIES)
-    python -m staticlm_research.scaling grid ablation --lr_fit fit.json --seeds 0 1 2 > p1_ablation.yaml
-    python -m staticlm_research.scaling grid objective --seeds 0 1 2 > p1_objectives.yaml   # next-chunk loss, MEAP
-    python -m staticlm_research.scaling grid canary --families trained tied > canary.yaml   # 300 steps at S2
-    python -m staticlm_research.scaling grid flagship --lr_fit fit.json --families twin --sizes S2 --gpus 1 > flag.yaml
+    python -m staticlms_research.scaling grid ablation --lr_fit fit.json --seeds 0 1 2 > p1_ablation.yaml
+    python -m staticlms_research.scaling grid objective --seeds 0 1 2 > p1_objectives.yaml   # next-chunk loss, MEAP
+    python -m staticlms_research.scaling grid canary --families trained tied > canary.yaml   # 300 steps at S2
+    python -m staticlms_research.scaling grid flagship --lr_fit fit.json --families twin --sizes S2 --gpus 1 > flag.yaml
 
 The rules come from the P1 design (sections 2.1-2.5), with the decisions taken since: eight bodies with head
 dimension 64 and d_model / n_layer = 64, the lfm2 body (decided 2026-12-03; the Llama body is an ablation); seven data
@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from staticlm_research.scored_steps import first_step_for
+from staticlms_research.scored_steps import first_step_for
 
 VOCAB, CONTEXT, STATIC_DIM, SMALL_DIM = 29528, 512, 256, 64
 BATCH = 128
@@ -56,7 +56,7 @@ BUDGETS = {
 tokens. Which directories a run reads follows from their block counts (`train_files`), not from this number."""
 LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
 BLOCKS = 'data/token_blocks/fineweb_{}'
-"""Token block directories (`staticlm tokenize`) of the sample/10BT files, relative to the run root."""
+"""Token block directories (`staticlms tokenize`) of the sample/10BT files, relative to the run root."""
 TOKEN_BLOCKS = json.loads((Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks.json').read_text())
 """The training directories in the order a run reads them, with their blocks of 512, from the token check's manifest
 (its SHA-256 recorded beside them): sample/10BT's files (007 is held out; its first blocks are the dev set), then 60
@@ -78,7 +78,7 @@ FLAGSHIP_TABLE = Path(__file__).parents[1] / 'config' / 'grid' / 'token_blocks_f
 class Tokenisation:
     """The token directories of one tokenizer: their names (run-root relative, `{}` the FineWeb file's label, `007`
     the held-out file) and the table of their blocks of 512 in reading order (as `TOKEN_BLOCKS`). Runs of one
-    tokenisation read only its directories, and `staticlm train` stops at a directory cut by another tokenizer."""
+    tokenisation read only its directories, and `staticlms train` stops at a directory cut by another tokenizer."""
 
     blocks: str
     manifest: Path
@@ -164,7 +164,7 @@ out of memory at 64, so every size and both families take 32 per pass, one split
 
 
 LFM2_TYPES = ('lfm2', 'lfm2_norope', 'lfm2_sinusoidal')
-"""The lfm2 body and its position variants (`staticlm_research.position_bodies`), a model config per size each."""
+"""The lfm2 body and its position variants (`staticlms_research.position_bodies`), a model config per size each."""
 BODIES = ('lfm2', 'llama', 'rwkv7')
 """The bodies of the ladder. `lfm2` (the decision of 2026-12-03): LFM2's gated short convolutions (kernel 3) and full
 attention, alternating from a convolution, SwiGLU FFN, its width chosen so that the body holds as many parameters as
@@ -179,16 +179,16 @@ ARCH2_BODIES: dict[str, tuple[Callable[[int], list[str]], str]] = {
     'mlstm': (lambda layers: ['mlstm'] * layers, 'swiglu'),
     'hymba': (lambda layers: ['hymba'] * layers, 'swiglu'),
 }
-"""The bodies of the round-2 exploration (`p1-arch-exploration-2.md`), `staticlm_research.mixer_body` with these
+"""The bodies of the round-2 exploration (`p1-arch-exploration-2.md`), `staticlms_research.mixer_body` with these
 mixers by depth and this FFN, at the Llama body's count: `cd` our own (LFM2's alternation, a gated delta rule in
 place of attention), `rwkv7` RWKV-7, `mlstm` xLSTM's mLSTM block, `hymba` attention and delta-rule heads in parallel.
 Bodies of families; `rwkv7` is also a recipe's (`BODIES`)."""
 ARCH2_CONFIG = 'research/config/model/arch2/lm_{body}_{{size}}.json'
 ARCH2_PROBE_KERNELS = {'llama-conv4': 4, 'llama-conv1': 1}
 """The probe bodies of round 2 and their kernels: the Llama body after one residual causal convolution of its inputs
-(`staticlm_research.front_conv`), of kernel 4, and of kernel 1 as the control that sees no neighbour."""
+(`staticlms_research.front_conv`), of kernel 4, and of kernel 1 as the control that sees no neighbour."""
 ARCH3_LOOPS = 2
-"""Passes of the round-3 looped body (`staticlm_research.loop_body`); `llama-deep2` is its unshared twin of equal
+"""Passes of the round-3 looped body (`staticlms_research.loop_body`); `llama-deep2` is its unshared twin of equal
 compute, the Llama body with `ARCH3_LOOPS` times the layers."""
 ARCH3_LOOP_CONFIG = 'research/config/model/arch3/lm_llama_loop2.json'
 NGRAM_ROWS = 262139
@@ -233,7 +233,7 @@ class Size:
 
     def body(self, body: str = 'lfm2') -> int:
         """N_body: the blocks and the final norm, no token table; no body has position weights. `lstm` is the
-        recurrent body of the ablations (`staticlm_research.recurrent_body`): `lstm_layers()` pre-norm LSTM layers
+        recurrent body of the ablations (`staticlms_research.recurrent_body`): `lstm_layers()` pre-norm LSTM layers
         and a final LayerNorm."""
         d = self.d_model
         if body in ('llama', 'llama-loop2'):  # the looped body runs the same weights again
@@ -243,19 +243,19 @@ class Size:
         if body == 'lstm':
             return self.lstm_layers() * self._lstm_layer() + 2 * d
         if body in ARCH2_PROBE_KERNELS:
-            # The Llama body and the depthwise convolution's kernel and bias (`staticlm_research.front_conv`).
+            # The Llama body and the depthwise convolution's kernel and bias (`staticlms_research.front_conv`).
             return self.body('llama') + d * ARCH2_PROBE_KERNELS[body] + d
         if body in ARCH2_BODIES:
-            from staticlm.models.mixer_body import MixerBodyConfig
-            from staticlm_research.mixer_body import body_parameters
+            from staticlms.models.mixer_body import MixerBodyConfig
+            from staticlms_research.mixer_body import body_parameters
 
             return body_parameters(MixerBodyConfig(**self.arch2_text_config(body)))
         return self._lfm2_body(self.lfm2_intermediate())
 
     def arch2_text_config(self, body: str) -> dict[str, Any]:
-        """The `text_config` of a round-2 body (`ARCH2_BODIES`, `staticlm_research.mixer_body`) at this size: its
+        """The `text_config` of a round-2 body (`ARCH2_BODIES`, `staticlms_research.mixer_body`) at this size: its
         mixers, and the FFN width whose body comes nearest the Llama body's count."""
-        from staticlm_research.mixer_body import matched_intermediate
+        from staticlms_research.mixer_body import matched_intermediate
 
         mixers, ffn = ARCH2_BODIES[body]
         config = {'mixers': mixers(self.n_layer), 'hidden_size': self.d_model, 'ffn': ffn}
@@ -335,7 +335,7 @@ class Size:
     def lfm2_config(self, model_type: str = 'lfm2') -> dict[str, Any]:
         """The StaticLM model config of the lfm2 body at this size (`packing` stays off: LFM2's convolution reads
         across a packed row's document boundary), or of one of its position variants (`lfm2_norope`,
-        `lfm2_sinusoidal` of `staticlm_research.position_bodies`)."""
+        `lfm2_sinusoidal` of `staticlms_research.position_bodies`)."""
         return {
             'model_type': 'static_lm',
             'vocab_size': VOCAB,
@@ -380,7 +380,7 @@ class Layer:
 
 NORMPERM_TABLE = 'data/static_tables/potion-base-8M-normperm20-s0'
 """The norm-stratified permuted table (run-root relative): potion-base-8M at `STATIC_REVISION`, its rows permuted
-within 20 strata of row length with seed 0, written by `python -m staticlm_research.stratified_table`."""
+within 20 strata of row length with seed 0, written by `python -m staticlms_research.stratified_table`."""
 STATIC_REVISION = '--static_model_revision bf8b056651a2c21b8d2565580b8569da283cab23'
 """The revision of minishlab/potion-base-8M (the table of research/config/grid/base.yaml) that every finished run
 loaded. A family whose input names a table of its own, a local directory, takes none."""
@@ -395,7 +395,7 @@ POTION_2M = (
 class Table:
     """A frozen static table StaticLM reads: a model2vec model at a commit, with the rows a run holds (`vocab`, one per
     token of the tokenizer it trains with) and their width, the tokenizer when it is not the model's own (the table is
-    then cut to its tokens, `staticlm train --tokenizer_name_or_path`), and the tokenisation of the token directories
+    then cut to its tokens, `staticlms train --tokenizer_name_or_path`), and the tokenisation of the token directories
     the run reads (`TOKENISATIONS`)."""
 
     model: str
@@ -463,7 +463,7 @@ INPUTS = {
         lambda d, v, w: v * SMALL_DIM + (w + SMALL_DIM + 2 * NGRAM_WIDTH + 1) * d,
     ),
 }
-"""Input layers by label: a mode of staticlm or `staticlm_research.input_variants`, or one with a table of its own."""
+"""Input layers by label: a mode of staticlms or `staticlms_research.input_variants`, or one with a table of its own."""
 
 OUTPUTS = {
     'learned': Layer('output_embedding=learned', lambda d, v, w: d * v + v),
@@ -485,7 +485,7 @@ class Family:
     """A model family of the grid: its input and output layers, the family whose fitted rate law it reads (its own
     name when it has a sweep of its own), and, for a body other than the recipe's, the body and the model config
     (relative to the recipe's checkout, `{size}` the size's name). `objective` holds the training flags of a
-    training-only objective (`staticlm_research.objectives`), which leaves the saved model the family's plain model.
+    training-only objective (`staticlms_research.objectives`), which leaves the saved model the family's plain model.
     `note` says how the family departs from what its name promises; the export writes it beside each of its runs.
     `rate_at` names the family whose trained count the law is read at, when not the family's own (the recipe's
     StaticLM for families that must train at StaticLM's rate). `start` holds the training flags of where the run
@@ -696,7 +696,7 @@ BODY_DEFAULTS = {
 """Per body: the model config (run-root relative; `{size}` is the size's name) and the `text_config_overrides` of a
 size (`{d}`, `{layers}`, `{heads}`, `{ffn}` = round(8d/3), `{lstm_layers}`, `{deep_layers}` = `ARCH3_LOOPS` x
 layers); `lstm` is a family's body only, not a recipe's; the lfm2 sizes have a config file each
-(`python -m staticlm_research.scaling configs`)."""
+(`python -m staticlms_research.scaling configs`)."""
 RECIPE_DEFAULTS = {body: BODY_DEFAULTS[body] for body in BODIES} | {
     'rwkv7': (BODY_DEFAULTS['rwkv7'][0], 'rwkv7_kernel=fla')
 }
@@ -1652,7 +1652,7 @@ def fit_family_lr(
 
 def fit_lr(rows: list[dict[str, str]], budget: str = '0.353') -> dict[str, Any]:
     """Per family, the best rate of each size's sweep and the line `log LR* = intercept + slope log N_trainable`
-    through them, from the rows of `staticlm_research.export` (`run`, `learning_rate`, `dev_ce`,
+    through them, from the rows of `staticlms_research.export` (`run`, `learning_rate`, `dev_ce`,
     `params_trainable` and the recipe columns) of the runs of one `lr_sweep_grid(budget, recipe)`.
 
     Raises:
@@ -1945,7 +1945,7 @@ def main(argv: list[str] | None = None) -> None:
     budget = '' if args.kind in ('canary', 'ablation', 'objective', 'flagship') else f' --budget {args.budget}'
     donor = f' --donor {args.donor}' if args.donor else ''
     split = f' --gpus {gpus}' if args.kind == 'flagship' else ''
-    print(f'# Written by python -m staticlm_research.scaling grid {args.kind}{budget}{donor}{split} {recipe}')
+    print(f'# Written by python -m staticlms_research.scaling grid {args.kind}{budget}{donor}{split} {recipe}')
     print(f'# families {" ".join(out["axes"]["family"])}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 

@@ -1,5 +1,5 @@
-"""`staticlm tokenize`: pre-tokenize a text file into fixed-length Arrow token blocks for `train_blocks` and
-`validation_blocks` in `staticlm train` and `staticlm eval`."""
+"""`staticlms tokenize`: pre-tokenize a text file into fixed-length Arrow token blocks for `train_blocks` and
+`validation_blocks` in `staticlms train` and `staticlms eval`."""
 
 import logging
 from pathlib import Path
@@ -8,8 +8,8 @@ from datasets import Dataset
 from huggingface_hub import HfFileSystem
 from transformers import AutoTokenizer
 
-from staticlm.cli.arguments import TokenizeArguments
-from staticlm.data import (
+from staticlms.cli.arguments import TokenizeArguments
+from staticlms.data import (
     DataArguments,
     TokenBlocksInfo,
     load_raw_dataset,
@@ -41,7 +41,7 @@ def tokenize(args: TokenizeArguments) -> TokenBlocksInfo:
     """Tokenize all of `args.text_file` into fixed-length blocks and save them to `args.output_dir`
     (`save_token_blocks`).
 
-    Uses the same whole-file tokenization pipeline as `validation_file` in `staticlm train`, storing all intermediate
+    Uses the same whole-file tokenization pipeline as `validation_file` in `staticlms train`, storing all intermediate
     and Hub downloads under `args.cache_dir`.
 
     Returns:
@@ -49,11 +49,11 @@ def tokenize(args: TokenizeArguments) -> TokenBlocksInfo:
     """
     output_dir = Path(args.output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
-        raise FileExistsError(f'{output_dir} is not empty; staticlm tokenize writes a new token block directory')
+        raise FileExistsError(f'{output_dir} is not empty; staticlms tokenize writes a new token block directory')
     tokenizer = AutoTokenizer.from_pretrained(
         args.static_model_name_or_path, revision=args.static_model_revision, cache_dir=Path(args.cache_dir) / 'hub'
     )
-    # A validation_file is read whole, as staticlm train reads a train_file when a validation_file is named.
+    # A validation_file is read whole, as staticlms train reads a train_file when a validation_file is named.
     data_args = DataArguments(
         validation_file=_local_file(args.text_file, args.cache_dir),
         keep_linebreaks=args.keep_linebreaks,

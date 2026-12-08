@@ -1,13 +1,13 @@
 """Collect the finished runs of a run root into one CSV table for a paper's figure scripts.
 
-    python -m staticlm_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']
+    python -m staticlms_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']
 
 reads every `RUN_ROOT/outputs/<run>/` that matches `--runs` and has `eval.json` and writes
 `PAPER_DIR/data/<name>.csv`, one row per run: its family in the grid's run names (`family`, with the family's
-`family_note` of `staticlm_research.scaling.FAMILIES`), the run's flags that set its shape and recipe, its parameters by part
+`family_note` of `staticlms_research.scaling.FAMILIES`), the run's flags that set its shape and recipe, its parameters by part
 (read from the saved weights), tokens seen, training time and rate, peak GPU memory, GPU, dev CE, every downstream
 score (`downstream*.json`, columns `<task>_<shots>shot/<metric>`), every analysis run on the saved model
-(`analysis_*.json` of `staticlm_research.analyses`, columns `<analysis>/<metric>`), the W&B run id, and the Slurm jobs and code
+(`analysis_*.json` of `staticlms_research.analyses`, columns `<analysis>/<metric>`), the W&B run id, and the Slurm jobs and code
 commits of all its jobs. A run split into jobs by `max_train_hours` counts the training time and the rate over all
 of them.
 
@@ -27,7 +27,7 @@ from typing import Any
 
 from safetensors import safe_open
 
-from staticlm_research.scaling import FAMILIES
+from staticlms_research.scaling import FAMILIES
 
 FLAGS = (
     'text_config_overrides',
@@ -60,7 +60,7 @@ FIXED = ('.positions.table', '.wpe.table')
 """Saved buffers that are neither trained nor a static table: the fixed sinusoids of `lfm2_sinusoidal` and
 `gpt2_sinusoidal`."""
 RUN_FAMILY = re.compile(r'_(?P<family>[a-z0-9-]+)_S[0-9]+_')
-"""The family label in a grid run's name (`staticlm_research.scaling`)."""
+"""The family label in a grid run's name (`staticlms_research.scaling`)."""
 
 
 def parameters_by_part(weights: Path) -> dict[str, int]:
@@ -117,7 +117,7 @@ def downstream_scores(out: Path) -> dict[str, float]:
 
 
 def analysis_metrics(out: Path) -> dict[str, Any]:
-    """The metrics of the analyses run on the saved model (`staticlm_research.analyses`), and beside them the
+    """The metrics of the analyses run on the saved model (`staticlms_research.analyses`), and beside them the
     conditions each was measured under (`<analysis>/conditions/<name>`: the CPU, the CPUs it could use, the load, the
     versions, the protocol), so that times from different machines or protocols do not pass for one column; one that
     does not apply to the run has none."""
@@ -237,7 +237,7 @@ def run_summary_row(out: Path) -> dict[str, Any]:
 
 def characters_columns(out: Path, characters: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """`bits_per_character`, `scored_characters` and `vocab_sha256` of a run, from the one count
-    (`staticlm_research.characters`) made with the run's tokenizer on the blocks its `eval.json` scored.
+    (`staticlms_research.characters`) made with the run's tokenizer on the blocks its `eval.json` scored.
 
     Raises:
         ValueError: Not exactly one such count.
@@ -245,8 +245,8 @@ def characters_columns(out: Path, characters: Sequence[dict[str, Any]]) -> dict[
     # Imported here: they load transformers and datasets, which a table without the column does not need.
     from transformers import AutoTokenizer
 
-    from staticlm.data import vocabulary_sha256
-    from staticlm_research.characters import bits_per_character, scored_on
+    from staticlms.data import vocabulary_sha256
+    from staticlms_research.characters import bits_per_character, scored_on
 
     vocabulary = vocabulary_sha256(AutoTokenizer.from_pretrained(out))
     evaluation = json.loads((out / 'eval.json').read_text())
@@ -264,7 +264,7 @@ def characters_columns(out: Path, characters: Sequence[dict[str, Any]]) -> dict[
 
 
 def export(root: Path, paper_dir: Path, name: str, runs: str = '*', characters: Sequence[dict[str, Any]] = ()) -> Path:
-    """Write the table and return its path; with `characters` (counts of `staticlm_research.characters`, one per
+    """Write the table and return its path; with `characters` (counts of `staticlms_research.characters`, one per
     tokenizer), the columns of `characters_columns` too. Raises if no finished run matches."""
     outputs = sorted(out for out in (root / 'outputs').glob(runs) if (out / 'eval.json').is_file())
     if not outputs:
@@ -292,7 +292,7 @@ def main() -> None:
         type=Path,
         nargs='+',
         default=[],
-        help='Character counts (python -m staticlm_research.characters), one per tokenizer: adds bits_per_character.',
+        help='Character counts (python -m staticlms_research.characters), one per tokenizer: adds bits_per_character.',
     )
     args = parser.parse_args()
     characters = [json.loads(path.read_text()) for path in args.characters]

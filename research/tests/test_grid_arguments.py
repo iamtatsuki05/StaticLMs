@@ -1,7 +1,7 @@
 """The arguments every run of the research grids trains with, after the library's defaults are applied, and those of
 the evaluation configs the run roots score with, held against `data/grid_arguments.jsonl`.
 
-A default of staticlm or transformers that changes moves these arguments without a line of the grids changing; this
+A default of staticlms or transformers that changes moves these arguments without a line of the grids changing; this
 test then fails and names the runs and arguments that moved. A change meant to move them (a new grid, a changed
 recipe) writes the file again, and its diff shows what moved:
 
@@ -25,13 +25,13 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm.cli.arguments import parse_arguments as staticlm_parse
-from staticlm.cli.arguments import parse_eval_arguments
-from staticlm_research import block_grid, encoder_grid, scaling
-from staticlm_research.evaluate import parse_arguments as research_eval_parse
-from staticlm_research.scaling import STATIC_REVISION
-from staticlm_research.sweep import expand
-from staticlm_research.train import parse_arguments as research_parse
+from staticlms.cli.arguments import parse_arguments as staticlms_parse
+from staticlms.cli.arguments import parse_eval_arguments
+from staticlms_research import block_grid, encoder_grid, scaling
+from staticlms_research.evaluate import parse_arguments as research_eval_parse
+from staticlms_research.scaling import STATIC_REVISION
+from staticlms_research.sweep import expand
+from staticlms_research.train import parse_arguments as research_parse
 
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = Path(__file__).parent / 'data' / 'grid_arguments.jsonl'
@@ -109,12 +109,12 @@ def resolved_arguments(scratch: Path) -> dict[str, dict[str, Any]]:
     out = {}
     for name, grid in _grids(scratch / 'fit.json'):
         for run in expand(grid):
-            parse = research_parse if run.entry == 'research' else staticlm_parse
+            parse = research_parse if run.entry == 'research' else staticlms_parse
             config = ROOT / run.train_config.removeprefix('code/')
             groups = parse([str(config), *run.flags.split()])
             out[f'{name}/{run.name}'] = _resolved(tuple(groups), ('model', 'data', 'training'))
     for path in sorted((ROOT / 'examples' / 'config' / 'eval').glob('*.yaml')):
-        out[f'staticlm eval/{path.name}'] = _resolved(parse_eval_arguments([str(path)]), ('eval', 'data'))
+        out[f'staticlms eval/{path.name}'] = _resolved(parse_eval_arguments([str(path)]), ('eval', 'data'))
         out[f'research evaluate/{path.name}'] = _resolved(research_eval_parse([str(path)]), ('eval', 'data'))
     for path in sorted((ROOT / 'research' / 'config' / 'eval').glob('*.yaml')):
         out[f'research evaluate/research/{path.name}'] = _resolved(research_eval_parse([str(path)]), ('eval', 'data'))
@@ -164,7 +164,7 @@ def on_a_gpu_node(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures('on_a_gpu_node')
 def test_a_run_that_reads_a_local_table_pins_no_revision(tmp_path: Path) -> None:
-    """staticlm refuses a revision with a local directory, so such a run would stop when it loads the table."""
+    """staticlms refuses a revision with a local directory, so such a run would stop when it loads the table."""
     models = [groups['model'] for groups in resolved_arguments(tmp_path).values() if 'model' in groups]
     hub = {m['static_model_revision'] for m in models if m['static_model_name_or_path'] == 'minishlab/potion-base-8M'}
     local = {m['static_model_revision'] for m in models if m['static_model_name_or_path'].startswith('data/')}

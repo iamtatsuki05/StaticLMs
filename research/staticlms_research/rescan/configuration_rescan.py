@@ -1,8 +1,8 @@
 from huggingface_hub.dataclasses import strict
 from transformers import PreTrainedConfig
 
-from staticlm_research.backbones import Backbone
-from staticlm_research.rescan.conditioning import Conditioning
+from staticlms_research.backbones import Backbone
+from staticlms_research.rescan.conditioning import Conditioning
 
 
 @strict
@@ -34,7 +34,7 @@ class ReScanConfig(PreTrainedConfig):
     backbone: str = Backbone.TRANSFORMER.value
     conditioning: str = Conditioning.RESIDUAL.value
 
-    def validate_staticlm(self) -> None:
+    def validate_static_lm(self) -> None:
         """Reject values the decoder cannot be built from."""
         Backbone(self.backbone)
         Conditioning(self.conditioning)

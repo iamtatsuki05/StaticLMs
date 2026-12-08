@@ -2,7 +2,7 @@
 # and a warmup-stable-decay (WSD) learning-rate schedule on WikiText-103.
 # Matches the model size and token budget of the preliminary prototype (`sd.py --mode direct --in_table learned`),
 # except for the WSD schedule and Trainer AdamW skipping weight decay on biases and LayerNorm weights (pass
-# `--decay_all_parameters true` via `staticlm_research.train` to decay every parameter; see research/README.md).
+# `--decay_all_parameters true` via `staticlms_research.train` to decay every parameter; see research/README.md).
 # To train a deeper model, pass `--text_config_overrides n_layer=8` (the prototype tested 0, 1, 2, 4, and 8 layers).
 # To train longer, scale `max_steps` and `lr_scheduler_kwargs.num_decay_steps` together.
 config_name: examples/config/model/lm_baseline.json

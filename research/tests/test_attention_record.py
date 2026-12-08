@@ -1,12 +1,12 @@
-"""What a run records of its attention for the research bodies (`staticlm.trainer.attention_record`)."""
+"""What a run records of its attention for the research bodies (`staticlms.trainer.attention_record`)."""
 
 import pytest
 import torch
 from transformers import AutoConfig
 
-import staticlm_research  # noqa: F401  (registers the research bodies)
-from staticlm import StaticLMForCausalLM
-from staticlm.trainer import attention_record
+import staticlms_research  # noqa: F401  (registers the research bodies)
+from staticlms import StaticLMForCausalLM
+from staticlms.trainer import attention_record
 
 CONFIGS = 'research/config/model'
 

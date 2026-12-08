@@ -20,8 +20,8 @@ import psutil
 import yaml
 from transformers import AutoTokenizer
 
-from staticlm.cli.train import read_exclude_ids
-from staticlm.sources import SourceStream, build_sources
+from staticlms.cli.train import read_exclude_ids
+from staticlms.sources import SourceStream, build_sources
 
 STATIC = 'minishlab/potion-base-8M'
 STATIC_REVISION = 'bf8b056651a2c21b8d2565580b8569da283cab23'

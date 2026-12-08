@@ -1,6 +1,6 @@
-"""`python -m staticlm_research.evaluate [CONFIG] [--flag value ...]`: `staticlm eval` for the research models.
+"""`python -m staticlms_research.evaluate [CONFIG] [--flag value ...]`: `staticlms eval` for the research models.
 
-Scores what `staticlm eval` scores, plus `ReScanDecoder`, `SpanLM` and a masked language model (`StaticLMForMaskedLM`),
+Scores what `staticlms eval` scores, plus `ReScanDecoder`, `SpanLM` and a masked language model (`StaticLMForMaskedLM`),
 with `ResearchEvalArguments`.
 """
 
@@ -10,34 +10,34 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoConfig, AutoTokenizer, DataCollatorForLanguageModeling
 
-from staticlm.cli import evaluate as run
-from staticlm.cli import set_up_logging
-from staticlm.cli.arguments import (
+from staticlms.cli import evaluate as run
+from staticlms.cli import set_up_logging
+from staticlms.cli.arguments import (
     EVAL_GROUPS,
     GENERATION_ARGUMENTS,
     ArgumentsError,
     eval_log_level,
     parse_eval_arguments,
 )
-from staticlm.data import DataArguments, resolve_block_size
-from staticlm.evaluation import EvaluationResult, PerBlockMetrics, Rows, evaluate_language_model
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm_research import input_variants
-from staticlm_research.eval_metrics import (
+from staticlms.data import DataArguments, resolve_block_size
+from staticlms.evaluation import EvaluationResult, PerBlockMetrics, Rows, evaluate_language_model
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms_research import input_variants
+from staticlms_research.eval_metrics import (
     ResearchEvalArguments,
     flow_generation,
     rescan_metrics,
     span_metrics,
 )
-from staticlm_research.rescan.modeling_rescan import ReScanDecoder
-from staticlm_research.span_lm.modeling_span_lm import SpanLM
-from staticlm_research.train import check_whole_spans
+from staticlms_research.rescan.modeling_rescan import ReScanDecoder
+from staticlms_research.span_lm.modeling_span_lm import SpanLM
+from staticlms_research.train import check_whole_spans
 
 GENERATORS: run.Generators = {**run.GENERATORS, SpanLM: flow_generation}
 
 
 def parse_arguments(argv: list[str]) -> tuple[ResearchEvalArguments, DataArguments]:
-    """`staticlm.cli.arguments.parse_eval_arguments` with `ResearchEvalArguments`, whose `flow_steps` also needs
+    """`staticlms.cli.arguments.parse_eval_arguments` with `ResearchEvalArguments`, whose `flow_steps` also needs
     `evaluator_name_or_path`."""
     args, data_args = parse_eval_arguments(
         argv, EVAL_GROUPS | {'eval': ResearchEvalArguments}, (*GENERATION_ARGUMENTS, 'flow_steps')
@@ -83,7 +83,7 @@ def masked_lm_metrics(
 
 def evaluate_masked_lm(args: ResearchEvalArguments, data_args: DataArguments) -> EvaluationResult:
     """Score a masked language model on the first blocks of the validation data with a fixed mask
-    (`masked_lm_metrics`), and write the result as `staticlm eval` does."""
+    (`masked_lm_metrics`), and write the result as `staticlms eval` does."""
     check_decoder_options(args)
     if args.backend is not None or args.evaluator_name_or_path is not None or data_args.packing:
         raise ValueError(
@@ -112,7 +112,7 @@ def evaluate_masked_lm(args: ResearchEvalArguments, data_args: DataArguments) ->
 
 
 def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> EvaluationResult:
-    """`staticlm.cli.evaluate.evaluate`, also for `ReScanDecoder`, `SpanLM` and `StaticLMForMaskedLM`."""
+    """`staticlms.cli.evaluate.evaluate`, also for `ReScanDecoder`, `SpanLM` and `StaticLMForMaskedLM`."""
     if 'StaticLMForMaskedLM' in (AutoConfig.from_pretrained(args.model_name_or_path).architectures or []):
         return evaluate_masked_lm(args, data_args)
 
@@ -131,13 +131,13 @@ def evaluate(args: ResearchEvalArguments, data_args: DataArguments) -> Evaluatio
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Evaluate from a flat YAML, JSON or TOML file plus flags, as `staticlm eval` does."""
+    """Evaluate from a flat YAML, JSON or TOML file plus flags, as `staticlms eval` does."""
     input_variants.register()
     try:
         args, data_args = parse_arguments(sys.argv[1:] if argv is None else argv)
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
-    set_up_logging(eval_log_level(args), ('staticlm', 'staticlm_research'))
+    set_up_logging(eval_log_level(args), ('staticlms', 'staticlms_research'))
     evaluate(args, data_args)
 
 

@@ -10,20 +10,20 @@ from safetensors import safe_open
 from transformers import PreTrainedConfig
 
 if TYPE_CHECKING:
-    from staticlm.models.static_lm import modeling_static_lm
-    from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-    from staticlm.models.static_lm.modeling_static_lm import TableSlot
+    from staticlms.models.static_lm import modeling_static_lm
+    from staticlms.models.static_lm.configuration_static_lm import StaticLMConfig
+    from staticlms.models.static_lm.modeling_static_lm import TableSlot
 
 logger = logging.getLogger(__name__)
 
 TEMPLATE = Path(__file__).with_name('model_card_template.md')
 
-INSTALL = 'pip install git+https://github.com/iamtatsuki05/staticlm'
-INSTALL_ONNX = "pip install 'staticlm[onnx] @ git+https://github.com/iamtatsuki05/staticlm'"
+INSTALL = 'pip install git+https://github.com/iamtatsuki05/StaticLMs'
+INSTALL_ONNX = "pip install 'staticlms[onnx] @ git+https://github.com/iamtatsuki05/StaticLMs'"
 
-MARKER = '<!-- Written by staticlm, which rewrites this card when it saves the model here. Remove this line to keep '
+MARKER = '<!-- Written by staticlms, which rewrites this card when it saves the model here. Remove this line to keep '
 MARKER += 'your edits. -->'
-"""HTML comment marking a StaticLM-generated model card; `README.md` files without this marker are preserved."""
+"""HTML comment marking a StaticLMs-generated model card; `README.md` files without this marker are preserved."""
 
 PLACEHOLDER = '<hub id or directory>'
 """Placeholder model identifier shown in usage examples when no Hub repository ID is known."""
@@ -56,7 +56,7 @@ def _table_source(config: PreTrainedConfig, slot: 'TableSlot') -> str | None:
 def _hub_tables(config: 'StaticLMConfig') -> list[str]:
     """Return Hub repository IDs of static tables used or copied by `config`, omitting unused or noise-filled tables."""
     # modeling_static_lm imports this module.
-    from staticlm.models.static_lm.modeling_static_lm import TablePlan
+    from staticlms.models.static_lm.modeling_static_lm import TablePlan
 
     plan = TablePlan.of(config)
     tables = []
@@ -82,7 +82,7 @@ def write_model_card(
 ) -> None:
     """Write a Hugging Face Hub model card (`README.md`) for `model` into `directory`.
 
-    Sets `library_name: staticlm` and `pipeline_tag` in YAML frontmatter, and reports both trainable parameter counts
+    Sets `library_name: staticlms` and `pipeline_tag` in YAML frontmatter, and reports both trainable parameter counts
     (`model.num_parameters()`) and total saved tensor values (including frozen static tables). If `directory/README.md`
     exists without `MARKER`, leaves it untouched.
 
@@ -94,25 +94,25 @@ def write_model_card(
             replace it.
         language: Language code(s) for Hub YAML metadata.
         license: License identifier for Hub YAML metadata.
-        tags: Additional Hub tags appended after `staticlm`, `static-embeddings`, and the task tag.
+        tags: Additional Hub tags appended after `staticlms`, `static-embeddings`, and the task tag.
         datasets: Hub dataset IDs recorded in YAML metadata.
         hyperparameters: Training hyperparameters to list under `## Training`.
         results: Metric `(value, step)` pairs to list under `## Results`.
         best_step: Checkpoint step of the saved weights when `load_best_model_at_end` is enabled.
     """
-    from staticlm.models.static_lm.modeling_static_lm import TableSlot
+    from staticlms.models.static_lm.modeling_static_lm import TableSlot
 
     readme = Path(directory) / 'README.md'
     if readme.exists() and MARKER not in readme.read_text(encoding='utf-8'):
-        logger.info(f'kept the README.md in {Path(directory).name}, which StaticLM did not write')
+        logger.info(f'kept the README.md in {Path(directory).name}, which StaticLMs did not write')
         return
     config = cast('StaticLMConfig', model.config)
     pipeline_tag = model.card_pipeline_tag
     base_model = _hub_tables(config)
     card_data = ModelCardData(
-        library_name='staticlm',
+        library_name='staticlms',
         pipeline_tag=pipeline_tag,
-        tags=list(dict.fromkeys(['staticlm', 'static-embeddings', pipeline_tag, *(tags or [])])),
+        tags=list(dict.fromkeys(['staticlms', 'static-embeddings', pipeline_tag, *(tags or [])])),
         base_model=(base_model[0] if len(base_model) == 1 else base_model) or None,
         language=language,
         license=license,
@@ -121,11 +121,11 @@ def write_model_card(
     # The name as given: resolving `.` would put the working directory's name, a user name in a home directory,
     # into the card.
     name = Path(directory).name
-    # Imported here so `import staticlm` does not load `staticlm.backend`.
+    # Imported here so `import staticlms` does not load `staticlms.backend`.
     from transformers.cache_utils import DynamicCache
 
-    from staticlm.backend import onnx_export_refusal
-    from staticlm.models.static_lm.modeling_static_lm import OWN_CACHE_MODEL_TYPES
+    from staticlms.backend import onnx_export_refusal
+    from staticlms.models.static_lm.modeling_static_lm import OWN_CACHE_MODEL_TYPES
 
     text_config = config.get_text_config()
     base_make_cache = getattr(model.base_model, 'make_cache', None)
@@ -163,6 +163,6 @@ def write_model_card(
         hyperparameters=hyperparameters,
         results=results,
         best_step=best_step,
-        versions={name: version(name) for name in ('staticlm', 'transformers', 'torch')},
+        versions={name: version(name) for name in ('staticlms', 'transformers', 'torch')},
     )
     card.save(readme)

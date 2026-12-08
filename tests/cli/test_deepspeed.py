@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMForCausalLM
+from staticlms import StaticLMForCausalLM
 from tests.cli.distributed_worker import run_workers
 from tests.text_data import FIRST_WORD_ID, write_text
 
@@ -23,7 +23,7 @@ CONFIG_DIR = Path(__file__).parents[2] / 'examples' / 'config'
 
 pytestmark = pytest.mark.skipif(
     sys.platform != 'linux' or torch.cuda.device_count() < 2 or importlib.util.find_spec('deepspeed') is None,
-    reason='needs Linux, at least two CUDA GPUs and DeepSpeed (staticlm[distributed])',
+    reason='needs Linux, at least two CUDA GPUs and DeepSpeed (staticlms[distributed])',
 )
 
 

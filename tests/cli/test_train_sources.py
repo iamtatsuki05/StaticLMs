@@ -12,8 +12,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from staticlm import sources
-from staticlm.cli.train import build_trainer
+from staticlms import sources
+from staticlms.cli.train import build_trainer
 from tests.cli.conftest import Parse, V
 from tests.config_files import write_config
 from tests.text_data import FIRST_WORD_ID
@@ -128,7 +128,7 @@ def test_an_empty_exclusion_list_is_refused(source_config: dict[str, Any], parse
 
 
 def _run(config: Path, *flags: str) -> subprocess.Popen[bytes]:
-    code = 'import sys; from staticlm.cli import main; main(sys.argv[1:])'
+    code = 'import sys; from staticlms.cli import main; main(sys.argv[1:])'
     return subprocess.Popen([sys.executable, '-c', code, 'train', str(config), *flags], stderr=subprocess.DEVNULL)
 
 

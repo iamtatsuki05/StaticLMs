@@ -5,27 +5,27 @@
 ## StaticLMTrainer
 
 ```{eval-rst}
-.. autoclass:: staticlm.StaticLMTrainer
+.. autoclass:: staticlms.StaticLMTrainer
    :members:
 ```
 
 ## StaticLMTrainingArguments
 
 ```{eval-rst}
-.. autoclass:: staticlm.StaticLMTrainingArguments
+.. autoclass:: staticlms.StaticLMTrainingArguments
    :members:
 ```
 
 ## PackedCausalLMCollator
 
 ```{eval-rst}
-.. autoclass:: staticlm.PackedCausalLMCollator
+.. autoclass:: staticlms.PackedCausalLMCollator
    :members:
 ```
 
 ## PackedMaskedLMCollator
 
 ```{eval-rst}
-.. autoclass:: staticlm.PackedMaskedLMCollator
+.. autoclass:: staticlms.PackedMaskedLMCollator
    :members:
 ```

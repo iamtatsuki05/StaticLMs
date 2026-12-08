@@ -26,7 +26,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 MASK_RATES = {4: (0.45, 0.95), 16: (0.3, 0.8)}
 """The clipped mask-rate ranges BD3-LM reports for block sizes 4 and 16 (Table 8; it searches them during training,

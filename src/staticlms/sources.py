@@ -2,10 +2,10 @@
 directories, mixed in fixed proportions, in an order that a seed fixes, from any block on.
 
 A source is a named list of files read in the order given: Parquet files (local, or an fsspec URL such as
-`hf://datasets/...`) and token block directories written by `staticlm tokenize`. A source is read in units: the
-texts of `UNIT_ROWS` consecutive rows of a Parquet file, tokenized and cut as `staticlm.data.tokenize_into_blocks`
+`hf://datasets/...`) and token block directories written by `staticlms tokenize`. A source is read in units: the
+texts of `UNIT_ROWS` consecutive rows of a Parquet file, tokenized and cut as `staticlms.data.tokenize_into_blocks`
 cuts each batch of `UNIT_ROWS` texts (special tokens around every non-blank text, the tokens after the last full block
-dropped), or `UNIT_BLOCKS` blocks of a directory. So a file read here gives the blocks `staticlm tokenize` writes for
+dropped), or `UNIT_BLOCKS` blocks of a directory. So a file read here gives the blocks `staticlms tokenize` writes for
 it, in the same order, when none of its texts is blank (a blank text shifts the batches of `tokenize`).
 
 The blocks of a source come in the order of its files; the blocks of every `WINDOW_UNITS` consecutive units are
@@ -52,8 +52,8 @@ import torch
 from datasets import Dataset, load_from_disk
 from transformers import PreTrainedTokenizerBase
 
-from staticlm.data import TOKEN_BLOCKS_INFO, validate_token_blocks_info, vocabulary_sha256
-from staticlm.special_tokens import appended_eos_token
+from staticlms.data import TOKEN_BLOCKS_INFO, validate_token_blocks_info, vocabulary_sha256
+from staticlms.special_tokens import appended_eos_token
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +190,7 @@ def tokenize_rows(
     """Return tokenized blocks for unit `unit` (`[unit * unit_rows, (unit + 1) * unit_rows)`) of local Parquet `path`.
 
     Filters out rows whose `id` is in `exclude`, tokenizes non-blank texts from column `'text'` (or column 0),
-    appends EOS per text when `append_eos_token=True` (`staticlm.special_tokens.appended_eos_token`), concatenates
+    appends EOS per text when `append_eos_token=True` (`staticlms.special_tokens.appended_eos_token`), concatenates
     tokens, and drops any trailing partial block."""
     eos = appended_eos_token(tokenizer, add_special_tokens) if append_eos_token else None
     return _tokenized_unit(path, unit, tokenizer, block_size, add_special_tokens, eos, unit_rows, exclude)[0]
@@ -462,7 +462,7 @@ def is_block_directory(path: str) -> bool:
 def check_block_directory(
     path: str, tokenizer: PreTrainedTokenizerBase, block_size: int, special: bool, *, append_eos_token: bool = False
 ) -> int:
-    """The blocks of the token block directory `path`, after the checks of `staticlm.data.read_token_blocks`.
+    """The blocks of the token block directory `path`, after the checks of `staticlms.data.read_token_blocks`.
 
     Raises:
         ValueError: It was made with another vocabulary, block size, `add_special_tokens` or `append_eos_token`.
@@ -620,7 +620,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         on_exhausted: When all the files of a source are read: `error` fails the run; `repeat` reads them again, as
             the next epoch, whose windows are shuffled anew.
         append_eos_token: Append the tokenizer's EOS token after every Parquet text
-            (`staticlm.special_tokens.appended_eos_token`); token block directories must match this setting.
+            (`staticlms.special_tokens.appended_eos_token`); token block directories must match this setting.
 
     Read it in one process, with `num_workers=0`: it runs processes of its own.
     """
@@ -739,7 +739,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
             raise ValueError('a SourceStream runs processes of its own: read it with num_workers=0')
         chunks: queue.Queue[np.ndarray | BaseException | None] = queue.Queue(maxsize=QUEUE_CHUNKS)
         stop = threading.Event()
-        thread = threading.Thread(target=self._fill, args=(chunks, stop), daemon=True, name='staticlm-sources')
+        thread = threading.Thread(target=self._fill, args=(chunks, stop), daemon=True, name='staticlms-sources')
         thread.start()
         try:
             waited = 0.0
@@ -775,7 +775,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         downloads: Downloads | None = None
         pool: ProcessPoolExecutor | None = None
         try:
-            cache_dir = self.cache_dir or Path(tempfile.mkdtemp(prefix='staticlm-sources-'))
+            cache_dir = self.cache_dir or Path(tempfile.mkdtemp(prefix='staticlms-sources-'))
             downloads = self._downloads = Downloads(cache_dir, stop)
             pool = ProcessPoolExecutor(
                 self.workers,

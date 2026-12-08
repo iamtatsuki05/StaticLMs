@@ -2,7 +2,7 @@
 
 The texts are read with `datasets.load_dataset`, tokenized with the model's tokenizer (which puts its special tokens
 around every text), concatenated and cut into blocks of `block_size` tokens (`group_texts`), or with `packing`, packed
-whole into rows of at most `block_size` tokens (`pack_documents`), which the collators of `staticlm.data_collator`
+whole into rows of at most `block_size` tokens (`pack_documents`), which the collators of `staticlms.data_collator`
 batch. Both `datasets.map` steps cache their result in the `datasets` cache (`HF_DATASETS_CACHE`), except with
 `streaming`.
 
@@ -41,8 +41,8 @@ from torch.utils.data import Dataset as TorchDataset
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.versions import require_version
 
-from staticlm.parquet import SynchronousParquet
-from staticlm.special_tokens import appended_eos_token
+from staticlms.parquet import SynchronousParquet
+from staticlms.special_tokens import appended_eos_token
 
 TRL_REQUIREMENT = 'trl>=1.19.0'
 """The trl of the `packing` extra in pyproject.toml."""
@@ -66,7 +66,7 @@ def _extension(path: str) -> str:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class DataArguments:
-    """Validation dataset, tokenization, packing, and pre-tokenized block arguments (`staticlm eval` and base for
+    """Validation dataset, tokenization, packing, and pre-tokenized block arguments (`staticlms eval` and base for
     `DataTrainingArguments`)."""
 
     _argument_group_name: ClassVar[str] = 'data'
@@ -154,7 +154,7 @@ class DataArguments:
         Field(
             description='Pack complete documents into rows of up to block_size tokens with intra-document attention '
             'masking instead of concatenating across document boundaries. Requires trl>=1.19.0 (pip install '
-            "'staticlm[packing]') and a static_lm model with full attention in every layer (such as GPT-2 or BERT, "
+            "'staticlms[packing]') and a static_lm model with full attention in every layer (such as GPT-2 or BERT, "
             'not windowed ModernBERT).'
         ),
     ] = False
@@ -176,7 +176,7 @@ class DataArguments:
         list[str] | None,
         Field(
             min_length=1,
-            description='Pre-tokenized block directories created by staticlm tokenize for evaluation, read in the '
+            description='Pre-tokenized block directories created by staticlms tokenize for evaluation, read in the '
             'given order instead of raw text. Incompatible with text-processing options such as dataset_name, '
             'validation_file, streaming, and packing (all of TEXT_ARGUMENTS).',
         ),
@@ -243,7 +243,7 @@ class DataArguments:
         try:
             require_version(TRL_REQUIREMENT)
         except ImportError as error:
-            raise ImportError(f"packing needs {TRL_REQUIREMENT}: pip install 'staticlm[packing]'") from error
+            raise ImportError(f"packing needs {TRL_REQUIREMENT}: pip install 'staticlms[packing]'") from error
 
     def data_files(self) -> dict[str, str]:
         """The files given, by split."""
@@ -311,7 +311,7 @@ def group_texts(texts: pa.Table, block_size: int) -> pa.Table:
     blocks of `block_size`, without turning the ids into Python lists.
 
     The tokens after the last full block of the batch are dropped. Unlike `run_clm.py`'s, the blocks hold no `labels`:
-    `staticlm.data_collator.causal_lm_collator` copies them from `input_ids` in each batch.
+    `staticlms.data_collator.causal_lm_collator` copies them from `input_ids` in each batch.
     """
     ids = texts['input_ids'].combine_chunks().flatten()
     blocks = pa.FixedSizeListArray.from_arrays(ids.slice(0, len(ids) // block_size * block_size), block_size)
@@ -633,7 +633,7 @@ def _arrow_files(directory: str) -> dict[str, tuple[int, int]]:
 
 
 def _verify_again(directory: str) -> str:
-    code = f'from staticlm.data import verify_token_blocks; verify_token_blocks({json.dumps(directory)})'
+    code = f'from staticlms.data import verify_token_blocks; verify_token_blocks({json.dumps(directory)})'
     return f'read all its blocks again with python -c {shlex.quote(code)}, or write the directory again'
 
 

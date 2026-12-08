@@ -1,4 +1,4 @@
-"""The RWKV-7 body (`mixer_body`) as staticlm holds it: a saved model loads with staticlm alone, and generates one
+"""The RWKV-7 body (`mixer_body`) as staticlms holds it: a saved model loads with staticlms alone, and generates one
 token at a time from a carried state (`MixerCache`) as its whole-sequence forward scores."""
 
 import json
@@ -12,9 +12,9 @@ import pytest
 import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMGenerator, StaticLMTextGenerator
-from staticlm.models.mixer_body import MixerBody, MixerBodyConfig, MixerCache, MixerStep
-from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, dplr_chunked_from, dplr_step
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMGenerator, StaticLMTextGenerator
+from staticlms.models.mixer_body import MixerBody, MixerBodyConfig, MixerCache, MixerStep
+from staticlms.models.mixer_body.modeling_mixer_body import CHUNK, dplr_chunked_from, dplr_step
 from tests.test_text_generator import _guide
 from tests.text_configs import SMALL_RWKV7
 from tests.text_data import save_tokenizer
@@ -43,19 +43,19 @@ def _ids() -> torch.Tensor:
 
 
 def _run_alone(code: str, cwd: Path) -> subprocess.CompletedProcess[str]:
-    """`code` in a new Python process that imports staticlm and not the research package."""
-    prelude = 'import sys\nimport staticlm\n'
-    epilogue = "\nassert 'staticlm_research' not in sys.modules\n"
+    """`code` in a new Python process that imports staticlms and not the research package."""
+    prelude = 'import sys\nimport staticlms\n'
+    epilogue = "\nassert 'staticlms_research' not in sys.modules\n"
     return subprocess.run(
         [sys.executable, '-c', prelude + code + epilogue], cwd=cwd, capture_output=True, text=True, check=False
     )
 
 
-def test_a_saved_rwkv7_model_loads_and_scores_with_staticlm_alone(tmp_path: Path) -> None:
+def test_a_saved_rwkv7_model_loads_and_scores_with_staticlms_alone(tmp_path: Path) -> None:
     expected = _saved(tmp_path / 'model', SMALL_RWKV7)
     code = (
         'import torch\n'
-        'from staticlm import StaticLMForCausalLM\n'
+        'from staticlms import StaticLMForCausalLM\n'
         "model, info = StaticLMForCausalLM.from_pretrained('model', output_loading_info=True)\n"
         'assert not any(info.values()), info\n'
         'ids = torch.arange(2 * 21).reshape(2, 21) % 13\n'
@@ -73,16 +73,16 @@ def test_a_research_mixer_is_refused_without_the_research_package(tmp_path: Path
     text['text_config']['mixers'] = ['conv', 'rwkv7']
     (tmp_path / 'model').mkdir()
     (tmp_path / 'model' / 'config.json').write_text(json.dumps(text))
-    done = _run_alone("from staticlm import StaticLMConfig\nStaticLMConfig.from_pretrained('model')\n", tmp_path)
+    done = _run_alone("from staticlms import StaticLMConfig\nStaticLMConfig.from_pretrained('model')\n", tmp_path)
     assert done.returncode != 0
     assert "mixers must name mixers of ['rwkv7'], got ['conv', 'rwkv7']. conv: a research mixer" in done.stderr
-    assert 'import staticlm_research' in done.stderr
+    assert 'import staticlms_research' in done.stderr
 
 
 def test_an_unknown_mixer_is_refused_without_naming_the_research_package() -> None:
     with pytest.raises(StrictDataclassClassValidationError, match=r"got \['rwkv8'\]") as refused:
         StaticLMConfig(vocab_size=V, embedding_size=D, text_config=SMALL_RWKV7 | {'mixers': ['rwkv8']})
-    assert 'staticlm_research' not in str(refused.value)
+    assert 'staticlms_research' not in str(refused.value)
 
 
 def test_the_parameters_have_the_names_the_research_trainer_saved() -> None:
@@ -226,7 +226,9 @@ def test_the_torch_generator_picks_the_greedy_tokens_of_the_step_and_of_generate
 def test_generate_with_a_cache_is_refused_with_the_supported_generator_named() -> None:
     model = _random_model()
     ids = torch.zeros(1, 3, dtype=torch.long)
-    with pytest.raises(ValueError, match="generate with staticlm.StaticLMGenerator .backend 'torch'.*use_cache=False"):
+    with pytest.raises(
+        ValueError, match="generate with staticlms.StaticLMGenerator .backend 'torch'.*use_cache=False"
+    ):
         model.generate(ids, max_new_tokens=2, do_sample=False, use_cache=True)
 
 

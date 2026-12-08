@@ -4,10 +4,10 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm.cli.arguments import ArgumentsError
-from staticlm.data import DataArguments
-from staticlm_research.eval_metrics import ResearchEvalArguments
-from staticlm_research.evaluate import parse_arguments
+from staticlms.cli.arguments import ArgumentsError
+from staticlms.data import DataArguments
+from staticlms_research.eval_metrics import ResearchEvalArguments
+from staticlms_research.evaluate import parse_arguments
 
 REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.txt', 'output_file': 'eval.json'}
 EVALUATOR = {'evaluator_name_or_path': 'evaluator'}

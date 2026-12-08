@@ -5,12 +5,12 @@ from typing import Any
 import pytest
 from transformers.utils import is_flash_attn_2_available
 
-from staticlm import StaticLMForCausalLM
-from staticlm.cli.train import build_trainer
+from staticlms import StaticLMForCausalLM
+from staticlms.cli.train import build_trainer
 from tests.cli.conftest import Parse
 
 
-@pytest.mark.parametrize(('given', 'runs'), [('eager', 'eager'), ('sdpa', 'staticlm_sdpa')])
+@pytest.mark.parametrize(('given', 'runs'), [('eager', 'eager'), ('sdpa', 'staticlms_sdpa')])
 def test_the_config_sets_the_attention(train_config: dict[str, Any], parse: Parse, given: str, runs: str) -> None:
     model = build_trainer(parse(train_config | {'attn_implementation': given})).model
 

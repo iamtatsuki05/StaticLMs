@@ -12,9 +12,9 @@ import pytest
 import torch
 from safetensors.numpy import save_file
 
-from staticlm import StaticLMConfig, StaticLMForMaskedLM, load_static_table
-from staticlm_research import glue
-from staticlm_research.glue import TASKS, Task
+from staticlms import StaticLMConfig, StaticLMForMaskedLM, load_static_table
+from staticlms_research import glue
+from staticlms_research.glue import TASKS, Task
 from tests.text_data import FIRST_WORD_ID, save_tokenizer
 
 V, D, H = 40, 8, 16
@@ -264,8 +264,8 @@ def test_correlations_return_zero_on_constant_or_short_inputs() -> None:
 
 
 def test_glue_main_registers_input_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-    from staticlm_research.input_variants import INPUT_VARIANTS
+    from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+    from staticlms_research.input_variants import INPUT_VARIANTS
 
     monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
     torch.manual_seed(0)

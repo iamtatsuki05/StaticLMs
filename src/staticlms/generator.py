@@ -15,10 +15,10 @@ from transformers import (
     PreTrainedTokenizerBase,
 )
 
-from staticlm.backend import onnx_family
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.models.static_lm import StaticLMForCausalLM
-from staticlm.special_tokens import prompt_start_ids
+from staticlms.backend import onnx_family
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.models.static_lm import StaticLMForCausalLM
+from staticlms.special_tokens import prompt_start_ids
 
 
 def _make_model_cache(model: StaticLMForCausalLM) -> Any:
@@ -30,7 +30,7 @@ class GenerationBackend(Protocol):
     """What `StaticLMGenerator` needs from a backend: the next-token scores of a batch, keeping the keys and values of
     the tokens it has seen.
 
-    `staticlm serve` runs concurrent requests on shallow copies (`copy.copy`) of one loaded backend, never run
+    `staticlms serve` runs concurrent requests on shallow copies (`copy.copy`) of one loaded backend, never run
     itself, so a backend must keep the model shared and its cache per copy: `reset` binds a new cache rather than
     changing a shared one in place."""
 
@@ -218,7 +218,7 @@ class StaticLMGenerator:
                 Local directory written by `save_pretrained`, or Hub repository ID.
             backend (`str`, *optional*, defaults to `'torch'`):
                 Key in `GENERATION_BACKENDS`: `'torch'` runs PyTorch eager inference, and `'onnx'` runs ONNX Runtime
-                (`pip install 'staticlm[onnx]'`).
+                (`pip install 'staticlms[onnx]'`).
             model_kwargs (`dict[str, Any]`, *optional*):
                 Keyword arguments forwarded to the backend's `from_pretrained`. For `'torch'`, accepts
                 `StaticLMForCausalLM.from_pretrained` kwargs; for `'onnx'`, accepts `file_name`, `quantize`
@@ -371,7 +371,7 @@ class StaticLMGenerator:
         """Create a `Decoding` state machine for `rows` sequences using the same sampling rules as `generate`.
 
         Decouples token selection from logit computation so external batch schedulers (such as continuous batching in
-        `staticlm serve`) produce identical token choices.
+        `staticlms serve`) produce identical token choices.
 
         Raises:
             ValueError: If `max_new_tokens < 1` or any sampling parameter is out of range.
@@ -444,7 +444,7 @@ class StaticLMTextGenerator:
     Applies `preprocess` to each prompt, tokenizes without trailing end tokens (prepending `start_ids` when trained
     with a start-of-text token), generates continuations, decodes only the newly generated suffix relative to the
     prompt (handling subword prefix spacing such as WordPiece `##`), and passes `(raw_prompt, completion)` through
-    `postprocess`. Powers completion requests in `staticlm serve`.
+    `postprocess`. Powers completion requests in `staticlms serve`.
 
     Args:
         generator (`StaticLMGenerator`):
@@ -458,7 +458,7 @@ class StaticLMTextGenerator:
             continuation string; returns the final completion string.
         add_start_token (`bool`, *optional*):
             Prepend the tokenizer's start-of-text token (such as `[CLS]` for potion tokenizers) to every prompt. When
-            `None`, reads `text_start_token_id` from `generator.config` (recorded by `staticlm train`); checkpoints
+            `None`, reads `text_start_token_id` from `generator.config` (recorded by `staticlms train`); checkpoints
             without that field require passing `True` (if trained with `add_special_tokens=True`) or `False`.
 
     Raises:

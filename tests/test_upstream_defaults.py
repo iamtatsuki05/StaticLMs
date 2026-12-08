@@ -9,8 +9,8 @@ import pytest
 import torch
 from transformers import TrainingArguments
 
-from staticlm.cli.arguments import EvalArguments
-from staticlm.training_args import StaticLMTrainingArguments
+from staticlms.cli.arguments import EvalArguments
+from staticlms.training_args import StaticLMTrainingArguments
 
 KEPT_APART = {
     # The author asked for WSD as the default schedule (2026-11-29).

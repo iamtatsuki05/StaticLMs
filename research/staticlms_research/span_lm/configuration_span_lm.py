@@ -3,7 +3,7 @@ from enum import StrEnum
 from huggingface_hub.dataclasses import strict
 from transformers import PreTrainedConfig
 
-from staticlm_research.rescan.conditioning import Conditioning
+from staticlms_research.rescan.conditioning import Conditioning
 
 
 class PlanSource(StrEnum):
@@ -90,7 +90,7 @@ class SpanLMConfig(PreTrainedConfig):
     planner_only: bool = False
     flow_unconditional: bool = False
 
-    def validate_staticlm(self) -> None:
+    def validate_static_lm(self) -> None:
         """Reject values the model cannot be built from, and options that would have no effect."""
         plan = PlanSource(self.plan)
         PlanTarget(self.target)

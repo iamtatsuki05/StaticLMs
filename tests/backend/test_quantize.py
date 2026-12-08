@@ -13,9 +13,9 @@ import torch
 from huggingface_hub.errors import LocalEntryNotFoundError
 from transformers.pytorch_utils import Conv1D
 
-from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
-from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
-from staticlm.backend.quantize import QuantizedLayers
+from staticlms import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms.backend.onnx import ONNX_OPSET, OnnxBackend
+from staticlms.backend.quantize import QuantizedLayers
 from tests.backend.models import BODIES, D, H, S, V, prompt, save_model
 from tests.backend.test_onnx import record_sessions, retrain, serve_as_hub, step_logits
 
@@ -224,11 +224,11 @@ def test_quantize_runs_the_saved_file_that_file_name_names(
     export_dynamic_quantized_onnx_model(str(tmp_path), layers=layers)
     sessions = record_sessions(monkeypatch)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         OnnxBackend.from_pretrained(str(tmp_path), quantize=layers)
         OnnxBackend.from_pretrained(str(tmp_path), file_name=f'onnx/model_qint8_{layers}.onnx')
 
-    assert [r.message for r in caplog.records if r.name.startswith('staticlm')] == []
+    assert [r.message for r in caplog.records if r.name.startswith('staticlms')] == []
     assert sessions[0]['path'] == sessions[1]['path'] == str(tmp_path / 'onnx' / f'model_qint8_{layers}.onnx')
 
 
@@ -242,7 +242,7 @@ def test_a_missing_quantized_file_is_made_in_memory_as_the_saved_one_would_be(
     if float_export == 'saved':
         export_onnx_model(str(model))
     before = files(model)
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         in_memory = OnnxBackend.from_pretrained(str(model), quantize=layers)
 
     assert files(model) == before
@@ -264,7 +264,7 @@ def test_a_hub_model_is_quantized_in_memory_without_writing_to_the_served_files(
     serve_as_hub(monkeypatch, tmp_path, hashlib.sha256((tmp_path / 'model.safetensors').read_bytes()).hexdigest())
     before = files(tmp_path)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         OnnxBackend.from_pretrained('user/model', quantize='output')
 
     assert files(tmp_path) == before
@@ -288,7 +288,7 @@ def test_quantize_with_export_ignores_the_saved_files(tmp_path: Path, caplog: py
     retrain(model)
     before = files(model)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         in_memory = OnnxBackend.from_pretrained(str(model), quantize='output', export=True)
 
     assert files(model) == before
@@ -343,7 +343,7 @@ def test_export_to_the_hub_uploads_what_it_wrote(
     serve_as_hub(monkeypatch, hub, weights_sha256)
     load = StaticLMForCausalLM.from_pretrained
     monkeypatch.setattr(
-        'staticlm.backend.quantize.StaticLMForCausalLM.from_pretrained', lambda repo_id, **kwargs: load(hub)
+        'staticlms.backend.quantize.StaticLMForCausalLM.from_pretrained', lambda repo_id, **kwargs: load(hub)
     )
     uploads: list[dict[str, Any]] = []
 
@@ -382,8 +382,8 @@ def test_an_unreachable_hub_is_an_error_not_an_export(tmp_path: Path, monkeypatc
     def export(*args: Any) -> None:
         raise AssertionError('exported although the Hub could not be reached')
 
-    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', cached_weights_only)
-    monkeypatch.setattr('staticlm.backend.quantize.StaticLMForCausalLM.from_pretrained', export)
+    monkeypatch.setattr('staticlms.backend.onnx.hf_hub_download', cached_weights_only)
+    monkeypatch.setattr('staticlms.backend.quantize.StaticLMForCausalLM.from_pretrained', export)
 
     with pytest.raises(LocalEntryNotFoundError):
         export_dynamic_quantized_onnx_model('user/model', push_to_hub=True)

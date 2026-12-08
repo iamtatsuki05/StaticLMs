@@ -1,5 +1,5 @@
 # One-epoch packed FineWeb run of mlm_static.yaml on the training shard of lm_baseline_fineweb.yaml (requires
-# `pip install 'staticlm[packing]'`, trl >= 1.19; see docs/en/guides/training.md, "Packing").
+# `pip install 'staticlms[packing]'`, trl >= 1.19; see docs/en/guides/training.md, "Packing").
 # `bfd_split` splits documents longer than 512 tokens into 512-token chunks plus a trailing remainder and packs
 # documents and chunks into rows of up to 512 tokens, restricting bidirectional attention to each item's own
 # tokens (see lm_baseline_fineweb_packed.yaml). Because [CLS] and [SEP] wrap full documents before splitting, only

@@ -5,40 +5,40 @@
 以下のコマンドは clone したリポジトリのルートで実行してください(`examples/config/` は wheel には含まれません)。
 
 ```bash
-staticlm train examples/config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習し、outputs/lm_static に保存
-staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_static \
+staticlms train examples/config/train/lm_static.yaml                    # WikiText-103 をトークン化して学習し、outputs/lm_static に保存
+staticlms eval examples/config/eval/lm.yaml --model_name_or_path outputs/lm_static \
     --output_file outputs/lm_static/eval.json                          # dev の CE を算出
 ```
 
-transformers の `run_clm.py` と同様、どちらのコマンドも `datasets` でテキストを読み込み(`dataset_name`、または `train_file` と `validation_file`)、static モデルの tokenizer でトークン化して `block_size` トークンごとのブロックに分割します。分割したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュされます。詳細は [学習と評価](guides/training.md#データ) を参照してください。あらかじめ `staticlm tokenize` でファイルを 1 トークン 2 バイトのブロックとして保存しておけば、生テキストの代わりに `train_blocks` と `validation_blocks` から直接読み込めます([トークンブロックのディレクトリ](guides/training.md#トークンブロックのディレクトリ))。同梱のほかの設定ファイルも同じ形式で実行できます。
+transformers の `run_clm.py` と同様、どちらのコマンドも `datasets` でテキストを読み込み(`dataset_name`、または `train_file` と `validation_file`)、static モデルの tokenizer でトークン化して `block_size` トークンごとのブロックに分割します。分割したブロックは `HF_DATASETS_CACHE`(既定は `~/.cache/huggingface/datasets`)にキャッシュされます。詳細は [学習と評価](guides/training.md#データ) を参照してください。あらかじめ `staticlms tokenize` でファイルを 1 トークン 2 バイトのブロックとして保存しておけば、生テキストの代わりに `train_blocks` と `validation_blocks` から直接読み込めます([トークンブロックのディレクトリ](guides/training.md#トークンブロックのディレクトリ))。同梱のほかの設定ファイルも同じ形式で実行できます。
 
 ```bash
-staticlm train examples/config/train/lm_baseline.yaml                  # 学習可能な入力埋め込み。outputs/lm_baseline に保存
-staticlm train examples/config/train/lm_static_tied.yaml               # 入出力の両方で static な表を固定
-staticlm train examples/config/train/lm_output_static_2m.yaml          # 出力層で potion-base-2M(幅 64)の行からスコアを計算
-staticlm eval examples/config/eval/lm_generation.yaml                  # 生成テキストを 8 層の言語モデルで評価
-staticlm eval examples/config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
-staticlm train examples/config/train/lm_baseline_fineweb.yaml          # FineWeb の 1 ファイル(約 706M トークン)で 1 epoch 学習
-staticlm train examples/config/train/lm_baseline_fineweb_packed.yaml   # 同じく各文書を切り詰めず packing して学習(trl が必要)
-staticlm eval examples/config/eval/lm_fineweb.yaml                     # 評価用 FineWeb ファイルでの dev の CE
+staticlms train examples/config/train/lm_baseline.yaml                  # 学習可能な入力埋め込み。outputs/lm_baseline に保存
+staticlms train examples/config/train/lm_static_tied.yaml               # 入出力の両方で static な表を固定
+staticlms train examples/config/train/lm_output_static_2m.yaml          # 出力層で potion-base-2M(幅 64)の行からスコアを計算
+staticlms eval examples/config/eval/lm_generation.yaml                  # 生成テキストを 8 層の言語モデルで評価
+staticlms eval examples/config/eval/lm.yaml                             # outputs/lm_baseline の dev の CE
+staticlms train examples/config/train/lm_baseline_fineweb.yaml          # FineWeb の 1 ファイル(約 706M トークン)で 1 epoch 学習
+staticlms train examples/config/train/lm_baseline_fineweb_packed.yaml   # 同じく各文書を切り詰めず packing して学習(trl が必要)
+staticlms eval examples/config/eval/lm_fineweb.yaml                     # 評価用 FineWeb ファイルでの dev の CE
 ```
 
 どちらのコマンドでも、設定ファイルの値はコマンドラインの flag で上書きできます。モデル自体の設定は `--config_overrides`、言語モデル内部の Transformer の設定は `--text_config_overrides`(`n_layer=4` など)で変更します。
 
 ```bash
-staticlm train examples/config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
+staticlms train examples/config/train/lm_static.yaml --text_config_overrides n_layer=4 --lr_scheduler_type cosine \
     --lr_scheduler_kwargs '{}' --output_dir outputs/l4_cosine
-staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
+staticlms eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosine \
     --output_file outputs/l4_cosine/eval.json
 ```
 
-`pip` のみでインストールした場合は、YAML・JSON・TOML のいずれかで設定ファイルを用意してそのパスを渡します(書式は [設定](guides/configuration.md) を参照)。[examples/config/](https://github.com/iamtatsuki05/staticlm/tree/main/examples/config/) のテンプレートをコピーして書き換えるのが手軽です。学習なら [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/examples/config/train/lm_static.yaml) をコピーし、`config_name` をローカルにコピーした `lm_static.json` のパスに変更したうえで、`dataset_name` と `dataset_config_name` を手元の dataset に合わせるか、ファイル入力(`.txt`、`.csv`、`.json`、`.jsonl`、`.parquet`)なら `train_file` と `validation_file` に置き換えてください。`minishlab/potion-base-8M` 以外の model2vec モデルを使う場合は `static_model_name_or_path` も変更します。
+`pip` のみでインストールした場合は、YAML・JSON・TOML のいずれかで設定ファイルを用意してそのパスを渡します(書式は [設定](guides/configuration.md) を参照)。[examples/config/](https://github.com/iamtatsuki05/StaticLMs/tree/main/examples/config/) のテンプレートをコピーして書き換えるのが手軽です。学習なら [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/StaticLMs/blob/main/examples/config/train/lm_static.yaml) をコピーし、`config_name` をローカルにコピーした `lm_static.json` のパスに変更したうえで、`dataset_name` と `dataset_config_name` を手元の dataset に合わせるか、ファイル入力(`.txt`、`.csv`、`.json`、`.jsonl`、`.parquet`)なら `train_file` と `validation_file` に置き換えてください。`minishlab/potion-base-8M` 以外の model2vec モデルを使う場合は `static_model_name_or_path` も変更します。
 
 ```bash
-staticlm train path/to/train.yaml
+staticlms train path/to/train.yaml
 ```
 
-`staticlm train --help` と `staticlm eval --help` で全引数をグループごとに確認できます。`staticlm schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](guides/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
+`staticlms train --help` と `staticlms eval --help` で全引数をグループごとに確認できます。`staticlms schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](guides/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
 
 設定ファイルを使わず、以下の Python API から直接扱うことも可能です。
 
@@ -47,7 +47,7 @@ staticlm train path/to/train.yaml
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-import staticlm  # Auto クラスにモデルを登録
+import staticlms  # Auto クラスにモデルを登録
 
 tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
 model = AutoModelForCausalLM.from_pretrained('outputs/lm_baseline').eval()
@@ -65,7 +65,7 @@ print(tokenizer.decode(generated[0]))
 ```python
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMForCausalLM
+from staticlms import StaticLMForCausalLM
 
 name = 'minishlab/potion-base-8M'
 model = StaticLMForCausalLM.from_model2vec(name, input_embedding='static')
@@ -76,7 +76,7 @@ AutoTokenizer.from_pretrained(name).save_pretrained('my_model')
 双方向 Transformer を使う場合は `StaticLMForMaskedLM` で masked language model を構築します。学習後の本体はそのまま文埋め込みモデルとして利用できます([学習と評価](guides/training.md#文埋め込みモデルとして使う))。
 
 ```python
-from staticlm import StaticLMForMaskedLM
+from staticlms import StaticLMForMaskedLM
 
 bert = {
     'model_type': 'bert',
@@ -84,7 +84,7 @@ bert = {
     'num_hidden_layers': 1,
     'num_attention_heads': 4,
     'intermediate_size': 1024,
-    'vocab_size': 1,  # BERT 自体のトークン埋め込み表は staticlm 側で除去される
+    'vocab_size': 1,  # BERT 自体のトークン埋め込み表は staticlms 側で除去される
     'hidden_dropout_prob': 0.0,
     'attention_probs_dropout_prob': 0.0,
 }
@@ -98,6 +98,6 @@ logits = model(**inputs).logits  # (1, T, V)。logits[:, t] が位置 t のト�
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../_static/brand/diagrams/ecosystem-dark.svg">
-    <img alt="StaticLM と周辺ライブラリの関係図です。StaticLM は静的な表を model2vec から読み込み(load_static_table)、各トークンの行を model2vec モデルの形式で書き出せます(to_static_model)。sentence-transformers は masked LM の学習済み本体(StaticLMModel)を文埋め込みモデルとして読み込み、全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2・BERT の本体)を基盤としています。" src="../_static/brand/diagrams/ecosystem-light.svg" width="830">
+    <img alt="StaticLMs と周辺ライブラリの関係図です。StaticLMs は静的な表を model2vec から読み込み(load_static_table)、各トークンの行を model2vec モデルの形式で書き出せます(to_static_model)。sentence-transformers は masked LM の学習済み本体(StaticLMModel)を文埋め込みモデルとして読み込み、全体は Transformers(PreTrainedModel、AutoModel、Trainer、GPT-2・BERT の本体)を基盤としています。" src="../_static/brand/diagrams/ecosystem-light.svg" width="830">
   </picture>
 </p>

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from staticlm.cli.arguments import (
+from staticlms.cli.arguments import (
     EVAL_GROUPS,
     SERVE_GROUPS,
     TRAIN_GROUPS,
@@ -46,7 +46,7 @@ def check_help_lists_every_argument_with_its_description(
 @pytest.mark.parametrize(
     ('parse', 'groups'),
     [(parse_arguments, TRAIN_GROUPS), (parse_eval_arguments, EVAL_GROUPS), (parse_serve_arguments, SERVE_GROUPS)],
-    ids=['staticlm train', 'staticlm eval', 'staticlm serve'],
+    ids=['staticlms train', 'staticlms eval', 'staticlms serve'],
 )
 def test_help_lists_every_argument_with_its_description(
     parse: Callable[[list[str]], Any], groups: dict[str, type[Any]], capsys: pytest.CaptureFixture[str]

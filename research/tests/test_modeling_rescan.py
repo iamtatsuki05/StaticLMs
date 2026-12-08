@@ -6,9 +6,9 @@ import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoConfig, AutoModel
 
-from staticlm_research import ReScanConfig, ReScanDecoder
-from staticlm_research.backbones import BACKBONES, Backbone, TransformerLayer
-from staticlm_research.rescan.conditioning import CONDITIONINGS, Conditioning, ResidualConditioning
+from staticlms_research import ReScanConfig, ReScanDecoder
+from staticlms_research.backbones import BACKBONES, Backbone, TransformerLayer
+from staticlms_research.rescan.conditioning import CONDITIONINGS, Conditioning, ResidualConditioning
 
 V, D, H, T = 23, 8, 16, 6
 

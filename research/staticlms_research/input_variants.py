@@ -1,5 +1,5 @@
 """Variants of the `static_small` input that change its learned part: the width of the learned rows, and which tokens
-have one. `register()` adds them to staticlm's `INPUT_EMBEDDINGS`; the entry points `staticlm_research.train`,
+have one. `register()` adds them to staticlms' `INPUT_EMBEDDINGS`; the entry points `staticlms_research.train`,
 `.evaluate` and `.downstream` and `research/tools/check_blimp_by_hand.py` call it, and other code that loads such a
 model calls it first.
 
@@ -10,7 +10,7 @@ model calls it first.
 | `static_small_top_1000` | the 1,000 most frequent tokens of the training file | 64 |
 | `static_small_row_ge_0.5` | every token except those of `row_lt_0.5` | 64 |
 
-And the inputs of the scaling paper's controls and ablations, built from staticlm's `ProjectedInput`:
+And the inputs of the scaling paper's controls and ablations, built from staticlms' `ProjectedInput`:
 
 | name | what it reads |
 |---|---|
@@ -39,14 +39,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms.models.static_lm.modeling_static_lm import (
     INPUT_EMBEDDINGS,
     SMALL_EMBEDDING_DIM,
     InputSpec,
     ProjectedInput,
     TableUse,
 )
-from staticlm_research.scaling import NGRAM_ROWS, NGRAM_WIDTH
+from staticlms_research.scaling import NGRAM_ROWS, NGRAM_WIDTH
 
 SUBSETS_FILE = Path(__file__).with_name('input_subsets.json')
 WIDTHS = (16, 32, 128)
@@ -199,7 +199,7 @@ class NgramInput(nn.Module):
         """`(B, T, H)` inputs of the `(B, T)` token ids; `history` as `ngram_ids` takes it.
 
         Raises:
-            ValueError: One token without `history`: a decode step with a cache (`generate`), which staticlm calls
+            ValueError: One token without `history`: a decode step with a cache (`generate`), which staticlms calls
                 without the tokens before it, so that its N-gram rows would be those of a block's first position.
                 Whole blocks are scored as they are; a decode step reads its history through
                 `research/tools/arch3_step_onnx.py`'s `WindowBackend`. Packed rows (`document_ids`) are not
@@ -267,6 +267,6 @@ INPUT_VARIANTS: dict[str, InputSpec] = {
 
 
 def register() -> None:
-    """Add `INPUT_VARIANTS` to staticlm's `INPUT_EMBEDDINGS`. Not done on import: staticlm's tests build every mode of
+    """Add `INPUT_VARIANTS` to staticlms' `INPUT_EMBEDDINGS`. Not done on import: staticlms' tests build every mode of
     the registry at their own small vocabulary, which the subsets do not fit."""
     INPUT_EMBEDDINGS.update(INPUT_VARIANTS)

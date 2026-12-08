@@ -1,4 +1,4 @@
-"""`staticlm train` with `mlm`: a masked language model trained on masked blocks."""
+"""`staticlms train` with `mlm`: a masked language model trained on masked blocks."""
 
 import json
 import os
@@ -13,11 +13,11 @@ import torch
 from datasets import Dataset
 from transformers import AutoModelForMaskedLM
 
-from staticlm import StaticLMForMaskedLM
-from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_trainer, train
-from staticlm.model_card import PLACEHOLDER
-from staticlm.trainer import MASKS_BY_STEP
+from staticlms import StaticLMForMaskedLM
+from staticlms.cli.arguments import ArgumentsError
+from staticlms.cli.train import build_trainer, train
+from staticlms.model_card import PLACEHOLDER
+from staticlms.trainer import MASKS_BY_STEP
 from tests.cli.conftest import Parse, run_card_usage
 
 SPECIAL_IDS = torch.tensor([0, 1, 2, 3, 4])  # [PAD], [UNK], [CLS], [SEP], [MASK] in the fixture's vocabulary
@@ -154,7 +154,7 @@ def test_the_trainer_masks_the_training_batches(mlm_config: dict[str, Any], pars
 
 
 def _drop_the_mark_of_masks_by_step(checkpoint: Path) -> None:
-    """Make `checkpoint` look written by staticlm before the trainer drew the masks from a generator seeded by the
+    """Make `checkpoint` look written by staticlms before the trainer drew the masks from a generator seeded by the
     step: it lacks the mark."""
     (checkpoint / MASKS_BY_STEP).unlink()
 
@@ -165,7 +165,7 @@ def test_a_masked_lm_checkpoint_of_older_code_is_not_resumed(mlm_config: dict[st
     checkpoint = Path(config['output_dir']) / 'checkpoint-2'
     _drop_the_mark_of_masks_by_step(checkpoint)
 
-    with pytest.raises(ValueError, match='written by an older staticlm, which drew the masks of training from'):
+    with pytest.raises(ValueError, match='written by an older staticlms, which drew the masks of training from'):
         build_trainer(parse(config)).train(resume_from_checkpoint=str(checkpoint))
 
 

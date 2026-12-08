@@ -14,7 +14,7 @@ from torch import nn
 from transformers import PreTrainedConfig, PreTrainedModel
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
-from staticlm import StaticLMForCausalLM
+from staticlms import StaticLMForCausalLM
 
 Cell = Literal['lstm', 'gru']
 CELLS: dict[str, type[nn.LSTM | nn.GRU]] = {'lstm': nn.LSTM, 'gru': nn.GRU}
@@ -28,7 +28,7 @@ class RecurrentBodyConfig(PreTrainedConfig):
         cell: `lstm` or `gru`.
         hidden_size: Width of the inputs, the states and the outputs.
         num_hidden_layers: Recurrent layers.
-        max_position_embeddings: Longest sequence accepted; it sets the block size of `staticlm train`.
+        max_position_embeddings: Longest sequence accepted; it sets the block size of `staticlms train`.
     """
 
     model_type = 'recurrent_body'

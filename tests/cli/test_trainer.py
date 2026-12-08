@@ -22,17 +22,17 @@ from transformers import (
     TrainingArguments,
 )
 
-import staticlm.trainer
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.cli.train import build_trainer
-from staticlm.trainer import (
+import staticlms.trainer
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.cli.train import build_trainer
+from staticlms.trainer import (
     InputTokenCounter,
     StaticLMTrainer,
     _leaving_out_unpushed,
     attention_record,
     optimizer_state_metrics,
 )
-from staticlm.training_args import StaticLMTrainingArguments
+from staticlms.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
 from tests.text_configs import SMALL_GPT2
 
@@ -152,7 +152,7 @@ def test_a_partial_batch_counts_its_own_tokens(train_config: dict[str, Any], par
 
 
 class _CounterHostReads(TorchFunctionMode):
-    """Count the calls in staticlm.trainer that read a tensor's value on the host, which on a GPU wait for it,
+    """Count the calls in staticlms.trainer that read a tensor's value on the host, which on a GPU wait for it,
     leaving out the logged metrics (`training_metrics`), which read their values at each log by design."""
 
     READS = frozenset({'item', 'tolist', 'cpu', 'numpy', '__bool__', '__int__', '__float__', '__index__'})
@@ -169,7 +169,7 @@ class _CounterHostReads(TorchFunctionMode):
             while frame is not None:
                 names.append(frame.f_code.co_name)
                 frame = frame.f_back
-            if caller == staticlm.trainer.__file__ and 'training_metrics' not in names:
+            if caller == staticlms.trainer.__file__ and 'training_metrics' not in names:
                 self.reads += 1
         return func(*args, **(kwargs or {}))
 
@@ -298,7 +298,7 @@ def test_a_dataset_of_texts_of_any_length_is_counted_without_its_padding(
     assert texts_trainer.state.num_input_tokens_seen == sum(len(ids) for ids in rows['input_ids'])
 
 
-def test_the_trainer_needs_staticlm_training_arguments(
+def test_the_trainer_needs_staticlms_training_arguments(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = build_trainer(parse(train_config)).model
@@ -454,7 +454,7 @@ def test_a_run_records_its_attention_in_the_log_and_in_wandb(
     train_config.update(max_steps=1, report_to='wandb', run_name='attention')
     trainer = build_trainer(parse(train_config))
 
-    with caplog.at_level('INFO', logger='staticlm.trainer'):
+    with caplog.at_level('INFO', logger='staticlms.trainer'):
         trainer.train()
     recorded = dict(wandb.run.config).get('staticlm_attention') if wandb.run is not None else None
     wandb.finish()

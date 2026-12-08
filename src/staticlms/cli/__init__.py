@@ -1,10 +1,10 @@
-"""CLI entry point for `staticlm` (`tokenize`, `train`, `eval`, `serve`, and `schema`).
+"""CLI entry point for `staticlms` (`tokenize`, `train`, `eval`, `serve`, and `schema`).
 
-`staticlm tokenize [CONFIG] [--flag value ...]`, `staticlm train [CONFIG] [--flag value ...]`,
-`staticlm eval [CONFIG] [--flag value ...]`, and `staticlm serve [MODEL | CONFIG] [--flag value ...]` merge an optional
-flat YAML, JSON, or TOML config file with command-line flags (`staticlm.cli.arguments.read_arguments`).
-`staticlm schema tokenize|train|eval|serve|result` prints the JSON Schema for a command config file or for the JSON
-output of `staticlm eval`.
+`staticlms tokenize [CONFIG] [--flag value ...]`, `staticlms train [CONFIG] [--flag value ...]`,
+`staticlms eval [CONFIG] [--flag value ...]`, and `staticlms serve [MODEL | CONFIG] [--flag value ...]` merge an optional
+flat YAML, JSON, or TOML config file with command-line flags (`staticlms.cli.arguments.read_arguments`).
+`staticlms schema tokenize|train|eval|serve|result` prints the JSON Schema for a command config file or for the JSON
+output of `staticlms eval`.
 """
 
 import argparse
@@ -17,12 +17,12 @@ import transformers
 from rich_argparse import RichHelpFormatter
 
 SCHEMAS = ('tokenize', 'train', 'eval', 'serve', 'result')
-"""What `staticlm schema` describes: the config file of `staticlm tokenize`, `staticlm train`, `staticlm eval` or
-`staticlm serve`, or the result."""
-SERVE_INSTALL = "staticlm serve needs FastAPI and Uvicorn: pip install 'staticlm[serve]'"
+"""What `staticlms schema` describes: the config file of `staticlms tokenize`, `staticlms train`, `staticlms eval` or
+`staticlms serve`, or the result."""
+SERVE_INSTALL = "staticlms serve needs FastAPI and Uvicorn: pip install 'staticlms[serve]'"
 
 
-def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlm',)) -> None:
+def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlms',)) -> None:
     """Log at `log_level`, in the format of transformers' `run_clm.py`: the records of `loggers` to standard output,
     and transformers' own to standard error through its default handler."""
     logging.basicConfig(
@@ -38,11 +38,11 @@ def set_up_logging(log_level: int, loggers: Iterable[str] = ('staticlm',)) -> No
 
 
 def _tokenize(argv: list[str]) -> None:
-    from staticlm.cli.arguments import ArgumentsError, parse_tokenize_arguments
-    from staticlm.cli.tokenize import tokenize
+    from staticlms.cli.arguments import ArgumentsError, parse_tokenize_arguments
+    from staticlms.cli.tokenize import tokenize
 
     try:
-        args = parse_tokenize_arguments(argv, prog='staticlm tokenize')
+        args = parse_tokenize_arguments(argv, prog='staticlms tokenize')
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
     set_up_logging(logging.INFO)
@@ -50,11 +50,11 @@ def _tokenize(argv: list[str]) -> None:
 
 
 def _train(argv: list[str]) -> None:
-    from staticlm.cli.arguments import ArgumentsError, parse_arguments
-    from staticlm.cli.train import end_distributed, train
+    from staticlms.cli.arguments import ArgumentsError, parse_arguments
+    from staticlms.cli.train import end_distributed, train
 
     try:
-        arguments = parse_arguments(argv, prog='staticlm train')
+        arguments = parse_arguments(argv, prog='staticlms train')
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
     training_args = arguments.training_args
@@ -67,11 +67,11 @@ def _train(argv: list[str]) -> None:
 
 
 def _evaluate(argv: list[str]) -> None:
-    from staticlm.cli.arguments import ArgumentsError, eval_log_level, parse_eval_arguments
-    from staticlm.cli.evaluate import evaluate
+    from staticlms.cli.arguments import ArgumentsError, eval_log_level, parse_eval_arguments
+    from staticlms.cli.evaluate import evaluate
 
     try:
-        args, data_args = parse_eval_arguments(argv, prog='staticlm eval')
+        args, data_args = parse_eval_arguments(argv, prog='staticlms eval')
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
     set_up_logging(eval_log_level(args))
@@ -79,14 +79,14 @@ def _evaluate(argv: list[str]) -> None:
 
 
 def _serve(argv: list[str]) -> None:
-    from staticlm.cli.arguments import ArgumentsError, parse_serve_arguments
+    from staticlms.cli.arguments import ArgumentsError, parse_serve_arguments
 
     try:
-        args = parse_serve_arguments(argv, prog='staticlm serve')
+        args = parse_serve_arguments(argv, prog='staticlms serve')
     except ArgumentsError as error:
         sys.exit(f'error: {error}')
     try:
-        from staticlm.cli.serve import serve
+        from staticlms.cli.serve import serve
     except ModuleNotFoundError as error:
         if (error.name or '').partition('.')[0] not in ('fastapi', 'uvicorn'):
             raise
@@ -97,19 +97,19 @@ def _serve(argv: list[str]) -> None:
 
 def _schema(of: str) -> dict[str, object]:
     if of == 'result':
-        from staticlm.evaluation import EvaluationResult
+        from staticlms.evaluation import EvaluationResult
 
         return EvaluationResult.model_json_schema()
-    from staticlm.cli.arguments import EVAL_GROUPS, SERVE_GROUPS, TOKENIZE_GROUPS, TRAIN_GROUPS, config_schema
+    from staticlms.cli.arguments import EVAL_GROUPS, SERVE_GROUPS, TOKENIZE_GROUPS, TRAIN_GROUPS, config_schema
 
     groups = {'tokenize': TOKENIZE_GROUPS, 'train': TRAIN_GROUPS, 'eval': EVAL_GROUPS, 'serve': SERVE_GROUPS}[of]
-    return config_schema(groups, title=f'staticlm {of} config file')
+    return config_schema(groups, title=f'staticlms {of} config file')
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Entry point for `staticlm tokenize|train|eval|serve|schema`."""
+    """Entry point for `staticlms tokenize|train|eval|serve|schema`."""
     parser = argparse.ArgumentParser(
-        prog='staticlm',
+        prog='staticlms',
         description='Tokenize data for, train, evaluate, and serve language models built on static embedding tables.',
         formatter_class=RichHelpFormatter,
     )
@@ -118,28 +118,28 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser(
         'tokenize',
         add_help=False,
-        help='Pre-tokenize a text file into fixed-length blocks for train and eval; see staticlm tokenize --help.',
+        help='Pre-tokenize a text file into fixed-length blocks for train and eval; see staticlms tokenize --help.',
     )
     commands.add_parser(
         'train',
         add_help=False,
-        help='Train a causal or masked language model from a config file and flags; see staticlm train --help.',
+        help='Train a causal or masked language model from a config file and flags; see staticlms train --help.',
     )
     commands.add_parser(
         'eval',
         add_help=False,
-        help='Evaluate a trained language model and write metrics as JSON; see staticlm eval --help.',
+        help='Evaluate a trained language model and write metrics as JSON; see staticlms eval --help.',
     )
     commands.add_parser(
         'serve',
         add_help=False,
-        help='Serve a causal language model over an OpenAI-compatible HTTP API; see staticlm serve --help.',
+        help='Serve a causal language model over an OpenAI-compatible HTTP API; see staticlms serve --help.',
     )
     schema = commands.add_parser(
         'schema',
         help='Print a JSON Schema for editor completion and validation of config files.',
-        description='Print the JSON Schema for a staticlm tokenize, train, eval, or serve config file, or for the '
-        'JSON output of staticlm eval.',
+        description='Print the JSON Schema for a staticlms tokenize, train, eval, or serve config file, or for the '
+        'JSON output of staticlms eval.',
         formatter_class=RichHelpFormatter,
     )
     schema.add_argument(
@@ -152,7 +152,7 @@ def main(argv: list[str] | None = None) -> None:
     if argv and argv[0].startswith('-') and argv[0] not in ('-h', '--help'):
         # parse_known_args would move such a flag after the command, ahead of the config file, or take its value
         # for the command.
-        parser.error(f'{argv[0]}: flags go after the command: staticlm COMMAND [CONFIG] [--flag value ...]')
+        parser.error(f'{argv[0]}: flags go after the command: staticlms COMMAND [CONFIG] [--flag value ...]')
     args, rest = parser.parse_known_args(argv)
     if args.command == 'schema':
         if rest:

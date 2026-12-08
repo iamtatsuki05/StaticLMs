@@ -1,4 +1,4 @@
-"""Arguments of `staticlm train`, `staticlm eval`, `staticlm serve` and `staticlm tokenize`, in the form of
+"""Arguments of `staticlms train`, `staticlms eval`, `staticlms serve` and `staticlms tokenize`, in the form of
 transformers' `run_clm.py`: dataclasses read by `HfArgumentParser`.
 
 `read_arguments` reads an optional flat YAML, JSON or TOML file whose keys are the dataclass fields, then the
@@ -29,11 +29,11 @@ from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 from transformers.training_args import trainer_log_levels
 
-from staticlm.backend.onnx import QuantizedLayers
-from staticlm.data import FILE_BUILDERS, DataArguments, Split
-from staticlm.generator import GENERATION_BACKENDS
-from staticlm.sources import parse_source
-from staticlm.training_args import StaticLMTrainingArguments
+from staticlms.backend.onnx import QuantizedLayers
+from staticlms.data import FILE_BUILDERS, DataArguments, Split
+from staticlms.generator import GENERATION_BACKENDS
+from staticlms.sources import parse_source
+from staticlms.training_args import StaticLMTrainingArguments
 
 CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
     '.yaml': yaml.safe_load,
@@ -45,7 +45,7 @@ CONFIG_FILE_LOADERS: dict[str, Callable[[str], Any]] = {
 
 
 class _HelpFormatter(ArgumentDefaultsRichHelpFormatter):
-    # The help is plain text: as rich markup, the [packing] of 'staticlm[packing]' would be dropped as a style.
+    # The help is plain text: as rich markup, the [packing] of 'staticlms[packing]' would be dropped as a style.
     help_markup = False
     text_markup = False
 
@@ -65,7 +65,7 @@ else:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class ModelArguments:
-    """Model architecture and static embedding table arguments for `staticlm train`."""
+    """Model architecture and static embedding table arguments for `staticlms train`."""
 
     _argument_group_name: ClassVar[str] = 'model'
 
@@ -152,7 +152,7 @@ class ModelArguments:
         Field(
             description='Attention implementation passed to transformers: sdpa (default; omits the causal mask on '
             'full unpadded blocks so PyTorch dispatches to FlashAttention 2 on GPU), eager, or flash_attention_2 '
-            "(requires pip install 'staticlm[flash-attn]')."
+            "(requires pip install 'staticlms[flash-attn]')."
         ),
     ] = None
 
@@ -165,7 +165,7 @@ class ModelArguments:
 
 @dataclass
 class DataTrainingArguments(DataArguments):
-    """Training dataset, block streaming, and masked language modeling arguments for `staticlm train`."""
+    """Training dataset, block streaming, and masked language modeling arguments for `staticlms train`."""
 
     train_file: Annotated[
         str | None,
@@ -202,7 +202,7 @@ class DataTrainingArguments(DataArguments):
         list[str] | None,
         Field(
             min_length=1,
-            description='Pre-tokenized block directories created by staticlm tokenize, read in the given order '
+            description='Pre-tokenized block directories created by staticlms tokenize, read in the given order '
             'instead of raw text; max_train_samples keeps the first blocks. Incompatible with text-processing '
             'options such as dataset_name, train_file, validation_file, streaming, and packing (all of '
             'TEXT_ARGUMENTS). Pair with validation_blocks when evaluating during training.',
@@ -336,7 +336,7 @@ if TYPE_CHECKING:
     BackendName = str
 else:
     BackendName = Literal[tuple(GENERATION_BACKENDS)]
-"""The names of `staticlm.generator.GENERATION_BACKENDS`, which `EvalArguments.backend` takes."""
+"""The names of `staticlms.generator.GENERATION_BACKENDS`, which `EvalArguments.backend` takes."""
 
 BACKEND_SETTINGS: dict[str, tuple[str, ...]] = {
     'torch': (),
@@ -345,12 +345,12 @@ BACKEND_SETTINGS: dict[str, tuple[str, ...]] = {
 """Backend name -> the `BackendArguments` fields passed to its `from_pretrained`. A backend not listed takes none."""
 
 NOT_FOR_BACKENDS = ('evaluator_name_or_path', 'packing')
-"""Arguments of `staticlm eval` that change what is measured and do not apply when `backend` is set."""
+"""Arguments of `staticlms eval` that change what is measured and do not apply when `backend` is set."""
 
 
 @dataclass(config=ConfigDict(extra='forbid'), kw_only=True)
 class BackendArguments:
-    """`StaticLMGenerator` backend options shared by `staticlm eval` and `staticlm serve`.
+    """`StaticLMGenerator` backend options shared by `staticlms eval` and `staticlms serve`.
 
     Forwards fields listed in `BACKEND_SETTINGS[backend]` to the backend's `from_pretrained` and rejects settings
     that belong to another backend.
@@ -394,7 +394,7 @@ class BackendArguments:
 
     def __post_init__(self) -> None:
         settings = dict.fromkeys(name for names in BACKEND_SETTINGS.values() for name in names)
-        # A backend registered in GENERATION_BACKENDS after staticlm takes no setting from the command line.
+        # A backend registered in GENERATION_BACKENDS after staticlms takes no setting from the command line.
         taken = BACKEND_SETTINGS.get(self.backend, ()) if self.backend is not None else ()
         stray = [name for name in settings if self._is_set(name) and name not in taken]
         if stray and self.backend is None:
@@ -415,7 +415,7 @@ class BackendArguments:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class EvalArguments(BackendArguments):
-    """Model, continuation-scoring, and backend arguments for `staticlm eval` (paired with `DataArguments`).
+    """Model, continuation-scoring, and backend arguments for `staticlms eval` (paired with `DataArguments`).
 
     When `evaluator_name_or_path` is set, prompts the model with the first `prefix_length` tokens of each block,
     samples `max_new_tokens` continuation tokens at each temperature in `temperatures`, and scores the continuations
@@ -461,7 +461,7 @@ class EvalArguments(BackendArguments):
     log_level: Annotated[
         LogLevel,
         Field(
-            description='Log verbosity for StaticLM and transformers (matches TrainingArguments.log_level; passive '
+            description='Log verbosity for StaticLMs and transformers (matches TrainingArguments.log_level; passive '
             'logs at info).'
         ),
     ] = 'passive'
@@ -520,7 +520,7 @@ def import_function(reference: str, name: str) -> Callable[..., Any]:
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class ServeArguments(BackendArguments):
-    """Server bind address, concurrency limits, continuous batching, and text hook options for `staticlm serve`."""
+    """Server bind address, concurrency limits, continuous batching, and text hook options for `staticlms serve`."""
 
     _argument_group_name: ClassVar[str] = 'serve'
 
@@ -615,7 +615,7 @@ class ServeArguments(BackendArguments):
         bool | None,
         Field(
             description='Prepend the tokenizer start-of-text token (such as [CLS] for potion tokenizers) to every '
-            'prompt. Defaults to text_start_token_id in config.json (recorded by staticlm train); required at '
+            'prompt. Defaults to text_start_token_id in config.json (recorded by staticlms train); required at '
             'startup if the checkpoint lacks that field (pass true if trained with add_special_tokens=true, else '
             'false).'
         ),
@@ -624,7 +624,7 @@ class ServeArguments(BackendArguments):
         BackendName,
         Field(
             description='StaticLMGenerator backend used to run the model: torch, or onnx for faster CPU inference '
-            "(requires pip install 'staticlm[onnx]')."
+            "(requires pip install 'staticlms[onnx]')."
         ),
     ] = dataclasses.field(default='torch', kw_only=True)
 
@@ -634,8 +634,8 @@ class ServeArguments(BackendArguments):
         for name in ('preprocess', 'postprocess'):
             if (reference := getattr(self, name)) is not None:
                 fn = import_function(reference, name)
-                if getattr(fn, '__module__', None) == 'staticlm.truecasing' and fn.__name__ == 'restore_case':
-                    from staticlm.truecasing import _caser
+                if getattr(fn, '__module__', None) == 'staticlms.truecasing' and fn.__name__ == 'restore_case':
+                    from staticlms.truecasing import _caser
 
                     try:
                         _caser()
@@ -676,7 +676,7 @@ class ServeArguments(BackendArguments):
 
 @dataclass(config=ConfigDict(extra='forbid'))
 class TokenizeArguments:
-    """Input text file, tokenizer, block length, and output directory arguments for `staticlm tokenize`."""
+    """Input text file, tokenizer, block length, and output directory arguments for `staticlms tokenize`."""
 
     _argument_group_name: ClassVar[str] = 'tokenize'
 
@@ -713,12 +713,12 @@ class TokenizeArguments:
     ] = None
     add_special_tokens: Annotated[
         bool,
-        Field(description='Insert tokenizer boundary tokens around each document (matches staticlm train).'),
+        Field(description='Insert tokenizer boundary tokens around each document (matches staticlms train).'),
     ] = True
     append_eos_token: Annotated[
         bool,
         Field(
-            description='Append tokenizer.eos_token_id after each document (matches staticlm train; recorded in '
+            description='Append tokenizer.eos_token_id after each document (matches staticlms train; recorded in '
             'token_blocks.json).'
         ),
     ] = False
@@ -730,7 +730,7 @@ class TokenizeArguments:
         Field(
             ge=1,
             description='Number of worker processes for tokenizing and grouping texts; each worker processes a '
-            'contiguous shard, matching staticlm train with the same worker count.',
+            'contiguous shard, matching staticlms train with the same worker count.',
         ),
     ] = None
 
@@ -748,14 +748,14 @@ TRAIN_GROUPS: dict[str, type[Any]] = {
     'data': DataTrainingArguments,
     'training': StaticLMTrainingArguments,
 }
-"""The argument groups of `staticlm train`. An error of a check across a group's arguments names the group by its
+"""The argument groups of `staticlms train`. An error of a check across a group's arguments names the group by its
 key."""
 EVAL_GROUPS: dict[str, type[Any]] = {'eval': EvalArguments, 'data': DataArguments}
-"""The groups of `staticlm eval`."""
+"""The groups of `staticlms eval`."""
 SERVE_GROUPS: dict[str, type[Any]] = {'serve': ServeArguments}
-"""The group of `staticlm serve`."""
+"""The group of `staticlms serve`."""
 TOKENIZE_GROUPS: dict[str, type[Any]] = {'tokenize': TokenizeArguments}
-"""The group of `staticlm tokenize`."""
+"""The group of `staticlms tokenize`."""
 
 
 class ArgumentsError(ValueError):
@@ -918,7 +918,7 @@ def _problem(group: str, details: ErrorDetails) -> str:
 def parse_arguments(
     argv: list[str], groups: Mapping[str, type[Any]] = TRAIN_GROUPS, prog: str | None = None
 ) -> ParsedArguments:
-    """Parse `[CONFIG] [--flag value ...]` into the three argument dataclasses of `staticlm train`, as
+    """Parse `[CONFIG] [--flag value ...]` into the three argument dataclasses of `staticlms train`, as
     `read_arguments` reads them and `validate_arguments` builds them. `groups` can replace a group by a subclass;
     `prog` names the command in the help."""
     given = read_arguments(argument_parser(groups.values(), prog), argv)
@@ -935,7 +935,7 @@ def parse_eval_arguments(
     prog: str | None = None,
 ) -> tuple[EvalArguments, DataArguments]:
     """Parse `[CONFIG] [--flag value ...]` into `EvalArguments` and `DataArguments`, as `parse_arguments` does
-    for `staticlm train`.
+    for `staticlms train`.
 
     Setting one of `generation_arguments` without `evaluator_name_or_path` is an error, since nothing would be
     generated, and so is setting one of `NOT_FOR_BACKENDS` with `backend`, or data without
@@ -961,7 +961,7 @@ def parse_serve_arguments(
     argv: list[str], groups: Mapping[str, type[Any]] = SERVE_GROUPS, prog: str | None = None
 ) -> ServeArguments:
     """Parse `[MODEL | CONFIG] [--flag value ...]` into `ServeArguments`, as `parse_arguments` does for
-    `staticlm train`. A first argument that is neither a flag nor a config file, by its suffix, is the model."""
+    `staticlms train`. A first argument that is neither a flag nor a config file, by its suffix, is the model."""
     if argv and not argv[0].startswith('-') and Path(argv[0]).suffix not in CONFIG_FILE_LOADERS:
         argv = ['--model_name_or_path', *argv]
     parser = argument_parser(groups.values(), prog, usage='%(prog)s [MODEL | CONFIG] [--flag value ...]')
@@ -972,7 +972,7 @@ def parse_serve_arguments(
 def parse_tokenize_arguments(
     argv: list[str], groups: Mapping[str, type[Any]] = TOKENIZE_GROUPS, prog: str | None = None
 ) -> TokenizeArguments:
-    """Parse `[CONFIG] [--flag value ...]` into `TokenizeArguments`, as `parse_arguments` does for `staticlm train`."""
+    """Parse `[CONFIG] [--flag value ...]` into `TokenizeArguments`, as `parse_arguments` does for `staticlms train`."""
     (args,) = validate_arguments(groups, read_arguments(argument_parser(groups.values(), prog), argv))
     return args
 

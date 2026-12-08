@@ -9,8 +9,8 @@ import torch
 import torch.nn.functional as F
 from transformers import PreTrainedModel
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms.models.static_lm.modeling_static_lm import FULL_BLOCK_SDPA
 from tests.text_configs import SMALL_GPT2
 
 V, D, H, T = 23, 8, 16, 12
@@ -166,7 +166,7 @@ def test_the_text_model_uses_the_full_block_attention_unless_another_is_asked_fo
 
 
 def _plain_sdpa(model: PreTrainedModel) -> PreTrainedModel:
-    """The same weights on transformers' own SDPA attention, the path before `staticlm_sdpa`."""
+    """The same weights on transformers' own SDPA attention, the path before `staticlms_sdpa`."""
     model.model.text_model.config._attn_implementation = 'sdpa'
     return model
 
@@ -204,7 +204,7 @@ def test_generation_from_left_padded_prompts_is_that_of_the_plain_sdpa_path(body
 
 
 def test_an_explicit_4d_mask_reaches_sdpa(sdpa_calls: list[tuple[torch.Tensor | None, bool]]) -> None:
-    # The block model's mask (staticlm_research.block_diffusion): attention within blocks, given as a 4D mask.
+    # The block model's mask (staticlms_research.block_diffusion): attention within blocks, given as a 4D mask.
     model = _model('llama')
     ids = _block()
     allowed = torch.ones(T, T, dtype=torch.bool).tril() | torch.block_diag(*[torch.ones(4, 4, dtype=torch.bool)] * 3)

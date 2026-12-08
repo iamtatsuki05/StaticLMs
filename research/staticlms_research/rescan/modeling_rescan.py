@@ -5,10 +5,10 @@ import torch.nn.functional as F
 from torch import nn
 from transformers.utils import ModelOutput
 
-from staticlm_research.backbones import build_backbone
-from staticlm_research.base import ExperimentalPreTrainedModel
-from staticlm_research.rescan.conditioning import build_conditioning
-from staticlm_research.rescan.configuration_rescan import ReScanConfig
+from staticlms_research.backbones import build_backbone
+from staticlms_research.base import ExperimentalPreTrainedModel
+from staticlms_research.rescan.conditioning import build_conditioning
+from staticlms_research.rescan.configuration_rescan import ReScanConfig
 
 
 @dataclass

@@ -1,6 +1,6 @@
-"""GLUE results in W&B: one W&B run per (model, protocol, fine-tuning rate) of `staticlm_research.glue`'s results.
+"""GLUE results in W&B: one W&B run per (model, protocol, fine-tuning rate) of `staticlms_research.glue`'s results.
 
-    python -m staticlm_research.glue_wandb RESULTS_DIR... --group p2-glue
+    python -m staticlms_research.glue_wandb RESULTS_DIR... --group p2-glue
 
 Each W&B run holds, as summary values, the score of every result file (`glue/<task>/s<seed>`, the task's main metric
 in percent, and `glue/mnli_mm/s<seed>`) and the scores over seeds (`glue/<task>` the median in percent, `glue/glue8`,
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from staticlm_research.glue import glue_averages
+from staticlms_research.glue import glue_averages
 
 ID_PREFIX = 'p2glue2-'
 """The prefix of a W&B run's id. W&B never reuses the id of a deleted run, and the first runs (`p2glue-`) were deleted
@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None) -> None:
         epilog='An upload mirrors exactly the directories given: a W&B run keeps only the scores found in them, so give '
         'every result directory of a pretraining run each time.',
     )
-    parser.add_argument('directories', nargs='+', type=Path, help='Result directories of staticlm_research.glue.')
+    parser.add_argument('directories', nargs='+', type=Path, help='Result directories of staticlms_research.glue.')
     parser.add_argument('--group', default='p2-glue', help='The W&B group of the runs.')
     args = parser.parse_args(argv)
     runs = glue_runs(args.directories)

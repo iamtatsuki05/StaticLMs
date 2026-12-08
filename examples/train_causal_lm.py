@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "staticlm @ git+https://github.com/iamtatsuki05/staticlm",
+#     "staticlms @ git+https://github.com/iamtatsuki05/StaticLMs",
 # ]
 # ///
 """Train a small causal language model on a frozen model2vec embedding table, save it, and sample a continuation.
@@ -24,7 +24,7 @@ import torch
 from datasets import load_dataset
 from transformers import AutoTokenizer, DataCollatorForLanguageModeling
 
-from staticlm import StaticLMForCausalLM, StaticLMTrainer, StaticLMTrainingArguments
+from staticlms import StaticLMForCausalLM, StaticLMTrainer, StaticLMTrainingArguments
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--model_name_or_path', default='minishlab/potion-base-8M', help='model2vec model and tokenizer')
@@ -46,12 +46,12 @@ gpt2 = {
     'n_head': 4,
     'n_positions': 512,
     'activation_function': 'gelu',
-    # GPT-2 defaults to 0.1 dropout; StaticLM requires every dropout rate to be set explicitly.
+    # GPT-2 defaults to 0.1 dropout; StaticLMs requires every dropout rate to be set explicitly.
     'resid_pdrop': 0.0,
     'embd_pdrop': 0.0,
     'attn_pdrop': 0.0,
     'summary_first_dropout': 0.0,
-    'vocab_size': 1,  # StaticLM replaces GPT-2's token embedding table
+    'vocab_size': 1,  # StaticLMs replaces GPT-2's token embedding table
     # GPT-2's default token ID 50,256 is outside the potion-base-8M vocabulary.
     'bos_token_id': None,
     'eos_token_id': None,

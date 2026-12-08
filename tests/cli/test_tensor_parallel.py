@@ -7,8 +7,8 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.tensor_parallel import tensor_parallel_plan
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.tensor_parallel import tensor_parallel_plan
 from tests.cli.conftest import Parse
 from tests.cli.distributed_worker import run_workers
 from tests.text_configs import SMALL_GPT2

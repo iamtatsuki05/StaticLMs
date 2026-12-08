@@ -6,8 +6,8 @@ from typing import Any
 
 from transformers.trainer_utils import SchedulerType
 
-from staticlm.training_args import StaticLMTrainingArguments, autotp_size, load_deepspeed_config, world_size
-from staticlm_research.schedulers import CUSTOM_SCHEDULERS
+from staticlms.training_args import StaticLMTrainingArguments, autotp_size, load_deepspeed_config, world_size
+from staticlms_research.schedulers import CUSTOM_SCHEDULERS
 
 
 def check_autotp_config(deepspeed_config: dict[str, Any]) -> None:
@@ -42,15 +42,15 @@ def check_autotp_config(deepspeed_config: dict[str, Any]) -> None:
 class ResearchTrainingArguments(StaticLMTrainingArguments):
     """`StaticLMTrainingArguments` extended with research training, evaluation, and DeepSpeed AutoTP options.
 
-    `custom_lr_scheduler` selects a schedule from `staticlm_research.schedulers.CUSTOM_SCHEDULERS` (for example
+    `custom_lr_scheduler` selects a schedule from `staticlms_research.schedulers.CUSTOM_SCHEDULERS` (for example
     `prelim_cosine`) instead of `lr_scheduler_type`, and `decay_all_parameters` applies weight decay to every
     parameter instead of skipping biases and LayerNorm weights. `input_lr_multiplier` scales the learning rate of the
-    input layer's parameters. `downstream_eval_suite` scores a benchmark suite from `staticlm_research.downstream` at
+    input layer's parameters. `downstream_eval_suite` scores a benchmark suite from `staticlms_research.downstream` at
     evaluation steps (every `downstream_eval_steps` steps when set), and `encoder_probe_steps` runs the probes in
-    `staticlm_research.probes` on a masked language model. `next_chunk_loss_weight` and `input_mask_rate` add the
-    auxiliary training objectives from `staticlm_research.objectives`. `block_diffusion_size` trains a block-diffusion
-    denoiser (`staticlm_research.block_diffusion`) instead of next-token prediction. `max_train_hours` splits a long
-    run across time-limited jobs (`staticlm_research.train.train`) and saves a checkpoint every `checkpoint_hours` so
+    `staticlms_research.probes` on a masked language model. `next_chunk_loss_weight` and `input_mask_rate` add the
+    auxiliary training objectives from `staticlms_research.objectives`. `block_diffusion_size` trains a block-diffusion
+    denoiser (`staticlms_research.block_diffusion`) instead of next-token prediction. `max_train_hours` splits a long
+    run across time-limited jobs (`staticlms_research.train.train`) and saves a checkpoint every `checkpoint_hours` so
     an interrupted job can resume cleanly. A DeepSpeed config with `tensor_parallel.autotp_size` above 1 shards the
     Transformer blocks across that many processes over a shared batch.
     """
@@ -75,7 +75,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     downstream_eval_suite: str | None = field(
         default=None,
         metadata={
-            'help': 'Suite of staticlm_research.downstream.SUITES (for example training) scored after the dev-loss '
+            'help': 'Suite of staticlms_research.downstream.SUITES (for example training) scored after the dev-loss '
             'evaluation and logged beside it. Needs the downstream extra.'
         },
     )
@@ -137,14 +137,14 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         default=None,
         metadata={
             'help': 'Score downstream_eval_suite at this step and at each step about 1.41 times the one before '
-            '(staticlm_research.scored_steps.doubling_steps), evaluating the dev loss there too, and at the last step: '
+            '(staticlms_research.scored_steps.doubling_steps), evaluating the dev loss there too, and at the last step: '
             'points evenly spaced in log tokens, in place of downstream_eval_steps.'
         },
     )
     encoder_probe_steps: int | None = field(
         default=None,
         metadata={
-            'help': 'Run the cheap probes of a masked language model (staticlm_research.probes: an SST-2 linear probe '
+            'help': 'Run the cheap probes of a masked language model (staticlms_research.probes: an SST-2 linear probe '
             'and the STS-B cosine of its frozen body) after the evaluations whose step is a multiple of this and '
             'after the last one.'
         },
@@ -153,7 +153,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     next_chunk_loss_weight: float | None = field(
         default=None,
         metadata={
-            'help': 'Add this weight times the next-chunk loss (staticlm_research.objectives) to the training loss: a '
+            'help': 'Add this weight times the next-chunk loss (staticlms_research.objectives) to the training loss: a '
             'head on the last hidden state predicts the mean static row of the next next_chunk_size tokens. The head '
             'is not saved with the model.'
         },
@@ -170,7 +170,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
     block_diffusion_size: int | None = field(
         default=None,
         metadata={
-            'help': 'Train a block-diffusion denoiser (staticlm_research.block_diffusion, BD3-LM) on blocks of this many '
+            'help': 'Train a block-diffusion denoiser (staticlms_research.block_diffusion, BD3-LM) on blocks of this many '
             'tokens in place of next-token prediction; block_size itself gives MDLM. The dev loss is then the bound in '
             'nats per token (one mask draw per block, the same draws at every evaluation). The model config records '
             'it with the mask token. One process on one device; not with the other objectives or downstream_eval_suite.'
@@ -181,7 +181,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         default=None,
         metadata={
             'help': 'The range (two numbers) of the mask rate per block in block-diffusion training; default the clipped '
-            'range BD3-LM reports for the block size (staticlm_research.block_diffusion.MASK_RATES), else 0 1.'
+            'range BD3-LM reports for the block size (staticlms_research.block_diffusion.MASK_RATES), else 0 1.'
         },
     )
     init_from: str | None = field(
@@ -197,7 +197,7 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         default=None,
         metadata={
             'help': 'Start the input map and the first body layer from those of this saved model '
-            '(staticlm_research.transplant), which must hold tensors of the same names and shapes and the same static '
+            '(staticlms_research.transplant), which must hold tensors of the same names and shapes and the same static '
             'table; the other layers start from their initialisation.'
         },
     )
@@ -303,9 +303,9 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         """`tensor_parallel.autotp_size`, after `check_autotp_config`: the AutoTP ranks span all processes and read
         one batch. `parallelism_config.tp_size` is refused: the research entry point does not split models that way."""
         if self.parallelism_config is not None and self.parallelism_config.tp_size != 1:
-            # Only staticlm train splits a model with parallelism_config.
+            # Only staticlms train splits a model with parallelism_config.
             raise ValueError(
-                'parallelism_config.tp_size is for staticlm train; the research runs use DeepSpeed AutoTP'
+                'parallelism_config.tp_size is for staticlms train; the research runs use DeepSpeed AutoTP'
             )
         deepspeed_config = load_deepspeed_config(self.deepspeed)
         if deepspeed_config is not None:

@@ -1,4 +1,4 @@
-"""`staticlm tokenize`, and `staticlm train` and `staticlm eval` on its token block directories."""
+"""`staticlms tokenize`, and `staticlms train` and `staticlms eval` on its token block directories."""
 
 from pathlib import Path
 from typing import Any
@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm.cli import main
-from staticlm.cli.arguments import parse_eval_arguments
-from staticlm.cli.evaluate import evaluate
-from staticlm.cli.train import build_trainer
-from staticlm.trainer import StaticLMTrainer
+from staticlms.cli import main
+from staticlms.cli.arguments import parse_eval_arguments
+from staticlms.cli.evaluate import evaluate
+from staticlms.cli.train import build_trainer
+from staticlms.trainer import StaticLMTrainer
 from tests.cli.conftest import Parse, V
 from tests.text_configs import small_gpt2_overrides
 from tests.text_data import FIRST_WORD_ID, write_text
@@ -29,7 +29,7 @@ def _random_text(path: Path, lines: int, seed: int) -> str:
 @pytest.fixture
 def token_blocks(train_config: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
     """`train_config` on random text of 1,200 lines (more than a batch of 1,000 texts), and the same text written by
-    `staticlm tokenize` to the token block directories `train` and `validation` under `tmp_path / 'blocks'`.
+    `staticlms tokenize` to the token block directories `train` and `validation` under `tmp_path / 'blocks'`.
 
     Returns:
         The config of the run on the text.
@@ -137,7 +137,7 @@ def test_eval_on_token_blocks_scores_the_blocks_of_the_text(
 @pytest.fixture
 def blocks_of_4(train_config: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
     """`train_config` at block_size 16 on random text of fewer than 1,000 lines, so that joining its blocks of 4
-    meets no seam, and the same text written by `staticlm tokenize` at block_size 4 to the token block directories
+    meets no seam, and the same text written by `staticlms tokenize` at block_size 4 to the token block directories
     `train` and `validation` under `tmp_path / 'blocks4'`.
 
     Returns:

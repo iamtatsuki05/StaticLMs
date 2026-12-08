@@ -173,10 +173,10 @@ class StaticLMConfig(PreTrainedConfig):
                 'State each one in text_config (0.0 for no dropout).'
             )
 
-    def validate_staticlm(self) -> None:
+    def validate_static_lm(self) -> None:
         """Validate StaticLM-specific configuration invariants."""
         # The registries hold the modules of modeling_static_lm, which imports this module.
-        from staticlm.models.static_lm.modeling_static_lm import (
+        from staticlms.models.static_lm.modeling_static_lm import (
             INPUT_EMBEDDINGS,
             OUTPUT_EMBEDDINGS,
             TableSlot,

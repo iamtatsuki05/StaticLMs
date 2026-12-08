@@ -3,19 +3,19 @@ grid changed). P3 trains the next-token model nowhere P1's grid has it: its bloc
 (the Llama body, cosine to 10% of the peak, P1's fitted rate law) and P1's budgets, so that every P3 cell has P1's
 next-token cell of the same size, budget and schedule as its reference.
 
-    python -m staticlm_research.block_grid grid q1 --lr_fit fit.json RECIPE > p3_q1.yaml
-    python -m staticlm_research.block_grid grid q1init --lr_fit fit.json --init_from outputs/<P1 S2 0.353B run> RECIPE
-    python -m staticlm_research.block_grid list                # the presets and what each holds
+    python -m staticlms_research.block_grid grid q1 --lr_fit fit.json RECIPE > p3_q1.yaml
+    python -m staticlms_research.block_grid grid q1init --lr_fit fit.json --init_from outputs/<P1 S2 0.353B run> RECIPE
+    python -m staticlms_research.block_grid list                # the presets and what each holds
 
 RECIPE is the recipe of the P1 sweep the fit comes from (`--body llama --schedule cosine:0.1 --lr_centre ...
 --lr_exponent ...`); the fit's recipe tag must match it. The model is P1's model of the size and family (its model
 config and trained count); block diffusion is the training flag `--block_diffusion_size` and the dev loss becomes the
-bound (`staticlm_research.block_diffusion`), so the grids score no downstream suite.
+bound (`staticlms_research.block_diffusion`), so the grids score no downstream suite.
 
 A preset that starts from P1's model (`q1init`, `g1init`) reads the training files after those its model read, so that
 it continues on data that model has not seen: `q1init` the first 0.353B of file 001 after the model of 0.353B (half of
 file 000), `g1init` file 002 after the models of 1.41B (files 000-001). The training refuses a start whose model's
-`run_identity.json` names a block directory the run reads (`staticlm_research.train`).
+`run_identity.json` names a block directory the run reads (`staticlms_research.train`).
 """
 
 import argparse
@@ -27,7 +27,7 @@ from typing import Any
 
 import yaml
 
-from staticlm_research.scaling import (
+from staticlms_research.scaling import (
     BATCH,
     BLOCKS,
     FAMILIES,
@@ -246,7 +246,7 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as error:
         parser.error(str(error))
     # The arguments, not the command line: --lr_fit names a file of the machine.
-    print(f'# Written by python -m staticlm_research.block_grid grid {args.preset} {recipe}')
+    print(f'# Written by python -m staticlms_research.block_grid grid {args.preset} {recipe}')
     print(yaml.safe_dump(out, sort_keys=False, width=1000), end='')
 
 

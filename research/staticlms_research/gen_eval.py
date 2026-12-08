@@ -1,9 +1,9 @@
 """Generation quality for P3 (p3-design.md section 5.2, code step 6): prompts from held-out text, sampling for every
 family, and the scores that define "equal quality".
 
-    python -m staticlm_research.gen_eval prompts BLOCKS_DIR TOKENIZER --start -40000 --count 5000 --out prompts.npz
-    python -m staticlm_research.gen_eval sample MODEL --prompts prompts.npz --out samples.npz [--tau 0.9 | --calls 2]
-    python -m staticlm_research.gen_eval score samples.npz TOKENIZER --judge gpt2-large --family_judge P1_S7 > s.json
+    python -m staticlms_research.gen_eval prompts BLOCKS_DIR TOKENIZER --start -40000 --count 5000 --out prompts.npz
+    python -m staticlms_research.gen_eval sample MODEL --prompts prompts.npz --out samples.npz [--tau 0.9 | --calls 2]
+    python -m staticlms_research.gen_eval score samples.npz TOKENIZER --judge gpt2-large --family_judge P1_S7 > s.json
 
 Prompts: in each token block from `--start` on (negative: from the end), the first document start (the token the
 tokenizer puts before a text, `[CLS]` for the static models') followed by `prompt + new` tokens with no other document
@@ -18,7 +18,7 @@ al., 2020) and distinct-1/2/3; MAUVE against the references when the `mauve` pac
 are scored the same way. Means with 95% bootstrap intervals over prompts, and the per-sample values, as JSON.
 
 `score --postprocess module:function` names a function `f(prompt, continuation) -> str`, of your own or
-`staticlm.truecasing:restore_case`, imported as `staticlm serve --postprocess` imports it. The judge then reads
+`staticlms.truecasing:restore_case`, imported as `staticlms serve --postprocess` imports it. The judge then reads
 `f('', prompt)` followed by `f(prompt, continuation)`, and MAUVE the processed continuations, of samples and references
 alike; the scores on tokens do not change. The JSON records the function and what the judge read under `postprocess`;
 without the option it has no such key. Scores with a function are not comparable with scores without one, nor with
@@ -42,15 +42,15 @@ import torch
 from datasets import load_from_disk
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
-from staticlm.cli.arguments import import_function
-from staticlm.data import TOKEN_BLOCKS_INFO
-from staticlm.evaluation import bootstrap_interval
-from staticlm.generator import Postprocess, TorchBackend
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm.special_tokens import text_boundary_tokens
-from staticlm_research import input_variants
-from staticlm_research.block_likelihood import slice_blocks
-from staticlm_research.block_sampler import Commit, TorchDenoiser, ar_generate, block_generate
+from staticlms.cli.arguments import import_function
+from staticlms.data import TOKEN_BLOCKS_INFO
+from staticlms.evaluation import bootstrap_interval
+from staticlms.generator import Postprocess, TorchBackend
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms.special_tokens import text_boundary_tokens
+from staticlms_research import input_variants
+from staticlms_research.block_likelihood import slice_blocks
+from staticlms_research.block_sampler import Commit, TorchDenoiser, ar_generate, block_generate
 
 
 def document_windows(blocks: np.ndarray, start_id: int, boundaries: set[int], length: int) -> np.ndarray:
@@ -296,7 +296,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
     make = commands.add_parser('prompts', help='Cut prompts and references from a token block directory.')
-    make.add_argument('blocks', help='A token block directory (staticlm tokenize).')
+    make.add_argument('blocks', help='A token block directory (staticlms tokenize).')
     make.add_argument('tokenizer')
     make.add_argument('--start', type=int, default=-40000, help='First block; negative counts from the end.')
     make.add_argument('--count', type=int, default=5000)
@@ -327,8 +327,8 @@ def main(argv: list[str] | None = None) -> None:
     judge.add_argument(
         '--postprocess',
         metavar='MODULE:FUNCTION',
-        help='function(prompt, continuation) -> str, of your own or staticlm.truecasing:restore_case, imported as '
-        'staticlm serve imports it, applied to the continuation of every sample and reference, and as '
+        help='function(prompt, continuation) -> str, of your own or staticlms.truecasing:restore_case, imported as '
+        'staticlms serve imports it, applied to the continuation of every sample and reference, and as '
         "function('', prompt) to the judge's prompts, before the judge and MAUVE read them. The scores on tokens do "
         'not change. Scores with a function are not comparable with scores without one.',
     )

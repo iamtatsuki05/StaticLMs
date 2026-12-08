@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from safetensors.numpy import save_file
 
-from staticlm import StaticLMForCausalLM
-from staticlm_research.export import export, flag_values, parameters_by_part
+from staticlms import StaticLMForCausalLM
+from staticlms_research.export import export, flag_values, parameters_by_part
 from tests.text_data import save_tokenizer
 
 

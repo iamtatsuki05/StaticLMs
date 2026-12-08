@@ -1,6 +1,6 @@
-"""`python -m staticlm_research.train [CONFIG] [--flag value ...]`: `staticlm train` for the research models.
+"""`python -m staticlms_research.train [CONFIG] [--flag value ...]`: `staticlms train` for the research models.
 
-The run is built from staticlm's parts in the order of `staticlm.cli.train.build_trainer`, with
+The run is built from staticlms' parts in the order of `staticlms.cli.train.build_trainer`, with
 `ResearchTrainingArguments` and `ResearchTrainer`, plus what the research models need: the AutoTP check, blocks of
 whole spans for a span_lm model, and the flow standardization fitted on training blocks before training.
 """
@@ -30,14 +30,14 @@ from transformers import (
 from transformers.trainer import TRAINER_STATE_NAME
 from transformers.trainer_utils import IntervalStrategy
 
-from staticlm.cli import set_up_logging
-from staticlm.cli.arguments import (
+from staticlms.cli import set_up_logging
+from staticlms.cli.arguments import (
     TRAIN_GROUPS,
     ArgumentsError,
     ParsedArguments,
 )
-from staticlm.cli.arguments import parse_arguments as parse_staticlm_arguments
-from staticlm.cli.train import (
+from staticlms.cli.arguments import parse_arguments as parse_staticlms_arguments
+from staticlms.cli.train import (
     build_model,
     build_training_inputs,
     check_global_batch_size,
@@ -45,24 +45,24 @@ from staticlm.cli.train import (
     log_model,
     save_final_model,
 )
-from staticlm.data import JoinedBlocks, TextDataset
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms.data import JoinedBlocks, TextDataset
+from staticlms.models.static_lm.modeling_static_lm import (
     StaticLMForMaskedLM,
     StaticLMHeadModel,
     require_packing_support,
 )
-from staticlm.sources import SourceStream
-from staticlm.training_args import autotp_size, load_deepspeed_config
-from staticlm_research import input_variants
-from staticlm_research.backbones import Backbone
-from staticlm_research.rescan import ReScanConfig
-from staticlm_research.span_lm import SpanLM
-from staticlm_research.trainer import COMPLETE, INCOMPLETE, ResearchTrainer, complete_checkpoints
-from staticlm_research.training_args import ResearchTrainingArguments
-from staticlm_research.transplant import transplant_first_layer
+from staticlms.sources import SourceStream
+from staticlms.training_args import autotp_size, load_deepspeed_config
+from staticlms_research import input_variants
+from staticlms_research.backbones import Backbone
+from staticlms_research.rescan import ReScanConfig
+from staticlms_research.span_lm import SpanLM
+from staticlms_research.trainer import COMPLETE, INCOMPLETE, ResearchTrainer, complete_checkpoints
+from staticlms_research.training_args import ResearchTrainingArguments
+from staticlms_research.transplant import transplant_first_layer
 
-# Named, not __name__: run with python -m, this module is __main__, outside the staticlm_research logger.
-logger = logging.getLogger('staticlm_research.train')
+# Named, not __name__: run with python -m, this module is __main__, outside the staticlms_research logger.
+logger = logging.getLogger('staticlms_research.train')
 
 FIT_BLOCKS = 256
 """Training blocks handed to `fit_to_data` before training (256, as in the preliminary experiment)."""
@@ -255,8 +255,8 @@ class KeepCallback(TrainerCallback):
 
 
 def parse_arguments(argv: list[str]) -> ParsedArguments:
-    """`staticlm.cli.arguments.parse_arguments` with `ResearchTrainingArguments`."""
-    return parse_staticlm_arguments(argv, TRAIN_GROUPS | {'training': ResearchTrainingArguments})
+    """`staticlms.cli.arguments.parse_arguments` with `ResearchTrainingArguments`."""
+    return parse_staticlms_arguments(argv, TRAIN_GROUPS | {'training': ResearchTrainingArguments})
 
 
 def check_autotp(model: PreTrainedModel, deepspeed_config: dict[str, Any] | None) -> None:
@@ -308,7 +308,7 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
     assert isinstance(args, ResearchTrainingArguments)
     downstream_specs = None
     if args.downstream_eval_suite is not None:
-        from staticlm_research.downstream import SUITES  # needs the downstream extra
+        from staticlms_research.downstream import SUITES  # needs the downstream extra
 
         if args.downstream_eval_suite not in SUITES:
             raise ValueError(
@@ -369,11 +369,11 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
             raise ValueError(
                 f'encoder_probe_steps probes the body of a masked language model, not {type(model).__name__}'
             )
-        from staticlm_research.probes import EncoderProbeCallback
+        from staticlms_research.probes import EncoderProbeCallback
 
         trainer.add_callback(EncoderProbeCallback(trainer, args.encoder_probe_steps))
     if downstream_specs is not None:
-        from staticlm_research.downstream import DownstreamEvalCallback
+        from staticlms_research.downstream import DownstreamEvalCallback
 
         trainer.add_callback(
             DownstreamEvalCallback(
@@ -411,7 +411,7 @@ def settled_is_dir(path: Path) -> bool:
 
 
 def train(arguments: ParsedArguments) -> Path:
-    """Train a model and save it at the root of `output_dir`, as `staticlm train` does.
+    """Train a model and save it at the root of `output_dir`, as `staticlms train` does.
 
     With `max_train_hours`, a run stopped by the time limit leaves its checkpoint and the file `incomplete` in
     `output_dir` instead of a saved model, and a later call with the same arguments and code resumes it from that
@@ -499,7 +499,7 @@ def train(arguments: ParsedArguments) -> Path:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Train from a flat YAML, JSON or TOML file plus flags, as `staticlm train` does."""
+    """Train from a flat YAML, JSON or TOML file plus flags, as `staticlms train` does."""
     input_variants.register()
     try:
         arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
@@ -509,7 +509,7 @@ def main(argv: list[str] | None = None) -> None:
     if training_args.should_log:
         # The default of training_args.log_level is passive, so we set log level at info here to have that default.
         transformers.utils.logging.set_verbosity_info()
-    set_up_logging(training_args.get_process_log_level(), ('staticlm', 'staticlm_research'))
+    set_up_logging(training_args.get_process_log_level(), ('staticlms', 'staticlms_research'))
     train(arguments)
     end_distributed()
 

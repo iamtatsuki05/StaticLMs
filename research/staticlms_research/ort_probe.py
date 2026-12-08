@@ -1,11 +1,11 @@
-"""The step graph of `staticlm.export_onnx_model` run with onnxruntime and numpy alone, as a deployment would run it.
+"""The step graph of `staticlms.export_onnx_model` run with onnxruntime and numpy alone, as a deployment would run it.
 
     python -P ort_probe.py GRAPH IDS.npy [--save_logits OUT.npy]
 
 decodes the `(B, T)` ids of `IDS.npy` one position at a time from an empty cache and prints, as JSON, the peak resident
 memory of the process so far (MB) after importing numpy and onnxruntime, after opening the session and
-after the last step, and the bytes of the cache. `staticlm_research.analyses memory` runs it in a child process, so that what it measures
-holds no torch, transformers or staticlm, which a process serving the graph does not import. Run with `-P`: the
+after the last step, and the bytes of the cache. `staticlms_research.analyses memory` runs it in a child process, so that what it measures
+holds no torch, transformers or staticlms, which a process serving the graph does not import. Run with `-P`: the
 script's directory holds modules whose names could shadow others.
 
 The cache is allocated once for all `T` positions (`OnnxBackend` grows it by 64 positions, copying it); a position

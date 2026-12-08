@@ -36,9 +36,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research import input_variants
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research import input_variants
 
 
 def softmax64(scores: np.ndarray) -> np.ndarray:

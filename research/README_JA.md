@@ -1,40 +1,40 @@
 # 研究用のコード
 
-このディレクトリには StaticLM の開発で使った研究用モデルと実験ツールを置いています。`staticlm` パッケージには含まれません。wheel と sdist は `research/` を除いて作成され、`import staticlm` もここから何も読み込みません。
+このディレクトリには StaticLMs の開発で使った研究用モデルと実験ツールを置いています。`staticlms` パッケージには含まれません。wheel と sdist は `research/` を除いて作成され、`import staticlms` もここから何も読み込みません。
 
-- `staticlm_research/`: パッケージ `staticlm_research` です。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段構成の言語モデル(`SpanLM`、`model_type: span_lm`)、各モデルの backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用モデルの評価指標(`eval_metrics.py`)、さらに CLI エントリポイントの `staticlm_research.train` と `staticlm_research.evaluate` を備えています。`import staticlm_research` を実行すると `rescan` と `span_lm` が Auto クラスに登録されます。
+- `staticlms_research/`: パッケージ `staticlms_research` です。ReScan デコーダ(`ReScanDecoder`、`model_type: rescan`)と二段構成の言語モデル(`SpanLM`、`model_type: span_lm`)、各モデルの backbone と条件づけ、`prelim_cosine` の scheduler(`schedulers.py`)、`ResearchTrainingArguments`(`custom_lr_scheduler`、`decay_all_parameters`、DeepSpeed AutoTP)と `ResearchTrainer`、`ResearchEvalArguments`(`noise_ratios`、`greedy`、`flow_steps`)と研究用モデルの評価指標(`eval_metrics.py`)、さらに CLI エントリポイントの `staticlms_research.train` と `staticlms_research.evaluate` を備えています。`import staticlms_research` を実行すると `rescan` と `span_lm` が Auto クラスに登録されます。
 - `config/`: これらのモデルの JSON 設定、学習・評価用の YAML 設定、および AutoTP 用の DeepSpeed 設定 `train/ds_config/ds_zero0_tp.json` です。
-- `tools/check_prelim_parity.py`: 予備実験の試作コードとの数値照合スクリプトです(下の 1 節)。試作コードは `main` ブランチにはなく、タグ [`archive/prelim-2026-12-04`](https://github.com/iamtatsuki05/staticlm/tree/archive/prelim-2026-12-04/research/prelim) の `research/prelim/` に保存しています。
-- `staticlm_research/sweep.py` と `config/sweep/`: Slurm 用の実験グリッド定義と launcher です([sweep](#sweep))。`staticlm_research/export.py` は完了した run を CSV の集計表にまとめます。`staticlm_research/analyses.py` は保存済みのチェックポイントを再学習なしで分析します(CPU での decode 遅延・prefill・スループット・メモリ、int8 量子化、静的テーブルの保存精度、token 頻度別の loss)。`staticlm_research/scaling.py` は因果言語モデルのスケーリング実験グリッドと学習率のべき乗則 fit を生成します。そのグリッドの ablation や対照実験では、`staticlm_research/position_bodies.py`(位置表現の変種)、`staticlm_research/recurrent_body.py`(残差 LSTM の backbone)、`staticlm_research/stratified_table.py`(ノルム層化シャッフル表)を使います([sweep](#sweep))。
-- `staticlm_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスク評価です([下流タスクの評価](#下流タスクの評価))。
+- `tools/check_prelim_parity.py`: 予備実験の試作コードとの数値照合スクリプトです(下の 1 節)。試作コードは `main` ブランチにはなく、タグ [`archive/prelim-2026-12-04`](https://github.com/iamtatsuki05/StaticLMs/tree/archive/prelim-2026-12-04/research/prelim) の `research/prelim/` に保存しています。
+- `staticlms_research/sweep.py` と `config/sweep/`: Slurm 用の実験グリッド定義と launcher です([sweep](#sweep))。`staticlms_research/export.py` は完了した run を CSV の集計表にまとめます。`staticlms_research/analyses.py` は保存済みのチェックポイントを再学習なしで分析します(CPU での decode 遅延・prefill・スループット・メモリ、int8 量子化、静的テーブルの保存精度、token 頻度別の loss)。`staticlms_research/scaling.py` は因果言語モデルのスケーリング実験グリッドと学習率のべき乗則 fit を生成します。そのグリッドの ablation や対照実験では、`staticlms_research/position_bodies.py`(位置表現の変種)、`staticlms_research/recurrent_body.py`(残差 LSTM の backbone)、`staticlms_research/stratified_table.py`(ノルム層化シャッフル表)を使います([sweep](#sweep))。
+- `staticlms_research/downstream.py` と `tools/check_blimp_by_hand.py`: lm-evaluation-harness による下流タスク評価です([下流タスクの評価](#下流タスクの評価))。
 - `tests/`: 上記モジュールのテスト一式です。
 
 ## 動かし方
 
-`staticlm_research` はパッケージとしてインストールしません。`uv sync` の後、リポジトリのルートで `research` を `PYTHONPATH` に指定して実行します。
+`staticlms_research` はパッケージとしてインストールしません。`uv sync` の後、リポジトリのルートで `research` を `PYTHONPATH` に指定して実行します。
 
 ```bash
-PYTHONPATH=research uv run python -m staticlm_research.train research/config/train/default.yaml
-PYTHONPATH=research uv run python -m staticlm_research.evaluate research/config/eval/default.yaml
+PYTHONPATH=research uv run python -m staticlms_research.train research/config/train/default.yaml
+PYTHONPATH=research uv run python -m staticlms_research.evaluate research/config/eval/default.yaml
 uv run pytest research/tests
 ```
 
-両エントリポイントは `staticlm train` や `staticlm eval` と同じく設定ファイルとフラグを読み込み([docs/ja/guides/configuration.md](../docs/ja/guides/configuration.md) を参照)、[設定](#設定) にある研究用の引数も受け取ります。`static_lm` モデルの学習・採点にも対応しています。GPU 1 枚あたり 1 プロセスで分散学習を実行する例は次のとおりです。
+両エントリポイントは `staticlms train` や `staticlms eval` と同じく設定ファイルとフラグを読み込み([docs/ja/guides/configuration.md](../docs/ja/guides/configuration.md) を参照)、[設定](#設定) にある研究用の引数も受け取ります。`static_lm` モデルの学習・採点にも対応しています。GPU 1 枚あたり 1 プロセスで分散学習を実行する例は次のとおりです。
 
 ```bash
-PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlm_research.train \
+PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlms_research.train \
     research/config/train/distributed.yaml
 ```
 
-`pyproject.toml` の `pythonpath` に `research` が入っているため、`uv run pytest` と `uv run tox` では StaticLM 本体のテストと一緒に `research/tests` も実行されます。
+`pyproject.toml` の `pythonpath` に `research` が入っているため、`uv run pytest` と `uv run tox` では StaticLMs 本体のテストと一緒に `research/tests` も実行されます。
 
 ## 予備実験の再現
 
-StaticLM は 1 ファイルの試作コード `sd.py` から切り出した実装です。試作コードは `flow.py`、補助スクリプト、seq2seq 実験 `s2s/` とともに `main` から外し、タグ `archive/prelim-2026-12-04` の `research/prelim/` に保存しました。試作との整合は重みに対する logits・コーパスからのトークン列・学習後の dev CE の 3 点で確認しています。
+StaticLMs は 1 ファイルの試作コード `sd.py` から切り出した実装です。試作コードは `flow.py`、補助スクリプト、seq2seq 実験 `s2s/` とともに `main` から外し、タグ `archive/prelim-2026-12-04` の `research/prelim/` に保存しました。試作との整合は重みに対する logits・コーパスからのトークン列・学習後の dev CE の 3 点で確認しています。
 
 ### 1. 同じ重みで同じ logits
 
-`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを組み立て、全重みを乱数で初期化して StaticLM 側の対応モデルへコピーし、1 バッチ分の logits と loss を float32 で比較します。
+`research/tools/check_prelim_parity.py` は `sd.py` を import してモデルを組み立て、全重みを乱数で初期化して StaticLMs 側の対応モデルへコピーし、1 バッチ分の logits と loss を float32 で比較します。
 
 - デコーダ: `Span`(`--mode span --plan true --target c`)と `ReScanDecoder`。backbone 5 通り(Transformer 0 層・1 層・4 層、GRU 1 層、LSTM 1 層)と条件づけ 3 通りの組み合わせ
 - 二段の言語モデル: `Span`(`--mode span` と `--mode planner`)と `SpanLM`、および `flow.py` と `plan: flow` の `SpanLM`(下を参照)
@@ -56,7 +56,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 #### オプションの対応
 
-| `sd.py` | StaticLM |
+| `sd.py` | StaticLMs |
 |---|---|
 | `--cond z` | `conditioning: raw` |
 | `--cond z --tok_static` | `conditioning: show_rows` |
@@ -88,7 +88,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 `sd.py --mode direct` の学習設定は次のように対応しますが、モデル自体は同一ではありません(上を参照)。
 
-| `sd.py --mode direct` | StaticLM(`model_type: static_lm`) |
+| `sd.py --mode direct` | StaticLMs(`model_type: static_lm`) |
 |---|---|
 | `--in_table learned/static/static_small/static_unit/small_only` | `input_embedding: learned/static/static_small/static_unit/small_only` |
 | `--layers N` | `text_config.n_layer: N` (`--text_config_overrides n_layer=N`) |
@@ -102,7 +102,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 `Span` を `--K 4 --T 16 --plan_layers 1`(4 区間)で構築し、`--plan`(`joint`、`detach`、`free`、`true`)・`--cond`・`--target` の全組み合わせ(実現器 1 層)に加えて、`--plan true --noise 0.3`(目標 2 通り)、`--mode planner`(目標 2 通り)、実現器 0 層、`--lam 0.5 --gamma 0.85` を比較します。全 22 通りで差は 3.6e-7 以内(大半は 0.0)です。ノイズを使う条件では同じ `torch.manual_seed` の直後に両モデルを学習 mode で実行し、同一の乱数ノイズを生成させています。
 
-| `sd.py --mode span` / `--mode planner` | StaticLM(`model_type: span_lm`) |
+| `sd.py --mode span` / `--mode planner` | StaticLMs(`model_type: span_lm`) |
 |---|---|
 | `--plan joint/detach/free/true` | `plan: joint/detach/free/oracle` |
 | `--mode planner` | `planner_only: true`(`plan: joint` と併用) |
@@ -132,7 +132,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 
 幅 1,024 の MLP を保存すると 1 通りあたり約 30 MB 増えるため、この 4 通りは `prelim_span_parity.npz` に含めていません。CI 上での flow モデルの確認は振る舞いテストのみなので、`FlowHead` を変更した際は `flow.py` に対してこのスクリプトを実行してください。
 
-| `flow.py` | StaticLM(`plan: flow`) |
+| `flow.py` | StaticLMs(`plan: flow`) |
 |---|---|
 | `--code co/c` | `target: content_order/content` |
 | `--uncond` | `flow_unconditional: true` |
@@ -141,7 +141,7 @@ PYTHONPATH=research uv run python research/tools/check_prelim_parity.py --sd_pat
 | loss の `ce + fl` | `plan_loss_weight: 1.0` |
 | `--flow_steps 32` と固定の 8 | `research/config/eval/lm_generation.yaml` の `flow_steps: [32, 8]` |
 | `--prefix 256 --gen_spans 8 --eval_windows 256` | `prefix_length: 256`、`max_new_tokens: 64`、`max_eval_samples: 256` |
-| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `evaluator_name_or_path`(8 層の `static_lm`)。`sample_t<T>` の行は直接型のモデルをそれぞれ `model_name_or_path` にして `staticlm eval` を実行 |
+| 評価用の `sv_d_L8.pt` と直接型のサンプル `sv_d_L1/L2/L8` | `evaluator_name_or_path`(8 層の `static_lm`)。`sample_t<T>` の行は直接型のモデルをそれぞれ `model_name_or_path` にして `staticlms eval` を実行 |
 
 | `flow.py` の `PlanFlow` | `SpanLM` |
 |---|---|
@@ -171,20 +171,20 @@ Trainer は試作とは別の乱数列からバッチを作るため、bit 単�
 export HF_DATASETS_CACHE=/path/to/scratch/hf_datasets
 export PYTHONPATH=research
 for c in residual raw; do
-  uv run python -m staticlm_research.train research/config/train/prelim_repro.yaml --config_overrides conditioning=$c \
+  uv run python -m staticlms_research.train research/config/train/prelim_repro.yaml --config_overrides conditioning=$c \
       --output_dir outputs/prelim_$c
-  uv run python -m staticlm_research.train research/config/train/default.yaml --config_overrides conditioning=$c \
+  uv run python -m staticlms_research.train research/config/train/default.yaml --config_overrides conditioning=$c \
       --output_dir outputs/wsd_$c
 done
 for name in prelim_residual prelim_raw wsd_residual wsd_raw; do
-  uv run python -m staticlm_research.evaluate research/config/eval/default.yaml \
+  uv run python -m staticlms_research.evaluate research/config/eval/default.yaml \
       --model_name_or_path outputs/$name --output_file outputs/$name/eval.json
 done
 ```
 
 #### 結果
 
-各 run に RTX 3090 を 1 枚使いました(全 4 run、1 本あたり約 16 分)。実行したのはリポジトリを pull request 単位で再構成する前の初期バージョンの StaticLM で、dataloader worker の seed 設定を変更する前の commit です。モデル・データ・学習コード自体は現在と同じですが、`dataloader_num_workers: 4` ではバッチ順序が変わるため、再実行しても完全に同じ数値にはなりません。dev CE は 32 トークン窓 4,000 個の平均で、角括弧内は窓単位の bootstrap 95% 区間です。
+各 run に RTX 3090 を 1 枚使いました(全 4 run、1 本あたり約 16 分)。実行したのはリポジトリを pull request 単位で再構成する前の初期バージョンの StaticLMs で、dataloader worker の seed 設定を変更する前の commit です。モデル・データ・学習コード自体は現在と同じですが、`dataloader_num_workers: 4` ではバッチ順序が変わるため、再実行しても完全に同じ数値にはなりません。dev CE は 32 トークン窓 4,000 個の平均で、角括弧内は窓単位の bootstrap 95% 区間です。
 
 | 設定 | 条件づけ | dev の CE | 試作 | 差 |
 |---|---|---|---|---|
@@ -193,7 +193,7 @@ done
 | `default.yaml`(WSD) | `residual` | 2.1868 [2.1710, 2.2033] | | |
 | `default.yaml`(WSD) | `raw` | 2.7771 [2.7576, 2.7979] | | |
 
-`prelim_repro` の 2 本はいずれも試作との差が 0.03 nats 以内に収まりました。`residual` の 2.3338 は A100 で試作を再実行した値(2.3338)とも小数第 4 位まで一致しますが、別々の run です。丸める前の平均は StaticLM が 2.33381、試作の再実行が 2.33379 で、区間は [2.3172, 2.3510] と [2.3176, 2.3508] でした。greedy 生成の一致率も試作に近く、`residual` で bag 0.578 / bigram 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(試作 0.438 / 0.164)です。各数値は単一 seed の結果であり seed 間のばらつきを含みますが、その幅はここでは測っていません。WSD の行は当時の未調整の既定設定(cosine decay)を記録した値です。現在の `default.yaml` は線形 decay を使うため([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照)、再実行すると別の scheduler で学習されます。
+`prelim_repro` の 2 本はいずれも試作との差が 0.03 nats 以内に収まりました。`residual` の 2.3338 は A100 で試作を再実行した値(2.3338)とも小数第 4 位まで一致しますが、別々の run です。丸める前の平均は StaticLMs が 2.33381、試作の再実行が 2.33379 で、区間は [2.3172, 2.3510] と [2.3176, 2.3508] でした。greedy 生成の一致率も試作に近く、`residual` で bag 0.578 / bigram 0.198(試作 0.575 / 0.194)、`raw` で 0.445 / 0.165(試作 0.438 / 0.164)です。各数値は単一 seed の結果であり seed 間のばらつきを含みますが、その幅はここでは測っていません。WSD の行は当時の未調整の既定設定(cosine decay)を記録した値です。現在の `default.yaml` は線形 decay を使うため([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照)、再実行すると別の scheduler で学習されます。
 
 ## モデル
 
@@ -228,7 +228,7 @@ loss      = cross_entropy(logits.float(), labels)
 ```python
 from transformers import AutoModel, AutoTokenizer
 
-import staticlm_research  # rescan と span_lm を Auto クラスに登録する
+import staticlms_research  # rescan と span_lm を Auto クラスに登録する
 
 tokenizer = AutoTokenizer.from_pretrained('minishlab/potion-base-8M')
 model = AutoModel.from_pretrained('outputs/default').eval()  # ReScanDecoder
@@ -262,7 +262,7 @@ activation checkpointing には Transformer の層が 1 つ以上必要で、`gr
 
 #### ブロックを自前で書く理由
 
-Transformer ブロック(`CausalSelfAttention`、`TransformerLayer`)は `nn.TransformerEncoderLayer` や transformers のモデルを使わず、約 40 行のコードで定義しています。`att.qkv` と `attn.qkv`、`n1` と `norm1` のようにパラメータが試作と 1 対 1 に対応するため([state dict のキーの対応](#state-dict-のキーの対応) を参照)、`check_prelim_parity.py` で試作の重みをそのまま読み込んで logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分割方法や名前が異なり、eval mode で fused kernel に切り替わるため state dict のキーも数値も一致しません。なお attention 演算自体は PyTorch の `F.scaled_dot_product_attention`、RNN の backbone は `nn.GRU` / `nn.LSTM` です。StaticLM 本体の言語モデルには保存済みの試作出力がないため、transformers のモデルをそのまま使っています。
+Transformer ブロック(`CausalSelfAttention`、`TransformerLayer`)は `nn.TransformerEncoderLayer` や transformers のモデルを使わず、約 40 行のコードで定義しています。`att.qkv` と `attn.qkv`、`n1` と `norm1` のようにパラメータが試作と 1 対 1 に対応するため([state dict のキーの対応](#state-dict-のキーの対応) を参照)、`check_prelim_parity.py` で試作の重みをそのまま読み込んで logits を 1e-5 以内で一致させられます。`nn.TransformerEncoderLayer` は射影の分割方法や名前が異なり、eval mode で fused kernel に切り替わるため state dict のキーも数値も一致しません。なお attention 演算自体は PyTorch の `F.scaled_dot_product_attention`、RNN の backbone は `nn.GRU` / `nn.LSTM` です。StaticLMs 本体の言語モデルには保存済みの試作出力がないため、transformers のモデルをそのまま使っています。
 
 ### 二段の言語モデル
 
@@ -292,19 +292,19 @@ Transformer ブロック(`CausalSelfAttention`、`TransformerLayer`)は `nn.Tran
 
 `plan: oracle` と `flow` の学習では各位置が自身の区間の正解ベクトル(区間内の後続トークンを含む)を受け取るため、学習時に厳密な因果性を保つのは予測計画を使う設定だけです。推論時の `flow` 生成はサンプルした区間ベクトルと既生成トークンだけを参照します。
 
-`span_lm` で `plan: joint` または `detach` を使う場合、学習中の `loss`(および `exp(loss)` であるログの `perplexity`)には重み付き回帰 loss が含まれるため CE とは一致しません。純粋な `ce` は `staticlm_research.evaluate` で測定してください。`plan: flow` でも学習 `loss` は CE と重み付き flow matching loss の和であり、評価時の `ce` は正解区間ベクトルを与えたときの CE になります。
+`span_lm` で `plan: joint` または `detach` を使う場合、学習中の `loss`(および `exp(loss)` であるログの `perplexity`)には重み付き回帰 loss が含まれるため CE とは一致しません。純粋な `ce` は `staticlms_research.evaluate` で測定してください。`plan: flow` でも学習 `loss` は CE と重み付き flow matching loss の和であり、評価時の `ce` は正解区間ベクトルを与えたときの CE になります。
 
 ### registry と Hugging Face との関係
 
-- `staticlm_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
-- `staticlm_research.backbones.BACKBONES: dict[Backbone, factory]`
+- `staticlms_research.rescan.conditioning.CONDITIONINGS: dict[Conditioning, type[nn.Module]]`
+- `staticlms_research.backbones.BACKBONES: dict[Backbone, factory]`
 
-`Conditioning` と `Backbone` は `StrEnum`、`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlm_research` を実行すると、設定クラスが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。両モデルとも DeepSpeed AutoTP で保存できるよう static 埋め込み表を固定パラメータ `static_table` として保持します(StaticLM 本体のモデルは buffer として保持)。重みの初期化は基準実験に合わせて PyTorch 既定の `reset_parameters` のままにしています。
+`Conditioning` と `Backbone` は `StrEnum`、`ReScanConfig`(`model_type = "rescan"`)と `SpanLMConfig`(`"span_lm"`)は `PreTrainedConfig` です。`import staticlms_research` を実行すると、設定クラスが `AutoConfig` に、`ReScanDecoder` と `SpanLM` が `AutoModel` と `AutoModelForCausalLM` の両方に登録されます。両モデルとも DeepSpeed AutoTP で保存できるよう static 埋め込み表を固定パラメータ `static_table` として保持します(StaticLMs 本体のモデルは buffer として保持)。重みの初期化は基準実験に合わせて PyTorch 既定の `reset_parameters` のままにしています。
 
 ### パッケージの構成
 
 ```
-research/staticlm_research/
+research/staticlms_research/
   base.py           モデルの基底クラス(初期化、activation checkpointing の確認)
   backbones.py      自前の Transformer と RNN のブロック
   rescan/           configuration_rescan.py、modeling_rescan.py、conditioning.py
@@ -318,7 +318,7 @@ research/staticlm_research/
 
 ## 設定
 
-エントリポイントは `staticlm train` と `staticlm eval` の全引数に加えて([docs/ja/guides/configuration.md](../docs/ja/guides/configuration.md) を参照)、以下の引数を受け取ります。`config_name` を指定しない場合、`model_type` には `rescan` と `span_lm` も指定可能です。未知の `conditioning` や、選択した `plan` では使われない `span_lm` オプションなど、モデルが受け付けない設定値は学習開始前にエラーになります。また `rescan` と `span_lm` では `mlm: true`、`packing: true`、`text_config_overrides` もエラーです。
+エントリポイントは `staticlms train` と `staticlms eval` の全引数に加えて([docs/ja/guides/configuration.md](../docs/ja/guides/configuration.md) を参照)、以下の引数を受け取ります。`config_name` を指定しない場合、`model_type` には `rescan` と `span_lm` も指定可能です。未知の `conditioning` や、選択した `plan` では使われない `span_lm` オプションなど、モデルが受け付けない設定値は学習開始前にエラーになります。また `rescan` と `span_lm` では `mlm: true`、`packing: true`、`text_config_overrides` もエラーです。
 
 `model_type: rescan`(ReScan デコーダ)
 
@@ -352,7 +352,7 @@ research/staticlm_research/
 
 同梱の学習設定は `research/config/train/` にあります。デコーダ用が `default.yaml` と `prelim_repro.yaml`、二段モデル用が `lm_span.yaml` と `lm_flow.yaml`、複数 GPU 用が `distributed.yaml`(既定設定に `global_batch_size: 1024` を指定したもの)です。評価設定はデコーダ用が `research/config/eval/default.yaml`、`lm_flow.yaml` の生成評価用が `research/config/eval/lm_generation.yaml` です。
 
-グリッド生成モジュール(`staticlm_research.scaling`、`.encoder_grid`、`.block_grid`)が出力する各 run は、いずれも `research/config/grid/base.yaml` を起点とする構成です。このファイルには `optim`、`adam_epsilon`、`logging_nan_inf_filter` など、指定しなければサンプル設定や上流の既定値に委ねられる値が固定されています。ローカルの表を読む run を除き、静的埋め込み表のコミットもフラグで固定されます(`scaling.STATIC_REVISION`)。生成したグリッドの実行には `base.yaml` が追加された commit 以降の checkout が必要です。`research/tests/test_grid_arguments.py` は全グリッド run の解決済み引数をスナップショットと照合しており、既定値やサンプル設定が変わるとテストが失敗します。意図して引数を変更した場合は `WRITE_GRID_ARGUMENTS=1 pytest research/tests/test_grid_arguments.py` で記録を更新してください。
+グリッド生成モジュール(`staticlms_research.scaling`、`.encoder_grid`、`.block_grid`)が出力する各 run は、いずれも `research/config/grid/base.yaml` を起点とする構成です。このファイルには `optim`、`adam_epsilon`、`logging_nan_inf_filter` など、指定しなければサンプル設定や上流の既定値に委ねられる値が固定されています。ローカルの表を読む run を除き、静的埋め込み表のコミットもフラグで固定されます(`scaling.STATIC_REVISION`)。生成したグリッドの実行には `base.yaml` が追加された commit 以降の checkout が必要です。`research/tests/test_grid_arguments.py` は全グリッド run の解決済み引数をスナップショットと照合しており、既定値やサンプル設定が変わるとテストが失敗します。意図して引数を変更した場合は `WRITE_GRID_ARGUMENTS=1 pytest research/tests/test_grid_arguments.py` で記録を更新してください。
 
 ### 学習の引数(`ResearchTrainingArguments`)
 
@@ -365,7 +365,7 @@ research/staticlm_research/
 | `weight_snapshot_fractions` | `null` | run 全体の指定割合の step(記録 step に切り下げ)で重みを `output_dir/snapshot-<step>` に保存し、ローテーション対象から外す |
 | `kept_checkpoint_fractions` | `null` | run 全体の指定割合の step(記録 step に切り下げ)で checkpoint の複製を `output_dir/kept-checkpoint-<step>` に残し、別 `output_dir` の後続 run が `--resume_from_checkpoint` でそこから継続できるようにする |
 | `ddp_bf16_gradients` | `false` | DDP で勾配の all-reduce を bf16 で行う |
-| `downstream_eval_suite` | `null` | dev loss 評価の直後に `staticlm_research.downstream.SUITES`(`training`、`training_wide`)を採点し、スコアを `eval_<task>_<shots>shot/<metric>`、モデルの最大長に切り詰めた文脈の割合を `eval_<task>_<shots>shot/truncated_share`(W&B では `eval/...`)として `eval_downstream_seconds` とともに記録する。extra `downstream` が必要 |
+| `downstream_eval_suite` | `null` | dev loss 評価の直後に `staticlms_research.downstream.SUITES`(`training`、`training_wide`)を採点し、スコアを `eval_<task>_<shots>shot/<metric>`、モデルの最大長に切り詰めた文脈の割合を `eval_<task>_<shots>shot/truncated_share`(W&B では `eval/...`)として `eval_downstream_seconds` とともに記録する。extra `downstream` が必要 |
 | `downstream_eval_steps` | `null` | step がこの値の倍数にあたる評価時のみ suite を採点する。未指定なら毎回の評価で採点する |
 | `downstream_eval_first_step` | `null` | `downstream_eval_steps` の代わりに、指定 step とその約 1.41 倍ごとの step(dev loss も同時に評価)および最終 step で採点し、log token 軸上で等間隔かつ同一開始 step の run 間で揃った評価点を取る |
 | `input_lr_multiplier` | `null` | 入力層パラメータ(`model.input_embedding.*`)を専用 parameter group に分け、主スケジュールと同じ減衰比を保ったまま学習率をこの倍率にする。対象は比較用の学習可能埋め込みモデル(`twin` family)の埋め込み表、`static_small` の射影と小さな学習表、および入出力で表を共有する `tied` の両層。`use_muon` やパラメータ名が変わる FSDP とは併用できない。内部で StaticLM の `learning_rate_multipliers: {input: m}` を同じ parameter group 構成で設定するため、`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のいずれかに限られる。新規 run では `learning_rate_multipliers` を直接指定できる |
@@ -409,17 +409,17 @@ DeepSpeed 設定で `tensor_parallel.autotp_size` を 2 以上にすると AutoT
 
 ## 下流タスクの評価
 
-`staticlm_research.downstream` は因果言語モデルを lm-evaluation-harness(`lm_eval`)の定義済みタスクセット(suite)で採点します。事前に extra をインストールしてください(`uv sync --extra downstream`)。
+`staticlms_research.downstream` は因果言語モデルを lm-evaluation-harness(`lm_eval`)の定義済みタスクセット(suite)で採点します。事前に extra をインストールしてください(`uv sync --extra downstream`)。
 
 ```bash
-PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downstream outputs/<run> \
+PYTHONPATH=research uv run --extra downstream python -m staticlms_research.downstream outputs/<run> \
   --suite p1 --output_file outputs/<run>/downstream.json
 ```
 
 | suite | タスク |
 |---|---|
 | `p1` | 因果言語モデルのスケーリング実験用 zero-shot セット: LAMBADA-OpenAI(acc、perplexity)、SciQ、ARC-Easy、PIQA、HellaSwag(acc、acc_norm)、BLiMP(acc)、WikiText-2(単語 perplexity、bits per byte) |
-| `p1_fewshot` | LAMBADA-OpenAI と SciQ の 1-shot、および ARC-Easy と PIQA の 1-shot・5-shot。512 token を超えるプロンプトが 5% を超える shot 数は除外しており、全件で 5.000% の SciQ 1-shot は残し、5-shot の LAMBADA(28%)と SciQ(70%)は外している。`lambada_openai` には test しかないため、LAMBADA の例題は元の LAMBADA development set から取得する(`lambada_openai_devshots`、`staticlm_research/lm_eval_tasks/`) |
+| `p1_fewshot` | LAMBADA-OpenAI と SciQ の 1-shot、および ARC-Easy と PIQA の 1-shot・5-shot。512 token を超えるプロンプトが 5% を超える shot 数は除外しており、全件で 5.000% の SciQ 1-shot は残し、5-shot の LAMBADA(28%)と SciQ(70%)は外している。`lambada_openai` には test しかないため、LAMBADA の例題は元の LAMBADA development set から取得する(`lambada_openai_devshots`、`staticlms_research/lm_eval_tasks/`) |
 | `training` | LAMBADA-OpenAI(500 問)、SciQ・ARC-Easy(各 300 問)の zero-shot。`downstream_eval_suite` 用 |
 | `training_wide` | `training` に PIQA・HellaSwag(各先頭 500 問)と WikiText を加えた zero-shot。長期 run 用 |
 
@@ -427,28 +427,28 @@ PYTHONPATH=research uv run --extra downstream python -m staticlm_research.downst
 
 ## GLUE
 
-`python -m staticlm_research.glue finetune|cbow|table` はエンコーダを GLUE dev セットで追加学習または採点し、`(task, rate, seed)` ごとに 1 つの JSON を出力します(プロトコルの詳細はモジュールの docstring を参照)。`python -m staticlm_research.glue_wandb DIR... --group p2-glue` は指定ディレクトリの結果を `(model, protocol, rate)` ごとの W&B run(`--group` は任意の W&B グループ名で、ここでは `p2-glue`)に summary スカラーとして送信するツールです。アップロードは渡したディレクトリの内容をそのまま反映するため、事前学習 run の一部のディレクトリだけを渡して再実行すると他のタスクや seed のスコアが summary から消えます。毎回その事前学習 run の全結果ディレクトリを渡してください。マシンのホスト名(代わりに固定の名前を送ります)・git の remote や commit・システム統計・ローカルパスは送信されず、絶対パスや run root の外を指すモデルのパスは拒否されます。
+`python -m staticlms_research.glue finetune|cbow|table` はエンコーダを GLUE dev セットで追加学習または採点し、`(task, rate, seed)` ごとに 1 つの JSON を出力します(プロトコルの詳細はモジュールの docstring を参照)。`python -m staticlms_research.glue_wandb DIR... --group p2-glue` は指定ディレクトリの結果を `(model, protocol, rate)` ごとの W&B run(`--group` は任意の W&B グループ名で、ここでは `p2-glue`)に summary スカラーとして送信するツールです。アップロードは渡したディレクトリの内容をそのまま反映するため、事前学習 run の一部のディレクトリだけを渡して再実行すると他のタスクや seed のスコアが summary から消えます。毎回その事前学習 run の全結果ディレクトリを渡してください。マシンのホスト名(代わりに固定の名前を送ります)・git の remote や commit・システム統計・ローカルパスは送信されず、絶対パスや run root の外を指すモデルのパスは拒否されます。
 
 ## sweep
 
-`staticlm_research.sweep` は YAML グリッド定義から run を展開して Slurm に投入します。グリッドファイルにはラベルと追加フラグの対応を表す軸を並べ、軸の直積として `<name>_<label>_<label>...` という名前の run が作られるため、後から軸にラベルを増やしても既存の run 名は変わりません。`rules` を使うと `when` 条件に合う run への `flags` や `sbatch` オプションの付与、`skip` による除外、後の `tier` への繰り下げを指定できます。書式は `sweep.py` の docstring にあり、`config/sweep/p1_p0_throughput.yaml` が設定例です。
+`staticlms_research.sweep` は YAML グリッド定義から run を展開して Slurm に投入します。グリッドファイルにはラベルと追加フラグの対応を表す軸を並べ、軸の直積として `<name>_<label>_<label>...` という名前の run が作られるため、後から軸にラベルを増やしても既存の run 名は変わりません。`rules` を使うと `when` 条件に合う run への `flags` や `sbatch` オプションの付与、`skip` による除外、後の `tier` への繰り下げを指定できます。書式は `sweep.py` の docstring にあり、`config/sweep/p1_p0_throughput.yaml` が設定例です。
 
 ```bash
-PYTHONPATH=research python -m staticlm_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
-python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x --max_jobs 4 \
+PYTHONPATH=research python -m staticlms_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
+python -m staticlms_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x --max_jobs 4 \
   --script RUN_ROOT/runner.sbatch --sbatch_args '-p PARTITION --time=1:00:00 ...'
 ```
 
 `launch` は各 run を 1 行(`name|wandb group|entry|eval block sizes|train config file|flags`)として `RUN_ROOT/runs/<grid name>/<run>.txt` に書き出し、環境変数 `W` と `RUNS` を設定して `--script` を Slurm job `<job_prefix>-<run>` として投入します。`outputs/<run>/eval.json` が既にある run や queue 内の run はスキップ対象です。残りを tier とグリッドの順で、prefix 付き job が `--max_jobs` 個に達するまで投入します。`--share N --others PREFIX ...` を付けた場合は他ワーカーの queue 内 job が `N` から残した枠まで投入し、`--min_jobs` は下回りません。投入のたびにその時点の進捗が `outputs/<run>.launches` に記録されます。学習完了にも前回より進んだ step での時間制限停止にも至らなかった job は、クラッシュ・強制終了・最終評価失敗のいずれも停滞(`outputs/<run>.stalled-<投入回>`)扱いです。進捗があればカウントはリセットされるため、複数 chunk にまたがる長期 run でも `--max_attempts` 回連続で停滞したときだけ打ち切られます。待機中に手動で cancel した job にも停滞記録(`outputs/<run>.stalled-<n>`、`n` は `outputs/<run>.launches` の行数)が残るため、回数に含めない場合はそのファイルを削除してください。上位 tier の run は、下位 tier の run がすべて完了・queue 内・打ち切り済みのいずれかになったときに限り空き枠へ入ります。`launch` はいつ実行しても安全で、各 job の末尾で呼べば queue を満たし続けられる設計です。`max_train_hours` により新しい step の checkpoint を書いて自律停止した run(exit 75)は、次回の `launch` で再投入されて checkpoint から再開します。`ResearchTrainer` が重み・optimizer・schedule・乱数状態・データ位置を復元するため、CPU での再開結果は中断なしの run と bit 単位で同一です(`research/tests/test_time_limit.py` および乱数を使う run 向けの `research/tests/test_resume_randomness.py`)。GPU では `torch.compile` と bf16 kernel が bit 単位で決定的ではないため、わずかな浮動小数点差が生じます。
 
-`python -m staticlm_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']` は完了した各 run(`outputs/<run>/eval.json` があるもの)を 1 行にまとめた `PAPER_DIR/data/p1_grid.csv` を出力します。各行には入力データの形式(`token_blocks` か `text`)、構造と recipe のフラグ、および保存済み重みから集計した部位別パラメータ数(`params_input`、`params_position`、`params_body`、`params_output`、`params_trainable`、`params_frozen`、重みを残さない run では `outputs/<run>/params_by_part.json` の値)が入ります。あわせて学習トークン数・全 job 合算の学習時間と定常 `tokens/s`(`torch.compile` の warm-up にあたる各 job 最初の記録区間を除外)・最大 GPU メモリ・GPU 名・dev CE と信頼区間・全下流タスクのスコア(`outputs/<run>/downstream*.json`)・W&B の run id・Slurm の job id と commit も並ぶ形式です。
+`python -m staticlms_research.export RUN_ROOT PAPER_DIR --name p1_grid [--runs 'p1_*']` は完了した各 run(`outputs/<run>/eval.json` があるもの)を 1 行にまとめた `PAPER_DIR/data/p1_grid.csv` を出力します。各行には入力データの形式(`token_blocks` か `text`)、構造と recipe のフラグ、および保存済み重みから集計した部位別パラメータ数(`params_input`、`params_position`、`params_body`、`params_output`、`params_trainable`、`params_frozen`、重みを残さない run では `outputs/<run>/params_by_part.json` の値)が入ります。あわせて学習トークン数・全 job 合算の学習時間と定常 `tokens/s`(`torch.compile` の warm-up にあたる各 job 最初の記録区間を除外)・最大 GPU メモリ・GPU 名・dev CE と信頼区間・全下流タスクのスコア(`outputs/<run>/downstream*.json`)・W&B の run id・Slurm の job id と commit も並ぶ形式です。
 
-`python -m staticlm_research.analyses ANALYSIS RUN_DIR --validation_file DEV.parquet --train_blocks data/token_blocks/fineweb_000` は保存済みチェックポイントに対して推論速度・量子化・埋め込み表精度・語彙頻度の事後分析を行い、`export` が `<name>/<metric>` 列として結合する `RUN_DIR/analysis_<name>.json` を出力します。ONNX の decode step 分析で比較するグラフは 4 種類です。`fp32`、ONNX Runtime の動的量子化による出力層のみ int8 と全線形層 int8、および先頭 32 個の学習ブロックで MinMax 校正して入力スケールを固定する全線形層の静的量子化(QDQ、出力は float)を比べます。時間計測を伴う分析は warm-up 1 回のあとグラフ順を毎回反転させながら 4 回計測し、1 thread と 4 thread での中央値を記録する手順です。
+`python -m staticlms_research.analyses ANALYSIS RUN_DIR --validation_file DEV.parquet --train_blocks data/token_blocks/fineweb_000` は保存済みチェックポイントに対して推論速度・量子化・埋め込み表精度・語彙頻度の事後分析を行い、`export` が `<name>/<metric>` 列として結合する `RUN_DIR/analysis_<name>.json` を出力します。ONNX の decode step 分析で比較するグラフは 4 種類です。`fp32`、ONNX Runtime の動的量子化による出力層のみ int8 と全線形層 int8、および先頭 32 個の学習ブロックで MinMax 校正して入力スケールを固定する全線形層の静的量子化(QDQ、出力は float)を比べます。時間計測を伴う分析は warm-up 1 回のあとグラフ順を毎回反転させながら 4 回計測し、1 thread と 4 thread での中央値を記録する手順です。
 
 - `latency`: 空の cache から 512 token の dev テキスト 1 本を復号するときの、文脈長 3 区間における token あたりおよび検証テキスト 1 byte あたりの decode 時間です。
 - `prefill`: 16・64・256・511 token のプロンプトを 1 回で処理する最初のトークンまでの時間(10 回の平均)と、同じラウンドで 1 token ずつ順に入れたときの時間を比較します。
 - `throughput`: バッチサイズ 1・8・32 での decode step 時間と `tokens/s` です。
-- `memory`: `onnxruntime` と `numpy` だけを使う別プロセス(`staticlm_research/ort_probe.py`)で 1 グラフを動かしたときの、import 後・モデル読み込み後・バッチ 1 と 32 で 512 位置を復号した後の最大常駐メモリ、および cache(KV・畳み込み・再帰状態)と重みのバイト数です。
+- `memory`: `onnxruntime` と `numpy` だけを使う別プロセス(`staticlms_research/ort_probe.py`)で 1 グラフを動かしたときの、import 後・モデル読み込み後・バッチ 1 と 32 で 512 位置を復号した後の最大常駐メモリ、および cache(KV・畳み込み・再帰状態)と重みのバイト数です。
 - `profile`: 1 step あたりのミリ秒、演算子種別ごとの kernel 時間比率、および出力層の比率です。
 - `int8`: 先頭 512 個の dev ブロックをバッチ 1 で 1 位置ずつ復号したときの各グラフの dev CE(動的量子化ではバッチ内の行で入力スケールが共有されるためバッチ 1 で評価)、`fp32` からの変化量と信頼区間、および PyTorch での CE です。
 - `int8_suite`: バッチ 1 の各 ONNX グラフと PyTorch で採点した学習中用の `training` 下流タスク suite です(extra `downstream` が必要)。
@@ -456,37 +456,37 @@ python -m staticlm_research.sweep launch GRID --root RUN_ROOT --job_prefix slm-x
 
 対象外の分析(static テーブルを持たないモデルに対する `table` など)は指標を書き出しません。いずれも CPU job として実行します(厳密な定義はモジュールの docstring を参照)。`python research/tools/ladder_models.py OUT --tokenizer RUN_DIR` は、重みの値に依存しない速度・メモリ計測向けに、全サイズ・backbone・family の乱数初期化モデルを生成します。
 
-`staticlm_research.scaling` は 8 段階のモデルサイズ(`S0`〜`S7`、head 次元 64、`d_model / n_layer = 64`)にわたる因果言語モデルのスケーリング実験グリッドを生成し、学習率のスケーリング則を fit するモジュールです。既定の `lfm2` body は LFM2 の短い畳み込みと full attention を畳み込み始まりで交互に並べ、各サイズで Llama body とパラメータ数が揃うよう FFN 幅を調整しています(設定は `config/model/lfm2/` にあり、`python -m staticlm_research.scaling configs research/config/model/lfm2` で生成)。`--body llama` は Llama body(`config/model/lm_llama.json` に `text_config_overrides`、FFN 幅 `round(8d/3)`)を選びます。`--body rwkv7` は Llama body と同数パラメータになるよう channel mix 幅を合わせた RWKV-7 body(`config/model/arch2/lm_rwkv7_<size>.json`)を選び、flash-linear-attention の kernel(`text_config_overrides` の `rwkv7_kernel=fla`)で学習する設定です。`rwkv7_kernel=fla` は recipe tag に入るため、構造探索グリッド `arch2` の family `rwkv7` とは名前が重なりません。RWKV-7 の FLOPs は step 形式の漸化式に基づき head・token あたり `head_dim^2` の積 4 回として数えます。文脈長が 512 token を超える場合、A100 80GB 上の `S7` は系列数 32 でピーク 50.6 GiB に収まる一方、64 ではメモリ不足になります。そのため全サイズ・両既定 family とも、GPU 1 枚なら 32 系列 x 4 回累積、`processes` 枚の GPU なら GPU ごとに 32 系列・累積 `128 / (32 x processes)` 回で学習する構成です。RWKV-7 で下流タスクを最初に評価する step は A100 実測コスト(`scaling.A100_SPEED`)から文脈長を問わず決まります(`S0, S2, S4, S5, S7` での `128 x 2,048` 1 step 秒数、`S0, S2, S4, S7` での `training_wide` 評価秒数、中間サイズの隣接幅べき乗補間、初期準備 80 秒)。
+`staticlms_research.scaling` は 8 段階のモデルサイズ(`S0`〜`S7`、head 次元 64、`d_model / n_layer = 64`)にわたる因果言語モデルのスケーリング実験グリッドを生成し、学習率のスケーリング則を fit するモジュールです。既定の `lfm2` body は LFM2 の短い畳み込みと full attention を畳み込み始まりで交互に並べ、各サイズで Llama body とパラメータ数が揃うよう FFN 幅を調整しています(設定は `config/model/lfm2/` にあり、`python -m staticlms_research.scaling configs research/config/model/lfm2` で生成)。`--body llama` は Llama body(`config/model/lm_llama.json` に `text_config_overrides`、FFN 幅 `round(8d/3)`)を選びます。`--body rwkv7` は Llama body と同数パラメータになるよう channel mix 幅を合わせた RWKV-7 body(`config/model/arch2/lm_rwkv7_<size>.json`)を選び、flash-linear-attention の kernel(`text_config_overrides` の `rwkv7_kernel=fla`)で学習する設定です。`rwkv7_kernel=fla` は recipe tag に入るため、構造探索グリッド `arch2` の family `rwkv7` とは名前が重なりません。RWKV-7 の FLOPs は step 形式の漸化式に基づき head・token あたり `head_dim^2` の積 4 回として数えます。文脈長が 512 token を超える場合、A100 80GB 上の `S7` は系列数 32 でピーク 50.6 GiB に収まる一方、64 ではメモリ不足になります。そのため全サイズ・両既定 family とも、GPU 1 枚なら 32 系列 x 4 回累積、`processes` 枚の GPU なら GPU ごとに 32 系列・累積 `128 / (32 x processes)` 回で学習する構成です。RWKV-7 で下流タスクを最初に評価する step は A100 実測コスト(`scaling.A100_SPEED`)から文脈長を問わず決まります(`S0, S2, S4, S5, S7` での `128 x 2,048` 1 step 秒数、`S0, S2, S4, S7` での `training_wide` 評価秒数、中間サイズの隣接幅べき乗補間、初期準備 80 秒)。
 
-データ量は FineWeb の `1/8`〜`8` ファイルの 7 段階です。`staticlm tokenize` が出力した run root 配下の `data/token_blocks/fineweb_<file>` の先頭ブロックから順に読みます(学習用は `000-006` と `008` の順で小さい予算が大きい予算の厳密な先頭部分になり、`007` の先頭ブロックが dev set)。バッチは `128 x 512`(`S4`〜`S7` は micro-batch 64 x 2 回累積)、スケジュールは末尾 30% の step で 0 まで線形減衰する `warmup_stable_decay`、warmup は `min(N_trainable token, データ量の 20%)` です。`max_train_hours 3.25` のもとで、1 run あたり dev CE を 20 回・`training` 下流タスクを約 4 回評価します。
+データ量は FineWeb の `1/8`〜`8` ファイルの 7 段階です。`staticlms tokenize` が出力した run root 配下の `data/token_blocks/fineweb_<file>` の先頭ブロックから順に読みます(学習用は `000-006` と `008` の順で小さい予算が大きい予算の厳密な先頭部分になり、`007` の先頭ブロックが dev set)。バッチは `128 x 512`(`S4`〜`S7` は micro-batch 64 x 2 回累積)、スケジュールは末尾 30% の step で 0 まで線形減衰する `warmup_stable_decay`、warmup は `min(N_trainable token, データ量の 20%)` です。`max_train_hours 3.25` のもとで、1 run あたり dev CE を 20 回・`training` 下流タスクを約 4 回評価します。
 
 `table [--body]` は各サイズのパラメータ数と FLOP 数を表示します。`grid lr_sweep` が生成するのは、`--lr_centre x (N_trainable / 12.85M)^--lr_exponent`(既定は `3e-3` と `-0.36` で両方とも recipe tag に含まれる)を中心とするサイズ・family ごと 5 点の学習率 sweep です。最良学習率が端に張り付いたサイズには `--extend <family>:<size>:<high|low>` で既存の run 名を保ったまま外側に `sqrt(2)` 倍の点を 1 段ずつ追加できます。すべてのグリッド名には recipe の tag が入ります(body・run root 相対パスの model config・schedule に加え、初回 sweep から変更した optimizer の batch・betas・weight decay・clipping・sweep 中心・文脈長・StaticLM の入力形式)。fit 済み学習率を使うグリッド(`column`、`ablation`)には参照する学習率則の `fit_tag` も入るため、recipe や fit を更新した際に古い run を誤って再利用しません。model config は run root の中のパスにします。`fit TABLE.csv` は単一 recipe の sweep 集計表を読み、log 学習率上の放物線の頂点から各サイズの最良学習率を求めて、family ごとに `log LR*` を `log N_trainable` へ直線回帰します(recipe 列の欠落や tag・サイズ別 config・schedule・optimizer 設定・batch・データ量・データ経路の混在は拒否し、手書きの tag なし JSON は照合を省略)。fit した学習率のグリッドは、recipe tag の異なる sweep の fit を拒否します。この tag には `--warmup`、`--static_input`、`--table` も含まれます。`grid column --budget B --lr_fit FIT.json` は fit した学習率で 1 データ量分のグリッドを出力するコマンドです。`lr_sweep` と `column` はどちらも `--model_config`・`--size_overrides`(`{d}`、`{layers}`、`{heads}`、`{ffn}`)および `--schedule cosine:<下限>` または `wsd:<decay 割合>`(既定は Llama body と `wsd:0.3`)を受け取ります。
 
 `--warmup`(既定は上の規則の `tokens`)を指定すると、全 family の warmup を固定 optimizer step 数にするか、`tokens:K`(`K` は正の整数、`tokens` は `K = 1` に相当)で `min(K x StaticLM の学習パラメータ数分の token, run 総 token の 20%)` に変更できます。指定時のみ recipe tag に入り、run 長以上の warmup や `wsd:<share>` の減衰区間と重なる設定(`warmup + round(share x steps) > steps`)はエラーです。`--static_input_lr m`(既定 1、1 以外のときのみフラグと tag に付与)は `static` family のみに `--input_lr_multiplier m` を渡し、比較用の学習可能埋め込みモデル(`twin`)には適用しません(`--static_input static` では固定行が学習パラメータを持たないため射影のみに倍率がかかる)。別入力を禁止するグリッド・`static` を含まないグリッド・`static` に `--input_lr_multipliers` 軸を付けるグリッド・`static` と比較する `init-*` や `transplant-*` や `foreign-*` を含むグリッドでは拒否されます。
 
-`--static_input`(既定 `static_small`、他に `static`、`static_norm`)は対応グリッド(`lr_sweep`、`column`、`flagship`、`canary`、`rates`)で `static` family の入力層を切り替え、新しい recipe tag のもとで family 名 `static` を維持します。`static` では固定 256 次元行と射影のみを使って 64 次元の学習表を除き、`twin` を含む全 family の warmup と sweep 中心をその StaticLM の学習パラメータ数から計算する仕組みです(Llama body では `S0` が `4,235,608`、`S7` が `107,858,264` で、文脈長 2,048 での warmup は `static_small` の 23・418 step に対し 16・411 step)。1 要素ずつ差し替えて `static_small` と比較するグリッド(`ablation`、`objective`、`arch2`、`arch3`、および `block_grid` のブロック拡散グリッド)は、`static` が `static-norm` 等と重なって 1 要素ずつの対照が保てなくなるため別の `--static_input` や `--table` を拒否します。`--table`(既定 `8m`、他に `2m`、`32m-cut`、`32m`)は固定 commit(`scaling.TABLES`)の別テーブルへ切り替え、`table --static_input --table` でパラメータ数を集計可能です。選択できるのは `potion-base-2M`(8M と同じ 29,528 語彙・幅 64)、`potion-base-32M` の先頭 29,528 行(`potion-base-8M` と同じ token ID 順)を `potion-base-8M` の tokenizer(`--tokenizer_name_or_path`)とデータで読む `32m-cut`、および独自の 63,091 語彙 tokenizer で `config/grid/token_blocks_potion32m.json` の `data/token_blocks_potion32m/fineweb_<file>`(現在は `000-002`、不足する予算は拒否)を読む `32m` の 3 種類です。`32m` では同じ token 数で約 4% 多いテキストを含み、学習中の dev set は `007` の同じ先頭 3,000 文書(長さ 2,048 で `966` 系列、`potion-base-8M` では `1,008` 系列)になります。テーブル幅は射影、語彙数は出力層のパラメータ数に入るため学習率・warmup・tag も連動し、`potion-base-8M` 由来の専用表を使う family(`normperm`、`*_2m` 出力)は別テーブルを拒否します。`grid rates --budget B --rates S0=<学習率> S4=<学習率> ... [--lr_multipliers ...]` は fit の代わりに明示したサイズ別学習率(グリッド名に hash を付与)で実行するコマンドです(別テーブルの初回確認では `potion-base-8M` の最良学習率を使用)。異なる tokenizer 間で比較する際は、`python -m staticlm_research.characters` で事後評価対象ブロックの文字数を数え(ライブラリのブロック切り出しとの一致も検証)、`staticlm_research.export --characters COUNTS...` で対応する一意な文字数集計から `bits_per_character`(`CE x (block 長 - 1) x block 数 / (ln 2 x 採点文字数)`)と `vocab_sha256` を追加します。書き出される `tokenizer_name_or_path` フラグで `32m-cut` と `32m` も区別可能です。
+`--static_input`(既定 `static_small`、他に `static`、`static_norm`)は対応グリッド(`lr_sweep`、`column`、`flagship`、`canary`、`rates`)で `static` family の入力層を切り替え、新しい recipe tag のもとで family 名 `static` を維持します。`static` では固定 256 次元行と射影のみを使って 64 次元の学習表を除き、`twin` を含む全 family の warmup と sweep 中心をその StaticLM の学習パラメータ数から計算する仕組みです(Llama body では `S0` が `4,235,608`、`S7` が `107,858,264` で、文脈長 2,048 での warmup は `static_small` の 23・418 step に対し 16・411 step)。1 要素ずつ差し替えて `static_small` と比較するグリッド(`ablation`、`objective`、`arch2`、`arch3`、および `block_grid` のブロック拡散グリッド)は、`static` が `static-norm` 等と重なって 1 要素ずつの対照が保てなくなるため別の `--static_input` や `--table` を拒否します。`--table`(既定 `8m`、他に `2m`、`32m-cut`、`32m`)は固定 commit(`scaling.TABLES`)の別テーブルへ切り替え、`table --static_input --table` でパラメータ数を集計可能です。選択できるのは `potion-base-2M`(8M と同じ 29,528 語彙・幅 64)、`potion-base-32M` の先頭 29,528 行(`potion-base-8M` と同じ token ID 順)を `potion-base-8M` の tokenizer(`--tokenizer_name_or_path`)とデータで読む `32m-cut`、および独自の 63,091 語彙 tokenizer で `config/grid/token_blocks_potion32m.json` の `data/token_blocks_potion32m/fineweb_<file>`(現在は `000-002`、不足する予算は拒否)を読む `32m` の 3 種類です。`32m` では同じ token 数で約 4% 多いテキストを含み、学習中の dev set は `007` の同じ先頭 3,000 文書(長さ 2,048 で `966` 系列、`potion-base-8M` では `1,008` 系列)になります。テーブル幅は射影、語彙数は出力層のパラメータ数に入るため学習率・warmup・tag も連動し、`potion-base-8M` 由来の専用表を使う family(`normperm`、`*_2m` 出力)は別テーブルを拒否します。`grid rates --budget B --rates S0=<学習率> S4=<学習率> ... [--lr_multipliers ...]` は fit の代わりに明示したサイズ別学習率(グリッド名に hash を付与)で実行するコマンドです(別テーブルの初回確認では `potion-base-8M` の最良学習率を使用)。異なる tokenizer 間で比較する際は、`python -m staticlms_research.characters` で事後評価対象ブロックの文字数を数え(ライブラリのブロック切り出しとの一致も検証)、`staticlms_research.export --characters COUNTS...` で対応する一意な文字数集計から `bits_per_character`(`CE x (block 長 - 1) x block 数 / (ln 2 x 採点文字数)`)と `vocab_sha256` を追加します。書き出される `tokenizer_name_or_path` フラグで `32m-cut` と `32m` も区別可能です。
 
 どのグリッドでも最大サイズは tier 1 に配置されます。`grid flagship --lr_fit FIT.json --families F --sizes S [--gpus 1|2]` が生成するのは最長の 0.5T token 学習(文脈長 2,048・`128 x 2,048` で `1,907,349` step)です。検証用文書を除いた FineWeb クロール `config/grid/token_blocks_flagship.json`(`data/token_blocks/fineweb_flagship_<n>`)を読み、1 ノード上の GPU 1 枚または 2 枚の DDP(既定 2 枚、runner が `NPROC` プロセスで起動)で実行します。あわせて 195 時間単位のジョブと 1 時間ごとの checkpoint・進行度 `0.0226`〜`0.723` の 6 点での重みスナップショット・`90%` 時点での完全な再開用 checkpoint を設定します。
 
-**Family。** グリッド内の各 run は `scaling.py` の `FAMILIES` で定義された family 名を持ち、入出力層(`INPUTS`、`OUTPUTS`)・固有の body や model config・自身の学習パラメータ数で参照する学習率則が定まります。既定の 2 family は StaticLM(`static`、`static_small` 入力)と比較用の学習可能埋め込みモデル(`twin`、通常の学習されるトークン埋め込み表を持つ同サイズ基準)です。対照実験用の family は設計要素を切り分けます。`trained`(`static_small_trained`)は static 行をテーブル初期値から学習し、`twin` の学習率則を使います。`factored`(`small_only_norm`)は 64 次元の学習表と射影の直後に初期 gain 0.02 の LayerNorm を置き、StaticLM の学習率則を使う family です(StaticLM より学習パラメータが `254 d` 少なく `S2` で `0.51%`、`S7` で `0.18%` の差になり、`FAMILIES['factored'].note` と export の `family_note` 列に記録)。`tied` は `learned` 入力と入出力共有の `tied` 出力を組み合わせ、`grid lr_sweep --families tied` で個別に sweep します。`normperm` は `python -m staticlm_research.stratified_table` で `potion-base-8M` の行を L2 ノルム順の等頻度 20 層内で seed 0 により入れ替えた `data/static_tables/potion-base-8M-normperm20-s0` を読む StaticLM、`static-normperm` は `--static_input static` の recipe で同じ入れ替え表を `static` 入力から読む family です(他の入力モードでは拒否)。
+**Family。** グリッド内の各 run は `scaling.py` の `FAMILIES` で定義された family 名を持ち、入出力層(`INPUTS`、`OUTPUTS`)・固有の body や model config・自身の学習パラメータ数で参照する学習率則が定まります。既定の 2 family は StaticLM(`static`、`static_small` 入力)と比較用の学習可能埋め込みモデル(`twin`、通常の学習されるトークン埋め込み表を持つ同サイズ基準)です。対照実験用の family は設計要素を切り分けます。`trained`(`static_small_trained`)は static 行をテーブル初期値から学習し、`twin` の学習率則を使います。`factored`(`small_only_norm`)は 64 次元の学習表と射影の直後に初期 gain 0.02 の LayerNorm を置き、StaticLM の学習率則を使う family です(StaticLM より学習パラメータが `254 d` 少なく `S2` で `0.51%`、`S7` で `0.18%` の差になり、`FAMILIES['factored'].note` と export の `family_note` 列に記録)。`tied` は `learned` 入力と入出力共有の `tied` 出力を組み合わせ、`grid lr_sweep --families tied` で個別に sweep します。`normperm` は `python -m staticlms_research.stratified_table` で `potion-base-8M` の行を L2 ノルム順の等頻度 20 層内で seed 0 により入れ替えた `data/static_tables/potion-base-8M-normperm20-s0` を読む StaticLM、`static-normperm` は `--static_input static` の recipe で同じ入れ替え表を `static` 入力から読む family です(他の入力モードでは拒否)。
 
-ablation グリッド(`grid ablation --lr_fit FIT.json`、`S2`・`0.706B`・seed `0-2`)は入力・出力・位置表現・再帰型 body の変種を網羅します。入力変種は `static-init`・`small-only`・`static-frozen`・`static-unit`・`static-norm`・`factored`、出力変種は `potion-base-2M` の行を使う `out-small64`・`out-init2m`・`out-small2m`・`out-unit2m` です。位置表現の変種は `staticlm_research.position_bodies` と `config/model/lfm2/` による RoPE なしの `lfm2-nope` と固定正弦波を加える `lfm2-sinus`、および `llama` と `llama-nope` を含みます。再帰型 body の `lstm`(`staticlm_research.recurrent_body`)は Llama body のパラメータ数に最も近い層数の pre-norm 残差 LSTM で、`S2` では `config/model/lm_lstm6.json` と `text_config_overrides` による 6 層構成とし、`tools/recurrent_step_onnx.py` で ONNX decode 1 step を検証・計測します。`gpt2_nopos` と `gpt2_sinusoidal`(`config/model/lm_gpt2_nopos.json`、`lm_gpt2_sinusoidal.json`)は GPT-2 予備実験用の body でありグリッドの family ではありません。
+ablation グリッド(`grid ablation --lr_fit FIT.json`、`S2`・`0.706B`・seed `0-2`)は入力・出力・位置表現・再帰型 body の変種を網羅します。入力変種は `static-init`・`small-only`・`static-frozen`・`static-unit`・`static-norm`・`factored`、出力変種は `potion-base-2M` の行を使う `out-small64`・`out-init2m`・`out-small2m`・`out-unit2m` です。位置表現の変種は `staticlms_research.position_bodies` と `config/model/lfm2/` による RoPE なしの `lfm2-nope` と固定正弦波を加える `lfm2-sinus`、および `llama` と `llama-nope` を含みます。再帰型 body の `lstm`(`staticlms_research.recurrent_body`)は Llama body のパラメータ数に最も近い層数の pre-norm 残差 LSTM で、`S2` では `config/model/lm_lstm6.json` と `text_config_overrides` による 6 層構成とし、`tools/recurrent_step_onnx.py` で ONNX decode 1 step を検証・計測します。`gpt2_nopos` と `gpt2_sinusoidal`(`config/model/lm_gpt2_nopos.json`、`lm_gpt2_sinusoidal.json`)は GPT-2 予備実験用の body でありグリッドの family ではありません。
 
-既定グリッドの外側に構造探索用のパイロットグリッドも用意しています。`grid arch2 --families ...`(`S2`・`0.353B`、`--static_rates` / `--twin_rates` により sweep 中心に対して StaticLM を `x1, x2, x4`、`twin` を `x0.71, x1.41, x2.83` で振り、参照として `llama`・`llama-twin`・`static`・`twin` を追加可能)は、定数状態 mixer を積む `mixer_body` と、入力直後に 1 層の残差因果畳み込みを置く `llama_frontconv`(`staticlm_research/front_conv.py`、`llama-conv4`・`llama-conv1` と各 `-twin`)を比較するグリッドです。`mixer_body` には本体 `staticlm.models.mixer_body` の `rwkv7` と、`staticlm_research/mixer_body.py` が追加する `conv`・`delta`・`mlstm` および attention と delta 則を並置する `hymba` があり、`python -m staticlm_research.scaling arch2-configs` が `config/model/arch2/` に Llama 同数パラメータの `cd`・`rwkv7`・`mlstm`・`hymba` と各 `-twin` を出力します。推論・学習時間の計測には `tools/mixer_step_onnx.py`(`--length` 指定可、GPT-2・Llama・LFM2 の ONNX 出力と交互計測)と `tools/train_step_time.py` を使います。`grid arch3 --families ...`(`S2`・`0.353B`、`static` と `twin` を参照として StaticLM を `x0.5, x0.71`、`twin` を `x0.71` で評価)が比較するのは、`static_small` に各位置終端のハッシュ化 bigram・trigram 表(`input_variants.NgramInput`、`262,139 x 32` が 2 表)を学習または乱数固定で連結する `ngram-learned`・`ngram-frozen`(`static_small_ngram` / `_frozen`)と、Llama body の層を 2 回繰り返す `llama_loop`(`loop_body.py`、`llama-loop2`・`llama-loop2-twin` および重み非共有 8 層の対照 `llama-deep2`)です。decode step の検証・計測は `tools/arch3_step_onnx.py` で行います。
+既定グリッドの外側に構造探索用のパイロットグリッドも用意しています。`grid arch2 --families ...`(`S2`・`0.353B`、`--static_rates` / `--twin_rates` により sweep 中心に対して StaticLM を `x1, x2, x4`、`twin` を `x0.71, x1.41, x2.83` で振り、参照として `llama`・`llama-twin`・`static`・`twin` を追加可能)は、定数状態 mixer を積む `mixer_body` と、入力直後に 1 層の残差因果畳み込みを置く `llama_frontconv`(`staticlms_research/front_conv.py`、`llama-conv4`・`llama-conv1` と各 `-twin`)を比較するグリッドです。`mixer_body` には本体 `staticlms.models.mixer_body` の `rwkv7` と、`staticlms_research/mixer_body.py` が追加する `conv`・`delta`・`mlstm` および attention と delta 則を並置する `hymba` があり、`python -m staticlms_research.scaling arch2-configs` が `config/model/arch2/` に Llama 同数パラメータの `cd`・`rwkv7`・`mlstm`・`hymba` と各 `-twin` を出力します。推論・学習時間の計測には `tools/mixer_step_onnx.py`(`--length` 指定可、GPT-2・Llama・LFM2 の ONNX 出力と交互計測)と `tools/train_step_time.py` を使います。`grid arch3 --families ...`(`S2`・`0.353B`、`static` と `twin` を参照として StaticLM を `x0.5, x0.71`、`twin` を `x0.71` で評価)が比較するのは、`static_small` に各位置終端のハッシュ化 bigram・trigram 表(`input_variants.NgramInput`、`262,139 x 32` が 2 表)を学習または乱数固定で連結する `ngram-learned`・`ngram-frozen`(`static_small_ngram` / `_frozen`)と、Llama body の層を 2 回繰り返す `llama_loop`(`loop_body.py`、`llama-loop2`・`llama-loop2-twin` および重み非共有 8 層の対照 `llama-deep2`)です。decode step の検証・計測は `tools/arch3_step_onnx.py` で行います。
 
 `grid column` には `--families`、`--sizes` と、指定時のみ run 名へ入る感度確認用の軸として `--lr_multipliers`(`lr`、fit 学習率の `x0.5`〜`x2` 倍)、`--input_lr_multipliers`(`inlr`、`input_lr_multiplier`)、`--data_seeds`(`data`、重み初期化の `seed` と独立にバッチ順序を変える `data_seed` で、未指定時は `--seed n --data_seed n` として同じ `seed` を共有)を渡せます。`grid canary --families ...` は各 family の `S2`・`0.706B` 設定を 300 step(`--steps`)に短縮し sweep 中心の学習率で動作確認するコマンドです。export の `family`、`family_note`、`config_overrides`、`config_name`、`static_model_name_or_path`、`output_static_model_name_or_path`、`input_lr_multiplier` 列と run 名中の `_d<n>_` ラベルで全 family と確認軸を識別できます。`--static_model_name_or_path` を持つ run には既定の potion テーブル指定を重複付与しない runner が必要です。
 
-**StaticLM の初期値と層移植。** 初期値・層移植の family 群は `--static_input static` の StaticLM に対して学習開始時の状態だけを変え、フラグと学習率は StaticLM と同一にします(`rate_at='static'` により、自身のパラメータ数ではなく StaticLM の学習パラメータ数に対する学習率則を使用)。`init-table`(`static_init`、static テーブルを学習可能な表へコピーし、射影と body は同一 seed の StaticLM と同じ初期値から始めて学習パラメータが `29,528 x 256` 増加)とその対照である `init-random`(表の初期値だけを `--static_table_random_seed 0` の専用の乱数列から生成した行ノルム中央値 1 のガウス乱数行に置換)は埋め込み表の初期値を比較する family です。`transplant-frozen` と `transplant-trained` は保存済み run から入力射影と body 第 1 層を移植し、上位層を初期値から学習します(`grid column --donor DIR --sizes S` は run root 相対パス・単一サイズ・donor 系 family 専用でグリッド名に `_from<16 進 6 桁>` を付与し、学習引数 `--transplant_from DIR` を扱う `staticlm_research/transplant.py` は tensor 形状・入力形式・kernel 以外の body 設定・static テーブルが異なる donor を拒否)。`foreign-frozen` と `foreign-trained` は同じ語彙で学習した比較用の学習可能埋め込みモデル(`twin`)の donor から body 第 1 層だけを移植し(`--transplant_layer_only true`)、乱数初期化した射影に static 行をその層の入力空間へ写させる構成です(donor の body 設定と tensor のみ照合し、入力層と表は読まない)。`--freeze_transplant true` を付けると移植した層を optimizer から外しますが、保存された重みから集計する export の `params_trainable` には含まれます。これらの family を含むグリッドには `--static_input static` が必要で、`--table` の指定にも StaticLM と同様に従います(学習表は選択・切り詰め後の表をコピーし、`transplant-*` の donor も同じ表を使うものに限る)。
+**StaticLM の初期値と層移植。** 初期値・層移植の family 群は `--static_input static` の StaticLM に対して学習開始時の状態だけを変え、フラグと学習率は StaticLM と同一にします(`rate_at='static'` により、自身のパラメータ数ではなく StaticLM の学習パラメータ数に対する学習率則を使用)。`init-table`(`static_init`、static テーブルを学習可能な表へコピーし、射影と body は同一 seed の StaticLM と同じ初期値から始めて学習パラメータが `29,528 x 256` 増加)とその対照である `init-random`(表の初期値だけを `--static_table_random_seed 0` の専用の乱数列から生成した行ノルム中央値 1 のガウス乱数行に置換)は埋め込み表の初期値を比較する family です。`transplant-frozen` と `transplant-trained` は保存済み run から入力射影と body 第 1 層を移植し、上位層を初期値から学習します(`grid column --donor DIR --sizes S` は run root 相対パス・単一サイズ・donor 系 family 専用でグリッド名に `_from<16 進 6 桁>` を付与し、学習引数 `--transplant_from DIR` を扱う `staticlms_research/transplant.py` は tensor 形状・入力形式・kernel 以外の body 設定・static テーブルが異なる donor を拒否)。`foreign-frozen` と `foreign-trained` は同じ語彙で学習した比較用の学習可能埋め込みモデル(`twin`)の donor から body 第 1 層だけを移植し(`--transplant_layer_only true`)、乱数初期化した射影に static 行をその層の入力空間へ写させる構成です(donor の body 設定と tensor のみ照合し、入力層と表は読まない)。`--freeze_transplant true` を付けると移植した層を optimizer から外しますが、保存された重みから集計する export の `params_trainable` には含まれます。これらの family を含むグリッドには `--static_input static` が必要で、`--table` の指定にも StaticLM と同様に従います(学習表は選択・切り詰め後の表をコピーし、`transplant-*` の donor も同じ表を使うものに限る)。
 
 ## FLA カーネルで学習する RWKV-7
 
-`staticlm.models.mixer_body` の `rwkv7` mixer は既定ではブロック全体の漸化式を素の float32 PyTorch 実装 `dplr_chunked` で計算します。専用 kernel のビルドは不要ですが、文脈長 2,048 トークンでは学習 1 step に Llama body の数倍の時間がかかります。body の `text_config` に `rwkv7_kernel: fla` を設定すると(または `--text_config_overrides rwkv7_kernel=fla`)、CUDA 上では flash-linear-attention の chunk 型 Triton kernel `chunk_rwkv7` に切り替わる仕組みです。autocast 下では入力が bf16・decay が float32・chunk 幅が FLA 既定の 16 で動作します(FLA 自身の RWKV-7 層が使う chunk 幅 64 は A100 で 5.8 倍低速でした)。利用には extra `fla`(`fla-core>=0.6.0,<0.7`)が必要で、未導入のまま CUDA で forward を呼ぶとパッケージ名を示す `ImportError` が送出されます。設定は `config.json` に記録される一方、CPU 実行・1 step ずつの decode・ONNX エクスポートでは常に同じ漸化式の素の実装を使うため、`fla` で学習したモデルも FLA なしの CPU 環境でそのまま読み込み・評価・エクスポートが可能です。既存の config と挙動を変えないよう既定値は `dplr_chunked` のままにしています。A100 80GB 1 枚での `S2`・`128 x 2,048` トークンのコンパイル済み学習 1 step は、`dplr_chunked` の 1,688 ms に対し `fla` では 385.6 ms でした(Llama body は 232.6 ms)。検証テストは系列長 10 と 133 の 2 段階で、符号や chunk 境界の不具合を検出する float32 漸化式単体の比較(相対誤差 `2e-3` 未満)と、3 層 body の bf16 autocast 下での eager・`torch.compile` 両モードの logits・勾配比較(logits と勾配の中央値が、素の実装の入力を bf16 に丸めたときの変化量の 2 倍未満に収まることを確認)を行います。CUDA と FLA がない環境では自動 skip の対象です。学習 1 step 全体の所要時間は `tools/train_step_time.py`(`--batch`、`--block`、`--no_compile`)で計測できます。
+`staticlms.models.mixer_body` の `rwkv7` mixer は既定ではブロック全体の漸化式を素の float32 PyTorch 実装 `dplr_chunked` で計算します。専用 kernel のビルドは不要ですが、文脈長 2,048 トークンでは学習 1 step に Llama body の数倍の時間がかかります。body の `text_config` に `rwkv7_kernel: fla` を設定すると(または `--text_config_overrides rwkv7_kernel=fla`)、CUDA 上では flash-linear-attention の chunk 型 Triton kernel `chunk_rwkv7` に切り替わる仕組みです。autocast 下では入力が bf16・decay が float32・chunk 幅が FLA 既定の 16 で動作します(FLA 自身の RWKV-7 層が使う chunk 幅 64 は A100 で 5.8 倍低速でした)。利用には extra `fla`(`fla-core>=0.6.0,<0.7`)が必要で、未導入のまま CUDA で forward を呼ぶとパッケージ名を示す `ImportError` が送出されます。設定は `config.json` に記録される一方、CPU 実行・1 step ずつの decode・ONNX エクスポートでは常に同じ漸化式の素の実装を使うため、`fla` で学習したモデルも FLA なしの CPU 環境でそのまま読み込み・評価・エクスポートが可能です。既存の config と挙動を変えないよう既定値は `dplr_chunked` のままにしています。A100 80GB 1 枚での `S2`・`128 x 2,048` トークンのコンパイル済み学習 1 step は、`dplr_chunked` の 1,688 ms に対し `fla` では 385.6 ms でした(Llama body は 232.6 ms)。検証テストは系列長 10 と 133 の 2 段階で、符号や chunk 境界の不具合を検出する float32 漸化式単体の比較(相対誤差 `2e-3` 未満)と、3 層 body の bf16 autocast 下での eager・`torch.compile` 両モードの logits・勾配比較(logits と勾配の中央値が、素の実装の入力を bf16 に丸めたときの変化量の 2 倍未満に収まることを確認)を行います。CUDA と FLA がない環境では自動 skip の対象です。学習 1 step 全体の所要時間は `tools/train_step_time.py`(`--batch`、`--block`、`--no_compile`)で計測できます。
 
 ## ブロック生成
 
-1 回のネットワーク呼び出しで複数トークンを生成するブロック拡散(BD3-LM)の研究用モジュール群です。`staticlm_research/block_diffusion.py` は `StaticLMForCausalLM` をブロック拡散 denoiser として学習します。研究用学習で `--block_diffusion_size L` を指定すると次トークン予測から切り替わり、`--block_diffusion_rates LOW HIGH` でマスク率の範囲が決まります(既定は `L = 4` と `16` が BD3-LM の値、それ以外は `0 1`)。dev loss は 1 トークンあたりの変分上界(nats)になり、`config.json` には `L` とマスクトークンを記録する仕様です。`--init_from DIR` を渡せば保存済みチェックポイントの重みから学習を開始できます。`block_sampler.py` は float64 の厳密なサンプラー・確定規則・ブロックデコーダを PyTorch と ONNX(`export_onnx_model(..., scores='chosen')`)の両方で実装しています。スケーリング実験と同じ学習 recipe に基づくパイロット・本実験グリッドの生成は `block_grid.py`(`grid --help`、`list`)、プロンプト切り出し・生成・採点は `gen_eval.py`、テスト上界の計算と lm-evaluation-harness 用モデルアダプタは `block_likelihood.py`、実グラフでの呼び出し・生成速度計測は `tools/p3_cpu_bench.py`(ブロック拡散の CPU ベンチマークスクリプト)が担う構成です。
+1 回のネットワーク呼び出しで複数トークンを生成するブロック拡散(BD3-LM)の研究用モジュール群です。`staticlms_research/block_diffusion.py` は `StaticLMForCausalLM` をブロック拡散 denoiser として学習します。研究用学習で `--block_diffusion_size L` を指定すると次トークン予測から切り替わり、`--block_diffusion_rates LOW HIGH` でマスク率の範囲が決まります(既定は `L = 4` と `16` が BD3-LM の値、それ以外は `0 1`)。dev loss は 1 トークンあたりの変分上界(nats)になり、`config.json` には `L` とマスクトークンを記録する仕様です。`--init_from DIR` を渡せば保存済みチェックポイントの重みから学習を開始できます。`block_sampler.py` は float64 の厳密なサンプラー・確定規則・ブロックデコーダを PyTorch と ONNX(`export_onnx_model(..., scores='chosen')`)の両方で実装しています。スケーリング実験と同じ学習 recipe に基づくパイロット・本実験グリッドの生成は `block_grid.py`(`grid --help`、`list`)、プロンプト切り出し・生成・採点は `gen_eval.py`、テスト上界の計算と lm-evaluation-harness 用モデルアダプタは `block_likelihood.py`、実グラフでの呼び出し・生成速度計測は `tools/p3_cpu_bench.py`(ブロック拡散の CPU ベンチマークスクリプト)が担う構成です。
 
-`gen_eval score --postprocess module:function` を指定すると、外部判定モデルと MAUVE に渡すテキストへ関数 `f(prompt, continuation) -> str`(自作関数または同梱の `staticlm.truecasing:restore_case`、`staticlm serve --postprocess` と同じ形式で読み込み)を適用します。事前検証として dev 文書の参照文 100 件(プロンプト 64 token・続き 256 token・CPU 1 回実行)で生成ガイドの規則ベースで文頭を大文字にする関数を試しました。その結果、人間が書いた参照文に対する GPT-2 Large の平均 NLL(続きの判定モデル 1 token あたり)は関数なしの小文字文の 3.2375 に対し、続きのみ処理すると 3.2903(`+0.053`、95% 区間 `+0.040`〜`+0.065`)、プロンプトと続きの両方を処理すると 3.2804(`+0.043`、`+0.031`〜`+0.055`)へ悪化しています(続き 1 文字あたりでは `+0.0114` と `+0.0090` nats、`gen_eval.texts` と `judge_nll` を呼ぶ検証スクリプトで測定)。そのため、効果のある関数が測定で示されるまでは `--postprocess` を付けずに採点します。統計モデルで大文字を戻す `staticlm.truecasing:restore_case` も同じ方法で指定できますが、GPT-2 Large での測定は行っていません。関数を指定した場合、判定モデルは上の 2 通りのうち平均 NLL が低かった `f('', prompt)` に続けて `f(prompt, continuation)` を読み(両者の差 `0.010` 自体は未検定)、MAUVE はサンプルと参照文の双方で処理後の続きを読みます。一方、同系列モデルでの NLL・エントロピー・`seq-rep-4`・`distinct-n` は token ID 列から計算するため変わりません。出力 JSON には `"postprocess": {"function": "module:function", "judge_prompt": "postprocess('', prompt)"}` が記録され、未指定時はこのキー自体が出力されず従来と byte 単位で一致します。クライアントの入力文字列をそのまま受け取る `staticlm serve` と異なり、ここでは小文字化済み token block から復号したプロンプトを `prompt` に渡します。大文字を含む原文が存在しないためです。また、関数ありのスコアは関数なしや別関数のスコアとは比較できません。
+`gen_eval score --postprocess module:function` を指定すると、外部判定モデルと MAUVE に渡すテキストへ関数 `f(prompt, continuation) -> str`(自作関数または同梱の `staticlms.truecasing:restore_case`、`staticlms serve --postprocess` と同じ形式で読み込み)を適用します。事前検証として dev 文書の参照文 100 件(プロンプト 64 token・続き 256 token・CPU 1 回実行)で生成ガイドの規則ベースで文頭を大文字にする関数を試しました。その結果、人間が書いた参照文に対する GPT-2 Large の平均 NLL(続きの判定モデル 1 token あたり)は関数なしの小文字文の 3.2375 に対し、続きのみ処理すると 3.2903(`+0.053`、95% 区間 `+0.040`〜`+0.065`)、プロンプトと続きの両方を処理すると 3.2804(`+0.043`、`+0.031`〜`+0.055`)へ悪化しています(続き 1 文字あたりでは `+0.0114` と `+0.0090` nats、`gen_eval.texts` と `judge_nll` を呼ぶ検証スクリプトで測定)。そのため、効果のある関数が測定で示されるまでは `--postprocess` を付けずに採点します。統計モデルで大文字を戻す `staticlms.truecasing:restore_case` も同じ方法で指定できますが、GPT-2 Large での測定は行っていません。関数を指定した場合、判定モデルは上の 2 通りのうち平均 NLL が低かった `f('', prompt)` に続けて `f(prompt, continuation)` を読み(両者の差 `0.010` 自体は未検定)、MAUVE はサンプルと参照文の双方で処理後の続きを読みます。一方、同系列モデルでの NLL・エントロピー・`seq-rep-4`・`distinct-n` は token ID 列から計算するため変わりません。出力 JSON には `"postprocess": {"function": "module:function", "judge_prompt": "postprocess('', prompt)"}` が記録され、未指定時はこのキー自体が出力されず従来と byte 単位で一致します。クライアントの入力文字列をそのまま受け取る `staticlms serve` と異なり、ここでは小文字化済み token block から復号したプロンプトを `prompt` に渡します。大文字を含む原文が存在しないためです。また、関数ありのスコアは関数なしや別関数のスコアとは比較できません。
 
 ## DeepSpeed AutoTP
 
@@ -501,7 +501,7 @@ ablation グリッド(`grid ablation --lr_fit FIT.json`、`S2`・`0.706B`・seed
 デコーダでは測定したすべての条件で、層を分割するより batch を分割するほうが高速でした([実測](#実測) を参照)。ただし実行エンジンと精度設定が揃った比較は DeepSpeed 上の GPU 2 枚構成 1 組のみで、ZeRO-1 が 0.0297 s/step、語彙分割ありの AutoTP が 0.0400 s/step でした。他の AutoTP 比較は Trainer の DDP が相手のため、DeepSpeed と Trainer のエンジン差も含まれています。測定中で最速だったのは DDP と `torch_compile` の組み合わせです(GPU 4 枚で GPU 1 枚の 3.0 倍)。1 step の大半を出力層が占めるため AutoTP で速度が上がるのは語彙方向に分割したときだけであり、AutoTP が適するのはモデルが GPU 1 枚に収まらなくなった場合です。
 
 ```bash
-PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_research.train \
+PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlms_research.train \
     research/config/train/distributed.yaml --deepspeed research/config/train/ds_config/ds_zero0_tp.json
 ```
 
@@ -524,11 +524,11 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 - AutoTP には Transformer 層が必要です。`gru` と `lstm` の backbone や `num_hidden_layers: 0` はエラーになります。
 - AutoTP には `zero_optimization.stage3_gather_16bit_weights_on_model_save: true` が必要で、未指定だと Trainer が重みを保存できないためエラーにします。`output_dir` 直下に保存されたモデルは統合済みのため GPU 1 枚で読み込めます。
 - Trainer の AutoTP は全プロセスで 1 つの Tensor Parallel グループを作って同じ batch を配るため、データ並列とは併用できません。`autotp_size` はプロセス数と一致させる必要があり、異なるとエラーになります(`research/config/train/ds_config/ds_zero0_tp.json` は GPU 2 枚用)。また DeepSpeed の checkpoint を異なる `autotp_size` や GPU 枚数で再開することは DeepSpeed 側で非推奨とされているため、同じ構成で再開してください。
-- StaticLM の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は AutoTP の全 rank が共有する batch を 1 回だけ数えます。一方 `include_num_input_tokens_seen` を有効にすると、Trainer 標準の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を合算するため `autotp_size` 倍の値になります([training.md](../docs/ja/guides/training.md#トークン数) を参照)。`optimizer/*` の統計も各プロセスが保持するパラメータ分のみの値です。
+- StaticLMs の `num_input_tokens_seen`、`tokens_per_second`、`samples_per_second` は AutoTP の全 rank が共有する batch を 1 回だけ数えます。一方 `include_num_input_tokens_seen` を有効にすると、Trainer 標準の `num_input_tokens_seen` と `train_tokens_per_second` は各 rank の batch を合算するため `autotp_size` 倍の値になります([training.md](../docs/ja/guides/training.md#トークン数) を参照)。`optimizer/*` の統計も各プロセスが保持するパラメータ分のみの値です。
 
 ### 実測
 
-測定環境はすべて 1 ノード上の NVIDIA A100-SXM4-40GB(DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1)です。学習条件には `research/config/train/distributed.yaml` の既定設定(Transformer 1 層・hidden 256・residual 条件づけ・32 トークン窓・`global_batch_size: 1024`・10,000 step・当時の設定だった cosine decay の WSD)と accelerate 既定の `dispatch_batches: true` を使いました。現在の WSD 設定は線形 decay に変わっています([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照、精度設定は [この実測の精度](#この実測の精度) を参照)。dev CE は `datasets` パイプライン移行前のトークンファイル `valid.bin` の先頭 4,000 窓に対する `staticlm eval` の値です。この 4,000 窓は [training.md](../docs/ja/guides/training.md#データ) に記載した端数処理の差を除けば、`add_special_tokens: false` での WikiText-103 validation split の先頭 4,000 ブロックに対応します。step 時間と `tokens/s` は最初の記録区間を除いたログ区間の `seconds_per_step` と `tokens_per_second` の平均、最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成 1 回ずつの計測で他ジョブとノードを共有していたため、数 % の差は誤差範囲とみなせます。
+測定環境はすべて 1 ノード上の NVIDIA A100-SXM4-40GB(DeepSpeed 0.20.2、torch 2.15.0、transformers 5.24.1)です。学習条件には `research/config/train/distributed.yaml` の既定設定(Transformer 1 層・hidden 256・residual 条件づけ・32 トークン窓・`global_batch_size: 1024`・10,000 step・当時の設定だった cosine decay の WSD)と accelerate 既定の `dispatch_batches: true` を使いました。現在の WSD 設定は線形 decay に変わっています([training.md](../docs/ja/guides/training.md#学習率の-scheduler) を参照、精度設定は [この実測の精度](#この実測の精度) を参照)。dev CE は `datasets` パイプライン移行前のトークンファイル `valid.bin` の先頭 4,000 窓に対する `staticlms eval` の値です。この 4,000 窓は [training.md](../docs/ja/guides/training.md#データ) に記載した端数処理の差を除けば、`add_special_tokens: false` での WikiText-103 validation split の先頭 4,000 ブロックに対応します。step 時間と `tokens/s` は最初の記録区間を除いたログ区間の `seconds_per_step` と `tokens_per_second` の平均、最大メモリは rank 0 の `max_memory_allocated`、学習時間は Trainer の `train_runtime` です。各構成 1 回ずつの計測で他ジョブとノードを共有していたため、数 % の差は誤差範囲とみなせます。
 
 | 構成 | GPU | 混合精度 | dev CE | tokens/s | s/step | 速度比 | 最大メモリ (GiB) | 学習時間 (s) |
 |---|---|---|---|---|---|---|---|---|
@@ -544,7 +544,7 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=2 -m staticlm_researc
 | DDP、`torch_compile` | 2 | Trainer の `bf16` | 2.1894 | 1,491,000 | 0.0220 | 2.40 | 4.96 | 239 |
 | DDP、`torch_compile` | 4 | Trainer の `bf16` | 2.1877 | 1,888,000 | 0.0175 | 3.02 | 2.62 | 195 |
 
-dev CE はいずれも GPU 1 枚の run と 0.002 以内、初期バージョンの StaticLM で同じ設定を学習した 2.1868 とも 0.004 以内で一致しており、batch や層の分割で学習結果は変わりません。
+dev CE はいずれも GPU 1 枚の run と 0.002 以内、初期バージョンの StaticLMs で同じ設定を学習した 2.1868 とも 0.004 以内で一致しており、batch や層の分割で学習結果は変わりません。
 
 #### この実測の精度
 
@@ -609,7 +609,7 @@ GPU 4 枚や多層モデルにおける同一エンジン上での AutoTP 対デ
 
 ### 条件づけの追加
 
-1. `research/staticlm_research/rescan/conditioning.py` の `Conditioning` に列挙値を追加します(例: `GATED = 'gated'`)。
+1. `research/staticlms_research/rescan/conditioning.py` の `Conditioning` に列挙値を追加します(例: `GATED = 'gated'`)。
 2. `__init__(self, embedding_size, hidden_size)` と `forward(self, sentence_embedding, target_rows) -> (B, T, H)` を持つ `nn.Module` を実装します。位置 `t` で参照してよいのは `target_rows[:, :t]` のみです。
 3. `CONDITIONINGS` に登録します。
 4. テストを追加します。`test_logits_do_not_depend_on_later_tokens` は `Conditioning` で parametrize されているため新しい列挙値も自動で検査されます。あわせて出力ベクトルの値を検証するテストを書きます。
@@ -618,17 +618,17 @@ enum に名前を追加すれば、`ReScanConfig` でそのまま指定できる
 
 ### backbone の追加
 
-1. `research/staticlm_research/backbones.py` の `Backbone` に列挙値を追加します。
+1. `research/staticlms_research/backbones.py` の `Backbone` に列挙値を追加します。
 2. `(hidden_size, num_hidden_layers, num_attention_heads, max_position_embeddings)` を受け取り、`forward` で `(B, T, H)` を因果的に `(B, T, H)` へ写す `nn.Module` を実装します。
 3. `BACKBONES` に登録します。1 つのクラスで複数の名前を扱う場合は、`RecurrentBackbone` が `gru` と `lstm` で行っているように `functools.partial` を使います。
-4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が未読み込みの重みを初期化できるよう `ExperimentalPreTrainedModel._init_weights`(`research/staticlm_research/base.py`)を拡張します。
+4. `nn.Linear`、`nn.Embedding`、`nn.LayerNorm`、`nn.GRU`、`nn.LSTM` 以外のモジュールを使う場合は、`from_pretrained` が未読み込みの重みを初期化できるよう `ExperimentalPreTrainedModel._init_weights`(`research/staticlms_research/base.py`)を拡張します。
 5. `activation_checkpointing` に対応させる場合は、反復する各層を `transformers.modeling_layers.GradientCheckpointingLayer` のサブクラスにし、`TransformerLayer` と同じく hidden states を位置引数で渡します。対応層を持たない backbone は `activation_checkpointing` を拒否します。
 
 ### 学習率スケジューラの追加
 
 transformers 標準の scheduler は `lr_scheduler_type` でそのまま選べます。独自のスケジューラを追加する手順は次のとおりです。
 
-1. `research/staticlm_research/schedulers.py` に `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR` を実装します。
+1. `research/staticlms_research/schedulers.py` に `get_<name>_schedule(optimizer, num_warmup_steps, num_training_steps) -> LambdaLR` を実装します。
 2. `CUSTOM_SCHEDULERS` に登録します。
 3. `custom_lr_scheduler: <name>` で指定します。独自スケジューラは `lr_scheduler_kwargs` を受け取らないため、設定違いは別名で登録します。
 

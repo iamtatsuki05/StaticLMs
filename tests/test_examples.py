@@ -16,7 +16,7 @@ from safetensors.numpy import save_file
 from sentence_transformers import SentenceTransformer
 from transformers import AutoModelForCausalLM, AutoModelForMaskedLM
 
-import staticlm  # noqa: F401  # registers the models with the Auto classes
+import staticlms  # noqa: F401  # registers the models with the Auto classes
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
 EXAMPLES = Path(__file__).parents[1] / 'examples'
@@ -70,7 +70,7 @@ def test_train_causal_lm_saves_a_model_with_its_tokenizer_and_card(causal_model:
 
     assert type(model).__name__ == 'StaticLMForCausalLM' and model.config.vocab_size == V
     assert (causal_model / 'tokenizer.json').exists()
-    assert 'library_name: staticlm' in (causal_model / 'README.md').read_text()
+    assert 'library_name: staticlms' in (causal_model / 'README.md').read_text()
 
 
 def test_train_masked_lm_saves_a_sentence_transformers_model(masked_model: tuple[Path, Path]) -> None:

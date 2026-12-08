@@ -4,7 +4,7 @@ It does `num_loops` times the Llama body's multiply-adds at its parameter count.
 
 With a cache, pass p keeps its keys and values in slots p L .. p L + L - 1, so that the second pass attends to the
 second pass's keys of earlier positions. `unrolled` writes the model as the plain Llama body of `num_loops` x L
-layers whose layer p L + i holds layer i's tensors, which staticlm's ONNX export takes as it is.
+layers whose layer p L + i holds layer i's tensors, which staticlms' ONNX export takes as it is.
 """
 
 import copy
@@ -17,8 +17,8 @@ from transformers.masking_utils import create_causal_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.models.llama.modeling_llama import LlamaDecoderLayer
 
-from staticlm import StaticLMForCausalLM
-from staticlm_research.position_bodies import _InitializedAsTransformers
+from staticlms import StaticLMForCausalLM
+from staticlms_research.position_bodies import _InitializedAsTransformers
 
 
 class LlamaLoopConfig(LlamaConfig):
@@ -39,7 +39,7 @@ class LlamaLoopModel(_InitializedAsTransformers, LlamaModel):
         use_cache: bool | None = None,
         **kwargs: Any,
     ) -> BaseModelOutputWithPast:
-        """`LlamaModel.forward` with the layers run `num_loops` times (staticlm passes no ids)."""
+        """`LlamaModel.forward` with the layers run `num_loops` times (staticlms passes no ids)."""
         assert inputs_embeds is not None and input_ids is None
         layers = len(self.layers)
         if use_cache and cache is None:

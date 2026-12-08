@@ -10,8 +10,8 @@ from transformers import (
     AutoModelForSequenceClassification,
 )
 
-from staticlm.models.mixer_body import MixerBody, MixerBodyConfig
-from staticlm.models.static_lm import (
+from staticlms.models.mixer_body import MixerBody, MixerBodyConfig
+from staticlms.models.static_lm import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
@@ -19,26 +19,26 @@ from staticlm.models.static_lm import (
     StaticLMModel,
     StaticLMPreTrainedModel,
 )
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms.models.static_lm.modeling_static_lm import (
     INPUT_EMBEDDINGS,
     OUTPUT_EMBEDDINGS,
     InputSpec,
     OutputSpec,
     TableUse,
 )
-from staticlm.static_table import load_static_table
+from staticlms.static_table import load_static_table
 
 if TYPE_CHECKING:
-    from staticlm.backend.onnx import export_onnx_model
-    from staticlm.backend.quantize import export_dynamic_quantized_onnx_model
-    from staticlm.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
-    from staticlm.evaluation import EvaluationResult, evaluate_language_model
-    from staticlm.generator import GENERATION_BACKENDS, StaticLMGenerator, StaticLMTextGenerator
-    from staticlm.trainer import StaticLMTrainer
-    from staticlm.training_args import StaticLMTrainingArguments
+    from staticlms.backend.onnx import export_onnx_model
+    from staticlms.backend.quantize import export_dynamic_quantized_onnx_model
+    from staticlms.data_collator import PackedCausalLMCollator, PackedMaskedLMCollator
+    from staticlms.evaluation import EvaluationResult, evaluate_language_model
+    from staticlms.generator import GENERATION_BACKENDS, StaticLMGenerator, StaticLMTextGenerator
+    from staticlms.trainer import StaticLMTrainer
+    from staticlms.training_args import StaticLMTrainingArguments
 
-__version__ = version('staticlm')
-"""Installed version string of `staticlm`."""
+__version__ = version('staticlms')
+"""Installed version string of `staticlms`."""
 
 AutoConfig.register(StaticLMConfig.model_type, StaticLMConfig)
 AutoModel.register(StaticLMConfig, StaticLMModel)
@@ -48,19 +48,19 @@ AutoModelForSequenceClassification.register(StaticLMConfig, StaticLMForSequenceC
 AutoConfig.register(MixerBodyConfig.model_type, MixerBodyConfig)
 AutoModel.register(MixerBodyConfig, MixerBody)
 
-# Imported on first access, so that `import staticlm` does not load datasets, pyarrow, pydantic or the ONNX packages.
+# Imported on first access, so that `import staticlms` does not load datasets, pyarrow, pydantic or the ONNX packages.
 _LAZY_IMPORTS = {
-    'export_dynamic_quantized_onnx_model': 'staticlm.backend.quantize',
-    'export_onnx_model': 'staticlm.backend.onnx',
-    'PackedCausalLMCollator': 'staticlm.data_collator',
-    'PackedMaskedLMCollator': 'staticlm.data_collator',
-    'EvaluationResult': 'staticlm.evaluation',
-    'evaluate_language_model': 'staticlm.evaluation',
-    'GENERATION_BACKENDS': 'staticlm.generator',
-    'StaticLMGenerator': 'staticlm.generator',
-    'StaticLMTextGenerator': 'staticlm.generator',
-    'StaticLMTrainer': 'staticlm.trainer',
-    'StaticLMTrainingArguments': 'staticlm.training_args',
+    'export_dynamic_quantized_onnx_model': 'staticlms.backend.quantize',
+    'export_onnx_model': 'staticlms.backend.onnx',
+    'PackedCausalLMCollator': 'staticlms.data_collator',
+    'PackedMaskedLMCollator': 'staticlms.data_collator',
+    'EvaluationResult': 'staticlms.evaluation',
+    'evaluate_language_model': 'staticlms.evaluation',
+    'GENERATION_BACKENDS': 'staticlms.generator',
+    'StaticLMGenerator': 'staticlms.generator',
+    'StaticLMTextGenerator': 'staticlms.generator',
+    'StaticLMTrainer': 'staticlms.trainer',
+    'StaticLMTrainingArguments': 'staticlms.training_args',
 }
 
 

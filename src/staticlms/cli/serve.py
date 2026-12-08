@@ -1,7 +1,7 @@
-"""`staticlm serve`: an OpenAI-compatible completions API over one causal language model, run with `StaticLMGenerator`.
+"""`staticlms serve`: an OpenAI-compatible completions API over one causal language model, run with `StaticLMGenerator`.
 
 `build_app` builds the FastAPI app and `serve` runs it with Uvicorn. FastAPI and Uvicorn come with
-`pip install 'staticlm[serve]'`.
+`pip install 'staticlms[serve]'`.
 """
 
 import asyncio
@@ -29,10 +29,10 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from transformers import AutoConfig, AutoTokenizer, PreTrainedTokenizerBase
 
-from staticlm.backend import onnx_family
-from staticlm.backend.onnx import DecodeBatch, OnnxBackend
-from staticlm.cli.arguments import ServeArguments
-from staticlm.generator import Decoding, StaticLMGenerator, StaticLMTextGenerator, by_length, until_end
+from staticlms.backend import onnx_family
+from staticlms.backend.onnx import DecodeBatch, OnnxBackend
+from staticlms.cli.arguments import ServeArguments
+from staticlms.generator import Decoding, StaticLMGenerator, StaticLMTextGenerator, by_length, until_end
 
 UNSUPPORTED_FIELDS: dict[str, Any] = {
     'best_of': 1,
@@ -106,7 +106,7 @@ class CompletionRequest(BaseModel):
             name for name, neutral in UNSUPPORTED_FIELDS.items() if data.get(name, neutral) not in (None, neutral)
         ]
         if refused:
-            raise ValueError(f'{", ".join(refused)}: not supported by staticlm serve')
+            raise ValueError(f'{", ".join(refused)}: not supported by staticlms serve')
         return {name: value for name, value in data.items() if name not in UNSUPPORTED_FIELDS}
 
     def do_sample(self) -> bool | None:
@@ -143,7 +143,7 @@ class ModelCard(BaseModel):
     id: str
     object: Literal['model'] = 'model'
     created: int
-    owned_by: str = 'staticlm'
+    owned_by: str = 'staticlms'
 
 
 class ModelList(BaseModel):
@@ -186,7 +186,7 @@ class Engine:
     def __init__(self, generator: StaticLMGenerator, max_running_requests: int, max_concurrent_requests: int) -> None:
         self.generator = generator
         self.max_concurrent_requests = max_concurrent_requests
-        self._executor = ThreadPoolExecutor(max_running_requests, thread_name_prefix='staticlm-generate')
+        self._executor = ThreadPoolExecutor(max_running_requests, thread_name_prefix='staticlms-generate')
         self._local = threading.local()
         self._eos_ids = generator.end_ids()
         self._held = 0  # changed only on the event loop's thread
@@ -293,7 +293,7 @@ class BatchingEngine(Engine):
         super().__init__(generator, 1, max_concurrent_requests)
         self.max_batch_size, self.max_batch_wait = max_batch_size, max_batch_wait
         self._arrivals: queue.SimpleQueue[_Job] = queue.SimpleQueue()
-        threading.Thread(target=self._decode, name='staticlm-batch', daemon=True).start()
+        threading.Thread(target=self._decode, name='staticlms-batch', daemon=True).start()
 
     async def submit(self, generation: Generation) -> list[np.ndarray]:
         with self._hold_slot():
@@ -498,7 +498,7 @@ class _Guard:
 
 
 def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, args: ServeArguments) -> FastAPI:
-    """The FastAPI app of `staticlm serve`: `POST /v1/completions`, `GET /v1/models` and `GET /health`.
+    """The FastAPI app of `staticlms serve`: `POST /v1/completions`, `GET /v1/models` and `GET /health`.
 
     Args:
         generator (`StaticLMGenerator`):
@@ -506,7 +506,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
         tokenizer (`PreTrainedTokenizerBase`):
             Its tokenizer.
         args (`ServeArguments`):
-            The arguments of `staticlm serve`. `/v1/models` lists `model_name_or_path` as the model's id, which a
+            The arguments of `staticlms serve`. `/v1/models` lists `model_name_or_path` as the model's id, which a
             request's `model` must equal when it is set. `preprocess` and `postprocess` are imported here.
     """
     text_generator = StaticLMTextGenerator(
@@ -521,7 +521,7 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
     )
     created = int(time.time())
     app = FastAPI(
-        title='staticlm serve',
+        title='staticlms serve',
         description=f'OpenAI-compatible completions with {model_id}. No authentication.',
     )
     app.add_middleware(_Guard, payload_limit=args.payload_limit, loopback=_listens_on_loopback(args.host))

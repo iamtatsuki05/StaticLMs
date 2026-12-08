@@ -14,14 +14,14 @@ import torch
 from safetensors.numpy import load_file, save_file
 from transformers import AutoConfig
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from staticlm.static_table import read_static_table
-from staticlm.trainer import StaticLMTrainer
-from staticlm_research import input_variants
-from staticlm_research.export import RUN_FAMILY, parameters_by_part
-from staticlm_research.input_variants import INPUT_NORM_GAIN
-from staticlm_research.scaling import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms.static_table import read_static_table
+from staticlms.trainer import StaticLMTrainer
+from staticlms_research import input_variants
+from staticlms_research.export import RUN_FAMILY, parameters_by_part
+from staticlms_research.input_variants import INPUT_NORM_GAIN
+from staticlms_research.scaling import (
     ARCH2_FAMILIES,
     ARCH2_PROBES,
     FAMILIES,
@@ -33,9 +33,9 @@ from staticlm_research.scaling import (
     canary_grid,
     column_grid,
 )
-from staticlm_research.stratified_table import strata, stratified_permutation, write
-from staticlm_research.sweep import expand
-from staticlm_research.train import build_trainer
+from staticlms_research.stratified_table import strata, stratified_permutation, write
+from staticlms_research.sweep import expand
+from staticlms_research.train import build_trainer
 from tests.cli.conftest import Parse
 from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
 from tests.text_data import save_tokenizer

@@ -1,13 +1,13 @@
 """Downstream evaluation of a causal language model through lm-evaluation-harness (`lm_eval`), with fixed suites.
 
-`python -m staticlm_research.downstream MODEL_DIR --suite p1 --output_file scores.json` scores a saved model on a
+`python -m staticlms_research.downstream MODEL_DIR --suite p1 --output_file scores.json` scores a saved model on a
 suite and writes one JSON file; `DownstreamEvalCallback` scores the model being trained on a cheap suite at the
 Trainer's evaluation steps and logs the scores beside the dev loss. Needs the `downstream` extra.
 
 lm_eval's `hf` model does not score a StaticLM correctly as it is: the tokenizer of the static models is a BERT
 tokenizer with neither a BOS nor an EOS token, so lm_eval's default encoding wraps every context in [CLS] ... [SEP] and
 then splits context from continuation at the wrong token. `StaticLMHarnessModel` encodes without special tokens and
-opens every context with the token the tokenizer puts before a text (`staticlm.special_tokens.text_boundary_tokens`: [CLS] for
+opens every context with the token the tokenizer puts before a text (`staticlms.special_tokens.text_boundary_tokens`: [CLS] for
 these tokenizers, the BOS of a Llama one), as every training document opens.
 """
 
@@ -38,12 +38,12 @@ from transformers import (
     TrainingArguments,
 )
 
-import staticlm  # noqa: F401  registers static_lm with the Auto classes
-import staticlm_research  # noqa: F401  and the research models
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.special_tokens import text_boundary_tokens
-from staticlm_research import input_variants
-from staticlm_research.scored_steps import doubling_steps
+import staticlms  # noqa: F401  registers static_lm with the Auto classes
+import staticlms_research  # noqa: F401  and the research models
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.special_tokens import text_boundary_tokens
+from staticlms_research import input_variants
+from staticlms_research.scored_steps import doubling_steps
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ class StaticLMHarnessModel(HFLM):
 
 
 class OnnxHarnessModel(StaticLMHarnessModel):
-    """`StaticLMHarnessModel` whose scores come from an ONNX graph of the model (`staticlm.backend.onnx`), each batch
+    """`StaticLMHarnessModel` whose scores come from an ONNX graph of the model (`staticlms.backend.onnx`), each batch
     fed one position at a time as a deployment decodes; `model` gives lm_eval the config and the length.
 
     lm_eval pads a batch on the right, so the scores of a row's tokens never read its padding.

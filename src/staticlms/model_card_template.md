@@ -6,7 +6,7 @@
 
 # {{ model_name }}
 
-A [StaticLM](https://github.com/iamtatsuki05/staticlm) model (`{{ architecture }}`) built on the vocabulary and static embedding table of a [model2vec](https://github.com/MinishLab/model2vec) model for fast CPU inference.
+A [StaticLMs](https://github.com/iamtatsuki05/StaticLMs) model (`{{ architecture }}`) built on the vocabulary and static embedding table of a [model2vec](https://github.com/MinishLab/model2vec) model for fast CPU inference.
 
 ## Installation
 
@@ -16,10 +16,10 @@ A [StaticLM](https://github.com/iamtatsuki05/staticlm) model (`{{ architecture }
 
 ## Usage
 
-Import `staticlm` before calling `transformers` so the `Auto*` classes recognize the architecture, and pass the task name to `pipeline(...)` (Hub metadata sets `library_name: staticlm`, so `pipeline(model=...)` cannot infer the task). The model directory must also contain the tokenizer files; `staticlm train` saves them alongside the weights, or call `tokenizer.save_pretrained(directory)` after `model.save_pretrained(directory)`.{% if model_id == placeholder %} Replace `{{ placeholder }}` with a Hub repository ID or local directory.{% endif %}
+Import `staticlms` before calling `transformers` so the `Auto*` classes recognize the architecture, and pass the task name to `pipeline(...)` (Hub metadata sets `library_name: staticlms`, so `pipeline(model=...)` cannot infer the task). The model directory must also contain the tokenizer files; `staticlms train` saves them alongside the weights, or call `tokenizer.save_pretrained(directory)` after `model.save_pretrained(directory)`.{% if model_id == placeholder %} Replace `{{ placeholder }}` with a Hub repository ID or local directory.{% endif %}
 
 ```python
-import staticlm
+import staticlms
 from transformers import pipeline
 
 {% if pipeline_tag == 'text-generation' -%}
@@ -38,12 +38,12 @@ print(extractor('The cat sat on the mat.'))
 {%- endif %}
 ```
 {% if pipeline_tag == 'text-generation' and onnx_exports %}
-For faster CPU generation, install the `onnx` extra (`{{ install_onnx }}`) and run the model on ONNX Runtime with `StaticLMGenerator`. When the model files include no saved ONNX graph, the first load exports one in memory; call `staticlm.export_onnx_model(directory)` to save it under `onnx/`. `staticlm.export_dynamic_quantized_onnx_model(directory)` writes an int8-quantized graph for higher throughput at some accuracy cost (check its cross-entropy on your data before deployment). See the [CPU generation guide](https://github.com/iamtatsuki05/staticlm/blob/main/docs/en/guides/generation.md).
+For faster CPU generation, install the `onnx` extra (`{{ install_onnx }}`) and run the model on ONNX Runtime with `StaticLMGenerator`. When the model files include no saved ONNX graph, the first load exports one in memory; call `staticlms.export_onnx_model(directory)` to save it under `onnx/`. `staticlms.export_dynamic_quantized_onnx_model(directory)` writes an int8-quantized graph for higher throughput at some accuracy cost (check its cross-entropy on your data before deployment). See the [CPU generation guide](https://github.com/iamtatsuki05/StaticLMs/blob/main/docs/en/guides/generation.md).
 
 ```python
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMGenerator
+from staticlms import StaticLMGenerator
 
 tokenizer = AutoTokenizer.from_pretrained('{{ model_id }}')
 generator = StaticLMGenerator.from_pretrained('{{ model_id }}', backend='onnx')
@@ -59,7 +59,7 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=32)))
 Use the trained encoder body with [sentence-transformers](https://sbert.net):
 
 ```python
-import staticlm
+import staticlms
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
@@ -104,11 +104,11 @@ The saved weights are those of step {{ best_step }}, selected by `load_best_mode
 ## Citation
 
 ```bibtex
-@misc{staticlm2026,
-  title  = {{ '{{' }}StaticLM{{ '}}' }},
-  author = {{ '{{' }}The StaticLM authors{{ '}}' }},
+@misc{staticlms2026,
+  title  = {{ '{{' }}StaticLMs{{ '}}' }},
+  author = {{ '{{' }}The StaticLMs authors{{ '}}' }},
   year   = {2026},
   note   = {Software. The accompanying paper is not published yet.},
-  url    = {https://github.com/iamtatsuki05/staticlm}
+  url    = {https://github.com/iamtatsuki05/StaticLMs}
 }
 ```

@@ -1,5 +1,5 @@
 """The steps at which a run scores its in-training downstream suite, without lm-evaluation-harness, so that the
-grids (`staticlm_research.scaling`) can choose them where the `downstream` extra is not installed."""
+grids (`staticlms_research.scaling`) can choose them where the `downstream` extra is not installed."""
 
 
 def doubling_steps(first: int, last: int) -> set[int]:

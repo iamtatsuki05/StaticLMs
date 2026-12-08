@@ -11,8 +11,8 @@ import pytest
 from datasets import Dataset, List, Value
 from transformers import BertTokenizer
 
-from staticlm.cli.arguments import DataTrainingArguments
-from staticlm.data import (
+from staticlms.cli.arguments import DataTrainingArguments
+from staticlms.data import (
     TOKEN_BLOCKS_INFO,
     DataArguments,
     TokenBlocksInfo,
@@ -25,7 +25,7 @@ from staticlm.data import (
     validate_token_blocks_info,
     vocabulary_sha256,
 )
-from staticlm.parquet import SynchronousParquet
+from staticlms.parquet import SynchronousParquet
 from tests.slow_parquet import REPO_ROOT, write_parquet
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
 
@@ -116,7 +116,7 @@ def test_a_process_exits_cleanly_after_reading_part_of_a_parquet_stream(tmp_path
     code = f"""
 import tests.slow_parquet
 from transformers import AutoTokenizer
-from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
+from staticlms.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
 args = DataArguments(validation_file='slow://{path}', streaming=True)
 tokenizer = AutoTokenizer.from_pretrained({str(tmp_path / 'tokenizer')!r})
 blocks = tokenize_into_blocks(load_raw_dataset(args, 'validation'), tokenizer, 16, args)

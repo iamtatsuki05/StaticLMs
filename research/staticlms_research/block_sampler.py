@@ -24,8 +24,8 @@ from typing import Literal, Protocol
 import numpy as np
 import torch
 
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 
 CHUNK = 256
 """Columns per chunk of `sample_rows`: the cumulative sum runs over the chunk sums, then inside one chunk."""

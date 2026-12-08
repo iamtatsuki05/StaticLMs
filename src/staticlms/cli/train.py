@@ -19,33 +19,33 @@ from transformers import (
 )
 from transformers.trainer_pt_utils import AcceleratorConfig
 
-from staticlm.backend import usable_cpus
-from staticlm.cli.arguments import (
+from staticlms.backend import usable_cpus
+from staticlms.cli.arguments import (
     DataTrainingArguments,
     ModelArguments,
     ParsedArguments,
 )
-from staticlm.data import JoinedBlocks, load_blocks, resolve_block_size
-from staticlm.data_collator import (
+from staticlms.data import JoinedBlocks, load_blocks, resolve_block_size
+from staticlms.data_collator import (
     BlockMaskedLMCollator,
     PackedCausalLMCollator,
     PackedMaskedLMCollator,
     causal_lm_collator,
 )
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms.models.static_lm.configuration_static_lm import StaticLMConfig, check_known_keys
+from staticlms.models.static_lm.modeling_static_lm import (
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
     StaticLMHeadModel,
     StaticLMPreTrainedModel,
     require_packing_support,
 )
-from staticlm.sources import SourceStream, build_sources
-from staticlm.special_tokens import TEXT_START_TOKEN_ID, appended_eos_token, text_boundary_tokens
-from staticlm.static_table import load_static_table
-from staticlm.tensor_parallel import shard_model
-from staticlm.trainer import StaticLMTrainer
-from staticlm.training_args import autotp_size, load_deepspeed_config
+from staticlms.sources import SourceStream, build_sources
+from staticlms.special_tokens import TEXT_START_TOKEN_ID, appended_eos_token, text_boundary_tokens
+from staticlms.static_table import load_static_table
+from staticlms.tensor_parallel import shard_model
+from staticlms.trainer import StaticLMTrainer
+from staticlms.training_args import autotp_size, load_deepspeed_config
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +117,7 @@ def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
 
 def log_output_cost(model: PreTrainedModel) -> None:
     """Log what the output layer of a `static_lm` model costs (`StaticLMHeadModel.output_cost`), or that it has no
-    `cost()`, as an output layer registered outside StaticLM may not."""
+    `cost()`, as an output layer registered outside StaticLMs may not."""
     if not isinstance(model, StaticLMHeadModel):
         return
     try:

@@ -3,13 +3,13 @@ from typing import Any
 from torch import nn
 from transformers.modeling_layers import GradientCheckpointingLayer
 
-from staticlm_research.modeling_utils import StaticTablePreTrainedModel
+from staticlms_research.modeling_utils import StaticTablePreTrainedModel
 
 
 class ExperimentalPreTrainedModel(StaticTablePreTrainedModel):
     """Base of the research models: PyTorch's default initialization and checked activation checkpointing.
 
-    Their own blocks (`staticlm_research.backbones`) and this initialization are what the stored parity references
+    Their own blocks (`staticlms_research.backbones`) and this initialization are what the stored parity references
     of the preliminary experiment were computed with.
     """
 

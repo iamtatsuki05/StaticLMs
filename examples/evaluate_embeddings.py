@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "staticlm @ git+https://github.com/iamtatsuki05/staticlm",
+#     "staticlms @ git+https://github.com/iamtatsuki05/StaticLMs",
 #     "sentence-transformers>=6.3.0",
 # ]
 # ///
@@ -10,7 +10,7 @@
 `EmbeddingSimilarityEvaluator` embeds both sentences in each pair, computes their cosine similarity, and reports
 the Spearman correlation against the human similarity scores (higher is better, up to 1.0). Any
 sentence-transformers model works; loading a StaticLM encoder saved by `examples/train_masked_lm.py` requires
-`import staticlm` first.
+`import staticlms` first.
 
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder
     uv run examples/evaluate_embeddings.py outputs/sentence_encoder --split validation
@@ -26,7 +26,7 @@ from datasets import load_dataset
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.evaluation import EmbeddingSimilarityEvaluator
 
-import staticlm  # noqa: F401  # registers the staticlm models with transformers' Auto classes
+import staticlms  # noqa: F401  # registers the staticlms models with transformers' Auto classes
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('model', help='directory or Hub id of a sentence-transformers model')

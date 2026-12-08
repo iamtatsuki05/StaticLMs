@@ -9,11 +9,11 @@ shuffle does not, and loses the row's content.
 
 The output is a model2vec directory: the static model's files, with `model.safetensors` holding the permuted rows as
 `embeddings`, plus `stratified_table.json` (the source, its commit and SHA-256, the bins, the seed and the
-permutation). `staticlm train --static_model_name_or_path OUTPUT_DIR` reads it like any static model, and the model
+permutation). `staticlms train --static_model_name_or_path OUTPUT_DIR` reads it like any static model, and the model
 saves the permuted table with its weights.
 
 Usage:
-    PYTHONPATH=src:research python -m staticlm_research.stratified_table --static_model minishlab/potion-base-8M \
+    PYTHONPATH=src:research python -m staticlms_research.stratified_table --static_model minishlab/potion-base-8M \
         --revision <commit> --bins 20 --seed 0 OUTPUT_DIR
 """
 
@@ -26,7 +26,7 @@ import numpy as np
 from huggingface_hub import snapshot_download
 from safetensors.numpy import save_file
 
-from staticlm.static_table import read_static_table, static_model_file
+from staticlms.static_table import read_static_table, static_model_file
 
 
 def stratified_permutation(lengths: np.ndarray, bins: int, seed: int) -> np.ndarray:

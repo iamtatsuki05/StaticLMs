@@ -9,8 +9,8 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.torch import load_file, save_file
 from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokenizer, BertTokenizer, GPT2Config
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMModel
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMModel
+from staticlms.models.static_lm.modeling_static_lm import (
     INPUT_EMBEDDINGS,
     OUTPUT_EMBEDDINGS,
     ProjectedOutput,
@@ -1046,7 +1046,7 @@ def test_a_model_refuses_output_static_unit_that_bypassed_the_config_check(
         StaticLMForCausalLM(config, torch.randn(V, D))
 
 
-def test_a_unit_checkpoint_loads_as_staticlm_eval_loads_it(tmp_path: Path) -> None:
+def test_a_unit_checkpoint_loads_as_staticlms_eval_loads_it(tmp_path: Path) -> None:
     model = make_output_model('static_small_unit_2nd_table')
     model.save_pretrained(tmp_path)
     x = torch.randint(0, V, (2, T))
@@ -1321,7 +1321,7 @@ def test_a_tied_output_needs_the_learned_input(input_embedding: str) -> None:
 def test_make_cache_dispatches_across_transformer_mixer_and_own_cache_bodies() -> None:
     from transformers.cache_utils import DynamicCache
 
-    from staticlm.models.mixer_body import MixerCache
+    from staticlms.models.mixer_body import MixerCache
     from tests.text_configs import SMALL_RWKV7
 
     gpt_model = make_model('static')
@@ -1351,7 +1351,7 @@ def test_make_cache_dispatches_across_transformer_mixer_and_own_cache_bodies() -
 
 
 def test_component_modules_reads_layer_kinds_attr_from_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    from staticlm.models.static_lm.modeling_static_lm import BODY_LAYER_KINDS
+    from staticlms.models.static_lm.modeling_static_lm import BODY_LAYER_KINDS
     from tests.text_configs import SMALL_RWKV7
 
     monkeypatch.delitem(BODY_LAYER_KINDS, 'mixer_body', raising=False)

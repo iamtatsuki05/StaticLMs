@@ -25,7 +25,7 @@ from transformers import (
     TrainingArguments,
 )
 
-from staticlm_research.glue import spearman
+from staticlms_research.glue import spearman
 
 logger = logging.getLogger(__name__)
 

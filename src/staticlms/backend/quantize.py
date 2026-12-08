@@ -7,7 +7,7 @@ from typing import Any, get_args
 
 import torch
 
-from staticlm.backend.onnx import (
+from staticlms.backend.onnx import (
     _INSTALL,
     _OWNED_FOR_EXPORT,
     EXPORT_CONFIG_NAME,
@@ -24,7 +24,7 @@ from staticlm.backend.onnx import (
     _weights_sha256,
     _write_or_push,
 )
-from staticlm.models.static_lm import StaticLMForCausalLM
+from staticlms.models.static_lm import StaticLMForCausalLM
 
 
 def _import_quantization() -> tuple[Any, Any, Any]:
@@ -162,7 +162,7 @@ def export_dynamic_quantized_onnx_model(
     Applies ONNX Runtime per-tensor signed int8 dynamic quantization to the selected weight matrices while keeping
     embedding tables in float32. Load the saved graph via `StaticLMGenerator.from_pretrained(path, backend='onnx',
     model_kwargs={'quantize': layers})`. Because int8 quantization alters logits, evaluate cross-entropy on validation
-    data before deployment (`staticlm eval --backend onnx --quantize <layers>`).
+    data before deployment (`staticlms eval --backend onnx --quantize <layers>`).
 
     Args:
         model_name_or_path (`str`):
@@ -188,7 +188,7 @@ def export_dynamic_quantized_onnx_model(
     """
     if layers not in get_args(QuantizedLayers):
         raise ValueError(f"layers must be 'output' or 'linear', not {layers!r}")
-    from staticlm.backend import saved_onnx_family
+    from staticlms.backend import saved_onnx_family
 
     def write(directory: Path) -> None:
         saved_onnx_family(model_name_or_path).quantize(model_name_or_path, directory, layers)

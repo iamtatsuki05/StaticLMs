@@ -17,7 +17,7 @@ from torch import nn
 from transformers import PreTrainedConfig, PreTrainedModel
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
-from staticlm.models.static_lm import StaticLMForCausalLM
+from staticlms.models.static_lm import StaticLMForCausalLM
 
 State = tuple[torch.Tensor, ...]
 Shared = dict[str, torch.Tensor]
@@ -60,7 +60,7 @@ class MixerBodyConfig(PreTrainedConfig):
         conv_kernel: Kernel width for short-convolution mixers (research mixers only).
         lora_rank: Low-rank projection width for RWKV-7 decay, in-context rate, and value residual (gate uses twice
             this rank).
-        max_position_embeddings: Maximum sequence length accepted (also sets default `block_size` in `staticlm train`).
+        max_position_embeddings: Maximum sequence length accepted (also sets default `block_size` in `staticlms train`).
         rwkv7_kernel: Recurrence kernel for `rwkv7` over full blocks on CUDA: `'dplr_chunked'` (pure PyTorch float32)
             or `'fla'` (`fla.ops.rwkv7.chunk_rwkv7` Triton kernel in input dtype, requiring `fla-core`). CPU execution
             and single-token decoding use pure PyTorch in both modes, so a model trained with `fla` scores on a CPU
@@ -84,13 +84,13 @@ class MixerBodyConfig(PreTrainedConfig):
         return len(self.mixers or ())
 
     def validate_architecture(self) -> None:
-        # None is the default a bare config takes (staticlm builds one to read the defaults); a body needs mixers.
+        # None is the default a bare config takes (staticlms builds one to read the defaults); a body needs mixers.
         unknown = sorted(set(self.mixers or ()) - set(MIXERS))
         if self.mixers == [] or unknown:
             research = set(unknown) <= set(RESEARCH_MIXERS) if unknown else False
             hint = (
                 f". {', '.join(unknown)}: a research mixer, which the repository's research package adds: import "
-                'staticlm_research before loading'
+                'staticlms_research before loading'
                 if research
                 else ''
             )
@@ -240,7 +240,7 @@ def fla_rwkv7(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Te
     except ImportError as error:
         raise ImportError(
             "rwkv7_kernel='fla' needs flash-linear-attention's kernels: pip install 'fla-core>=0.6.0,<0.7' (or the "
-            "staticlm extra 'fla'), on a machine with CUDA and Triton"
+            "staticlms extra 'fla'), on a machine with CUDA and Triton"
         ) from error
     k, v, a, b = (t.to(q.dtype) for t in (k, v, a, b))
     out, _ = chunk_rwkv7(q, log_w.float(), k, v, a, b, scale=1.0)
@@ -415,7 +415,7 @@ class RWKV7(nn.Module):
 
 
 MIXERS: dict[str, type[nn.Module]] = {'rwkv7': RWKV7}
-"""The mixers a config can name, by name. `import staticlm_research` adds `RESEARCH_MIXERS`."""
+"""The mixers a config can name, by name. `import staticlms_research` adds `RESEARCH_MIXERS`."""
 RESEARCH_MIXERS = ('conv', 'mlstm', 'delta', 'hymba')
 """The mixers of the repository's research package, named in the error for a config that needs it."""
 
@@ -534,7 +534,7 @@ class MixerCache:
 
 
 NORMS: list[type[nn.Module]] = [nn.RMSNorm]
-"""Norms whose weight `MixerBody` sets to one. `import staticlm_research` adds the research mixers' norm."""
+"""Norms whose weight `MixerBody` sets to one. `import staticlms_research` adds the research mixers' norm."""
 
 
 class MixerBody(PreTrainedModel):
@@ -614,7 +614,7 @@ class MixerBody(PreTrainedModel):
         if (cache is None and use_cache) or (cache is not None and not isinstance(cache, MixerCache)):
             raise ValueError(
                 'the mixer body keeps its state in a MixerCache, which model.generate does not build: generate with '
-                "staticlm.StaticLMGenerator (backend 'torch'), or with model.generate(..., use_cache=False), which "
+                "staticlms.StaticLMGenerator (backend 'torch'), or with model.generate(..., use_cache=False), which "
                 'reads the whole sequence again for every new token'
             )
         if attention_mask is not None and not bool(attention_mask.all()):
