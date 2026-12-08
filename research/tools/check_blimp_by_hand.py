@@ -16,9 +16,9 @@ import torch
 from datasets import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from staticlm.special_tokens import text_boundary_tokens
-from staticlm_research import input_variants
-from staticlm_research.downstream import TaskSpec, evaluate
+from staticlms.special_tokens import text_boundary_tokens
+from staticlms_research import input_variants
+from staticlms_research.downstream import TaskSpec, evaluate
 
 
 def sentence_logprob(model: torch.nn.Module, ids: list[int], device: str) -> float:

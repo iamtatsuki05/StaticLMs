@@ -1,4 +1,4 @@
-"""The one definition of a decode step's time (`staticlm_research.step_time`) and the tools that report it."""
+"""The one definition of a decode step's time (`staticlms_research.step_time`) and the tools that report it."""
 
 import time
 from pathlib import Path
@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pytest
 
-from staticlm_research.step_time import alternate, range_medians
+from staticlms_research.step_time import alternate, range_medians
 
 if TYPE_CHECKING:
-    from staticlm.backend.onnx import OnnxBackend
+    from staticlms.backend.onnx import OnnxBackend
 
 BOOKKEEPING = 0.003
 """Seconds a fake decoder spends around its session's run, as a runner that builds masks and grows its cache."""
@@ -38,7 +38,7 @@ def test_every_tool_times_the_whole_call_of_the_decoder(monkeypatch: pytest.Monk
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / 'tools'))
     from mixer_step_onnx import one_pass
 
-    from staticlm_research.analyses import backend_pass
+    from staticlms_research.analyses import backend_pass
 
     ids = np.zeros((1, 6), dtype=np.int64)
 

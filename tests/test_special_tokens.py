@@ -7,17 +7,17 @@ import pytest
 from datasets import Dataset
 from transformers import AutoTokenizer
 
-from staticlm.cli.arguments import TokenizeArguments
-from staticlm.cli.tokenize import tokenize
-from staticlm.data import (
+from staticlms.cli.arguments import TokenizeArguments
+from staticlms.cli.tokenize import tokenize
+from staticlms.data import (
     TOKEN_BLOCKS_INFO,
     DataArguments,
     load_raw_dataset,
     read_token_blocks,
     tokenize_into_blocks,
 )
-from staticlm.sources import Source, SourceStream, tokenize_rows
-from staticlm.special_tokens import TextBoundaryTokens, appended_eos_token, text_boundary_tokens
+from staticlms.sources import Source, SourceStream, tokenize_rows
+from staticlms.special_tokens import TextBoundaryTokens, appended_eos_token, text_boundary_tokens
 from tests import tokenizer_families
 from tests.text_data import write_text
 

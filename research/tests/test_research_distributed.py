@@ -7,10 +7,10 @@ from typing import Any
 import numpy as np
 import pytest
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research import ReScanConfig, ReScanDecoder
-from staticlm_research.train import build_trainer, check_autotp
-from staticlm_research.training_args import ResearchTrainingArguments
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms_research import ReScanConfig, ReScanDecoder
+from staticlms_research.train import build_trainer, check_autotp
+from staticlms_research.training_args import ResearchTrainingArguments
 from tests.cli.conftest import Parse
 from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, write_text

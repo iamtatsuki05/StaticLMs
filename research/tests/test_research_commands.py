@@ -1,4 +1,4 @@
-"""`python -m staticlm_research.train` and `python -m staticlm_research.evaluate` in their own processes, as they are
+"""`python -m staticlms_research.train` and `python -m staticlms_research.evaluate` in their own processes, as they are
 run: the logs they print and how they exit."""
 
 import json
@@ -10,10 +10,10 @@ from typing import Any
 
 import torch
 
-from staticlm.data import DataArguments
-from staticlm_research import ReScanConfig, ReScanDecoder
-from staticlm_research.eval_metrics import ResearchEvalArguments
-from staticlm_research.evaluate import evaluate
+from staticlms.data import DataArguments
+from staticlms_research import ReScanConfig, ReScanDecoder
+from staticlms_research.eval_metrics import ResearchEvalArguments
+from staticlms_research.evaluate import evaluate
 from tests.config_files import write_config
 from tests.slow_parquet import REPO_ROOT, write_parquet
 from tests.text_data import save_tokenizer
@@ -27,7 +27,7 @@ ENV = {
 def test_train_command_logs_the_model_and_where_it_saved_it(train_config: dict[str, Any], tmp_path: Path) -> None:
     config = write_config(tmp_path / 'train.yaml', train_config | {'max_steps': 2})
     run = subprocess.run(
-        [sys.executable, '-m', 'staticlm_research.train', str(config)],
+        [sys.executable, '-m', 'staticlms_research.train', str(config)],
         check=True,
         capture_output=True,
         text=True,
@@ -35,7 +35,7 @@ def test_train_command_logs_the_model_and_where_it_saved_it(train_config: dict[s
         env=ENV,
     )
 
-    assert ' - INFO - staticlm_research.train - rescan: ' in run.stdout
+    assert ' - INFO - staticlms_research.train - rescan: ' in run.stdout
     assert 'trainable parameters' in run.stdout
     assert f'Saved model to {tmp_path / "out"}\n' in run.stdout
 
@@ -58,7 +58,7 @@ def test_evaluate_command_exits_cleanly_after_scoring_the_start_of_a_parquet_str
         *('--streaming', 'true', '--max_eval_samples', '1800', '--per_device_eval_batch_size', '4'),
         *('--bootstrap_samples', '50', '--greedy', 'true', '--output_file', str(tmp_path / 'streamed.json')),
     ]
-    code = f'import tests.slow_parquet; from staticlm_research.evaluate import main; main({flags!r})'
+    code = f'import tests.slow_parquet; from staticlms_research.evaluate import main; main({flags!r})'
     run = subprocess.run(
         [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT, env=ENV
     )

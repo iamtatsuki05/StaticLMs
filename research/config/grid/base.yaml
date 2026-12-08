@@ -1,7 +1,7 @@
-# The training config every run of the grid generators (staticlm_research.scaling, .encoder_grid, .block_grid)
+# The training config every run of the grid generators (staticlms_research.scaling, .encoder_grid, .block_grid)
 # starts from; each run's flags add the model, the data, the schedule and the rest, and the revision of the static
 # table (a run that reads a local table takes none). It states what the runs took from
-# examples/config/train/lm_baseline_fineweb_blocks.yaml (the base they used before) and the defaults of staticlm and
+# examples/config/train/lm_baseline_fineweb_blocks.yaml (the base they used before) and the defaults of staticlms and
 # transformers that can change what they train, so that changing an example or such a default moves no run.
 # research/tests/test_grid_arguments.py holds every argument each run resolves to, these and all the others.
 static_model_name_or_path: minishlab/potion-base-8M

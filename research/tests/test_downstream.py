@@ -11,8 +11,8 @@ import torch
 from safetensors.numpy import save_file
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-from staticlm import StaticLMForCausalLM
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms import StaticLMForCausalLM
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests import tokenizer_families
 from tests.text_data import FIRST_WORD_ID, save_tokenizer
 
@@ -21,10 +21,10 @@ from lm_eval.api.instance import Instance
 from lm_eval.models.huggingface import HFLM
 from lm_eval.tasks import TaskManager
 
-from staticlm_research import downstream, scored_steps
-from staticlm_research.downstream import StaticLMHarnessModel, TaskSpec, flat_scores, scores_of
-from staticlm_research.input_variants import INPUT_VARIANTS
-from staticlm_research.train import build_trainer
+from staticlms_research import downstream, scored_steps
+from staticlms_research.downstream import StaticLMHarnessModel, TaskSpec, flat_scores, scores_of
+from staticlms_research.input_variants import INPUT_VARIANTS
+from staticlms_research.train import build_trainer
 from tests.cli.conftest import Parse
 
 V = 40
@@ -95,8 +95,8 @@ def test_the_harness_needs_a_token_before_every_text(tmp_path: Path) -> None:
 def test_the_onnx_harness_scores_as_the_model(model_and_tokenizer: Pair, tmp_path: Path) -> None:
     ort = pytest.importorskip('onnxruntime')
     pytest.importorskip('onnxscript')
-    from staticlm import export_onnx_model
-    from staticlm.backend.onnx import OnnxBackend
+    from staticlms import export_onnx_model
+    from staticlms.backend.onnx import OnnxBackend
 
     model, tokenizer = model_and_tokenizer
     model.save_pretrained(tmp_path / 'model')
@@ -229,8 +229,8 @@ def test_the_first_scored_step_keeps_the_scores_within_their_share_of_a_run(
 def test_a_resumed_run_scores_the_doubling_steps_of_an_unbroken_run_once_each(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from staticlm_research.train import train
-    from staticlm_research.trainer import ResearchTrainer
+    from staticlms_research.train import train
+    from staticlms_research.trainer import ResearchTrainer
 
     monkeypatch.setattr(downstream, 'evaluate', lambda model, tokenizer, specs, *a, **k: {'sciq_0shot': {'acc': 0.5}})
     scored: list[int] = []

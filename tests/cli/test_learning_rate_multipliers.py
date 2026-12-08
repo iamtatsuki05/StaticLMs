@@ -6,22 +6,22 @@ import torch
 from torch import nn
 from transformers import SchedulerType, Trainer
 
-from staticlm import StaticLMConfig
-from staticlm.cli.arguments import ArgumentsError
-from staticlm.cli.train import build_trainer
-from staticlm.models.static_lm.modeling_static_lm import (
+from staticlms import StaticLMConfig
+from staticlms.cli.arguments import ArgumentsError
+from staticlms.cli.train import build_trainer
+from staticlms.models.static_lm.modeling_static_lm import (
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
     StaticLMForSequenceClassification,
     StaticLMModel,
 )
-from staticlm.optimization import (
+from staticlms.optimization import (
     ChainedOptimizer,
     build_muon_optimizer,
     parameter_components,
     scale_component_rates,
 )
-from staticlm.trainer import StaticLMTrainer
+from staticlms.trainer import StaticLMTrainer
 from tests.cli.conftest import Parse
 from tests.text_configs import SMALL_GPT2, small_gpt2_overrides
 

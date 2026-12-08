@@ -14,9 +14,9 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-import staticlm_research.train as module
-from staticlm_research.train import INCOMPLETE, train
-from staticlm_research.trainer import COMPLETE, ResearchTrainer, complete_checkpoints
+import staticlms_research.train as module
+from staticlms_research.train import INCOMPLETE, train
+from staticlms_research.trainer import COMPLETE, ResearchTrainer, complete_checkpoints
 from tests.cli.conftest import Parse, V
 from tests.config_files import write_config
 from tests.text_data import FIRST_WORD_ID, write_text
@@ -111,7 +111,7 @@ def test_a_run_resumes_from_its_last_complete_checkpoint_not_from_one_cut_off(
 def test_a_kill_while_a_checkpoint_is_being_marked_leaves_the_one_before_it(
     config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import staticlm_research.trainer as trainer_module
+    import staticlms_research.trainer as trainer_module
 
     unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
     run = tmp_path / 'run'
@@ -162,7 +162,7 @@ def test_a_run_directory_that_does_not_answer_for_a_moment_is_resumed_not_restar
 def test_a_checkpoint_that_cannot_be_written_costs_the_checkpoint_not_the_run(
     config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import staticlm_research.trainer as trainer_module
+    import staticlms_research.trainer as trainer_module
 
     unbroken = train(parse(config | {'output_dir': str(tmp_path / 'unbroken')}))
     mark = trainer_module._mark_complete
@@ -352,7 +352,7 @@ def test_a_chunk_with_other_arguments_does_not_resume_unless_told_to(
 def test_a_chunk_of_other_code_does_not_resume(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import staticlm_research.train as module
+    import staticlms_research.train as module
 
     config = train_config | {'output_dir': str(tmp_path / 'run')}
     monkeypatch.setattr(module, 'code_commit', lambda: 'aaaa')
@@ -365,7 +365,7 @@ def test_a_chunk_of_other_code_does_not_resume(
 def test_a_failed_final_save_leaves_the_run_resumable(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import staticlm_research.train as module
+    import staticlms_research.train as module
 
     def failing_save(trainer: Any) -> Path:
         raise OSError('Disk quota exceeded')

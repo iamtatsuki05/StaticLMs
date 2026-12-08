@@ -9,14 +9,14 @@ import torch.nn.functional as F
 from model2vec import StaticModel
 from transformers import BertTokenizer
 
-from staticlm import (
+from staticlms import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
     StaticLMPreTrainedModel,
 )
-from staticlm.models.static_lm import modeling_static_lm
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms.models.static_lm import modeling_static_lm
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.models.static_lm.test_modeling_static_lm import BERT, OUTPUTS, D, H, V, gpt2, make_output_model
 
 WORDS = ['the', 'cat', 'sat', 'on', 'a', 'mat', 'dog', 'ran', 'to', 'red', 'big', 'small', 'old', 'new', 'sun', 'sky']
@@ -102,7 +102,7 @@ def test_refuses_a_tokenizer_that_is_not_a_transformers_fast_tokenizer() -> None
 def test_names_the_extra_when_model2vec_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     model = make_model('learned', StaticLMForCausalLM, gpt2())
     monkeypatch.setitem(sys.modules, 'model2vec', None)
-    with pytest.raises(ImportError, match=r'staticlm\[model2vec\]'):
+    with pytest.raises(ImportError, match=r'staticlms\[model2vec\]'):
         model.to_static_model(tokenizer())
 
 

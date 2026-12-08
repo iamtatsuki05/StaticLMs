@@ -12,10 +12,10 @@ input table, a key-value cache), at the sizes of paper 1, all exported to ONNX a
 `build` writes `ROOT/models/<model>_<size>/`: the model (a trained run's weights where `--trained` names one, else
 random weights, seed 0, of the template run's config at this size; StaticLM keeps the template's frozen table), its
 graphs (`GRAPHS`, the float graph and ONNX Runtime's dynamic int8 quantization of the output layer or of every linear
-layer, per tensor, as `staticlm.export_dynamic_quantized_onnx_model` makes them) and `info.json` (trained and stored
+layer, per tensor, as `staticlms.export_dynamic_quantized_onnx_model` makes them) and `info.json` (trained and stored
 parameters, multiply-adds per token by position, file sizes, the checks of the graphs). The Llama graphs are
-staticlm's own export (`export_onnx_model`: a key-value cache, a prompt read in one call). The RWKV-7 graphs are the
-one-token step of `mixer_step_onnx`, and staticlm's own graphs (`staticlm.backend.recurrent_onnx.export_graph`): the
+staticlms' own export (`export_onnx_model`: a key-value cache, a prompt read in one call). The RWKV-7 graphs are the
+one-token step of `mixer_step_onnx`, and staticlms' own graphs (`staticlms.backend.recurrent_onnx.export_graph`): the
 same step without the output layer (`body_step`), and chunk steps that read `CHUNK_CALLS` prompt tokens per call in the
 chunked form of the recurrence. Mode `step` reads a prompt one token at a time through the body step and scores only
 its last token (as the Transformer's prompt call scores only its last); mode `chunk` reads it by chunks first, so that
@@ -25,14 +25,14 @@ rows of their own. Generation is one token at a time through the step graph in b
 `time` runs, in one process whose CPU affinity must hold exactly `--threads` CPUs (the job pins it), sessions of
 `--threads` intra-op threads, and per model, graph and mode one round = (1) a decode pass: `CONTEXT` random ids fed one
 at a time from the empty state, each step timed as the call and the argmax over its scores (`step` and `token`
-seconds); (2) each prompt of `PROMPTS` tokens (the first dev block of `CONTEXT` tokens, as `staticlm eval` cuts it)
+seconds); (2) each prompt of `PROMPTS` tokens (the first dev block of `CONTEXT` tokens, as `staticlms eval` cuts it)
 read from the empty state and its first token chosen (time to the first token); (3) on the `int8-output` graph,
 greedy generation of each `(P, G)` of `GENERATIONS` from that prompt, stopped only by the count. Rounds run every
 entry in turn, the order reversed every round, a warm-up round and `--reps` timed rounds (`step_time.alternate`). It
 refuses to time when the 1-minute load average exceeds `--load_limit` at the start, and records the load at the start
 and the end, the CPU model, the affinity and the versions. Raw times go to `ROOT/raw/<size>_t<threads>.jsonl`.
 
-`memory` runs `staticlm_research.ort_probe` on each graph in a process of its own (onnxruntime and numpy only, one
+`memory` runs `staticlms_research.ort_probe` on each graph in a process of its own (onnxruntime and numpy only, one
 thread): peak resident memory after decoding the dev block of `CONTEXT` tokens one at a time. `report` reads the raw
 files and writes the tables under `ROOT/report/` (see `report`).
 """
@@ -94,9 +94,9 @@ LIBRARY_FILES = {
 
 
 def size_fields(model: str, size: str) -> dict[str, Any]:
-    """The `text_config` fields that set a body's size, as the grid sets them (`staticlm_research.scaling`): RWKV-7
+    """The `text_config` fields that set a body's size, as the grid sets them (`staticlms_research.scaling`): RWKV-7
     its mixers and the FFN width matched to the Llama body's count; Llama heads of 64 and SwiGLU of round(8d/3)."""
-    from staticlm_research.scaling import SIZE
+    from staticlms_research.scaling import SIZE
 
     grid = SIZE[size]
     if MODELS[model][0] == 'rwkv7':
@@ -144,7 +144,7 @@ def write_model(directory: Path, config: dict[str, Any], template_dir: Path) -> 
     import torch
     from safetensors.torch import load_file
 
-    from staticlm import StaticLMConfig, StaticLMForCausalLM
+    from staticlms import StaticLMConfig, StaticLMForCausalLM
 
     table = None
     if config['input_embedding'] != 'learned':
@@ -161,7 +161,7 @@ def parameter_counts(directory: Path) -> dict[str, int]:
     """Trained parameters (those that require a gradient) and stored values (every tensor of the weights file)."""
     from safetensors import safe_open
 
-    from staticlm import StaticLMForCausalLM
+    from staticlms import StaticLMForCausalLM
 
     model = StaticLMForCausalLM.from_pretrained(directory)
     trained = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -197,8 +197,8 @@ def context_macs(config: dict[str, Any], position: int) -> int:
 
 
 def quantize_linear(float_path: Path, path: Path) -> int:
-    """Every product with a weight matrix in int8, as `staticlm.export_dynamic_quantized_onnx_model(layers='linear')`
-    quantizes a staticlm graph (dynamic, per tensor, QInt8); returns how many.
+    """Every product with a weight matrix in int8, as `staticlms.export_dynamic_quantized_onnx_model(layers='linear')`
+    quantizes a staticlms graph (dynamic, per tensor, QInt8); returns how many.
 
     Raises:
         ValueError: The quantizer made another number of matrices int8.
@@ -209,7 +209,7 @@ def quantize_linear(float_path: Path, path: Path) -> int:
     graph = onnx.load(str(float_path)).graph
     weights = {t.name: tuple(t.dims) for t in graph.initializer}
     # quantize_dynamic turns each Gemm into a MatMul of a new name first, so the layers are chosen by type and the
-    # check counts what it made, as staticlm's own quantization does.
+    # check counts what it made, as staticlms' own quantization does.
     selected = [
         n.name for n in graph.node if n.op_type in ('MatMul', 'Gemm') and len(weights.get(n.input[1], ())) == 2
     ]
@@ -235,7 +235,7 @@ class Runner(Protocol):
 
 
 class LibraryRunner:
-    """staticlm's `OnnxBackend`: a prompt in one call, then one token per call, its cache bookkeeping included."""
+    """staticlms' `OnnxBackend`: a prompt in one call, then one token per call, its cache bookkeeping included."""
 
     def __init__(self, backend: Any) -> None:
         self.backend, self.length = backend, 0
@@ -293,7 +293,7 @@ class RecurrentRunner:
 def decode_pass(runner: Runner, ids: np.ndarray) -> tuple[list[float], list[float]]:
     """`ids` `(1, T)` fed one at a time from the empty state: per step the seconds of the call, and of the call and
     the argmax over its scores (the token is chosen and discarded: the next id is the given one)."""
-    from staticlm_research.onnx_step import check_finite_scores
+    from staticlms_research.onnx_step import check_finite_scores
 
     runner.reset()
     steps, tokens = [], []
@@ -347,7 +347,7 @@ def entry_round(runner: Runner, mode: str, graph: str, random_ids: np.ndarray, t
 
 
 def text_block(data: str, tokenizer_dir: Path) -> np.ndarray:
-    """The first dev block of `CONTEXT` tokens, cut as `staticlm eval` cuts them (special tokens around every text)."""
+    """The first dev block of `CONTEXT` tokens, cut as `staticlms eval` cuts them (special tokens around every text)."""
     import pyarrow.parquet as pq
     from transformers import AutoTokenizer
 
@@ -378,14 +378,14 @@ def versions() -> dict[str, str]:
     import onnx
     import onnxruntime
 
-    import staticlm
+    import staticlms
 
     return {
         'python': platform.python_version(),
         'onnxruntime': onnxruntime.__version__,
         'onnx': onnx.__version__,
         'numpy': np.__version__,
-        'staticlm': staticlm.__version__,
+        'staticlms': staticlms.__version__,
         'commit': os.environ.get('CPU_SPEED_COMMIT', ''),
     }
 
@@ -394,7 +394,7 @@ def versions() -> dict[str, str]:
 
 
 def graph_path(directory: Path, graph: str, kind: str = 'step') -> Path:
-    """A graph's file: staticlm's own files for Llama, `<kind>_<graph>.onnx` for RWKV-7 (`body` has no output layer,
+    """A graph's file: staticlms' own files for Llama, `<kind>_<graph>.onnx` for RWKV-7 (`body` has no output layer,
     so its `int8-output` is its float graph)."""
     if (directory / 'onnx').is_dir():
         return directory / 'onnx' / LIBRARY_FILES[graph]
@@ -411,8 +411,8 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
     from mixer_step_onnx import check, export_step
     from transformers import AutoModelForCausalLM
 
-    from staticlm.backend.recurrent_onnx import export_graph
-    from staticlm.models.mixer_body import MixerStep
+    from staticlms.backend.recurrent_onnx import export_graph
+    from staticlms.models.mixer_body import MixerStep
 
     model = AutoModelForCausalLM.from_pretrained(directory, dtype=torch.float32).eval()
     step = MixerStep(model).eval()
@@ -422,7 +422,7 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
         **{f'chunk{n}': (lambda path, n=n: export_graph(model, f'chunk_{n}', path)) for n in CHUNK_CALLS},
     }
     checks: dict[str, Any] = {}
-    from staticlm_research.onnx_step import ort_session, quantize_output_onnx
+    from staticlms_research.onnx_step import ort_session, quantize_output_onnx
 
     for kind, export in exports.items():
         float_path = graph_path(directory, 'float', kind)
@@ -462,12 +462,12 @@ def build_rwkv7(directory: Path, blocks: np.ndarray) -> dict[str, Any]:
 
 
 def build_llama(directory: Path) -> dict[str, Any]:
-    from staticlm import export_dynamic_quantized_onnx_model, export_onnx_model
+    from staticlms import export_dynamic_quantized_onnx_model, export_onnx_model
 
     export_onnx_model(str(directory))  # checks its graph against the model
     for layers in ('output', 'linear'):
         export_dynamic_quantized_onnx_model(str(directory), layers=layers)
-    return {'export_check': 'staticlm export_onnx_model'}
+    return {'export_check': 'staticlms export_onnx_model'}
 
 
 def output_names(path: Path) -> list[str]:
@@ -498,8 +498,8 @@ def build(args: argparse.Namespace) -> None:
     import pyarrow.parquet as pq
     from transformers import AutoTokenizer
 
-    import staticlm_research  # noqa: F401 (registers the research bodies)
-    from staticlm_research.onnx_step import dev_blocks
+    import staticlms_research  # noqa: F401 (registers the research bodies)
+    from staticlms_research.onnx_step import dev_blocks
 
     templates = dict(pair.split('=', 1) for pair in args.template)
     trained = dict(pair.split('=', 1) for pair in args.trained)
@@ -563,8 +563,8 @@ def open_entries(
     root: Path, size: str, threads: int, names: Sequence[str] = (), graphs: Sequence[str] = GRAPHS
 ) -> dict[str, tuple[Runner, str, str]]:
     """Per entry `<name>|<graph>|<mode>`: its runner, mode and graph."""
-    from staticlm.backend.onnx import OnnxBackend
-    from staticlm_research.onnx_step import ort_session
+    from staticlms.backend.onnx import OnnxBackend
+    from staticlms_research.onnx_step import ort_session
 
     def session(path: Path) -> Any:
         return ort_session(path, threads)
@@ -607,7 +607,7 @@ def time_command(args: argparse.Namespace) -> None:
     random_ids = np.random.default_rng(0).integers(0, vocab, (1, CONTEXT), dtype=np.int64)
     entries = open_entries(args.root, args.size, args.threads, args.names, args.graphs)
 
-    from staticlm_research.step_time import alternate
+    from staticlms_research.step_time import alternate
 
     started = time.time()
     rounds = alternate(
@@ -655,7 +655,7 @@ def rounded(value: Any) -> Any:
 
 
 def memory_command(args: argparse.Namespace) -> None:
-    from staticlm_research import ort_probe
+    from staticlms_research import ort_probe
 
     tokenizer_dir = next((args.root / 'models').glob(f'*_{args.size}'))
     ids = args.root / 'raw' / f'memory_ids_{args.size}.npy'
@@ -676,7 +676,7 @@ def memory_command(args: argparse.Namespace) -> None:
 # --- the frozen table's storage ---------------------------------------------------------------------------------
 
 TABLE_KINDS = ('fp16', 'int8')
-"""How the frozen table may be stored, as `staticlm_research.analyses.stored_table` defines them: half precision, or
+"""How the frozen table may be stored, as `staticlms_research.analyses.stored_table` defines them: half precision, or
 int8 with one float32 scale per row (symmetric)."""
 
 
@@ -765,7 +765,7 @@ def tables_command(args: argparse.Namespace) -> None:
     import pyarrow.parquet as pq
     from transformers import AutoTokenizer
 
-    from staticlm_research import ort_probe
+    from staticlms_research import ort_probe
 
     rows = []
     ids_path = args.root / 'raw' / f'tables_ids_{args.size}.npy'
@@ -784,7 +784,7 @@ def tables_command(args: argparse.Namespace) -> None:
             np.save(ids_path, text_block(args.data, directory))
         blocks = None
         if info['weights'] == 'trained':
-            from staticlm_research.onnx_step import dev_blocks
+            from staticlms_research.onnx_step import dev_blocks
 
             texts = pq.read_table(args.data, columns=['text']).column('text').to_pylist()
             blocks = dev_blocks(tokenizer, texts, args.blocks)
@@ -820,7 +820,7 @@ def training_macs(model: str, size: str) -> dict[str, Any]:
     """Forward multiply-adds per token when a sequence of `CONTEXT` tokens is processed as in training, split into
     input, body (weights, and the products that read other positions) and output layer, with the formula of each.
     Elementwise operations, norms, softmax and the gather of a table row are not counted."""
-    from staticlm_research.scaling import SIZE
+    from staticlms_research.scaling import SIZE
 
     grid = SIZE[size]
     d, layers, (body, input_layer) = grid.d_model, grid.n_layer, MODELS[model]

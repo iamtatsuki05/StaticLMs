@@ -14,8 +14,8 @@ import torch
 from transformers import GenerationConfig
 from transformers.generation.logits_process import TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper
 
-from staticlm import GENERATION_BACKENDS, StaticLMGenerator
-from staticlm.generator import (
+from staticlms import GENERATION_BACKENDS, StaticLMGenerator
+from staticlms.generator import (
     UNSUPPORTED_GENERATION_SETTINGS,
     TorchBackend,
     _drawn,
@@ -187,7 +187,7 @@ def test_onnx_backend_without_onnxruntime_says_how_to_install_it(
 ) -> None:
     save_model(tmp_path)
     monkeypatch.setitem(sys.modules, 'onnxruntime', None)
-    with pytest.raises(ImportError, match=r"backend='onnx' needs onnxruntime: pip install 'staticlm\[onnx\]'"):
+    with pytest.raises(ImportError, match=r"backend='onnx' needs onnxruntime: pip install 'staticlms\[onnx\]'"):
         StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
 
 
@@ -195,9 +195,9 @@ def test_the_torch_backend_does_not_load_the_onnx_packages(tmp_path: Path) -> No
     save_model(tmp_path)
     # A separate process: other tests import these packages.
     code = (
-        'import sys, staticlm\n'
-        'staticlm.export_onnx_model\n'
-        f'staticlm.StaticLMGenerator.from_pretrained({str(tmp_path)!r}).generate([[1, 2]], max_new_tokens=2)\n'
+        'import sys, staticlms\n'
+        'staticlms.export_onnx_model\n'
+        f'staticlms.StaticLMGenerator.from_pretrained({str(tmp_path)!r}).generate([[1, 2]], max_new_tokens=2)\n'
         "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('onnx', 'onnxruntime', 'onnxscript')))\n"
     )
     out = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True).stdout
@@ -515,9 +515,9 @@ def test_a_generator_without_a_position_limit_checks_no_length() -> None:
 def test_torch_backend_num_threads_input_validation_and_cache_dispatch(tmp_path: Path) -> None:
     from transformers import DynamicCache
 
-    from staticlm import StaticLMConfig, StaticLMForCausalLM
-    from staticlm.generator import _make_model_cache
-    from staticlm.models.mixer_body import MixerCache
+    from staticlms import StaticLMConfig, StaticLMForCausalLM
+    from staticlms.generator import _make_model_cache
+    from staticlms.models.mixer_body import MixerCache
     from tests.text_configs import SMALL_RWKV7
 
     gpt_model = save_model(tmp_path / 'gpt')

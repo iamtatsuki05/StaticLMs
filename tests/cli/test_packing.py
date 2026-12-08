@@ -1,4 +1,4 @@
-"""`staticlm train` with `packing`: whole texts packed into rows, for a causal and a masked language model."""
+"""`staticlms train` with `packing`: whole texts packed into rows, for a causal and a masked language model."""
 
 import json
 from pathlib import Path
@@ -9,8 +9,8 @@ import pytest
 import torch
 from datasets import Dataset
 
-from staticlm import StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.cli.train import build_trainer
+from staticlms import StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms.cli.train import build_trainer
 from tests.cli.conftest import LINE, Parse
 from tests.text_configs import small_gpt2_overrides
 from tests.text_data import write_text
@@ -165,7 +165,7 @@ def test_packing_refuses_a_transformer_with_local_attention_before_tokenizing(
     path = tmp_path / 'modernbert.json'
     path.write_text(json.dumps({'model_type': 'static_lm', 'input_embedding': 'static', 'text_config': modernbert}))
     del packed_config['model_type'], packed_config['text_config_overrides']
-    monkeypatch.setattr('staticlm.data.load_raw_dataset', lambda *args: pytest.fail('tokenized first'))
+    monkeypatch.setattr('staticlms.data.load_raw_dataset', lambda *args: pytest.fail('tokenized first'))
     with pytest.raises(
         ValueError,
         match="packing needs full attention in every layer, but modernbert has layers of 'sliding_attention'",

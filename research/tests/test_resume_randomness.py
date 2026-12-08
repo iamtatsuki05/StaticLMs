@@ -15,10 +15,10 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-import staticlm_research.train as module
-from staticlm.trainer import MASKS_BY_STEP
-from staticlm_research.train import INCOMPLETE, train
-from staticlm_research.trainer import ResearchTrainer
+import staticlms_research.train as module
+from staticlms.trainer import MASKS_BY_STEP
+from staticlms_research.train import INCOMPLETE, train
+from staticlms_research.trainer import ResearchTrainer
 from tests.backend.models import BODIES
 from tests.cli.conftest import Parse, V
 from tests.text_configs import small_gpt2_overrides
@@ -150,8 +150,8 @@ def test_an_input_masking_run_of_older_code_is_not_resumed(
     config = {key: value for key, value in train_config.items() if key != 'custom_lr_scheduler'}
     config = MODES['input masking'](tmp_path, config | {'max_steps': 24, 'logging_steps': 4})
     _stop_by_time_limit(config, parse, monkeypatch)
-    # Its checkpoint as staticlm wrote it before the masks were drawn from a generator seeded by the step.
+    # Its checkpoint as staticlms wrote it before the masks were drawn from a generator seeded by the step.
     (Path(config['output_dir']) / 'checkpoint-12' / MASKS_BY_STEP).unlink()
 
-    with pytest.raises(ValueError, match='written by an older staticlm'):
+    with pytest.raises(ValueError, match='written by an older staticlms'):
         train(parse(config | {'max_train_hours': 1.0}))

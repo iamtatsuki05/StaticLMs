@@ -1,7 +1,7 @@
 # Causal language model with input embeddings fixed to the frozen static table of potion-base-8M (`static`).
 # Matches the model size and token budget of the preliminary prototype (`sd.py --mode direct --in_table static`),
 # except for the WSD schedule and Trainer AdamW skipping weight decay on biases and LayerNorm weights (pass
-# `--decay_all_parameters true` via `staticlm_research.train` to decay every parameter; see research/README.md).
+# `--decay_all_parameters true` via `staticlms_research.train` to decay every parameter; see research/README.md).
 # Override `input_embedding` to switch variants (e.g., `--config_overrides input_embedding=static_unit`):
 # `static` (frozen rows), `static_unit` (L2-normalized frozen rows), `static_small` (frozen rows + 64-dim learned
 # table), `small_only` (64-dim learned table only), or `static_init` (trainable table initialized from the static

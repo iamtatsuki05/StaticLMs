@@ -1,4 +1,4 @@
-"""Draft-and-verify decoding of `staticlm_research.spec_heads`: a draft model on PyTorch and ONNX, and trained heads."""
+"""Draft-and-verify decoding of `staticlms_research.spec_heads`: a draft model on PyTorch and ONNX, and trained heads."""
 
 import json
 from pathlib import Path
@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import export_onnx_model
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research.spec_heads import (
+from staticlms import export_onnx_model
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research.spec_heads import (
     OnnxScorer,
     Scorer,
     SpecHeads,
@@ -267,8 +267,8 @@ def test_an_onnx_scorer_serves_one_prompt_after_another(tmp_path: Path) -> None:
 def test_spec_heads_support_gpt2_config_and_guard_short_blocks_and_invalid_k(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMConfig
-    from staticlm_research.input_variants import INPUT_VARIANTS
+    from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMConfig
+    from staticlms_research.input_variants import INPUT_VARIANTS
 
     gpt2_model = save_model(tmp_path / 'gpt2', 'gpt2').eval()
     heads = SpecHeads(gpt2_model, 2)

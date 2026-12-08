@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from staticlm_research.eval_metrics import bag_overlap, bigram_overlap, quarter_means
+from staticlms_research.eval_metrics import bag_overlap, bigram_overlap, quarter_means
 
 
 def test_quarter_means_average_each_part() -> None:

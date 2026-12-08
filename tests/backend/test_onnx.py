@@ -18,11 +18,11 @@ import pytest
 import torch
 from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled, RemoteEntryNotFoundError
 
-import staticlm.backend.onnx as onnx_backend
-from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
-from staticlm.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend, ScoredPositions
-from staticlm.generator import TorchBackend
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+import staticlms.backend.onnx as onnx_backend
+from staticlms import StaticLMForCausalLM, StaticLMGenerator, export_onnx_model
+from staticlms.backend.onnx import ONNX_FORMAT, ONNX_OPSET, DecodeBatch, OnnxBackend, ScoredPositions
+from staticlms.generator import TorchBackend
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.backend.models import BODIES, MAX_POSITIONS, OUTPUTS, prompt, save_model
 
 pytest.importorskip('onnxruntime')
@@ -55,7 +55,7 @@ def serve_as_hub(monkeypatch: pytest.MonkeyPatch, files: Path, weights_sha256: s
             raise OfflineModeIsEnabled('offline')
         return [SimpleNamespace(lfs=SimpleNamespace(sha256=weights_sha256))]
 
-    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', download)
+    monkeypatch.setattr('staticlms.backend.onnx.hf_hub_download', download)
     monkeypatch.setattr('huggingface_hub.HfApi.get_paths_info', paths_info)
 
 
@@ -382,7 +382,7 @@ def test_a_missing_onnx_file_is_exported_with_a_warning_to_save_it(
     ids = prompt().numpy()
     expected = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=10)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
 
     assert f"No 'model.onnx' found in {str(tmp_path)!r}. Exporting the model to ONNX." in caplog.text
@@ -398,12 +398,12 @@ def test_file_name_picks_another_onnx_file(tmp_path: Path, caplog: pytest.LogCap
     export_onnx_model(str(tmp_path))
     (tmp_path / 'onnx' / 'model.onnx').rename(tmp_path / 'onnx' / 'other.onnx')
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         generator = StaticLMGenerator.from_pretrained(
             str(tmp_path), backend='onnx', model_kwargs={'file_name': file_name, 'num_threads': 2}
         )
 
-    assert [r.message for r in caplog.records if r.name.startswith('staticlm')] == []
+    assert [r.message for r in caplog.records if r.name.startswith('staticlms')] == []
     assert isinstance(generator.backend, OnnxBackend)
     assert generator.backend.session.get_session_options().intra_op_num_threads == 2
 
@@ -426,20 +426,20 @@ def test_a_hub_file_that_is_missing_is_exported_but_an_unreachable_hub_is_an_err
         raise LocalEntryNotFoundError('offline and not in the cache')
 
     exported: list[str] = []
-    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', missing)
+    monkeypatch.setattr('staticlms.backend.onnx.hf_hub_download', missing)
     monkeypatch.setattr(
-        'staticlm.backend.onnx.StaticLMForCausalLM.from_pretrained', lambda path, **kwargs: exported.append(path)
+        'staticlms.backend.onnx.StaticLMForCausalLM.from_pretrained', lambda path, **kwargs: exported.append(path)
     )
 
     def export(model: object, directory: Path, weights_sha256: str | None) -> Path:
         raise Exported
 
-    monkeypatch.setattr('staticlm.backend.onnx._export', export)
+    monkeypatch.setattr('staticlms.backend.onnx._export', export)
     with pytest.raises(Exported):
         OnnxBackend.from_pretrained('user/model')
     assert exported == ['user/model']
 
-    monkeypatch.setattr('staticlm.backend.onnx.hf_hub_download', offline)
+    monkeypatch.setattr('staticlms.backend.onnx.hf_hub_download', offline)
     with pytest.raises(LocalEntryNotFoundError):
         OnnxBackend.from_pretrained('user/model')
 
@@ -447,7 +447,7 @@ def test_a_hub_file_that_is_missing_is_exported_but_an_unreachable_hub_is_an_err
 def test_export_true_exports_even_with_a_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     save_model(tmp_path)
     export_onnx_model(str(tmp_path))
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.onnx'):
         StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx', model_kwargs={'export': True})
     assert 'Saving the exported ONNX model is heavily recommended' in caplog.text
 
@@ -524,10 +524,10 @@ def test_an_onnx_file_without_its_export_config_is_refused(tmp_path: Path, chang
         config_file.unlink()
         match = "has no 'onnx/export_config.json'"
     elif change == 'earlier format':
-        # As staticlm 0.1.0 wrote it, whose graph took and returned the whole cache.
+        # As staticlms 0.1.0 wrote it, whose graph took and returned the whole cache.
         config = json.loads(config_file.read_text())
         config_file.write_text(json.dumps({k: v for k, v in config.items() if k != 'format'}))
-        match = 'has the graph format 1, which this version of StaticLM does not run .*export it again'
+        match = 'has the graph format 1, which this version of StaticLMs does not run .*export it again'
     else:
         config_file.write_text(json.dumps(json.loads(config_file.read_text()) | {'opset': 17}))
         match = 'is at opset 17, not 20'
@@ -574,7 +574,7 @@ def test_an_onnx_file_in_the_hub_cache_loads_without_the_hub(tmp_path: Path, no_
     (repo / '.no_exist' / commit).mkdir(parents=True)
     (repo / '.no_exist' / commit / 'model.onnx').touch()
     code = (
-        'from staticlm import StaticLMGenerator\n'
+        'from staticlms import StaticLMGenerator\n'
         "generator = StaticLMGenerator.from_pretrained('user/model', backend='onnx')\n"
         'print(generator.generate([[1, 2, 3]], max_new_tokens=5))'
     )
@@ -688,7 +688,7 @@ def test_session_options_are_used_as_given(
     assert isinstance(generator.backend, OnnxBackend)
     running = generator.backend.session.get_session_options()
     assert running.graph_optimization_level == onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
-    # Not the default of staticlm, 2 here: the options set no count, so ONNX Runtime's own applies.
+    # Not the default of staticlms, 2 here: the options set no count, so ONNX Runtime's own applies.
     assert running.intra_op_num_threads == 0
     assert option_values(options) == before
 
@@ -890,8 +890,8 @@ def test_export_without_create_pr_uploads_a_plain_commit(tmp_path: Path, monkeyp
 
 
 def test_decode_step_refusal_for_mixer_body_points_to_recurrent_onnx_without_contradicting_itself() -> None:
-    from staticlm import StaticLMConfig
-    from staticlm.backend.onnx import _DecodeStep
+    from staticlms import StaticLMConfig
+    from staticlms.backend.onnx import _DecodeStep
     from tests.text_configs import SMALL_RWKV7
 
     config = StaticLMConfig(vocab_size=16, embedding_size=4, input_embedding='static', text_config=SMALL_RWKV7)

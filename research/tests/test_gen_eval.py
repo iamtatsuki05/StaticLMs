@@ -1,4 +1,4 @@
-"""The generation scores and the commands of `staticlm_research.gen_eval`."""
+"""The generation scores and the commands of `staticlms_research.gen_eval`."""
 
 import json
 import math
@@ -13,7 +13,7 @@ import torch
 from datasets import Dataset
 from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
-from staticlm_research.gen_eval import (
+from staticlms_research.gen_eval import (
     distinct_n,
     document_windows,
     judge_nll,

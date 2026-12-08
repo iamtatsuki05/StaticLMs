@@ -9,9 +9,9 @@ import pytest
 import yaml
 from transformers import LlamaConfig, LlamaModel
 
-from staticlm_research import block_grid, scaling
-from staticlm_research.export import flag_values
-from staticlm_research.scaling import (
+from staticlms_research import block_grid, scaling
+from staticlms_research.export import flag_values
+from staticlms_research.scaling import (
     ABLATION_FAMILIES,
     BATCH,
     COMMON,
@@ -43,8 +43,8 @@ from staticlm_research.scaling import (
     train_files,
     warmup_steps,
 )
-from staticlm_research.scored_steps import doubling_steps
-from staticlm_research.sweep import expand
+from staticlms_research.scored_steps import doubling_steps
+from staticlms_research.sweep import expand
 
 T = Recipe().tag
 
@@ -643,7 +643,7 @@ def _flag(flags: str, name: str) -> str:
     return flags.split(f'--{name} ')[1].split()[0]
 
 
-def test_staticlm_s_input_is_part_of_the_recipe_only_where_it_changes() -> None:
+def test_staticlms_s_input_is_part_of_the_recipe_only_where_it_changes() -> None:
     long = Recipe(body='llama', schedule='cosine:0.1', context=2048)
     assert long.tag == replace(long, static_input='static_small').tag == 'r979d1d'  # the 2,048 sweep keeps its names
     assert Recipe(static_input='static_small').tag == 'r78fb0b'

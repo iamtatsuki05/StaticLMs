@@ -7,8 +7,8 @@ import sys
 import torch
 from transformers import Trainer
 
-from staticlm.cli.arguments import ParsedArguments
-from staticlm.cli.train import build_trainer
+from staticlms.cli.arguments import ParsedArguments
+from staticlms.cli.train import build_trainer
 from tests.cli.distributed_worker import main
 
 

@@ -1,4 +1,4 @@
-"""The training-only objectives of `staticlm_research.objectives` and how `ResearchTrainer` applies them."""
+"""The training-only objectives of `staticlms_research.objectives` and how `ResearchTrainer` applies them."""
 
 from typing import Any
 
@@ -8,12 +8,12 @@ from datasets import Dataset
 from torch import nn
 from transformers import TrainerCallback
 
-from staticlm.cli.train import save_final_model
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research.objectives import mask_inputs, next_chunk_targets
-from staticlm_research.scaling import ABLATION_FAMILIES, FAMILIES, OBJECTIVE_FAMILIES, objective_grid
-from staticlm_research.train import build_trainer
-from staticlm_research.trainer import ResearchTrainer
+from staticlms.cli.train import save_final_model
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research.objectives import mask_inputs, next_chunk_targets
+from staticlms_research.scaling import ABLATION_FAMILIES, FAMILIES, OBJECTIVE_FAMILIES, objective_grid
+from staticlms_research.train import build_trainer
+from staticlms_research.trainer import ResearchTrainer
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 

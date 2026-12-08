@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "staticlm @ git+https://github.com/iamtatsuki05/staticlm",
+#     "staticlms @ git+https://github.com/iamtatsuki05/StaticLMs",
 #     "sentence-transformers>=6.3.0",
 # ]
 # ///
@@ -11,7 +11,7 @@ This script feeds the frozen embedding table of `potion-base-8M` plus a narrow l
 a one-layer BERT backbone and trains on WikiText-2 masked tokens with `StaticLMTrainer`. It saves the masked LM,
 tokenizer, and model card to `--output_dir`, and exports the encoder body with mean pooling to `--encoder_dir` in
 sentence-transformers format (`modules.json`, `1_Pooling/`, `config_sentence_transformers.json`), loadable via
-`SentenceTransformer(encoder_dir)` after `import staticlm`. The default 500-step run finishes in a few minutes on
+`SentenceTransformer(encoder_dir)` after `import staticlms`. The default 500-step run finishes in a few minutes on
 a laptop CPU.
 
     uv run examples/train_masked_lm.py
@@ -28,7 +28,7 @@ from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 from transformers import AutoTokenizer, DataCollatorForLanguageModeling
 
-from staticlm import StaticLMForMaskedLM, StaticLMTrainer, StaticLMTrainingArguments
+from staticlms import StaticLMForMaskedLM, StaticLMTrainer, StaticLMTrainingArguments
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--model_name_or_path', default='minishlab/potion-base-8M', help='model2vec model and tokenizer')
@@ -49,11 +49,11 @@ bert = {
     'num_hidden_layers': 1,
     'num_attention_heads': 4,
     'intermediate_size': 1024,
-    'vocab_size': 1,  # StaticLM replaces BERT's token embedding table
-    # BERT defaults to 0.1 dropout; StaticLM requires every dropout rate to be set explicitly.
+    'vocab_size': 1,  # StaticLMs replaces BERT's token embedding table
+    # BERT defaults to 0.1 dropout; StaticLMs requires every dropout rate to be set explicitly.
     'hidden_dropout_prob': 0.0,
     'attention_probs_dropout_prob': 0.0,
-    # StaticLM ignores token_type_ids, so a second token-type row would remain untrained.
+    # StaticLMs ignores token_type_ids, so a second token-type row would remain untrained.
     'type_vocab_size': 1,
 }
 model = StaticLMForMaskedLM.from_model2vec(args.model_name_or_path, input_embedding='static_small', text_config=bert)

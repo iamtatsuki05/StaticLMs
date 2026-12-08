@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
-from staticlm.backend.onnx import OnnxBackend
+from staticlms import StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms.backend.onnx import OnnxBackend
 from tests.backend.models import BODIES, prompt, save_model
 
 pytest.importorskip('onnxruntime')

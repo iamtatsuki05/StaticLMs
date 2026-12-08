@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from safetensors.numpy import save_file
 
-from staticlm.cli.arguments import ParsedArguments, parse_arguments
+from staticlms.cli.arguments import ParsedArguments, parse_arguments
 from tests.config_files import write_config
 from tests.text_configs import small_gpt2_overrides
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
@@ -66,7 +66,7 @@ def train_config(tmp_path: Path) -> dict[str, Any]:
 @pytest.fixture
 def parse(tmp_path: Path) -> Parse:
     """`parse(config, *flags, suffix='.yaml')`: write `config` to a config file of that suffix and parse it the way
-    `staticlm train` does."""
+    `staticlms train` does."""
 
     def parse(config: dict[str, Any], *flags: str, suffix: str = '.yaml') -> ParsedArguments:
         path = write_config(tmp_path / f'train{suffix}', config)
@@ -83,7 +83,7 @@ def run_card_usage(directory: Path) -> int:
     Returns:
         The number of examples run.
     """
-    from staticlm.model_card import PLACEHOLDER
+    from staticlms.model_card import PLACEHOLDER
 
     examples = re.findall(r'```python\n(.*?)```', (directory / 'README.md').read_text(), re.DOTALL)
     run = 0

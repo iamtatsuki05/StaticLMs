@@ -7,10 +7,10 @@ import pytest
 import torch
 from transformers import GPT2Config, GPT2LMHeadModel
 
-import staticlm
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.evaluation import (
+import staticlms
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.data_collator import PackedCausalLMCollator
+from staticlms.evaluation import (
     EvaluationResult,
     NoBlocksError,
     PerBlockMetrics,
@@ -187,7 +187,7 @@ def test_a_model_built_in_memory_is_scored_on_rows_of_input_ids() -> None:
     assert result.metrics['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
     assert (result.num_blocks, result.block_size, result.device) == (10, 16, 'cpu')
     assert result.model_name_or_path is None and result.dataset_name is None
-    assert result.staticlm_version == staticlm.__version__
+    assert result.staticlm_version == staticlms.__version__
 
 
 def test_the_cross_entropy_is_that_of_each_position_against_the_next_token_to_the_bit(tmp_path: Path) -> None:

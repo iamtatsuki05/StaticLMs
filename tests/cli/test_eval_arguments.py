@@ -5,8 +5,8 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm.cli.arguments import ArgumentsError, EvalArguments, parse_eval_arguments
-from staticlm.data import DataArguments
+from staticlms.cli.arguments import ArgumentsError, EvalArguments, parse_eval_arguments
+from staticlms.data import DataArguments
 
 REQUIRED = {'model_name_or_path': 'model', 'validation_file': 'valid.txt', 'output_file': 'eval.json'}
 EVALUATOR = {'evaluator_name_or_path': 'evaluator'}
@@ -61,7 +61,7 @@ def test_keys_of_the_nested_layout_are_rejected(tmp_path: Path) -> None:
     ]
 
 
-def test_an_argument_of_staticlm_train_gets_no_unrelated_suggestion(tmp_path: Path) -> None:
+def test_an_argument_of_staticlms_train_gets_no_unrelated_suggestion(tmp_path: Path) -> None:
     with pytest.raises(ArgumentsError) as error:
         _parse(tmp_path, REQUIRED | {'learning_rate': 0.001, 'max_eval_sample': 4})
     assert error.value.problems == [
@@ -86,7 +86,7 @@ def test_old_flags_are_rejected(tmp_path: Path, flag: str) -> None:
 
 
 @pytest.mark.parametrize('name', ['preprocess', 'postprocess'])
-def test_a_text_processor_of_staticlm_serve_is_refused(tmp_path: Path, name: str) -> None:
+def test_a_text_processor_of_staticlms_serve_is_refused(tmp_path: Path, name: str) -> None:
     """Evaluation scores token ids; a server's text processing must not reach its scores, even from a shared
     config file."""
     with pytest.raises(ArgumentsError) as error:

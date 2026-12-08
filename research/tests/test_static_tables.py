@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from staticlm_research import block_grid, scaling
-from staticlm_research.scaling import (
+from staticlms_research import block_grid, scaling
+from staticlms_research.scaling import (
     FAMILIES,
     SIZE,
     STATIC_REVISION,
@@ -20,7 +20,7 @@ from staticlm_research.scaling import (
     main,
     rate_grid,
 )
-from staticlm_research.sweep import expand
+from staticlms_research.sweep import expand
 
 
 def llama(table: str = '8m') -> Recipe:
@@ -43,7 +43,7 @@ def test_the_default_table_is_potion_8m_and_leaves_the_recipe_as_it_was() -> Non
     # Llama body: S0 0.39M, S4 10.62M, S7 84.95M; map (w + 1) d; output d V + V.
     [('8m', (4_235_608, 22_088_792, 107_858_264)), ('2m', (4_211_032, 22_015_064, 107_710_808))],
 )
-def test_staticlm_counts_the_map_of_its_tables_width(table: str, trained: tuple[int, ...]) -> None:
+def test_staticlms_counts_the_map_of_its_tables_width(table: str, trained: tuple[int, ...]) -> None:
     static = llama(table).static
     for size, count in zip(('S0', 'S4', 'S7'), trained, strict=True):
         d = SIZE[size].d_model

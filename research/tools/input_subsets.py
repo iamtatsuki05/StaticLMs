@@ -1,4 +1,4 @@
-"""Write the token subsets of the partly learned inputs (`staticlm_research.input_variants`) to a JSON file.
+"""Write the token subsets of the partly learned inputs (`staticlms_research.input_variants`) to a JSON file.
 
 - `row_lt_0.5`, `row_lt_0.9`: the tokens whose static row, scaled as the model reads it (median row length 1), is
   shorter than 0.5 or 0.9.
@@ -7,7 +7,7 @@
 
 Usage:
     PYTHONPATH=src:research python research/tools/input_subsets.py --static_model minishlab/potion-base-8M \
-        --revision <commit> --train_file <000_00000.parquet> --output research/staticlm_research/input_subsets.json
+        --revision <commit> --train_file <000_00000.parquet> --output research/staticlms_research/input_subsets.json
 """
 
 import argparse
@@ -18,7 +18,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-from staticlm.static_table import load_static_table
+from staticlms.static_table import load_static_table
 
 ROW_THRESHOLDS = (0.5, 0.9)
 TOP = 1000
@@ -29,7 +29,7 @@ def token_counts(train_file: str, tokenizer: PreTrainedTokenizerBase, vocab_size
     """How often each token id occurs in the `text` column of `train_file`."""
     counts = np.zeros(vocab_size, dtype=np.int64)
     for batch in pq.ParquetFile(train_file).iter_batches(columns=['text'], batch_size=BATCH):
-        texts = [text for text in batch.column('text').to_pylist() if text.strip()]  # as staticlm.data drops them
+        texts = [text for text in batch.column('text').to_pylist() if text.strip()]  # as staticlms.data drops them
         ids = tokenizer(texts, add_special_tokens=True)['input_ids']
         counts += np.bincount(np.concatenate(ids), minlength=vocab_size)
     return counts

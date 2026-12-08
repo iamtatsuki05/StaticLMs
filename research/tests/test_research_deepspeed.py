@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm_research import ReScanDecoder
+from staticlms_research import ReScanDecoder
 from tests.text_data import FIRST_WORD_ID, write_text
 
 from research_distributed_worker import run_research_workers  # isort: skip
@@ -24,7 +24,7 @@ CONFIG_DIR = Path(__file__).parents[1] / 'config'
 
 pytestmark = pytest.mark.skipif(
     sys.platform != 'linux' or torch.cuda.device_count() < 2 or importlib.util.find_spec('deepspeed') is None,
-    reason='needs Linux, at least two CUDA GPUs and DeepSpeed (staticlm[distributed])',
+    reason='needs Linux, at least two CUDA GPUs and DeepSpeed (staticlms[distributed])',
 )
 
 

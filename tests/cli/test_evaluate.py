@@ -9,13 +9,13 @@ import pytest
 import torch
 from transformers import AutoTokenizer, GPT2Config, GPT2LMHeadModel
 
-import staticlm
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.cli.arguments import EvalArguments
-from staticlm.cli.evaluate import _lm_generation, evaluate
-from staticlm.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
-from staticlm.data_collator import PackedCausalLMCollator
-from staticlm.evaluation import EvaluationResult, continuation_metrics, evaluate_language_model
+import staticlms
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms.cli.arguments import EvalArguments
+from staticlms.cli.evaluate import _lm_generation, evaluate
+from staticlms.data import DataArguments, first_blocks, load_raw_dataset, tokenize_into_blocks
+from staticlms.data_collator import PackedCausalLMCollator
+from staticlms.evaluation import EvaluationResult, continuation_metrics, evaluate_language_model
 from tests.slow_parquet import REPO_ROOT, write_parquet
 from tests.text_configs import SMALL_GPT2
 from tests.text_data import FIRST_WORD_ID, save_tokenizer, write_text
@@ -56,7 +56,7 @@ def test_evaluate_scores_a_language_model(tmp_path: Path) -> None:
     assert json.loads((tmp_path / 'eval.json').read_text()) == result.model_dump(mode='json')
     assert result.num_blocks == 10 and result.block_size == 16
     assert result.validation_file == str(tmp_path / 'valid.txt')
-    assert result.staticlm_version == staticlm.__version__
+    assert result.staticlm_version == staticlms.__version__
     assert set(result.metrics) == {'ce'}
     ce = result.metrics['ce']
     assert ce['ci_low'] <= ce['mean'] <= ce['ci_high']
@@ -88,11 +88,11 @@ def test_command_reads_a_flat_config_file_and_flags_and_logs_to_stdout(tmp_path:
     )
     flags = ['--output_file', args.output_file, '--max_eval_samples', '5', '--bootstrap_samples', '50']
     # A separate process: the command configures the root logger, which must not leak into other tests.
-    code = f'from staticlm.cli import main; main({["eval", str(config), *flags]!r})'
+    code = f'from staticlms.cli import main; main({["eval", str(config), *flags]!r})'
     run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True)
 
     assert json.loads((tmp_path / 'eval.json').read_text())['num_blocks'] == 5
-    assert ' - INFO - staticlm.cli.evaluate - {"ce": ' in run.stdout
+    assert ' - INFO - staticlms.cli.evaluate - {"ce": ' in run.stdout
 
 
 def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_path: Path) -> None:
@@ -104,7 +104,7 @@ def test_command_exits_cleanly_after_scoring_the_start_of_a_parquet_stream(tmp_p
         *('--streaming', 'true', '--max_eval_samples', '1800', '--per_device_eval_batch_size', '4'),
         *('--bootstrap_samples', '50', '--output_file', str(tmp_path / 'streamed.json')),
     ]
-    code = f'import tests.slow_parquet; from staticlm.cli import main; main({["eval", *flags]!r})'
+    code = f'import tests.slow_parquet; from staticlms.cli import main; main({["eval", *flags]!r})'
     run = subprocess.run(
         [sys.executable, '-c', code], check=False, capture_output=True, text=True, timeout=60, cwd=REPO_ROOT
     )
@@ -144,14 +144,14 @@ def test_a_masked_language_model_is_refused_before_scoring(tmp_path: Path, archi
     assert not (tmp_path / 'eval.json').exists()
 
 
-def test_a_model_staticlm_eval_does_not_score_is_refused_before_scoring(tmp_path: Path) -> None:
+def test_a_model_staticlms_eval_does_not_score_is_refused_before_scoring(tmp_path: Path) -> None:
     args, data = _lm_arguments(tmp_path)
     GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16)).save_pretrained(
         args.model_name_or_path
     )
 
     with pytest.raises(
-        ValueError, match=r'loads as a GPT2LMHeadModel, but staticlm eval scores causal language models'
+        ValueError, match=r'loads as a GPT2LMHeadModel, but staticlms eval scores causal language models'
     ):
         evaluate(args, data)
     assert not (tmp_path / 'eval.json').exists()
@@ -224,7 +224,7 @@ def test_language_model_samples_are_drawn_from_the_full_softmax() -> None:
 
 
 def test_language_model_samples_run_past_the_end_token() -> None:
-    # staticlm train writes [SEP] as eos_token_id; generate would end a row there and fill the rest with [PAD].
+    # staticlms train writes [SEP] as eos_token_id; generate would end a row there and fill the rest with [PAD].
     model, evaluator, batch = _generation_models(20)
     model.generation_config.eos_token_id, model.generation_config.pad_token_id = 3, 0
     with torch.no_grad():
@@ -307,7 +307,7 @@ def test_packed_rows_without_a_scored_token_are_left_out(tmp_path: Path) -> None
     assert result.metrics['ce']['mean'] == pytest.approx(loss.item(), rel=1e-5)
 
 
-def _blocks_as_staticlm_eval_cuts_them(tmp_path: Path, data: DataArguments) -> Any:
+def _blocks_as_staticlms_eval_cuts_them(tmp_path: Path, data: DataArguments) -> Any:
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
     blocks = tokenize_into_blocks(load_raw_dataset(data, 'validation'), tokenizer, 16, data)
     return first_blocks(blocks, data.max_eval_samples)
@@ -321,7 +321,7 @@ def test_a_direct_call_scores_as_the_command_does(tmp_path: Path) -> None:
     written = evaluate(args, data)
 
     model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
-    blocks = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
+    blocks = _blocks_as_staticlms_eval_cuts_them(tmp_path, data)
     result = evaluate_language_model(model, blocks, batch_size=4, bootstrap_samples=50, seed=args.seed)
 
     assert result.model_dump(exclude=DATA_FIELDS) == written.model_dump(exclude=DATA_FIELDS)
@@ -336,7 +336,7 @@ def test_a_direct_call_scores_packed_rows_as_the_command_does(tmp_path: Path) ->
     written = evaluate(args, data)
 
     model = StaticLMForCausalLM.from_pretrained(args.model_name_or_path).eval()
-    rows = _blocks_as_staticlm_eval_cuts_them(tmp_path, data)
+    rows = _blocks_as_staticlms_eval_cuts_them(tmp_path, data)
     packer = PackedCausalLMCollator(AutoTokenizer.from_pretrained(tmp_path / 'model'))
     result = evaluate_language_model(
         model, rows, batch_size=4, bootstrap_samples=50, seed=args.seed, data_collator=packer

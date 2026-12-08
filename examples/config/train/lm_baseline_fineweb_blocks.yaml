@@ -1,5 +1,5 @@
 # Same run as lm_baseline_fineweb.yaml, reading pre-tokenized memory-mapped block directories written by
-# `staticlm tokenize` (examples/config/tokenize/fineweb.yaml) instead of raw Parquet text, avoiding any datasets
+# `staticlms tokenize` (examples/config/tokenize/fineweb.yaml) instead of raw Parquet text, avoiding any datasets
 # Arrow cache. Multiple directories are read sequentially as a single stream; max_train_samples slices from the
 # start of that stream.
 config_name: examples/config/model/lm_baseline.json

@@ -13,7 +13,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModel
 
-import staticlm_research  # noqa: F401  # registers the models with AutoConfig / AutoModel
+import staticlms_research  # noqa: F401  # registers the models with AutoConfig / AutoModel
 
 DATA = Path(__file__).parent / 'data'
 

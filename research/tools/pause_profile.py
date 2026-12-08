@@ -1,6 +1,6 @@
 """Where the wall time of a training run goes: `python research/tools/pause_profile.py OUT.json -- TRAIN_ARGS...`.
 
-Runs `python -m staticlm_research.train TRAIN_ARGS` in this process with a clock on every phase the Trainer runs
+Runs `python -m staticlms_research.train TRAIN_ARGS` in this process with a clock on every phase the Trainer runs
 outside its steps (evaluation, the downstream scores, checkpoint saves, logging) and on the waits for a batch inside
 them, samples the GPU's utilisation every 200 ms with `nvidia-smi` when there is one, and writes a summary to OUT.json:
 the wall time of each phase, the steps' time before and after the first `--warmup_steps` steps (compilation), the
@@ -18,8 +18,8 @@ from typing import Any
 
 from transformers import TrainerCallback, TrainerControl, TrainerState, TrainingArguments
 
-from staticlm_research import input_variants
-from staticlm_research.train import build_trainer, parse_arguments
+from staticlms_research import input_variants
+from staticlms_research.train import build_trainer, parse_arguments
 
 WARMUP_STEPS = 50
 """Steps counted as warm-up (compilation, the first batches) and left out of the steady numbers."""

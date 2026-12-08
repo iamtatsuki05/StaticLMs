@@ -17,9 +17,9 @@ from sphinx.config import Config
 from sphinx.errors import ConfigError
 from sphinx.pycode import ModuleAnalyzer
 
-project = 'StaticLM'
-author = 'The StaticLM authors'
-copyright = '2026, The StaticLM authors'
+project = 'StaticLMs'
+author = 'The StaticLMs authors'
+copyright = '2026, The StaticLMs authors'
 
 # No intersphinx: it downloads inventories at build time, and with --fail-on-warning a network
 # failure would fail an otherwise good build.
@@ -45,7 +45,7 @@ myst_heading_anchors = 3
 toc_object_entries = False
 
 html_theme = 'furo'
-html_title = 'StaticLM'
+html_title = 'StaticLMs'
 html_static_path = ['_static']
 html_css_files = ['brand.css']
 templates_path = ['_templates']
@@ -91,7 +91,7 @@ def _furo_colours(c: dict[str, str]) -> dict[str, str]:
 # One palette for the docs, the README images and the diagrams: tools/brand/build.py writes tokens.json from it.
 _tokens = json.loads((Path(__file__).parent / '_static/brand/tokens/tokens.json').read_text())
 html_theme_options = {
-    'source_repository': 'https://github.com/iamtatsuki05/staticlm',
+    'source_repository': 'https://github.com/iamtatsuki05/StaticLMs',
     'source_branch': 'main',
     'source_directory': 'docs/',
     'light_logo': 'brand/logo/lockup-light.svg',
@@ -111,13 +111,13 @@ def _own_fields(
     app: Sphinx, what: str, name: str, obj: Any, options: Any, signature: str | None, return_annotation: str | None
 ) -> tuple[str, str | None] | None:
     # A config or training-arguments dataclass also takes every field of its transformers base, which transformers'
-    # docs describe: the signature shows the fields staticlm declares, then **kwargs for the rest.
+    # docs describe: the signature shows the fields staticlms declares, then **kwargs for the rest.
     if what != 'class' or not dataclasses.is_dataclass(obj):
         return None
     own = {
         field
         for cls in obj.__mro__
-        if cls.__module__.startswith('staticlm.')
+        if cls.__module__.startswith('staticlms.')
         for field in inspect.get_annotations(cls)
     }
     parameters = inspect.signature(obj).parameters.values()
@@ -133,12 +133,12 @@ def _own_fields(
 
 
 def _reexported_data_docstring(app: Sphinx, what: str, name: str, obj: Any, options: Any, lines: list[str]) -> None:
-    # autodoc reads a variable's docstring in the module the directive names, and `staticlm` only re-exports its
+    # autodoc reads a variable's docstring in the module the directive names, and `staticlms` only re-exports its
     # registries: read the docstring in the module that assigns the variable.
     if what != 'data':
         return
     attribute = name.rpartition('.')[2]
-    for module in sorted(module for module in sys.modules if module.startswith('staticlm.')):
+    for module in sorted(module for module in sys.modules if module.startswith('staticlms.')):
         docstring = ModuleAnalyzer.for_module(module).find_attr_docs().get(('', attribute))
         if docstring and getattr(sys.modules[module], attribute, None) is obj:
             lines[:] = list(docstring)

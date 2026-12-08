@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from staticlm_research.export import data_input_kind, job_segments
-from staticlm_research.input_variants import INPUT_VARIANTS
-from staticlm_research.onnx_step import check_finite_scores, node_count, ort_session, quantize_output_onnx
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms_research.export import data_input_kind, job_segments
+from staticlms_research.input_variants import INPUT_VARIANTS
+from staticlms_research.onnx_step import check_finite_scores, node_count, ort_session, quantize_output_onnx
 from tests import tokenizer_families
 from tests.text_data import save_tokenizer
 
@@ -32,7 +32,7 @@ def test_onnx_step_utilities_and_rnn_step_runner_and_arch3_check_tokens(tmp_path
     pytest.importorskip('onnxruntime')
     pytest.importorskip('onnxscript')
 
-    from staticlm_research.recurrent_body import RecurrentStep
+    from staticlms_research.recurrent_body import RecurrentStep
 
     recurrent_tool = _load_tool('recurrent_step_onnx')
     arch3_tool = _load_tool('arch3_step_onnx')
@@ -102,7 +102,7 @@ def test_stream_rate_closes_iterator_on_failure(tmp_path: Path, monkeypatch: pyt
     assert closed is True
 
 
-def test_staticlm_harness_eot_token_id_falls_back_to_text_boundary_end(
+def test_staticlms_harness_eot_token_id_falls_back_to_text_boundary_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class FakeHFLM:
@@ -125,9 +125,9 @@ def test_staticlm_harness_eot_token_id_falls_back_to_text_boundary_end(
         ('lm_eval.tasks', fake_tasks),
     ):
         monkeypatch.setitem(sys.modules, mod_name, mod)
-    monkeypatch.delitem(sys.modules, 'staticlm_research.downstream', raising=False)
+    monkeypatch.delitem(sys.modules, 'staticlms_research.downstream', raising=False)
 
-    downstream = importlib.import_module('staticlm_research.downstream')
+    downstream = importlib.import_module('staticlms_research.downstream')
     bert_tok = save_tokenizer(tmp_path / 'bert', 40)
     assert bert_tok.eos_token_id is None
     bert_harness = downstream.StaticLMHarnessModel(SimpleNamespace(), bert_tok, batch_size=1)
@@ -175,10 +175,10 @@ def test_research_uncached_bodies_implement_make_cache_and_model_card_and_lm_gen
 
     from transformers import GPT2Config, GPT2LMHeadModel
 
-    import staticlm_research  # noqa: F401
-    from staticlm.cli.evaluate import _lm_generation
-    from staticlm.model_card import write_model_card
-    from staticlm_research.onnx_step import dev_blocks
+    import staticlms_research  # noqa: F401
+    from staticlms.cli.evaluate import _lm_generation
+    from staticlms.model_card import write_model_card
+    from staticlms_research.onnx_step import dev_blocks
 
     tok = save_tokenizer(tmp_path / 'tok', 40)
     with pytest.raises(ValueError, match='count must be positive'):

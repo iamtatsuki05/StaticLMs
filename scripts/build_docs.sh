@@ -6,8 +6,8 @@ set -eu
 cd "$(dirname "$0")/.."
 # $0 can resolve to the wrong directory (for example when the script is read from stdin), so check that this is
 # the repository root before deleting anything.
-if [ ! -f docs/conf.py ] || [ ! -d src/staticlm ]; then
-    echo "build_docs.sh: $(pwd) is not the staticlm repository root" >&2
+if [ ! -f docs/conf.py ] || [ ! -d src/staticlms ]; then
+    echo "build_docs.sh: $(pwd) is not the staticlms repository root" >&2
     exit 1
 fi
 rm -rf docs/_build/html
@@ -23,7 +23,7 @@ cat > docs/_build/html/index.html <<'EOF'
 <!doctype html>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="0; url=en/">
-<title>StaticLM</title>
-<a href="en/">StaticLM documentation</a>
+<title>StaticLMs</title>
+<a href="en/">StaticLMs documentation</a>
 EOF
 echo "docs built at docs/_build/html/en/index.html and docs/_build/html/ja/index.html"

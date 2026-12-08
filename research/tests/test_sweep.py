@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 import yaml
 
-from staticlm_research.sweep import Run, expand, launch
+from staticlms_research.sweep import Run, expand, launch
 
 GRID: dict[str, Any] = {
     'name': 'g',
@@ -119,8 +119,8 @@ def test_a_failed_run_is_retried_until_it_has_failed_max_attempts_times(root: Pa
 
 
 def test_run_line_holds_the_runners_fields() -> None:
-    run = Run('n', 'g', 'staticlm', '512,1024', 'c.yaml', '--seed 0')
-    assert run.line().split('|') == ['n', 'g', 'staticlm', '512,1024', 'c.yaml', '--seed 0']
+    run = Run('n', 'g', 'staticlms', '512,1024', 'c.yaml', '--seed 0')
+    assert run.line().split('|') == ['n', 'g', 'staticlms', '512,1024', 'c.yaml', '--seed 0']
 
 
 def test_the_job_that_runs_the_launcher_as_it_ends_leaves_its_slot(root: Path) -> None:

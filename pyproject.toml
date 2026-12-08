@@ -1,9 +1,9 @@
 [project]
-name = "staticlm"
+name = "staticlms"
 version = "0.1.0"
 description = "Small text generation models built on static embeddings, for fast CPU inference."
 readme = "README.md"
-authors = [{ name = "The StaticLM authors" }]
+authors = [{ name = "The StaticLMs authors" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
@@ -42,7 +42,7 @@ dependencies = [
     # huggingface_hub.ModelCard.from_template renders the model card with it.
     "jinja2>=3.1.0",
     "rich-argparse>=1.7.0",
-    # Imported by staticlm itself, besides coming with a dependency above.
+    # Imported by staticlms itself, besides coming with a dependency above.
     "fsspec>=2023.1.0",
     "httpx2>=2.0.0",
     "pyarrow>=15.0.0",
@@ -50,13 +50,13 @@ dependencies = [
 ]
 
 [project.scripts]
-staticlm = "staticlm.cli:main"
+staticlms = "staticlms.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/iamtatsuki05/staticlm"
-Repository = "https://github.com/iamtatsuki05/staticlm"
-Documentation = "https://iamtatsuki05.github.io/staticlm/"
-Issues = "https://github.com/iamtatsuki05/staticlm/issues"
+Homepage = "https://github.com/iamtatsuki05/StaticLMs"
+Repository = "https://github.com/iamtatsuki05/StaticLMs"
+Documentation = "https://iamtatsuki05.github.io/StaticLMs/"
+Issues = "https://github.com/iamtatsuki05/StaticLMs/issues"
 
 [project.optional-dependencies]
 distributed = [
@@ -82,7 +82,7 @@ serve = [
     "starlette>=0.37.2",
     "uvicorn>=0.30.0",
 ]
-# staticlm.truecasing.restore_case; tested with truecase 0.0.14 and nltk 3.10.4.
+# staticlms.truecasing.restore_case; tested with truecase 0.0.14 and nltk 3.10.4.
 truecase = [
     "nltk>=3.10.4",
     "truecase>=0.0.14",
@@ -92,24 +92,24 @@ truecase = [
 flash-attn = [
     "flash-attn>=2.8.3",
 ]
-# lm-evaluation-harness, for staticlm_research.downstream (research/, not the library).
+# lm-evaluation-harness, for staticlms_research.downstream (research/, not the library).
 downstream = [
     "lm-eval>=0.4.13",
 ]
-# flash-linear-attention's kernels, for the RWKV-7 body's rwkv7_kernel='fla' (staticlm.models.mixer_body). They are
+# flash-linear-attention's kernels, for the RWKV-7 body's rwkv7_kernel='fla' (staticlms.models.mixer_body). They are
 # Triton kernels: they run on CUDA, with the Triton that Linux CUDA builds of torch bring along.
 fla = [
     "fla-core>=0.6.0,<0.7",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/staticlm"]
+packages = ["src/staticlms"]
 
 [tool.hatch.build.targets.sdist]
 # Only what is listed goes in (with pyproject.toml, README.md and LICENSE, which hatchling always adds), so a file
 # that is merely in the working tree, such as a local worktree or a scratch directory, cannot end up in a release.
 # Left out on purpose: .github and uv.lock, which are for working in the repository, and research/, which holds the
-# research models and tools that staticlm does not ship.
+# research models and tools that staticlms does not ship.
 include = [
     "/src",
     "/tests",
@@ -160,7 +160,7 @@ extend-select = [
 ignore = ["E501", "E741"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["staticlm", "staticlm_research"]
+known-first-party = ["staticlms", "staticlms_research"]
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 split-on-trailing-comma = true
 
@@ -179,7 +179,7 @@ allow_untyped_globals = true
 [tool.pytest.ini_options]
 # pytest leaves out a testpath that does not exist, as research/tests in the sdist.
 testpaths = ["tests", "research/tests"]
-# research/ for staticlm_research, and the root for the research tests' imports of the tests helpers.
+# research/ for staticlms_research, and the root for the research tests' imports of the tests helpers.
 pythonpath = [".", "research"]
 filterwarnings = ["ignore::DeprecationWarning"]
 timeout = 120  # a hung test fails instead of stalling the run

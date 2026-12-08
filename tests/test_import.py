@@ -1,4 +1,4 @@
-"""What `import staticlm` gives: the public names, without loading the training, evaluation and command-line
+"""What `import staticlms` gives: the public names, without loading the training, evaluation and command-line
 dependencies."""
 
 import ast
@@ -10,7 +10,7 @@ import tomllib
 from importlib.metadata import packages_distributions
 from pathlib import Path
 
-import staticlm
+import staticlms
 
 PUBLIC = {
     'GENERATION_BACKENDS',
@@ -43,28 +43,28 @@ PUBLIC = {
 def test_import_does_not_load_the_training_side() -> None:
     # A separate process: other tests import these modules.
     code = (
-        'import sys, staticlm\n'
+        'import sys, staticlms\n'
         "print(*sorted(m for m in sys.modules if m.split('.')[0] in ('datasets', 'pyarrow', 'pydantic', 'onnx', "
-        "'onnxruntime', 'onnxscript', 'rich', 'rich_argparse') or m.startswith(('staticlm.cli', 'staticlm.trainer', "
-        "'staticlm.training_args', 'staticlm.evaluation', 'staticlm.data', 'staticlm.generator', "
-        "'staticlm.backend'))))\n"
+        "'onnxruntime', 'onnxscript', 'rich', 'rich_argparse') or m.startswith(('staticlms.cli', 'staticlms.trainer', "
+        "'staticlms.training_args', 'staticlms.evaluation', 'staticlms.data', 'staticlms.generator', "
+        "'staticlms.backend'))))\n"
     )
     out = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True).stdout
     assert out.split() == []
 
 
 def test_every_public_name_is_importable() -> None:
-    assert set(staticlm.__all__) == PUBLIC
-    assert all(getattr(staticlm, name) is not None for name in PUBLIC)
+    assert set(staticlms.__all__) == PUBLIC
+    assert all(getattr(staticlms, name) is not None for name in PUBLIC)
 
 
 def test_other_names_are_not_attributes() -> None:
-    assert not hasattr(staticlm, 'DEFAULT_TEXT_CONFIG')
+    assert not hasattr(staticlms, 'DEFAULT_TEXT_CONFIG')
 
 
 def test_lazy_names_are_public_and_typed() -> None:
-    # The lazy names are written three times in staticlm/__init__.py; a name missing from one place fails here.
-    tree = ast.parse(Path(staticlm.__file__).read_text())
+    # The lazy names are written three times in staticlms/__init__.py; a name missing from one place fails here.
+    tree = ast.parse(Path(staticlms.__file__).read_text())
     typed = {
         alias.name
         for node in ast.walk(tree)
@@ -73,14 +73,14 @@ def test_lazy_names_are_public_and_typed() -> None:
         if isinstance(statement, ast.ImportFrom)
         for alias in statement.names
     }
-    lazy = staticlm._LAZY_IMPORTS
+    lazy = staticlms._LAZY_IMPORTS
     assert lazy.keys() == typed
-    assert lazy.keys() <= set(staticlm.__all__)
+    assert lazy.keys() <= set(staticlms.__all__)
     assert all(hasattr(importlib.import_module(module), name) for name, module in lazy.items())
 
 
 def test_dir_lists_the_lazy_names() -> None:
-    assert set(staticlm.__all__) <= set(dir(staticlm))
+    assert set(staticlms.__all__) <= set(dir(staticlms))
 
 
 def _distribution(name: str) -> str:
@@ -97,7 +97,7 @@ def test_every_distribution_the_package_imports_is_declared() -> None:
     imported = (
         {
             name.split('.')[0]
-            for path in Path(staticlm.__file__).parent.rglob('*.py')
+            for path in Path(staticlms.__file__).parent.rglob('*.py')
             for node in ast.walk(ast.parse(path.read_text()))
             for name in (
                 [alias.name for alias in node.names]
@@ -108,7 +108,7 @@ def test_every_distribution_the_package_imports_is_declared() -> None:
             )
         }
         - set(sys.stdlib_module_names)
-        - {'staticlm'}
+        - {'staticlms'}
     )
     # A module whose distribution is not installed (an extra) is named as its distribution, or as listed here when the
     # two names differ (fla-core is installed on CUDA machines only).

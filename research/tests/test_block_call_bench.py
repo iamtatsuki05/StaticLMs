@@ -10,13 +10,13 @@ import numpy as np
 import pytest
 import torch
 
-from staticlm import export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms import export_dynamic_quantized_onnx_model, export_onnx_model
 from tests.backend.models import V, save_model
 
 onnx = pytest.importorskip('onnx')
 ort = pytest.importorskip('onnxruntime')
 pytest.importorskip('onnxscript')
-OnnxBackend = pytest.importorskip('staticlm.backend.onnx').OnnxBackend
+OnnxBackend = pytest.importorskip('staticlms.backend.onnx').OnnxBackend
 
 
 def load_tool() -> ModuleType:

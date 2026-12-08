@@ -1,4 +1,4 @@
-"""`staticlm eval --backend`: the blocks scored as `StaticLMGenerator` runs the model."""
+"""`staticlms eval --backend`: the blocks scored as `StaticLMGenerator` runs the model."""
 
 import json
 from pathlib import Path
@@ -9,14 +9,14 @@ import pytest
 import torch
 from transformers import GenerationConfig, GPT2Config, GPT2LMHeadModel
 
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.cli import evaluate as evaluate_module
-from staticlm.cli import main
-from staticlm.cli.arguments import BACKEND_SETTINGS, ArgumentsError, EvalArguments, parse_eval_arguments
-from staticlm.cli.evaluate import _backend_metrics, evaluate
-from staticlm.data import DataArguments
-from staticlm.evaluation import token_cross_entropy
-from staticlm.generator import GenerationBackend
+from staticlms.backend.onnx import OnnxBackend
+from staticlms.cli import evaluate as evaluate_module
+from staticlms.cli import main
+from staticlms.cli.arguments import BACKEND_SETTINGS, ArgumentsError, EvalArguments, parse_eval_arguments
+from staticlms.cli.evaluate import _backend_metrics, evaluate
+from staticlms.data import DataArguments
+from staticlms.evaluation import token_cross_entropy
+from staticlms.generator import GenerationBackend
 from tests.cli.test_command import _run
 from tests.cli.test_evaluate import KEYS, _lm_arguments, save_masked_lm
 from tests.slow_parquet import REPO_ROOT
@@ -144,7 +144,7 @@ def test_a_setting_at_its_default_is_accepted_without_a_backend() -> None:
 
 
 def test_a_backend_without_command_line_settings_takes_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    # As for a backend registered in GENERATION_BACKENDS after staticlm: no entry in BACKEND_SETTINGS.
+    # As for a backend registered in GENERATION_BACKENDS after staticlms: no entry in BACKEND_SETTINGS.
     monkeypatch.delitem(BACKEND_SETTINGS, 'torch')
     assert EvalArguments('model', 'eval.json', backend='torch').backend_settings() == {}
     with pytest.raises(ValueError, match=r"\['num_threads'\] are not settings of backend torch, which takes none"):
@@ -161,7 +161,7 @@ def test_the_step_time_has_one_value_per_batch_and_leaves_out_a_smaller_last_bat
         yield 'ce', torch.zeros(len(input_ids))
         yield 'decode_step_ms', torch.tensor([10.0 * len(calls)])
 
-    monkeypatch.setattr('staticlm.cli.evaluate._backend_metrics', one_value_per_call)
+    monkeypatch.setattr('staticlms.cli.evaluate._backend_metrics', one_value_per_call)
     # 10 blocks in batches of 4, 4 and 2: the batch of 2 is left out of the time.
     result = evaluate(*_lm_arguments(tmp_path, backend='torch'))
     assert calls == [4, 4, 2] and result.num_blocks == 10
@@ -219,7 +219,7 @@ def test_a_checkpoint_of_another_model_type_is_refused_before_loading(tmp_path: 
     GPT2LMHeadModel(GPT2Config(vocab_size=20, n_embd=16, n_layer=1, n_head=2, n_positions=16)).save_pretrained(
         args.model_name_or_path
     )
-    with pytest.raises(ValueError, match=r'holds a gpt2 model, but staticlm eval --backend scores static_lm causal'):
+    with pytest.raises(ValueError, match=r'holds a gpt2 model, but staticlms eval --backend scores static_lm causal'):
         evaluate(args, data)
     assert not (tmp_path / 'eval.json').exists()
 

@@ -1,4 +1,4 @@
-"""`staticlm serve`'s API, run in process without a socket. They need the serve extra; the arguments' tests are in
+"""`staticlms serve`'s API, run in process without a socket. They need the serve extra; the arguments' tests are in
 test_serve_arguments.py."""
 
 import asyncio
@@ -17,11 +17,11 @@ import httpx
 from fastapi.testclient import TestClient
 from transformers import AutoTokenizer
 
-from staticlm import export_onnx_model
-from staticlm.cli import main
-from staticlm.cli.arguments import ServeArguments
-from staticlm.cli.serve import MIN_TEMPERATURE, UNSUPPORTED_FIELDS, build_app
-from staticlm.generator import StaticLMGenerator
+from staticlms import export_onnx_model
+from staticlms.cli import main
+from staticlms.cli.arguments import ServeArguments
+from staticlms.cli.serve import MIN_TEMPERATURE, UNSUPPORTED_FIELDS, build_app
+from staticlms.generator import StaticLMGenerator
 from tests.backend.models import MAX_POSITIONS, V, save_model
 from tests.text_data import save_tokenizer
 
@@ -180,7 +180,7 @@ def test_an_unsupported_field_is_refused_by_name_unless_it_changes_nothing(model
     accepted = client.post('/v1/completions', json={'prompt': 'w1', name: UNSUPPORTED_FIELDS[name]})
 
     assert refused.status_code == 400
-    assert refused.json()['error']['message'] == f'body: {name}: not supported by staticlm serve'
+    assert refused.json()['error']['message'] == f'body: {name}: not supported by staticlms serve'
     assert accepted.status_code == 200, accepted.text
 
 
@@ -406,7 +406,7 @@ def test_a_failure_fails_its_requests_and_the_next_ones_are_served(
     model: Path, monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
     _needs('onnx')
-    from staticlm.backend.onnx import DecodeBatch
+    from staticlms.backend.onnx import DecodeBatch
 
     original = getattr(DecodeBatch, broken)
     calls = 0
@@ -517,7 +517,7 @@ def test_text_processors_run_around_the_tokenizer_as_in_python(
     model: Path, backend: str, fields: dict[str, Any]
 ) -> None:
     _needs(backend)
-    from staticlm import StaticLMTextGenerator
+    from staticlms import StaticLMTextGenerator
     from tests import text_processors
 
     client = _client(_app(model, backend, **PROCESSORS, **fields))
@@ -563,8 +563,8 @@ def test_a_model_without_the_start_record_needs_add_start_token(model: Path) -> 
 def test_serve_rejects_continuous_batching_for_mixer_body_before_loading_or_exporting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from staticlm import StaticLMConfig, StaticLMForCausalLM
-    from staticlm.cli.serve import serve
+    from staticlms import StaticLMConfig, StaticLMForCausalLM
+    from staticlms.cli.serve import serve
     from tests.text_configs import SMALL_RWKV7
 
     cfg = StaticLMConfig(vocab_size=V, embedding_size=8, input_embedding='static', text_config=SMALL_RWKV7)
@@ -584,8 +584,8 @@ def test_continuous_batching_evicts_cancelled_running_and_waiting_jobs(
     model: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _needs('onnx')
-    from staticlm.backend.onnx import DecodeBatch
-    from staticlm.cli.serve import BatchingEngine, Generation
+    from staticlms.backend.onnx import DecodeBatch
+    from staticlms.cli.serve import BatchingEngine, Generation
 
     generator = StaticLMGenerator.from_pretrained(str(model), backend='onnx')
     step_entered = threading.Event()

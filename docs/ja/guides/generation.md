@@ -6,8 +6,8 @@
 import numpy as np
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMGenerator
-from staticlm.special_tokens import prompt_start_ids
+from staticlms import StaticLMGenerator
+from staticlms.special_tokens import prompt_start_ids
 
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx')
@@ -20,18 +20,18 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 `generate` は prompt と新規生成トークンを連結した NumPy 配列を返します(`StaticLMForCausalLM.generate` が返す PyTorch tensor と同じ形状です)。
 
-[examples/generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py) では保存済みモデルを ONNX に書き出し、同じ prompt を両方の backend で生成して実行時間とトークン列の一致を確認できます。
+[examples/generate_onnx.py](https://github.com/iamtatsuki05/StaticLMs/blob/main/examples/generate_onnx.py) では保存済みモデルを ONNX に書き出し、同じ prompt を両方の backend で生成して実行時間とトークン列の一致を確認できます。
 
 ## 前処理と後処理を入れた文字列の生成
 
-トークン ID の配列ではなく文字列を入出力したい場面で使うクラスが `StaticLMTextGenerator` です。内部で generator と tokenizer を保持し、指定があれば前後に自作の関数を挟めます。`preprocess(prompt)` は各 prompt に対してトークン化の前に呼ばれ、トークン化に渡す文字列を決める関数です。`postprocess(prompt, completion)` は decode 後の completion ごとに元の prompt とあわせて呼ばれ、最終的な出力文字列を返します。`staticlm serve` も内部で同じクラスを使ってリクエストを処理します([HTTP での公開](serving.md#前処理と後処理) を参照)。
+トークン ID の配列ではなく文字列を入出力したい場面で使うクラスが `StaticLMTextGenerator` です。内部で generator と tokenizer を保持し、指定があれば前後に自作の関数を挟めます。`preprocess(prompt)` は各 prompt に対してトークン化の前に呼ばれ、トークン化に渡す文字列を決める関数です。`postprocess(prompt, completion)` は decode 後の completion ごとに元の prompt とあわせて呼ばれ、最終的な出力文字列を返します。`staticlms serve` も内部で同じクラスを使ってリクエストを処理します([HTTP での公開](serving.md#前処理と後処理) を参照)。
 
 `potion` などのモデルが使う tokenizer は大文字・小文字を区別しない WordPiece のため、入力は小文字に正規化され、モデルの出力も小文字になります。次の例では `preprocess` で prompt を定型テンプレートに入れ、`postprocess` で各文の先頭を大文字に戻しています。
 
 ```python
 import re
 
-from staticlm import StaticLMTextGenerator
+from staticlms import StaticLMTextGenerator
 
 
 def as_question(prompt: str) -> str:
@@ -56,21 +56,21 @@ print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 
 `preprocess` と `postprocess` を省略した場合の出力はページ冒頭の `AutoTokenizer` と `StaticLMGenerator.generate` の組み合わせを同じ手順で decode した結果と一致します。両関数とも `str` を 1 つ受け取って `str` を 1 つ返す関数です(別の型を返すと関数名を含む `TypeError` が送出されます)。呼び出し時には `generate` と同じ生成引数(`do_sample`、`temperature`、`top_k`、`top_p`、`eos_token_id`、`seed`)を渡せ、トークン長が等しい prompt は HTTP サーバと同様に 1 つの batch にまとめて生成されます。
 
-先頭に置く開始トークンは `staticlm train` がモデルの `config.json` に `text_start_token_id` として記録しており(特殊トークンなしなら `null`)、`StaticLMTextGenerator` と `staticlm serve` はこの値に従います。`add_start_token=True` または `False`(サーバでは `--add_start_token true` または `false`)を渡すと `config.json` の記録を上書きできます。この項目が導入される前に学習したモデル、`python -m staticlm_research.train` で学習したモデル、Python から `StaticLMTrainer` を直接呼んで保存したモデルには `text_start_token_id` が記録されていないため、どちらかを明示するまで受け付けません。`add_special_tokens: true` で学習したモデル(本プロジェクトの FineWeb モデルを含む)には `True`、`false` で学習したモデルには `False` を指定してください。なお、トークン ID を直接渡す `StaticLMGenerator.generate` と `model.generate` は渡された ID 列をそのまま使います。
+先頭に置く開始トークンは `staticlms train` がモデルの `config.json` に `text_start_token_id` として記録しており(特殊トークンなしなら `null`)、`StaticLMTextGenerator` と `staticlms serve` はこの値に従います。`add_start_token=True` または `False`(サーバでは `--add_start_token true` または `false`)を渡すと `config.json` の記録を上書きできます。この項目が導入される前に学習したモデル、`python -m staticlms_research.train` で学習したモデル、Python から `StaticLMTrainer` を直接呼んで保存したモデルには `text_start_token_id` が記録されていないため、どちらかを明示するまで受け付けません。`add_special_tokens: true` で学習したモデル(本プロジェクトの FineWeb モデルを含む)には `True`、`false` で学習したモデルには `False` を指定してください。なお、トークン ID を直接渡す `StaticLMGenerator.generate` と `model.generate` は渡された ID 列をそのまま使います。
 
 `preprocess` と `postprocess` を使う際は次の 4 点に注意してください。
 
 - tokenizer 自体の正規化・復元処理は変わりません。モデルはその tokenizer 前提で学習されているため、`preprocess` で大文字を入れても tokenizer が再び小文字に変換します。
 - 停止文字列(stop string)としては機能しません。`postprocess` で文字列の後ろを切り落としても生成自体は途中で止まらず、切り落とされる分のトークンも最後まで生成されます。
 - モデルの保存ファイルには含まれないため、`StaticLMTextGenerator` を読み込むたびに指定してください。
-- `staticlm eval` では使われません。`staticlm eval` はトークン ID のまま交差エントロピーを計算して文字列へ戻さないためです(一度 decode して関数を適用し再トークン化すると、再度小文字化されるうえ採点対象のトークン数も変わってしまいます)。評価で `postprocess` を使うのは、外部モデルが生成文を判定する研究用の生成評価(`python -m staticlm_research.gen_eval score ... --postprocess module:function`、`staticlm.truecasing:restore_case` も指定可)に限られます。詳細は `research/README_JA.md` を参照してください。なお、その判定モデルでは規則ベースの `sentence_case` をかけると人手の参照文のスコアが下がり、`restore_case` は未計測です。後処理ありのスコアと後処理なしのスコアは直接比較できません。
+- `staticlms eval` では使われません。`staticlms eval` はトークン ID のまま交差エントロピーを計算して文字列へ戻さないためです(一度 decode して関数を適用し再トークン化すると、再度小文字化されるうえ採点対象のトークン数も変わってしまいます)。評価で `postprocess` を使うのは、外部モデルが生成文を判定する研究用の生成評価(`python -m staticlms_research.gen_eval score ... --postprocess module:function`、`staticlms.truecasing:restore_case` も指定可)に限られます。詳細は `research/README_JA.md` を参照してください。なお、その判定モデルでは規則ベースの `sentence_case` をかけると人手の参照文のスコアが下がり、`restore_case` は未計測です。後処理ありのスコアと後処理なしのスコアは直接比較できません。
 
 ### 大文字を戻す
 
-小文字の出力に大文字を戻す方法は 2 通りあり、メモリ使用量と固有名詞の復元範囲が異なります。上の `sentence_case` に単独の `i` → `I` 置換を足した規則ベースの処理は、追加パッケージ不要で計算負荷もほぼありません。一方 `staticlm.truecasing.restore_case` は [truecase](https://pypi.org/project/truecase/) パッケージの統計的 truecaser を使って人名・地名・略語の大文字も復元します。利用には `pip install 'staticlm[truecase]'` が必要です(truecase 0.0.14 と nltk 3.10.4 で動作確認済み)。**メモリを約 520 MB 消費し、読み込みに約 0.9 秒かかります。** 本ライブラリの多くの言語モデル本体より大きいため注意してください。統計モデルは初回の `restore_case` 呼び出し時(`staticlm serve` では起動時の引数検証時)に読み込まれ、プロセス終了まで保持されます。
+小文字の出力に大文字を戻す方法は 2 通りあり、メモリ使用量と固有名詞の復元範囲が異なります。上の `sentence_case` に単独の `i` → `I` 置換を足した規則ベースの処理は、追加パッケージ不要で計算負荷もほぼありません。一方 `staticlms.truecasing.restore_case` は [truecase](https://pypi.org/project/truecase/) パッケージの統計的 truecaser を使って人名・地名・略語の大文字も復元します。利用には `pip install 'staticlms[truecase]'` が必要です(truecase 0.0.14 と nltk 3.10.4 で動作確認済み)。**メモリを約 520 MB 消費し、読み込みに約 0.9 秒かかります。** 本ライブラリの多くの言語モデル本体より大きいため注意してください。統計モデルは初回の `restore_case` 呼び出し時(`staticlms serve` では起動時の引数検証時)に読み込まれ、プロセス終了まで保持されます。
 
 ```python
-from staticlm.truecasing import restore_case
+from staticlms.truecasing import restore_case
 
 text_generator = StaticLMTextGenerator.from_pretrained('path/to/model', backend='onnx', postprocess=restore_case)
 ```
@@ -94,7 +94,7 @@ FineWeb 検証用ファイル(ファイル 007)の 300 文書(約 12 万語)で�
 - 英語専用です。他言語の文字列には英語の統計が適用されるか、そのまま返ります。
 - decode 後の文字列には改行や見出し記号が残らないため、ピリオドで終わらない見出しや箇条書きの先頭は文頭と判定されません。
 
-統計モデルの由来とライセンスは次のとおりです。モデルファイル `truecase/data/english.dist` は truecase パッケージに同梱されており、`pip` でのインストール時に入るため StaticLM 側は再配布も実行時ダウンロードも行いません。コードのライセンスはパッケージのメタデータ上は MIT であり、wheel 内の `LICENSE` ファイルには著作権者欄が未記入の Apache License 2.0 テンプレートが入っています(いずれも利用を認めるライセンスです)。一方、パッケージ説明には `"A model trained on NLTK English corpus comes with the package by default"` と記載されており、`Trainer.py` は `nltk.corpus.brown`、`reuters`、`semcor`、`conll2000`、`state_union` から統計モデルを構築しています。NLTK のデータ一覧によると各コーパスには個別の利用条件が定められています。
+統計モデルの由来とライセンスは次のとおりです。モデルファイル `truecase/data/english.dist` は truecase パッケージに同梱されており、`pip` でのインストール時に入るため StaticLMs 側は再配布も実行時ダウンロードも行いません。コードのライセンスはパッケージのメタデータ上は MIT であり、wheel 内の `LICENSE` ファイルには著作権者欄が未記入の Apache License 2.0 テンプレートが入っています(いずれも利用を認めるライセンスです)。一方、パッケージ説明には `"A model trained on NLTK English corpus comes with the package by default"` と記載されており、`Trainer.py` は `nltk.corpus.brown`、`reuters`、`semcor`、`conll2000`、`state_union` から統計モデルを構築しています。NLTK のデータ一覧によると各コーパスには個別の利用条件が定められています。
 
 - Brown: `"May be used for non-commercial purposes."`
 - Reuters-21578: `"Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."`
@@ -109,7 +109,7 @@ FineWeb 検証用ファイル(ファイル 007)の 300 文書(約 12 万語)で�
 | `backend` | 実行ランタイム | インストール | 主な用途 |
 |---|---|---|---|
 | `torch`(既定) | PyTorch(`StaticLMForCausalLM.from_pretrained` とキャッシュ付き forward) | 追加パッケージ不要 | PyTorch が対応する任意の device で `generate` と同じ greedy トークン列を得る場面 |
-| `onnx` | ONNX Runtime(`onnx/model.onnx` を実行) | `pip install 'staticlm[onnx]'` | CPU での高速な生成 |
+| `onnx` | ONNX Runtime(`onnx/model.onnx` を実行) | `pip install 'staticlms[onnx]'` | CPU での高速な生成 |
 
 x86 CPU(AMD EPYC 7313P、4 物理コア)における decode 1 step あたりの実行時間(ms)です。学習済みの重み(FineWeb を 1 周、入力 `static_small`、幅 256・4 層の GPT-2)を使い、batch 1・greedy・prompt 16 トークン・新規生成 256 トークン(prompt 処理 step を除く)の 7 回中央値を onnxruntime 1.32.0・torch 2.15.0 で計測しました。計測中のノードの load average は 5.4〜6.3 だったため、スレッド数を増やした列はその影響を受けています。すべての条件で `generate` と同じトークン列が得られました。
 
@@ -140,7 +140,7 @@ x86 CPU(AMD EPYC 7313P、4 物理コア)における decode 1 step あたりの�
 `export_onnx_model` は保存済みモデルを ONNX へ変換し、モデルのディレクトリ配下に 2 つのファイルを出力します。
 
 ```python
-from staticlm import export_onnx_model
+from staticlms import export_onnx_model
 
 export_onnx_model('path/to/model')
 ```
@@ -164,7 +164,7 @@ backend 側は 64 位置単位で拡張するバッファにキャッシュを�
 
 2 つの attention bias は行ごとに参照可能な位置を `0`、マスクする位置を負の無限大で表し、キャッシュバッファ用 `(batch, buffer の長さ)` と新規トークン間用 `(batch, 新規トークン数, 新規トークン数)` に分かれています。これにより batch 内の行ごとに履歴長が異なっていても処理できます。`OnnxBackend.logits(input_ids, position_ids, attention_mask)` に新規トークンの `attention_mask`(実トークン `1`、padding `0`)を渡すと、padding 位置もキャッシュ内のスロットを 1 つ使いますが、後続位置からは参照されません。ただし短い畳み込みを持つ LFM2 は行内の全位置を畳み込むため、padding を含むマスクを渡すと `ValueError` になります(長さが異なる行は 1 行ずつ採点してください)。`StaticLMGenerator` は全行の長さが等しいためマスクを渡しません。
 
-投機的デコードの下書き検証やマスクされたブロックの復元など、1 回の呼び出しで複数位置のスコアを計算したい場合は `export_onnx_model('path/to/model', scores='chosen')` で書き出します。既定のグラフに代わって `onnx/model.onnx` に保存されるグラフで、`new_bias` の後ろに採点対象のインデックス `score_positions` `(batch, K)` を受け取り、`(batch, K, V)` のスコアを返す形式です。LFM2 の短い畳み込みも畳み込み済みの全位置 `(batch, 幅, conv_L_cache - 1 + 新規トークン数)` を返すため、backend は任意の位置までの状態をキャッシュに残せます。実行には `OnnxBackend.score(input_ids, position_ids, positions=..., new_bias=..., commit=...)` を使います。`positions` で採点位置を選び、`new_bias` に `(batch, 新規トークン数, 新規トークン数)` のマスクを渡し(既定は causal で、キャッシュに残す既存トークンへは全位置から参照可能)、`commit` で先頭何個の新規トークンをキャッシュに確定させるかを指定してください。`commit=0` ならキャッシュは不変で、確定トークンが破棄トークンを参照する bias は `ValueError` になります。既定の `scores='last'` グラフ(ノードも重みも `scores` 引数導入前と同一)に対して `score` を呼んだ場合は末尾トークンのみ採点でき、LFM2 では新規トークンの全件確定または全件破棄のみ指定できます(それ以外は `ValueError`)。`logits`、`StaticLMGenerator`、`staticlm serve`(`--continuous_batching` の有無を問わず)、および `export_dynamic_quantized_onnx_model` はどちらのグラフにも対応しています。
+投機的デコードの下書き検証やマスクされたブロックの復元など、1 回の呼び出しで複数位置のスコアを計算したい場合は `export_onnx_model('path/to/model', scores='chosen')` で書き出します。既定のグラフに代わって `onnx/model.onnx` に保存されるグラフで、`new_bias` の後ろに採点対象のインデックス `score_positions` `(batch, K)` を受け取り、`(batch, K, V)` のスコアを返す形式です。LFM2 の短い畳み込みも畳み込み済みの全位置 `(batch, 幅, conv_L_cache - 1 + 新規トークン数)` を返すため、backend は任意の位置までの状態をキャッシュに残せます。実行には `OnnxBackend.score(input_ids, position_ids, positions=..., new_bias=..., commit=...)` を使います。`positions` で採点位置を選び、`new_bias` に `(batch, 新規トークン数, 新規トークン数)` のマスクを渡し(既定は causal で、キャッシュに残す既存トークンへは全位置から参照可能)、`commit` で先頭何個の新規トークンをキャッシュに確定させるかを指定してください。`commit=0` ならキャッシュは不変で、確定トークンが破棄トークンを参照する bias は `ValueError` になります。既定の `scores='last'` グラフ(ノードも重みも `scores` 引数導入前と同一)に対して `score` を呼んだ場合は末尾トークンのみ採点でき、LFM2 では新規トークンの全件確定または全件破棄のみ指定できます(それ以外は `ValueError`)。`logits`、`StaticLMGenerator`、`staticlms serve`(`--continuous_batching` の有無を問わず)、および `export_dynamic_quantized_onnx_model` はどちらのグラフにも対応しています。
 
 旧形式(形式 1)と現在の形式 2 を AMD EPYC 7313P の 4 CPU(交互に 3 ラウンド計測した中央値)で比較しました。前出の学習済み 4 層 GPT-2 では文脈長 448〜510 トークンでの decode step が 13〜24% 短縮され、文脈長 1〜64 トークンでの変化は -8%〜+6% と実行ごとのばらつき内でした。prompt 16 トークンから 256 トークンを生成した際の 1 トークンあたり時間は、出力層 int8 では 1 スレッドで 0.879 → 0.803 ms・4 スレッドで 0.656 → 0.531 ms、float32 では 1.761 → 1.642 ms・1.101 → 0.987 ms です。6 層モデルでも int8 で 1.283 → 1.173 ms・1.043 → 0.870 ms、float32 で 2.104 → 2.065 ms・1.461 → 1.313 ms となり、greedy 生成のトークン列は float32・int8 ともに両形式で一致しました。
 
@@ -192,7 +192,7 @@ backend 側は 64 位置単位で拡張するバッファにキャッシュを�
 - `weights.bin`: 4 つのグラフで共有する重みファイルです。同一内容のテンソルを 4,096 バイト境界に揃えて 1 回だけ書き込むため、合計サイズがグラフ 1 つ分程度に収まり、ONNX Runtime がコピーなしでメモリマップできます。
 - `export_config.json`: 形式 `'recurrent-1'`、各パッケージのバージョン、および `model.safetensors` と上記全ファイルの SHA-256 を記録します。
 
-`StaticLMGenerator.from_pretrained(path, backend='onnx')` はこのモデルを `RecurrentOnnxBackend` で実行します。prompt を 64 トークン・16 トークンのチャンク、残りを `body_step.onnx` の 1 トークン処理の順に進め、prompt の末尾トークンと各新規トークンを読むのは `step.onnx` です。書き出し時には全グラフを通る複数の prompt でモデルの `forward` とスコアを比較し、最大スコアの `1e-3` 倍を超える差があればファイルを残さず `ValueError` にします。読み込み時にも全ファイルの SHA-256 を検証する仕組みです。RWKV-7 では `scores='last'` のみ書き出し可能で、`staticlm serve --continuous_batching` には非対応、`quantize` は `'output'` のみ指定できます(`export_dynamic_quantized_onnx_model(path, layers='output')` が `*_qint8_output.onnx` と `weights_qint8_output.bin` を出力します)。
+`StaticLMGenerator.from_pretrained(path, backend='onnx')` はこのモデルを `RecurrentOnnxBackend` で実行します。prompt を 64 トークン・16 トークンのチャンク、残りを `body_step.onnx` の 1 トークン処理の順に進め、prompt の末尾トークンと各新規トークンを読むのは `step.onnx` です。書き出し時には全グラフを通る複数の prompt でモデルの `forward` とスコアを比較し、最大スコアの `1e-3` 倍を超える差があればファイルを残さず `ValueError` にします。読み込み時にも全ファイルの SHA-256 を検証する仕組みです。RWKV-7 では `scores='last'` のみ書き出し可能で、`staticlms serve --continuous_batching` には非対応、`quantize` は `'output'` のみ指定できます(`export_dynamic_quantized_onnx_model(path, layers='output')` が `*_qint8_output.onnx` と `weights_qint8_output.bin` を出力します)。
 
 ## int8 への量子化
 
@@ -204,7 +204,7 @@ ONNX Runtime の動的量子化(`onnxruntime.quantization.quantize_dynamic`)を�
 どちらのモードでも埋め込み表自体は float32 のまま残します(下の計測条件で埋め込み表だけを量子化しても、`learned` の 1 スレッド実行時間は 1.73 ms 対 1.70 ms でほぼ変わりませんでした)。`export_dynamic_quantized_onnx_model` はモデルのディレクトリに `onnx/model.onnx` がなければ先に書き出してから量子化ファイルを保存します。
 
 ```python
-from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model
+from staticlms import StaticLMGenerator, export_dynamic_quantized_onnx_model
 
 export_dynamic_quantized_onnx_model('path/to/model')  # onnx/model_qint8_output.onnx を書く
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', model_kwargs={'quantize': 'output'})
@@ -237,7 +237,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 したがって量子化ファイルを採用する前には、後掲のコードで手元のモデルの loss 変化を必ず計測してください。モデル依存性の大きい `'linear'` はもちろん、既定の `'output'` でも上の 2 モデルで +0.045・+0.058 の増加が見られたため事前確認を推奨します。
 
-また ONNX Runtime の動的量子化は batch を含む入力テンソル全体の活性化値に対して 1 つの scale を求めるため、何件のテキストをまとめて採点するかによっても loss が変化します。上の表はすべて batch サイズ 20 での値です。単一テキスト生成と同じ 1 ブロックずつ(batch 1)で同じ 10 モデルを計測した結果を下に示します。AMD EPYC 7313P・`num_threads` 4・同じ 100 ブロックで `staticlm eval --backend onnx --quantize ... --per_device_eval_batch_size 1` と `20` を比較しており、float の graph は両 batch サイズとも PyTorch と一致しました。
+また ONNX Runtime の動的量子化は batch を含む入力テンソル全体の活性化値に対して 1 つの scale を求めるため、何件のテキストをまとめて採点するかによっても loss が変化します。上の表はすべて batch サイズ 20 での値です。単一テキスト生成と同じ 1 ブロックずつ(batch 1)で同じ 10 モデルを計測した結果を下に示します。AMD EPYC 7313P・`num_threads` 4・同じ 100 ブロックで `staticlms eval --backend onnx --quantize ... --per_device_eval_batch_size 1` と `20` を比較しており、float の graph は両 batch サイズとも PyTorch と一致しました。
 
 | モデル | `'output'`、batch 1 | `'output'`、batch 20 | `'linear'`、batch 1 | `'linear'`、batch 20 |
 |---|---|---|---|---|
@@ -261,7 +261,7 @@ held-out テキストを使って float32 と各量子化ファイルの交差�
 ```python
 import numpy as np
 
-from staticlm import StaticLMGenerator
+from staticlms import StaticLMGenerator
 
 
 def cross_entropy(path: str, quantize: str | None, blocks: list[np.ndarray]) -> float:
@@ -281,7 +281,7 @@ from pathlib import Path
 
 from transformers import AutoTokenizer
 
-from staticlm import export_dynamic_quantized_onnx_model
+from staticlms import export_dynamic_quantized_onnx_model
 
 # 学習に使っていない held-out のテキスト。512 トークンの block が 100 個以上あれば比較が安定します。
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
@@ -316,7 +316,7 @@ generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', m
 
 ## スレッド数
 
-`onnx` backend は既定で、「4」と「プロセスが使用可能な CPU 数(Linux のように CPU affinity が取得できる環境ではその数、それ以外では全論理 CPU 数)」の小さい方を ONNX Runtime のスレッド数に設定します。一方 `num_threads=0` で選ばれる ONNX Runtime 自身の既定は、マシンの物理コア数だけスレッドを起動して各コアへ固定する動作です。Slurm ジョブや CPU セットを絞ったコンテナ、`taskset` 配下のように一部の CPU しか使えない環境では、この既定動作は極端に遅くなり、固定に失敗したスレッドごとに `pthread_setaffinity_np failed` が出力されます。正のスレッド数を指定した場合はスレッド固定を行いません。なお `session_options` を渡した場合は StaticLM 側でスレッド数を設定しないため、そのままだと ONNX Runtime 自身の既定動作になって上の速度低下を招きます。`session_options` に `intra_op_num_threads` を設定してください。
+`onnx` backend は既定で、「4」と「プロセスが使用可能な CPU 数(Linux のように CPU affinity が取得できる環境ではその数、それ以外では全論理 CPU 数)」の小さい方を ONNX Runtime のスレッド数に設定します。一方 `num_threads=0` で選ばれる ONNX Runtime 自身の既定は、マシンの物理コア数だけスレッドを起動して各コアへ固定する動作です。Slurm ジョブや CPU セットを絞ったコンテナ、`taskset` 配下のように一部の CPU しか使えない環境では、この既定動作は極端に遅くなり、固定に失敗したスレッドごとに `pthread_setaffinity_np failed` が出力されます。正のスレッド数を指定した場合はスレッド固定を行いません。なお `session_options` を渡した場合は StaticLMs 側でスレッド数を設定しないため、そのままだと ONNX Runtime 自身の既定動作になって上の速度低下を招きます。`session_options` に `intra_op_num_threads` を設定してください。
 
 float32 の学習済み重みを使い、batch 1・prompt 16 トークン・新規生成 256 トークンで計測した decode 1 step の時間(ms)です。onnxruntime 1.32.0・呼び出し側でのスレッド固定なしの 5 回中央値で、AMD の行のみ 2 ランの範囲を示します。
 
@@ -333,10 +333,10 @@ float32 の学習済み重みを使い、batch 1・prompt 16 トークン・新�
 
 ## コマンドラインで backend を測る
 
-`staticlm eval --backend` を使うと、実際の生成と同じキャッシュ付き 1 トークン逐次処理で held-out ブロックの交差エントロピーと decode 1 step の時間を計測できます。
+`staticlms eval --backend` を使うと、実際の生成と同じキャッシュ付き 1 トークン逐次処理で held-out ブロックの交差エントロピーと decode 1 step の時間を計測できます。
 
 ```bash
-staticlm eval --model_name_or_path outputs/causal_lm --output_file eval.json --validation_file dev.parquet \
+staticlms eval --model_name_or_path outputs/causal_lm --output_file eval.json --validation_file dev.parquet \
     --backend onnx --num_threads 4 --quantize output --per_device_eval_batch_size 1 --max_eval_samples 100
 ```
 

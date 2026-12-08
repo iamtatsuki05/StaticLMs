@@ -19,10 +19,10 @@ from transformers import (
     default_data_collator,
 )
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
-from staticlm.cli.arguments import DataTrainingArguments
-from staticlm.data import DataArguments, load_raw_dataset, tokenize_into_blocks
-from staticlm.data_collator import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms.cli.arguments import DataTrainingArguments
+from staticlms.data import DataArguments, load_raw_dataset, tokenize_into_blocks
+from staticlms.data_collator import (
     BlockMaskedLMCollator,
     PackedCausalLMCollator,
     PackedMaskedLMCollator,
@@ -133,7 +133,7 @@ def test_packing_logs_the_tokens_cut_off(
     write_text(tmp_path / 'valid.txt', [[5] * 4, [6] * 10])  # 6 and 12 tokens with [CLS] and [SEP]
     args = DataArguments(validation_file=str(tmp_path / 'valid.txt'), packing=True, packing_strategy='bfd')
 
-    with caplog.at_level(logging.INFO, logger='staticlm'):
+    with caplog.at_level(logging.INFO, logger='staticlms'):
         _rows(args, tokenizer, 8)
 
     assert 'packed 2 documents (18 tokens) into 2 rows of at most 8 tokens' in caplog.text
@@ -189,7 +189,7 @@ def _no_trl(name: str) -> str:
 def test_packing_needs_a_recent_trl(monkeypatch: pytest.MonkeyPatch, installed: Any, message: str) -> None:
     monkeypatch.setattr(importlib.metadata, 'version', installed)
     with pytest.raises(
-        ImportError, match=r"^packing needs trl>=1\.19\.0: pip install 'staticlm\[packing\]'$"
+        ImportError, match=r"^packing needs trl>=1\.19\.0: pip install 'staticlms\[packing\]'$"
     ) as raised:
         DataArguments(validation_file='valid.txt', packing=True)
     # What was found stays in the chained error.

@@ -1,7 +1,7 @@
 # Evaluate continuation quality on the first 256 validation blocks of WikiText-103: generate 64 tokens from each
 # 256-token prefix at each temperature and score the continuations with an external language model, such as an
 # 8-layer baseline trained with:
-#   staticlm train examples/config/train/lm_baseline.yaml --text_config_overrides n_layer=8 \
+#   staticlms train examples/config/train/lm_baseline.yaml --text_config_overrides n_layer=8 \
 #       --output_dir outputs/lm_baseline_l8
 model_name_or_path: outputs/lm_static
 dataset_name: Salesforce/wikitext

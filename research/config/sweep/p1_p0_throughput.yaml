@@ -2,7 +2,7 @@
 # the extrapolated ones of the compute plan. StaticLM input (static_small), GPT-2 body with head dimension 64, the
 # grid's recipe: batch 128 x 512, AdamW (0.9, 0.95), cosine to 10% of the peak, warmup 20% of the run (60 steps),
 # the per-size learning rate 3e-3 x (N_trainable / 12.85M)^-0.36. Paths are relative to the run root.
-# python -m staticlm_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
+# python -m staticlms_research.sweep expand research/config/sweep/p1_p0_throughput.yaml
 name: p0
 group: p1-pilot
 entry: research

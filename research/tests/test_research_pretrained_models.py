@@ -1,4 +1,4 @@
-"""Behaviour of the research models that every staticlm model shares: a static table that stays frozen through saving,
+"""Behaviour of the research models that every staticlms model shares: a static table that stays frozen through saving,
 loading and training."""
 
 from collections.abc import Callable
@@ -8,7 +8,7 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM
 
-from staticlm_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
+from staticlms_research import ReScanConfig, ReScanDecoder, SpanLM, SpanLMConfig
 
 V, D = 11, 4
 

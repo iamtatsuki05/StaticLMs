@@ -1,5 +1,5 @@
 """Export, check and time the CPU decode step of saved `StaticLMForCausalLM` models side by side: mixer bodies
-(`staticlm.models.mixer_body`) through `MixerStep`, and the bodies staticlm exports itself (GPT-2, Llama, LFM2)
+(`staticlms.models.mixer_body`) through `MixerStep`, and the bodies staticlms exports itself (GPT-2, Llama, LFM2)
 through `export_onnx_model` and its `OnnxBackend`, so that the round-2 candidates and their references are timed in
 one process, on one machine, by one loop.
 
@@ -10,14 +10,14 @@ For each model, into a temporary directory (the run directories are only read):
 
 1. Exports the step in float32, and a copy whose output layer's matrix is int8 (`quantize_dynamic` of that one node
    for a mixer body, as `recurrent_step_onnx.py` does; `export_dynamic_quantized_onnx_model(layers='output')` for a
-   staticlm export, which also checks its graph against the model).
+   staticlms export, which also checks its graph against the model).
 2. Mixer bodies: checks the float graph, fed one token at a time over the first `--check_blocks` dev blocks of 512
-   (cut as `staticlm eval` cuts them), against the PyTorch model on whole blocks; exits 1 above 1e-4 in CE. The int8
+   (cut as `staticlms eval` cuts them), against the PyTorch model on whole blocks; exits 1 above 1e-4 in CE. The int8
    graph's CE is printed beside it, each block scored alone as a single request decodes (dynamic quantization scales
    a layer's input over the whole batch).
 3. Times one 512-token text (the first of the data with 512 tokens, no special tokens) one token at a time from the
-   initial state, a step as `staticlm_research.step_time` defines it: one call of the runner (`MixerRunner.logits` or
-   staticlm's `OnnxBackend.logits`), its cache bookkeeping included. The models are interleaved: every round runs one
+   initial state, a step as `staticlms_research.step_time` defines it: one call of the runner (`MixerRunner.logits` or
+   staticlms' `OnnxBackend.logits`), its cache bookkeeping included. The models are interleaved: every round runs one
    pass of every model, graph and thread count, in an order reversed every round, so that a change of the node's load
    reaches all of them alike; the first round warms up. Reported per model, graph and thread count, with the
    definition and the protocol (`step_time.CONDITIONS`, `reps`): the
@@ -39,16 +39,16 @@ import pyarrow.parquet as pq
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
 
-import staticlm_research  # noqa: F401 (registers the research bodies)
-from staticlm import StaticLMForCausalLM
-from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
-from staticlm.models.mixer_body import MixerBody, MixerStep
-from staticlm_research import input_variants
-from staticlm_research.analyses import export_graphs, graph_file
-from staticlm_research.onnx_step import BLOCK, RANGES, dev_blocks, node_count
-from staticlm_research.onnx_step import ort_session as session
-from staticlm_research.onnx_step import quantize_output_onnx as quantize_output
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
+import staticlms_research  # noqa: F401 (registers the research bodies)
+from staticlms import StaticLMForCausalLM
+from staticlms.backend.onnx import ONNX_OPSET, OnnxBackend
+from staticlms.models.mixer_body import MixerBody, MixerStep
+from staticlms_research import input_variants
+from staticlms_research.analyses import export_graphs, graph_file
+from staticlms_research.onnx_step import BLOCK, RANGES, dev_blocks, node_count
+from staticlms_research.onnx_step import ort_session as session
+from staticlms_research.onnx_step import quantize_output_onnx as quantize_output
+from staticlms_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
 
 def ranges(length: int) -> dict[str, tuple[int, int]]:
@@ -65,7 +65,7 @@ def ranges(length: int) -> dict[str, tuple[int, int]]:
 
 TOLERANCE = 1e-4
 CACHE_CHUNK = 64
-"""Cache buffers grow by this many positions, as staticlm's `OnnxBackend` grows them."""
+"""Cache buffers grow by this many positions, as staticlms' `OnnxBackend` grows them."""
 
 
 def export_step(step: MixerStep, path: Path) -> None:
@@ -167,9 +167,9 @@ def timing_ids(tokenizer: PreTrainedTokenizerBase, texts: list[str], length: int
     raise ValueError(f'no text holds {length} tokens')
 
 
-def one_pass(runner: Any, ids: np.ndarray, staticlm_backend: bool) -> list[float]:
+def one_pass(runner: Any, ids: np.ndarray, staticlms_backend: bool) -> list[float]:
     """The time of each step over `ids`, decoded from the initial state (`step_time.decode_pass`)."""
-    if staticlm_backend:
+    if staticlms_backend:
         return decode_pass(runner.reset, runner.logits, ids)
     return decode_pass(runner.reset, lambda tokens, _: runner.logits(tokens), ids)
 

@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from staticlm.cli.train import build_trainer
+from staticlms.cli.train import build_trainer
 from tests.cli.conftest import Parse
 
 TRACKING_VARIABLES = (
@@ -68,7 +68,7 @@ def test_wandb_offline_run_gets_settings_and_metrics(
     for name, value in {
         'WANDB_MODE': 'offline',
         'WANDB_DIR': str(out),
-        'WANDB_PROJECT': 'staticlm-test',
+        'WANDB_PROJECT': 'staticlms-test',
         'WANDB_RUN_GROUP': 'tiny',
         'WANDB_TAGS': 'a,b',
     }.items():
@@ -78,7 +78,7 @@ def test_wandb_offline_run_gets_settings_and_metrics(
         run = wandb.run
         assert run is not None
         assert (run.project, run.group, tuple(run.tags), run.name) == (
-            'staticlm-test',
+            'staticlms-test',
             'tiny',
             ('a', 'b'),
             'tiny',

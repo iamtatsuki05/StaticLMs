@@ -13,13 +13,13 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM, DynamicCache
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from staticlm_research import input_variants
-from staticlm_research.export import parameters_by_part
-from staticlm_research.input_variants import NgramInput, ngram_ids
-from staticlm_research.loop_body import LlamaLoopModel, unrolled
-from staticlm_research.scaling import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms_research import input_variants
+from staticlms_research.export import parameters_by_part
+from staticlms_research.input_variants import NgramInput, ngram_ids
+from staticlms_research.loop_body import LlamaLoopModel, unrolled
+from staticlms_research.scaling import (
     ABLATION_FAMILIES,
     ARCH3_FAMILIES,
     FAMILIES,
@@ -28,8 +28,8 @@ from staticlm_research.scaling import (
     Recipe,
     arch3_grid,
 )
-from staticlm_research.sweep import expand
-from staticlm_research.train import parse_arguments, train
+from staticlms_research.sweep import expand
+from staticlms_research.train import parse_arguments, train
 from tests.text_data import FIRST_WORD_ID
 
 V, D, H = 40, 8, 32
@@ -214,7 +214,7 @@ def test_the_loop_shares_the_layers_of_the_llama_body() -> None:
     assert looped.num_parameters() == plain.num_parameters()
     assert [name for name, _ in looped.named_parameters()] == [name for name, _ in plain.named_parameters()]
     plain_view = unrolled(looped)
-    # staticlm's ONNX export takes it as the Llama body it exports.
+    # staticlms' ONNX export takes it as the Llama body it exports.
     assert plain_view.config.get_text_config().model_type == 'llama'
     assert plain_view.config.get_text_config().num_hidden_layers == 4
     view = plain_view.model.text_model
@@ -297,7 +297,7 @@ def step_tool() -> ModuleType:
 def test_the_looped_steps_graph_holds_each_weight_once_and_decodes_as_the_model(
     step_tool: ModuleType, tmp_path: Path
 ) -> None:
-    from staticlm.backend.onnx import _export
+    from staticlms.backend.onnx import _export
 
     looped, plain = _model(model_type='llama_loop', num_loops=2), _model()
     path = _export(unrolled(looped), tmp_path / 'looped', None)

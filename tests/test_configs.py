@@ -7,11 +7,11 @@ import torch
 import yaml
 from transformers import SchedulerType
 
-from staticlm import StaticLMForMaskedLM
-from staticlm.cli.arguments import parse_arguments, parse_eval_arguments
-from staticlm.cli.train import build_model
-from staticlm.static_table import StaticModelFile
-from staticlm.training_args import REPLACING_SECTIONS, load_deepspeed_config
+from staticlms import StaticLMForMaskedLM
+from staticlms.cli.arguments import parse_arguments, parse_eval_arguments
+from staticlms.cli.train import build_model
+from staticlms.static_table import StaticModelFile
+from staticlms.training_args import REPLACING_SECTIONS, load_deepspeed_config
 from tests.config_files import write_config
 
 CONFIG_DIR = Path(__file__).parents[1] / 'examples' / 'config'
@@ -25,7 +25,7 @@ def test_train_configs_build_their_model(path: Path, monkeypatch: pytest.MonkeyP
     assert arguments.training_args.include_num_input_tokens_seen == 'no'
     assert arguments.training_args.logging_nan_inf_filter is False
     monkeypatch.chdir(CONFIG_DIR.parents[1])  # config_name is relative to the repository root
-    modeling = 'staticlm.models.static_lm.modeling_static_lm'
+    modeling = 'staticlms.models.static_lm.modeling_static_lm'
     (tmp_path / 'model.safetensors').touch()
     file = StaticModelFile(tmp_path / 'model.safetensors', 'org/model', 'a' * 40)
     monkeypatch.setattr(f'{modeling}.static_model_file', lambda *args: file)

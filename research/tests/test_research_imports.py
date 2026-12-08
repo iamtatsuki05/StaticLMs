@@ -7,7 +7,7 @@ RESEARCH_DIR = Path(__file__).parents[1]
 
 
 def _run(code: str) -> str:
-    # A separate process: the imports must not be those of an earlier test. staticlm_research is not installed, so
+    # A separate process: the imports must not be those of an earlier test. staticlms_research is not installed, so
     # the process reads it from research/ as pytest's pythonpath does.
     env = {
         **os.environ,
@@ -17,9 +17,9 @@ def _run(code: str) -> str:
     return run.stdout.strip()
 
 
-def test_importing_staticlm_research_registers_its_models_with_the_auto_classes() -> None:
+def test_importing_staticlms_research_registers_its_models_with_the_auto_classes() -> None:
     code = (
-        'import staticlm_research\n'
+        'import staticlms_research\n'
         'from transformers import AutoConfig, AutoModelForCausalLM\n'
         'from transformers.models.auto.configuration_auto import CONFIG_MAPPING\n'
         "print(*(name in CONFIG_MAPPING for name in ('rescan', 'span_lm')))\n"
@@ -29,9 +29,9 @@ def test_importing_staticlm_research_registers_its_models_with_the_auto_classes(
     assert _run(code).split('\n') == ['True True', 'ReScanDecoder']
 
 
-def test_importing_staticlm_research_leaves_logging_unconfigured() -> None:
+def test_importing_staticlms_research_leaves_logging_unconfigured() -> None:
     code = (
-        'import logging, staticlm_research, staticlm_research.train, staticlm_research.evaluate; '
+        'import logging, staticlms_research, staticlms_research.train, staticlms_research.evaluate; '
         'print(len(logging.getLogger().handlers))'
     )
     assert _run(code) == '0'

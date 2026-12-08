@@ -1,9 +1,9 @@
-"""sentence-transformers and model2vec read what staticlm saves.
+"""sentence-transformers and model2vec read what staticlms saves.
 
 sentence-transformers loads a masked language model's body through transformers' `AutoModel`, which knows
-`model_type: static_lm` only after `import staticlm`. Without it, loading fails with transformers' `ValueError`
+`model_type: static_lm` only after `import staticlms`. Without it, loading fails with transformers' `ValueError`
 ("model type `static_lm` but Transformers does not recognize this architecture"); there is no `trust_remote_code`
-route, since staticlm saves no `auto_map`.
+route, since staticlms saves no `auto_map`.
 """
 
 import os
@@ -44,17 +44,17 @@ def test_a_saved_masked_model_is_a_sentence_transformers_encoder_that_saves_and_
     np.testing.assert_array_equal(reloaded, embeddings)
 
 
-def test_sentence_transformers_knows_the_architecture_after_import_staticlm(tmp_path: Path) -> None:
+def test_sentence_transformers_knows_the_architecture_after_import_staticlms(tmp_path: Path) -> None:
     make_model('bert', 'static_small').save_pretrained(tmp_path)
     tokenizer().save_pretrained(tmp_path)
-    # A new process, as this one has imported staticlm already.
+    # A new process, as this one has imported staticlms already.
     code = (
         'from sentence_transformers import SentenceTransformer\n'
         'try:\n'
         f"    SentenceTransformer({str(tmp_path)!r}, device='cpu')\n"
         'except ValueError as error:\n'
         "    print('refused' if 'static_lm' in str(error) else error)\n"
-        'import staticlm\n'
+        'import staticlms\n'
         f"print(*SentenceTransformer({str(tmp_path)!r}, device='cpu').encode({SENTENCES!r}).shape)\n"
     )
     env = os.environ | {'HF_HUB_OFFLINE': '1'}

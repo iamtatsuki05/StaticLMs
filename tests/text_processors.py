@@ -1,4 +1,4 @@
-"""Text processors for the tests, importable as `tests.text_processors:<name>`, as `staticlm serve` imports them."""
+"""Text processors for the tests, importable as `tests.text_processors:<name>`, as `staticlms serve` imports them."""
 
 NOT_A_FUNCTION = 1
 

@@ -11,7 +11,7 @@ from huggingface_hub.file_download import HfFileMetadata
 from model2vec import StaticModel
 from safetensors.numpy import save_file
 
-from staticlm.static_table import load_static_table, read_static_table, static_model_file
+from staticlms.static_table import load_static_table, read_static_table, static_model_file
 from tests.text_data import FIRST_WORD_ID, save_tokenizer
 
 
@@ -102,7 +102,7 @@ def test_random_seed_replaces_values_but_keeps_shape(tmp_path: Path) -> None:
 
 def test_table_source_is_gone() -> None:
     with pytest.raises(ImportError, match="cannot import name 'TableSource'"):
-        from staticlm import TableSource  # type: ignore[attr-defined]  # noqa: F401
+        from staticlms import TableSource  # type: ignore[attr-defined]  # noqa: F401
 
 
 COMMIT = 'e' * 40

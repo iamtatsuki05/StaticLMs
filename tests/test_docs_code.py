@@ -3,12 +3,12 @@
 Each English page's Python blocks run in order as one script, as a reader runs them, in a new process in a temporary
 directory, offline, on a tiny local model2vec model in place of the Hub model they name. The paths a page reads as the
 output of an earlier training run (`outputs/lm_baseline`, ...) hold untrained models of the same kind, written by
-`STAND_INS`; `REWRITES` replaces the downloads of a block with local files. Every `staticlm train` and
-`staticlm eval` line of a shell block goes through the command's own argument parsing, config file included, without
-training, and so does every `staticlm serve` line, without serving; `staticlm schema` lines print their schema. A block or line that cannot run here is listed in `SKIPPED`,
+`STAND_INS`; `REWRITES` replaces the downloads of a block with local files. Every `staticlms train` and
+`staticlms eval` line of a shell block goes through the command's own argument parsing, config file included, without
+training, and so does every `staticlms serve` line, without serving; `staticlms schema` lines print their schema. A block or line that cannot run here is listed in `SKIPPED`,
 with the reason, and shows in the report as a skip.
 
-The checks fail closed: a fence whose info string is not in `INFO_STRINGS`, a shell line that names staticlm but is
+The checks fail closed: a fence whose info string is not in `INFO_STRINGS`, a shell line that names staticlms but is
 neither a command checked here nor in `OTHER_LINES`, and a page outside api/ without its Japanese twin are failures,
 so that code in a new form cannot pass unrun.
 """
@@ -28,8 +28,8 @@ import numpy as np
 import pytest
 from safetensors.numpy import save_file
 
-from staticlm.cli import main
-from staticlm.cli.arguments import (
+from staticlms.cli import main
+from staticlms.cli.arguments import (
     parse_arguments,
     parse_eval_arguments,
     parse_serve_arguments,
@@ -51,12 +51,12 @@ INFO_STRINGS = {*CODE, '', '{toctree}', '{eval-rst}'}
 """Every info string a fence of the docs may have. Another one (`py`, `sh`, `{code-block} python`, ...) is a
 failure until this test runs or compares such blocks."""
 OTHER_LINES = re.compile(r'(pip install|git clone|cd|export [A-Z_]+=\S*)(\s|$)')
-"""Shell lines that name staticlm without running its command: installing, cloning, setting a variable."""
+"""Shell lines that name staticlms without running its command: installing, cloning, setting a variable."""
 
 SKIPPED = {
-    ('quickstart.md', 'staticlm train path/to/train.yaml'): 'a placeholder for the reader’s own config file',
-    ('guides/configuration.md', 'staticlm train [CONFIG] [--flag value ...]'): 'the syntax of the command',
-    ('guides/distributed.md', 'staticlm train path/to/tensor_parallel.yaml'): (
+    ('quickstart.md', 'staticlms train path/to/train.yaml'): 'a placeholder for the reader’s own config file',
+    ('guides/configuration.md', 'staticlms train [CONFIG] [--flag value ...]'): 'the syntax of the command',
+    ('guides/distributed.md', 'staticlms train path/to/tensor_parallel.yaml'): (
         'a placeholder for the reader’s own config, with a llama or lfm2 model and parallelism_config'
     ),
     ('guides/distributed.md', '--deepspeed examples/config/train/ds_config/ds_zero1.json'): (
@@ -66,8 +66,8 @@ SKIPPED = {
     ('guides/extending.md', "INPUT_EMBEDDINGS['mine']"): 'MyInput stands for a module of the reader',
     ('guides/extending.md', "OUTPUT_EMBEDDINGS['scaled']"): 'ScaledOutput stands for a module of the reader',
     ('guides/extending.md', "GENERATION_BACKENDS['openvino']"): 'OpenVINOBackend stands for a class of the reader',
-    ('guides/serving.md', '--postprocess staticlm.truecasing:restore_case'): 'needs the truecase extra',
-    ('guides/generation.md', 'from staticlm.truecasing import restore_case'): 'needs the truecase extra',
+    ('guides/serving.md', '--postprocess staticlms.truecasing:restore_case'): 'needs the truecase extra',
+    ('guides/generation.md', 'from staticlms.truecasing import restore_case'): 'needs the truecase extra',
     ('guides/serving.md', '--preprocess my_processors:as_question'): (
         'imports my_processors, a module of the reader that the page shows but does not write'
     ),
@@ -106,23 +106,23 @@ def without_comments(language: str, code: str) -> str:
 
 
 def command_lines(code: str) -> list[list[str]]:
-    """The `staticlm ...` commands of a shell block, as argv after `staticlm`, also when a launcher runs them."""
+    """The `staticlms ...` commands of a shell block, as argv after `staticlms`, also when a launcher runs them."""
     commands = []
     for line in shell_lines(code):
         words = shlex.split(line, comments=True)
-        if words and (words[0] == 'staticlm' or words[0] in ('torchrun', 'accelerate')) and 'staticlm' in words:
-            commands.append(words[words.index('staticlm') + 1 :])
+        if words and (words[0] == 'staticlms' or words[0] in ('torchrun', 'accelerate')) and 'staticlms' in words:
+            commands.append(words[words.index('staticlms') + 1 :])
     return commands
 
 
 def unchecked_lines(code: str) -> list[str]:
-    """The lines of a shell block that name staticlm but are neither a command `command_lines` returns nor one of
-    `OTHER_LINES`, such as `uv run staticlm ...` or `python -m staticlm ...`."""
+    """The lines of a shell block that name staticlms but are neither a command `command_lines` returns nor one of
+    `OTHER_LINES`, such as `uv run staticlms ...` or `python -m staticlms ...`."""
     lines = []
     for line in shell_lines(code):
         words = shlex.split(line, comments=True)
-        named = any('staticlm' in word for word in words)
-        checked = words[:1] == ['staticlm'] or (words[:1] in (['torchrun'], ['accelerate']) and 'staticlm' in words)
+        named = any('staticlms' in word for word in words)
+        checked = words[:1] == ['staticlms'] or (words[:1] in (['torchrun'], ['accelerate']) and 'staticlms' in words)
         if named and not checked and not OTHER_LINES.match(' '.join(words)):
             lines.append(line)
     return lines
@@ -139,11 +139,11 @@ def tiny_static_model(directory: Path) -> None:
 def causal_model(static_model: Path, directory: Path) -> None:
     from transformers import AutoTokenizer
 
-    from staticlm import StaticLMForCausalLM
+    from staticlms import StaticLMForCausalLM
 
     model = StaticLMForCausalLM.from_model2vec(str(static_model), text_config=SMALL_GPT2)
     tokenizer = AutoTokenizer.from_pretrained(static_model)
-    # As staticlm train records it for texts that began with [CLS], as the pages' trained models did.
+    # As staticlms train records it for texts that began with [CLS], as the pages' trained models did.
     model.config.text_start_token_id = tokenizer.cls_token_id
     model.save_pretrained(directory)
     tokenizer.save_pretrained(directory)
@@ -152,7 +152,7 @@ def causal_model(static_model: Path, directory: Path) -> None:
 def masked_model(static_model: Path, directory: Path) -> None:
     from transformers import AutoTokenizer
 
-    from staticlm import StaticLMForMaskedLM
+    from staticlms import StaticLMForMaskedLM
 
     bert = {
         'model_type': 'bert',
@@ -169,7 +169,7 @@ def masked_model(static_model: Path, directory: Path) -> None:
 
 
 def exported_causal_model(static_model: Path, directory: Path) -> None:
-    from staticlm import export_onnx_model
+    from staticlms import export_onnx_model
 
     causal_model(static_model, directory)
     export_onnx_model(str(directory))  # the page loads the onnx backend before it shows the export
@@ -201,7 +201,7 @@ REWRITES = {
     },
     'conceptual/architecture.md': {
         'config = StaticLMConfig.from_dict(static.config': (
-            'from staticlm import StaticLMConfig, StaticLMForCausalLM\n'
+            'from staticlms import StaticLMConfig, StaticLMForCausalLM\n'
             f"static = StaticLMForCausalLM.from_model2vec({HUB_MODEL!r}, input_embedding='static')\n"
             'config = StaticLMConfig.from_dict(static.config'
         ),
@@ -260,10 +260,10 @@ COMMANDS = [
 
 
 @pytest.mark.parametrize(('page', 'argv'), COMMANDS, ids=[f'{page}: {" ".join(argv)}' for page, argv in COMMANDS])
-def test_the_staticlm_command_lines_parse(
+def test_the_staticlms_command_lines_parse(
     page: str, argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    reason = skip_reason(page, ' '.join(['staticlm', *argv]))
+    reason = skip_reason(page, ' '.join(['staticlms', *argv]))
     if reason is not None:
         pytest.skip(reason)
     monkeypatch.chdir(REPOSITORY)  # the commands name examples/config/... from the repository root
@@ -305,7 +305,7 @@ def test_every_fence_is_one_this_test_reads() -> None:
     assert not unknown, f'fences this test neither runs nor compares: {unknown}'
 
 
-def test_every_shell_line_that_names_staticlm_is_checked() -> None:
+def test_every_shell_line_that_names_staticlms_is_checked() -> None:
     unchecked = [
         f'docs/en/{page}: {line}'
         for page in PAGES
@@ -313,4 +313,4 @@ def test_every_shell_line_that_names_staticlm_is_checked() -> None:
         if language == 'bash'
         for line in unchecked_lines(code)
     ]
-    assert not unchecked, f'shell lines that name staticlm and are not checked: {unchecked}'
+    assert not unchecked, f'shell lines that name staticlms and are not checked: {unchecked}'

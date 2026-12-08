@@ -1,4 +1,4 @@
-"""The test bound and the continuation bound of `staticlm_research.block_likelihood`."""
+"""The test bound and the continuation bound of `staticlms_research.block_likelihood`."""
 
 import itertools
 import json
@@ -13,9 +13,9 @@ import torch
 import torch.nn.functional as F
 from datasets import Dataset
 
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.block_diffusion import weighted_loss
-from staticlm_research.block_likelihood import (
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMConfig, StaticLMForCausalLM
+from staticlms_research.block_diffusion import weighted_loss
+from staticlms_research.block_likelihood import (
     block_diffusion_spec,
     blocks_bound,
     continuation_nll,
@@ -24,7 +24,7 @@ from staticlm_research.block_likelihood import (
     main,
     slice_blocks,
 )
-from staticlm_research.input_variants import INPUT_VARIANTS
+from staticlms_research.input_variants import INPUT_VARIANTS
 from tests.backend.models import save_model
 from tests.text_data import FIRST_WORD_ID, save_tokenizer
 

@@ -6,8 +6,8 @@
 import numpy as np
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMGenerator
-from staticlm.special_tokens import prompt_start_ids
+from staticlms import StaticLMGenerator
+from staticlms.special_tokens import prompt_start_ids
 
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx')
@@ -20,18 +20,18 @@ print(tokenizer.batch_decode(generator.generate(ids, max_new_tokens=64)))
 
 `generate` returns a NumPy array containing the prompt followed by the generated token IDs, matching the shape of the tensor returned by `StaticLMForCausalLM.generate`.
 
-[examples/generate_onnx.py](https://github.com/iamtatsuki05/staticlm/blob/main/examples/generate_onnx.py) exports a saved checkpoint, runs one prompt through both backends, and prints their latencies and whether their generated tokens match.
+[examples/generate_onnx.py](https://github.com/iamtatsuki05/StaticLMs/blob/main/examples/generate_onnx.py) exports a saved checkpoint, runs one prompt through both backends, and prints their latencies and whether their generated tokens match.
 
 ## Text in, text out, and your own text processing
 
-Use `StaticLMTextGenerator` when you want string inputs and string outputs instead of token ID arrays. It pairs `StaticLMGenerator` with the tokenizer and supports two optional string hooks: `preprocess(prompt)` transforms each prompt string before tokenization, and `postprocess(prompt, completion)` transforms each decoded completion using the original prompt as context. `staticlm serve` routes HTTP requests through this same class (see [Serving over HTTP](serving.md#process-the-text)).
+Use `StaticLMTextGenerator` when you want string inputs and string outputs instead of token ID arrays. It pairs `StaticLMGenerator` with the tokenizer and supports two optional string hooks: `preprocess(prompt)` transforms each prompt string before tokenization, and `postprocess(prompt, completion)` transforms each decoded completion using the original prompt as context. `staticlms serve` routes HTTP requests through this same class (see [Serving over HTTP](serving.md#process-the-text)).
 
 Because model2vec checkpoints such as `potion` use an uncased WordPiece tokenizer, the tokenizer lower-cases input text and the language model generates lower-case text. The example below wraps each prompt in a template with `preprocess` and capitalizes sentence starts with `postprocess`:
 
 ```python
 import re
 
-from staticlm import StaticLMTextGenerator
+from staticlms import StaticLMTextGenerator
 
 
 def as_question(prompt: str) -> str:
@@ -61,24 +61,24 @@ For each prompt, `StaticLMTextGenerator` runs these steps in order:
 
 Calling `text_generator(prompts, ...)` returns one completion string per prompt, excluding the prompt itself, and accepts all decoding arguments of `generate` (`do_sample`, `temperature`, `top_k`, `top_p`, `eos_token_id`, `seed`). Without `preprocess` and `postprocess`, the returned strings match the manual `AutoTokenizer` and `StaticLMGenerator.generate` call at the top of this page. Both hooks must take and return `str`; returning any other type raises `TypeError` naming the function.
 
-`staticlm train` records the training start token in `config.json` as `text_start_token_id` (`null` when training texts had no leading special token), and `StaticLMTextGenerator` and `staticlm serve` read it from there. Pass `add_start_token=True` or `False` (`--add_start_token true` or `false` on `staticlm serve`) to override `text_start_token_id`. Checkpoints without `text_start_token_id` (such as models trained before that field existed, with `python -m staticlm_research.train`, or saved directly from `StaticLMTrainer` in Python) raise an error until you pass `add_start_token=True` (for `add_special_tokens: true`, including this project's FineWeb models) or `False` (for `add_special_tokens: false`). Token-ID methods (`StaticLMGenerator.generate` and `model.generate`) consume the IDs you pass without adding a start token.
+`staticlms train` records the training start token in `config.json` as `text_start_token_id` (`null` when training texts had no leading special token), and `StaticLMTextGenerator` and `staticlms serve` read it from there. Pass `add_start_token=True` or `False` (`--add_start_token true` or `false` on `staticlms serve`) to override `text_start_token_id`. Checkpoints without `text_start_token_id` (such as models trained before that field existed, with `python -m staticlms_research.train`, or saved directly from `StaticLMTrainer` in Python) raise an error until you pass `add_start_token=True` (for `add_special_tokens: true`, including this project's FineWeb models) or `False` (for `add_special_tokens: false`). Token-ID methods (`StaticLMGenerator.generate` and `model.generate`) consume the IDs you pass without adding a start token.
 
 Keep four scope limits in mind for `preprocess` and `postprocess`:
 
 - The tokenizer's own normalizer and decoder still run unchanged; if `preprocess` adds capital letters, an uncased tokenizer still lower-cases them before the model sees the tokens.
 - Truncating a string inside `postprocess` does not stop token generation early; the backend still generates tokens until `eos_token_id` or `max_new_tokens`.
 - Checkpoints do not save `preprocess` or `postprocess`; pass them each time you load `StaticLMTextGenerator`.
-- `staticlm eval` scores token IDs without decoding text, so text hooks never run there (decoding, postprocessing, and re-tokenizing would lower-case text again and alter the scored token count). Only the research package's external-judge evaluation runs `postprocess` via `python -m staticlm_research.gen_eval score ... --postprocess module:function`, which also accepts `staticlm.truecasing:restore_case` (see `research/README.md`; rule-based `sentence_case` lowered human-reference scores on that judge, and `restore_case` has not been measured with it). Do not compare evaluation scores computed with `postprocess` against scores computed without it.
+- `staticlms eval` scores token IDs without decoding text, so text hooks never run there (decoding, postprocessing, and re-tokenizing would lower-case text again and alter the scored token count). Only the research package's external-judge evaluation runs `postprocess` via `python -m staticlms_research.gen_eval score ... --postprocess module:function`, which also accepts `staticlms.truecasing:restore_case` (see `research/README.md`; rule-based `sentence_case` lowered human-reference scores on that judge, and `restore_case` has not been measured with it). Do not compare evaluation scores computed with `postprocess` against scores computed without it.
 
 ### Restore capital letters
 
 You can restore capital letters in lower-case completions in two ways, trading memory for proper-noun coverage:
 
 - Rule-based functions like `sentence_case` above (plus a rule mapping standalone `i` to `I`) require no extra packages and add almost zero latency.
-- `staticlm.truecasing.restore_case` uses the statistical truecaser from the [truecase](https://pypi.org/project/truecase/) package (`pip install 'staticlm[truecase]'`, verified with `truecase` 0.0.14 and `nltk` 3.10.4) to capitalize names and acronyms in addition to sentence starts. **The first call to `restore_case` (or startup argument validation on `staticlm serve`) loads the statistical model into memory for the life of the process, using about 520 MB of RAM and 0.9 s** (more memory than most language models in this library).
+- `staticlms.truecasing.restore_case` uses the statistical truecaser from the [truecase](https://pypi.org/project/truecase/) package (`pip install 'staticlms[truecase]'`, verified with `truecase` 0.0.14 and `nltk` 3.10.4) to capitalize names and acronyms in addition to sentence starts. **The first call to `restore_case` (or startup argument validation on `staticlms serve`) loads the statistical model into memory for the life of the process, using about 520 MB of RAM and 0.9 s** (more memory than most language models in this library).
 
 ```python
-from staticlm.truecasing import restore_case
+from staticlms.truecasing import restore_case
 
 text_generator = StaticLMTextGenerator.from_pretrained('path/to/model', backend='onnx', postprocess=restore_case)
 ```
@@ -91,7 +91,7 @@ Case-restoration accuracy on 300 documents from FineWeb validation file 007 (abo
 | rules: sentence starts and `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
 | `restore_case` | 90.9% | 89.6% | 34.0% | 27.1% | 100% | 98.9% | 16.8 |
 
-At 16.8 ms per 1,000 words (with 1.2 to 1.4 tokens per word), `restore_case` adds about 1.2 to 1.7% overhead relative to a 1 ms/token decode step. It modifies letter case only. It capitalizes the first word of each sentence, and capitalizes the first word of a completion only when the prompt is empty or ends a sentence (`.`, `!`, or `?`, excluding the listed abbreviations and decimal points below); otherwise it uses the prompt's trailing word as context for the completion's opening words. `staticlm serve` calls `restore_case` from multiple worker threads in parallel, which is thread-safe (verified under concurrent test calls) because `TrueCaser.get_true_case_from_tokens` performs read-only frequency lookups.
+At 16.8 ms per 1,000 words (with 1.2 to 1.4 tokens per word), `restore_case` adds about 1.2 to 1.7% overhead relative to a 1 ms/token decode step. It modifies letter case only. It capitalizes the first word of each sentence, and capitalizes the first word of a completion only when the prompt is empty or ends a sentence (`.`, `!`, or `?`, excluding the listed abbreviations and decimal points below); otherwise it uses the prompt's trailing word as context for the completion's opening words. `staticlms serve` calls `restore_case` from multiple worker threads in parallel, which is thread-safe (verified under concurrent test calls) because `TrueCaser.get_true_case_from_tokens` performs read-only frequency lookups.
 
 Limitations of `restore_case`:
 
@@ -102,14 +102,14 @@ Limitations of `restore_case`:
 - The distribution targets English; non-English text receives English casing statistics or remains unchanged.
 - Decoded completions contain no line breaks or Markdown markers, so headings and list items without a preceding period are not treated as sentence starts.
 
-Model provenance and corpus terms: `pip` installs `truecase/data/english.dist` inside the `truecase` package; StaticLM neither redistributes that file nor downloads anything at runtime. The package metadata declares the MIT License while the wheel's `LICENSE` file contains an unfilled Apache License 2.0 template; both permit code use. However, `truecase` states `"A model trained on NLTK English corpus comes with the package by default"`, and its `Trainer.py` builds the distribution from `nltk.corpus.brown`, `reuters`, `semcor`, `conll2000`, and `state_union`. NLTK's data index lists separate corpus terms: Brown (`"May be used for non-commercial purposes."`), Reuters-21578 (`"Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."`), SemCor (permitted `"for any purpose"` if the Princeton copyright notice is retained), State of the Union (`"public domain"`), and CoNLL 2000 (no license stated). Review these corpus terms before using `restore_case` outside research.
+Model provenance and corpus terms: `pip` installs `truecase/data/english.dist` inside the `truecase` package; StaticLMs neither redistributes that file nor downloads anything at runtime. The package metadata declares the MIT License while the wheel's `LICENSE` file contains an unfilled Apache License 2.0 template; both permit code use. However, `truecase` states `"A model trained on NLTK English corpus comes with the package by default"`, and its `Trainer.py` builds the distribution from `nltk.corpus.brown`, `reuters`, `semcor`, `conll2000`, and `state_union`. NLTK's data index lists separate corpus terms: Brown (`"May be used for non-commercial purposes."`), Reuters-21578 (`"Reuters Ltd. and Carnegie Group, Inc. have agreed to allow the free distribution of this data *for research purposes only*."`), SemCor (permitted `"for any purpose"` if the Princeton copyright notice is retained), State of the Union (`"public domain"`), and CoNLL 2000 (no license stated). Review these corpus terms before using `restore_case` outside research.
 
 ## Choose a backend
 
 | `backend` | Runtime | Install | When to use |
 |---|---|---|---|
 | `torch` (default) | PyTorch (`StaticLMForCausalLM.from_pretrained` with a KV or recurrent cache) | nothing extra | Matching `generate` greedy tokens on any device PyTorch supports |
-| `onnx` | ONNX Runtime (`onnx/model.onnx`) | `pip install 'staticlm[onnx]'` | Low-latency CPU generation |
+| `onnx` | ONNX Runtime (`onnx/model.onnx`) | `pip install 'staticlms[onnx]'` | Low-latency CPU generation |
 
 Per-token decode latency in ms on an x86 CPU (AMD EPYC 7313P, 4 physical cores) with trained weights (one pass over FineWeb; `static_small` input, 4 GPT-2 layers of width 256), batch size 1, greedy decoding, 16-token prompt, 256 new tokens (excluding prompt prefill), median of 7 runs on `onnxruntime` 1.32.0 and `torch` 2.15.0. Background load kept the host's load average between 5.4 and 6.3, which affects the multi-thread columns. Every variant produced the exact greedy tokens of `generate`:
 
@@ -140,7 +140,7 @@ Each sequence stops at the checkpoint's `eos_token_id` (or an `eos_token_id` ove
 Call `export_onnx_model` ahead of time to export a saved checkpoint and write two files under `onnx/` inside the model directory:
 
 ```python
-from staticlm import export_onnx_model
+from staticlms import export_onnx_model
 
 export_onnx_model('path/to/model')
 ```
@@ -170,13 +170,13 @@ For algorithms that score multiple candidate positions in a single pass (such as
 - `new_bias` supplies a custom `(batch, new_tokens, new_tokens)` mask (causal by default; every new token also attends to all committed cache tokens).
 - `commit` keeps the first `commit` new tokens in the cache and discards the rest (`commit=0` leaves the cache unchanged); `score` raises `ValueError` if any kept token attends to a discarded token.
 
-On the default `scores='last'` graph (whose nodes and weights are unchanged from earlier exports), `score` supports scoring only the final token, and on LFM2 supports committing only all or none of the new tokens (`ValueError` otherwise). `logits`, `StaticLMGenerator`, `staticlm serve` (with or without `--continuous_batching`), and `export_dynamic_quantized_onnx_model` all accept either graph.
+On the default `scores='last'` graph (whose nodes and weights are unchanged from earlier exports), `score` supports scoring only the final token, and on LFM2 supports committing only all or none of the new tokens (`ValueError` otherwise). `logits`, `StaticLMGenerator`, `staticlms serve` (with or without `--continuous_batching`), and `export_dynamic_quantized_onnx_model` all accept either graph.
 
 Format 2 versus format 1 on an AMD EPYC 7313P with 4 CPUs (3 alternating rounds, medians) on the trained 4-layer GPT-2 from the table above: step time dropped by 13 to 24% at 448 to 510 context tokens, while differences at 1 to 64 tokens (-8% to +6%) stayed within run-to-run noise. Generating 256 tokens from a 16-token prompt improved per-token latency from 0.879 to 0.803 ms (1 thread) and 0.656 to 0.531 ms (4 threads) with the int8 output layer, and from 1.761 to 1.642 ms and 1.101 to 0.987 ms in float32. On a 6-layer model, latency moved from 1.283 to 1.173 ms and 1.043 to 0.870 ms (int8), and from 2.104 to 2.065 ms and 1.461 to 1.313 ms (float32), with identical greedy tokens in both float32 and int8.
 
 Pass `export_onnx_model('user/model', push_to_hub=True, create_pr=True)` to export a Hugging Face Hub model and upload `onnx/` to its repository (opening a pull request when `create_pr=True`).
 
-`StaticLMGenerator.from_pretrained(..., backend='onnx')` searches for `model.onnx` at the checkpoint root and then under `onnx/`, matching `sentence-transformers`. If `model.onnx` is absent, it exports in memory, logs a warning, and prints the `export_onnx_model` call to save the file for future loads. Requesting any non-default `file_name` (such as a quantized graph) that does not exist raises `FileNotFoundError` rather than falling back to a float32 export. Checkpoints with 2 GiB or more of weights cannot be exported because StaticLM does not write external ONNX tensor files.
+`StaticLMGenerator.from_pretrained(..., backend='onnx')` searches for `model.onnx` at the checkpoint root and then under `onnx/`, matching `sentence-transformers`. If `model.onnx` is absent, it exports in memory, logs a warning, and prints the `export_onnx_model` call to save the file for future loads. Requesting any non-default `file_name` (such as a quantized graph) that does not exist raises `FileNotFoundError` rather than falling back to a float32 export. Checkpoints with 2 GiB or more of weights cannot be exported because StaticLMs does not write external ONNX tensor files.
 
 `StaticLMGenerator` raises `ValueError` (instructing you to re-export or pass `model_kwargs={'export': True}`) when an ONNX file fails consistency checks:
 
@@ -198,7 +198,7 @@ Checkpoints built on RWKV-7 (`mixer_body`) carry a fixed-size recurrent state in
 - `weights.bin`: shared external weights for all four graphs, deduplicated by content and aligned to 4,096-byte boundaries so all four graphs occupy about the disk space of one and ONNX Runtime memory-maps the file in place.
 - `export_config.json`: records format `'recurrent-1'`, package versions, and SHA-256 digests of `model.safetensors` and every file above.
 
-`StaticLMGenerator.from_pretrained(path, backend='onnx')` loads RWKV-7 checkpoints on `RecurrentOnnxBackend`, prefilling prompts in chunks of 64, then 16, then single tokens through `body_step.onnx`, running the final prompt token through `step.onnx`, and decoding each new token through `step.onnx`. Export validates prompts exercising all four graphs against PyTorch `forward` and aborts without writing files if any logit differs by more than `1e-3` of the largest logit; load time also verifies every file's SHA-256. RWKV-7 ONNX export supports `scores='last'` only, rejects `staticlm serve --continuous_batching`, and supports `quantize='output'` only (`export_dynamic_quantized_onnx_model(path, layers='output')` writes `*_qint8_output.onnx` backed by `weights_qint8_output.bin`).
+`StaticLMGenerator.from_pretrained(path, backend='onnx')` loads RWKV-7 checkpoints on `RecurrentOnnxBackend`, prefilling prompts in chunks of 64, then 16, then single tokens through `body_step.onnx`, running the final prompt token through `step.onnx`, and decoding each new token through `step.onnx`. Export validates prompts exercising all four graphs against PyTorch `forward` and aborts without writing files if any logit differs by more than `1e-3` of the largest logit; load time also verifies every file's SHA-256. RWKV-7 ONNX export supports `scores='last'` only, rejects `staticlms serve --continuous_batching`, and supports `quantize='output'` only (`export_dynamic_quantized_onnx_model(path, layers='output')` writes `*_qint8_output.onnx` backed by `weights_qint8_output.bin`).
 
 ## Quantize to int8
 
@@ -210,7 +210,7 @@ Dynamic int8 quantization shrinks ONNX weights and speeds up CPU matrix multipli
 Export the quantized file ahead of time with `export_dynamic_quantized_onnx_model` (which exports `onnx/model.onnx` first if missing) and pass `model_kwargs={'quantize': ...}` when loading:
 
 ```python
-from staticlm import StaticLMGenerator, export_dynamic_quantized_onnx_model
+from staticlms import StaticLMGenerator, export_dynamic_quantized_onnx_model
 
 export_dynamic_quantized_onnx_model('path/to/model')  # writes onnx/model_qint8_output.onnx
 generator = StaticLMGenerator.from_pretrained('path/to/model', backend='onnx', model_kwargs={'quantize': 'output'})
@@ -243,7 +243,7 @@ Across those seed-0 runs, `'output'` added 0.0005 to 0.0095 nats and sped up 1-t
 
 Always measure held-out cross-entropy on your own checkpoint before deploying int8, both for `'linear'` and for the default `'output'` (which added +0.045 and +0.058 on two `small_only` seeds above).
 
-Quantized cross-entropy also varies with batch size because ONNX Runtime's dynamic quantization computes one activation scale across the entire input tensor, coupling rows within a batch. Comparing batch size 1 (matching single-text generation) against batch size 20 across all ten models (`staticlm eval --backend onnx --quantize ... --per_device_eval_batch_size 1` vs `20`, same 100 blocks, AMD EPYC 7313P, `num_threads` 4; float32 matched PyTorch at both batch sizes):
+Quantized cross-entropy also varies with batch size because ONNX Runtime's dynamic quantization computes one activation scale across the entire input tensor, coupling rows within a batch. Comparing batch size 1 (matching single-text generation) against batch size 20 across all ten models (`staticlms eval --backend onnx --quantize ... --per_device_eval_batch_size 1` vs `20`, same 100 blocks, AMD EPYC 7313P, `num_threads` 4; float32 matched PyTorch at both batch sizes):
 
 | Model | `'output'`, batch 1 | `'output'`, batch 20 | `'linear'`, batch 1 | `'linear'`, batch 20 |
 |---|---|---|---|---|
@@ -267,7 +267,7 @@ Use the script below to compare float32, `'output'`, and `'linear'` cross-entrop
 ```python
 import numpy as np
 
-from staticlm import StaticLMGenerator
+from staticlms import StaticLMGenerator
 
 
 def cross_entropy(path: str, quantize: str | None, blocks: list[np.ndarray]) -> float:
@@ -287,7 +287,7 @@ from pathlib import Path
 
 from transformers import AutoTokenizer
 
-from staticlm import export_dynamic_quantized_onnx_model
+from staticlms import export_dynamic_quantized_onnx_model
 
 # Held-out text the model was not trained on: 100 blocks of 512 tokens or more give a stable comparison.
 tokenizer = AutoTokenizer.from_pretrained('path/to/model')
@@ -310,7 +310,7 @@ Pass backend options via `model_kwargs` (naming matches `sentence-transformers` 
 | `quantize` | `None` | `'output'` or `'linear'`: loads `onnx/model_qint8_<quantize>.onnx` (or quantizes in a temporary directory if missing). Cannot be combined with a non-default `file_name`. See [Quantize to int8](#quantize-to-int8). |
 | `provider` | `CPUExecutionProvider` | ONNX Runtime execution provider name. |
 | `provider_options` | `None` | Dict of execution-provider options forwarded to ONNX Runtime alongside `provider`. |
-| `session_options` | `None` | Custom `onnxruntime.SessionOptions` instance controlling all session settings. Cannot be combined with `num_threads` (and bypasses StaticLM's default thread limit). |
+| `session_options` | `None` | Custom `onnxruntime.SessionOptions` instance controlling all session settings. Cannot be combined with `num_threads` (and bypasses StaticLMs' default thread limit). |
 | `export` | `False` | Re-export from PyTorch weights even if an ONNX file already exists. Cannot be combined with a non-default `file_name`. |
 | `num_threads` | `min(4, usable CPUs)` | Sets `intra_op_num_threads` on the ONNX Runtime session; pass `0` to use ONNX Runtime's built-in default. See [Thread count](#thread-count). |
 
@@ -322,7 +322,7 @@ On the `torch` backend, `model_kwargs` forwards keyword arguments (such as `dtyp
 
 ## Thread count
 
-By default, the `onnx` backend caps `intra_op_num_threads` at the smaller of 4 and the process's usable CPUs (reading OS CPU affinity on Linux, or total logical CPUs elsewhere). Passing `num_threads=0` hands control back to ONNX Runtime's built-in default, which spawns one thread per physical core on the host and pins each thread to a core. Inside CPU-restricted environments (Slurm allocations, cgroup-limited containers, or `taskset`), that built-in default causes severe contention and logs `pthread_setaffinity_np failed` for every core outside the allowed set. Setting an explicit positive `num_threads` disables thread pinning. Note that passing a custom `session_options` object bypasses StaticLM's thread cap, so set `session_options.intra_op_num_threads` yourself to avoid falling back to ONNX Runtime's host-wide default.
+By default, the `onnx` backend caps `intra_op_num_threads` at the smaller of 4 and the process's usable CPUs (reading OS CPU affinity on Linux, or total logical CPUs elsewhere). Passing `num_threads=0` hands control back to ONNX Runtime's built-in default, which spawns one thread per physical core on the host and pins each thread to a core. Inside CPU-restricted environments (Slurm allocations, cgroup-limited containers, or `taskset`), that built-in default causes severe contention and logs `pthread_setaffinity_np failed` for every core outside the allowed set. Setting an explicit positive `num_threads` disables thread pinning. Note that passing a custom `session_options` object bypasses StaticLMs' thread cap, so set `session_options.intra_op_num_threads` yourself to avoid falling back to ONNX Runtime's host-wide default.
 
 Per-token float32 decode latency in ms at batch size 1 (16-token prompt, 256 new tokens, median of 5 runs on `onnxruntime` 1.32.0, no caller pinning; the AMD rows report the range across two runs):
 
@@ -335,27 +335,27 @@ Per-token float32 decode latency in ms at batch size 1 (16-token prompt, 256 new
 | Apple M1 Max, all 10 logical CPUs | `learned` | 0.96 | 1.41 | 1.02 | 1.09 |
 | same | `small_only`, 64 learned columns | 0.69 | 0.78 | 0.72 | 0.67 |
 
-Relative to the fastest thread setting in each row, ONNX Runtime's default took 1.6 to 9.7 times as long under a restricted CPU set and 1.0 to 1.3 times on an unrestricted machine. StaticLM's 4-thread default stayed within 1.0 to 1.2 times the optimum across all three machines, whereas 1 thread took up to 2.2 times. At batch size 1, each step performs small matrix-vector products where thread synchronization overhead can outweigh extra cores (for example, 2 threads beat 4 threads for 64-column `small_only` and `static` in the first table on this page). Sweep `num_threads` across `1`, `2`, `4`, `8`, and `0` on your target hardware to find the sweet spot.
+Relative to the fastest thread setting in each row, ONNX Runtime's default took 1.6 to 9.7 times as long under a restricted CPU set and 1.0 to 1.3 times on an unrestricted machine. StaticLMs' 4-thread default stayed within 1.0 to 1.2 times the optimum across all three machines, whereas 1 thread took up to 2.2 times. At batch size 1, each step performs small matrix-vector products where thread synchronization overhead can outweigh extra cores (for example, 2 threads beat 4 threads for 64-column `small_only` and `static` in the first table on this page). Sweep `num_threads` across `1`, `2`, `4`, `8`, and `0` on your target hardware to find the sweet spot.
 
 ## Measure a backend from the command line
 
-Use `staticlm eval --backend` to evaluate cross-entropy and per-step decode latency through the exact cached, token-by-token code path used in generation:
+Use `staticlms eval --backend` to evaluate cross-entropy and per-step decode latency through the exact cached, token-by-token code path used in generation:
 
 ```bash
-staticlm eval --model_name_or_path outputs/causal_lm --output_file eval.json --validation_file dev.parquet \
+staticlms eval --model_name_or_path outputs/causal_lm --output_file eval.json --validation_file dev.parquet \
     --backend onnx --num_threads 4 --quantize output --per_device_eval_batch_size 1 --max_eval_samples 100
 ```
 
-`staticlm eval --backend` loads `StaticLMGenerator.from_pretrained(..., backend=...)` and feeds each validation block one token at a time with teacher forcing (passing the ground-truth next token at each step while updating the KV or recurrent cache). Because token IDs and caches live as host NumPy arrays, `EvaluationResult.device` reports `'cpu'`; if you pass a non-CPU `--provider`, `decode_step_ms` includes host-to-device and device-to-host copies on every step.
+`staticlms eval --backend` loads `StaticLMGenerator.from_pretrained(..., backend=...)` and feeds each validation block one token at a time with teacher forcing (passing the ground-truth next token at each step while updating the KV or recurrent cache). Because token IDs and caches live as host NumPy arrays, `EvaluationResult.device` reports `'cpu'`; if you pass a non-CPU `--provider`, `decode_step_ms` includes host-to-device and device-to-host copies on every step.
 
 CLI flags mirror the `onnx` `model_kwargs` (`--num_threads`, `--quantize`, `--file_name`, `--provider`, `--export`), whereas object-valued `session_options` and `provider_options` require Python. `--backend torch` accepts no backend-specific flags; because PyTorch's thread pool (`torch.set_num_threads`) is process-global, control it via `OMP_NUM_THREADS` in the environment instead. Passing `onnx` flags without `--backend` or with `--backend torch` raises an error unless set to their default values (such as `--export false`). `--packing` and `--evaluator_name_or_path` are incompatible with `--backend` and raise an error; `--bf16` is ignored with `--backend`, as on a CPU.
 
 `eval.json` records `backend`, `backend_settings`, `backend_batch_size`, and `backend_num_threads` (`torch.get_num_threads()` for `torch`, or `intra_op_num_threads` for `onnx`, where `0` denotes ONNX Runtime's default) alongside two metrics:
 
-- `ce`: mean next-token cross-entropy across blocks (excluding each block's first token), matching standard `staticlm eval`. With `--backend torch` on a float32 model, `ce` matches full-sequence `forward` up to float rounding.
+- `ce`: mean next-token cross-entropy across blocks (excluding each block's first token), matching standard `staticlms eval`. With `--backend torch` on a float32 model, `ce` matches full-sequence `forward` up to float rounding.
 - `decode_step_ms`: mean wall-clock latency per backend call across steps `2` through `block_size - 1` of each batch (omitting step 1 on an empty cache). Because teacher forcing runs across full 512-token blocks up to context length 511, `decode_step_ms` is not comparable with the 16-prompt + 256-token timings in the tables earlier on this page. Its mean and bootstrap interval aggregate over batches rather than individual blocks, dropping a smaller trailing batch unless only one batch exists; set `--per_device_eval_batch_size 1` to time single-sequence decoding.
 
-To measure the cross-entropy cost of int8 quantization on your checkpoint, run `staticlm eval` twice on the same blocks and subtract `--backend onnx` `ce` from `--backend onnx --quantize ...` `ce` at your target batch size. On the `learned` 4-layer model above on an Apple M1 Max over 100 blocks of 512 tokens (`--add_special_tokens false`), `--backend onnx` gave `4.2028` (matching full `forward`), while `--quantize output` gave `4.2056` (`+0.0028`) at `--per_device_eval_batch_size 1` and `4.2070` (`+0.0043`) at batch size `20` (reproducing the Apple M1 Max figure reported earlier; batch size 1 reflects single-text generation). Because background load shifts `decode_step_ms`, run comparisons back to back and compare their ratio.
+To measure the cross-entropy cost of int8 quantization on your checkpoint, run `staticlms eval` twice on the same blocks and subtract `--backend onnx` `ce` from `--backend onnx --quantize ...` `ce` at your target batch size. On the `learned` 4-layer model above on an Apple M1 Max over 100 blocks of 512 tokens (`--add_special_tokens false`), `--backend onnx` gave `4.2028` (matching full `forward`), while `--quantize output` gave `4.2056` (`+0.0028`) at `--per_device_eval_batch_size 1` and `4.2070` (`+0.0043`) at batch size `20` (reproducing the Apple M1 Max figure reported earlier; batch size 1 reflects single-text generation). Because background load shifts `decode_step_ms`, run comparisons back to back and compare their ratio.
 
 ## Add a backend
 

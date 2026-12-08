@@ -9,9 +9,9 @@ from pydantic import TypeAdapter
 from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
-from staticlm.cli import main
-from staticlm.cli.arguments import TRAIN_GROUPS, ArgumentsError, argument_parser, parse_arguments, validate_arguments
-from staticlm.training_args import StaticLMTrainingArguments
+from staticlms.cli import main
+from staticlms.cli.arguments import TRAIN_GROUPS, ArgumentsError, argument_parser, parse_arguments, validate_arguments
+from staticlms.training_args import StaticLMTrainingArguments
 from tests.cli.conftest import Parse
 from tests.config_files import to_toml, write_config
 
@@ -199,7 +199,7 @@ def test_a_config_file_that_cannot_be_read_is_an_error_naming_it(
     ],
     ids=['type', 'range', 'unknown', 'conflicting-batch-sizes', 'packing-option-without-packing', 'missing'],
 )
-def test_staticlm_train_exits_with_every_problem_by_name(
+def test_staticlms_train_exits_with_every_problem_by_name(
     train_config: dict[str, Any], tmp_path: Path, change: dict[str, Any], expected: list[str]
 ) -> None:
     config = {key: value for key, value in (train_config | change).items() if value is not None}

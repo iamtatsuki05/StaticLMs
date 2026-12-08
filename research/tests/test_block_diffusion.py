@@ -1,4 +1,4 @@
-"""The block-diffusion objective of `staticlm_research.block_diffusion` and how `ResearchTrainer` trains with it."""
+"""The block-diffusion objective of `staticlms_research.block_diffusion` and how `ResearchTrainer` trains with it."""
 
 import itertools
 import json
@@ -11,9 +11,9 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from staticlm.cli.train import save_final_model
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
-from staticlm_research.block_diffusion import (
+from staticlms.cli.train import save_final_model
+from staticlms.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlms_research.block_diffusion import (
     block_attention,
     block_bound,
     block_diffusion_loss,
@@ -21,7 +21,7 @@ from staticlm_research.block_diffusion import (
     denoiser_hidden,
     weighted_loss,
 )
-from staticlm_research.train import IDENTITY, build_trainer, run_identity, training_data
+from staticlms_research.train import IDENTITY, build_trainer, run_identity, training_data
 from tests.backend.models import BODIES, save_model
 from tests.cli.conftest import Parse
 
@@ -340,7 +340,7 @@ def test_the_data_a_run_read_is_named_alike_in_any_run_root() -> None:
 def test_the_training_masks_follow_block_diffusion_rates(
     lfm2_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import staticlm_research.block_diffusion as bd
+    import staticlms_research.block_diffusion as bd
 
     seen: list[tuple[float, float]] = []
     draw = bd.draw_masks
@@ -376,7 +376,7 @@ def test_bf16_training_runs_the_loss_under_autocast(lfm2_config: dict[str, Any],
 def test_a_resumed_run_draws_the_masks_of_an_unsplit_run(
     lfm2_config: dict[str, Any], parse: Parse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import staticlm_research.block_diffusion as bd
+    import staticlms_research.block_diffusion as bd
 
     seen: list[torch.Tensor] = []
     draw = bd.draw_masks

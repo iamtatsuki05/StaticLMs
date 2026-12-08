@@ -58,11 +58,11 @@ import torch
 from onnx import TensorProto, helper, numpy_helper
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
-from staticlm.backend.onnx import OnnxBackend
-from staticlm_research import input_variants
-from staticlm_research.scaling import SIZE
-from staticlm_research.step_time import session_options
+from staticlms import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
+from staticlms.backend.onnx import OnnxBackend
+from staticlms_research import input_variants
+from staticlms_research.scaling import SIZE
+from staticlms_research.step_time import session_options
 
 FIELDS = ['model', 'quantize', 'threads', 'what', 'context', 'positions', 'round', 'ms']
 SAMPLE_ROWS = (1, 4, 16)

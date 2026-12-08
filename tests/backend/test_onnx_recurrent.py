@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 import torch
 
-import staticlm.backend.recurrent_onnx as recurrent
-from staticlm import (
+import staticlms.backend.recurrent_onnx as recurrent
+from staticlms import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMGenerator,
@@ -20,8 +20,8 @@ from staticlm import (
     export_dynamic_quantized_onnx_model,
     export_onnx_model,
 )
-from staticlm.backend.recurrent_onnx import CHUNK_LENGTHS, GRAPHS, RecurrentOnnxBackend, dplr_chunks
-from staticlm.models.mixer_body.modeling_mixer_body import CHUNK, dplr_step
+from staticlms.backend.recurrent_onnx import CHUNK_LENGTHS, GRAPHS, RecurrentOnnxBackend, dplr_chunks
+from staticlms.models.mixer_body.modeling_mixer_body import CHUNK, dplr_step
 from tests.backend.test_onnx import serve_as_hub
 from tests.text_configs import SMALL_RWKV7
 from tests.text_data import save_tokenizer
@@ -253,7 +253,7 @@ def test_a_model_without_an_export_is_exported_in_memory_with_a_warning(
     ids = prompt(19)
     expected = StaticLMGenerator.from_pretrained(str(tmp_path)).generate(ids, max_new_tokens=10)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.recurrent_onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.recurrent_onnx'):
         generator = StaticLMGenerator.from_pretrained(str(tmp_path), backend='onnx')
 
     np.testing.assert_array_equal(generator.generate(ids, max_new_tokens=10), expected)
@@ -273,7 +273,7 @@ def test_missing_int8_graphs_are_quantized_in_memory_from_the_saved_export(
     config_path.write_text(json.dumps(config))
     saved = sorted(p.name for p in (tmp_path / 'onnx').iterdir())
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.recurrent_onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.recurrent_onnx'):
         backend = RecurrentOnnxBackend.from_pretrained(str(tmp_path), quantize='output')
 
     assert backend.logits(prompt(5), np.empty((2, 0), dtype=np.int64)).shape == (2, V)
@@ -347,7 +347,7 @@ def test_int8_graphs_are_made_from_a_hub_export_of_the_float_graphs(
     ids = prompt(21)
     expected = RecurrentOnnxBackend.from_pretrained(str(exported), quantize='output').logits(ids, ids)
 
-    with caplog.at_level(logging.WARNING, logger='staticlm.backend.recurrent_onnx'):
+    with caplog.at_level(logging.WARNING, logger='staticlms.backend.recurrent_onnx'):
         backend = RecurrentOnnxBackend.from_pretrained('someone/rwkv7', quantize='output')
 
     np.testing.assert_array_equal(backend.logits(ids, ids), expected)
@@ -385,8 +385,8 @@ def test_dplr_chunks_runs_on_accelerator_when_available() -> None:
 def test_recurrent_export_leaves_caller_model_untouched_and_backend_validates_inputs(
     exported: Path, tmp_path: Path
 ) -> None:
-    from staticlm.backend import onnx_export_refusal, onnx_family
-    from staticlm.backend.recurrent_onnx import export_recurrent
+    from staticlms.backend import onnx_export_refusal, onnx_family
+    from staticlms.backend.recurrent_onnx import export_recurrent
 
     model = StaticLMForCausalLM.from_pretrained(exported).to(dtype=torch.bfloat16).train()
     export_recurrent(model, tmp_path / 'out', None)

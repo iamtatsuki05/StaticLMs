@@ -1,4 +1,4 @@
-"""Behaviour every staticlm model shares: a static table read from a model2vec model, which stays frozen through
+"""Behaviour every staticlms model shares: a static table read from a model2vec model, which stays frozen through
 saving, loading and training."""
 
 import hashlib
@@ -16,7 +16,7 @@ from huggingface_hub.errors import StrictDataclassClassValidationError
 from safetensors.numpy import save_file
 from transformers import AutoModelForCausalLM, BertTokenizer
 
-from staticlm import (
+from staticlms import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
@@ -175,7 +175,7 @@ def _fake_hub(
         shutil.copy(repositories[repo_id] / filename, snapshot / filename)
         return str(snapshot / filename)
 
-    monkeypatch.setattr('staticlm.static_table.hf_hub_download', hub_download)
+    monkeypatch.setattr('staticlms.static_table.hf_hub_download', hub_download)
     return calls
 
 
@@ -191,7 +191,7 @@ def test_from_model2vec_records_a_hub_table_by_id_and_resolved_commit(
         tokenizers.append((name, revision))
         return BertTokenizer.from_pretrained(source)
 
-    monkeypatch.setattr('staticlm.models.static_lm.modeling_static_lm.AutoTokenizer.from_pretrained', hub_tokenizer)
+    monkeypatch.setattr('staticlms.models.static_lm.modeling_static_lm.AutoTokenizer.from_pretrained', hub_tokenizer)
 
     model = StaticLMForCausalLM.from_model2vec(
         'org/static',

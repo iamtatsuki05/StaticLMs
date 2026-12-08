@@ -8,8 +8,8 @@ import torch
 from safetensors.numpy import save_file
 from transformers import GenerationConfig
 
-from staticlm import StaticLMForCausalLM
-from staticlm.cli.train import train
+from staticlms import StaticLMForCausalLM
+from staticlms.cli.train import train
 from tests import tokenizer_families
 from tests.cli.conftest import D, Parse
 

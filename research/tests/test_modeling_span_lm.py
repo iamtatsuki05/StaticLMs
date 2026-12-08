@@ -7,8 +7,8 @@ import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoModel
 
-from staticlm_research import SpanLM, SpanLMConfig
-from staticlm_research.rescan.conditioning import ResidualConditioning
+from staticlms_research import SpanLM, SpanLMConfig
+from staticlms_research.rescan.conditioning import ResidualConditioning
 
 V, D, H, K, T = 23, 8, 16, 4, 16
 PREDICTED_PLANS = ['joint', 'detach', 'free']

@@ -91,7 +91,7 @@ jobs:
           ${{ matrix.tests && format('-- {0}', matrix.tests) || '' }}
 
   # The jobs above install the versions of uv.lock. A user's install takes the newest versions that pyproject.toml
-  # allows, which can break StaticLM before the lock moves (transformers 5.25 did). This job installs the built wheel
+  # allows, which can break StaticLMs before the lock moves (transformers 5.25 did). This job installs the built wheel
   # that way, in an environment without the repository's sources, and runs the library's tests against it.
   newest-dependencies:
     name: py (Python 3.12, the wheel with the newest dependencies, extras onnx)
@@ -112,11 +112,11 @@ jobs:
         run: |
           uv build --wheel --out-dir dist
           uv venv --python 3.12 .wheel-venv
-          uv pip install --python .wheel-venv/bin/python "$(ls dist/staticlm-*.whl)[onnx]"
+          uv pip install --python .wheel-venv/bin/python "$(ls dist/staticlms-*.whl)[onnx]"
           uv pip freeze --python .wheel-venv/bin/python > wheel-only.txt
           uv pip install --python .wheel-venv/bin/python --group dev
           uv pip freeze --python .wheel-venv/bin/python | grep -F -x -v -f - wheel-only.txt && exit 1
-          grep -E '^(staticlm|torch|transformers|huggingface-hub|onnxruntime)[=@ ]' wheel-only.txt
+          grep -E '^(staticlms|torch|transformers|huggingface-hub|onnxruntime)[=@ ]' wheel-only.txt
 
       # An extra's tests skip when its packages do not import, which would leave the job green without running them.
       - name: Check that the onnx extra's packages import
@@ -125,5 +125,5 @@ jobs:
       # The package must come from the wheel, not from src/, which is not on the path.
       - name: Run the library's tests against the wheel
         run: |
-          .wheel-venv/bin/python -c "import staticlm, sys; assert '.wheel-venv' in staticlm.__file__, staticlm.__file__"
+          .wheel-venv/bin/python -c "import staticlms, sys; assert '.wheel-venv' in staticlms.__file__, staticlms.__file__"
           .wheel-venv/bin/python -m pytest tests -n auto

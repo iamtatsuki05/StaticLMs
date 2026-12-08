@@ -1,4 +1,4 @@
-"""The position variants of `staticlm_research.position_bodies` (from the prototype of draft PR #80, for the lfm2 and
+"""The position variants of `staticlms_research.position_bodies` (from the prototype of draft PR #80, for the lfm2 and
 Llama bodies of the grid)."""
 
 from pathlib import Path
@@ -8,16 +8,16 @@ import pytest
 import torch
 from transformers import AutoConfig
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.export import parameters_by_part
-from staticlm_research.position_bodies import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms_research.export import parameters_by_part
+from staticlms_research.position_bodies import (
     GPT2NoPosModel,
     GPT2SinusoidalModel,
     Lfm2NoRopeModel,
     Lfm2SinusoidalModel,
     LlamaNoRopeModel,
 )
-from staticlm_research.recurrent_body import RecurrentBody
+from staticlms_research.recurrent_body import RecurrentBody
 
 V, D, H = 13, 4, 8
 LLAMA: dict[str, Any] = {

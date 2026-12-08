@@ -1,15 +1,15 @@
 # HTTP での公開
 
-`staticlm serve` は保存済みの因果言語モデルを `StaticLMGenerator` で読み込み、OpenAI 互換の `/v1/completions` API を HTTP で公開するコマンドです(transformers のモデルに対する `transformers serve` に相当します)。実行には FastAPI と Uvicorn を含む `serve` extra が必要です。
+`staticlms serve` は保存済みの因果言語モデルを `StaticLMGenerator` で読み込み、OpenAI 互換の `/v1/completions` API を HTTP で公開するコマンドです(transformers のモデルに対する `transformers serve` に相当します)。実行には FastAPI と Uvicorn を含む `serve` extra が必要です。
 
 ```bash
-pip install 'staticlm[serve] @ git+https://github.com/iamtatsuki05/staticlm.git'
+pip install 'staticlms[serve] @ git+https://github.com/iamtatsuki05/StaticLMs.git'
 ```
 
 学習済みモデルを指定して起動し、completion を 1 件取得する例を示します。ここでは出力層を int8 に量子化した `onnx` backend を使います([CPU での速い生成](generation.md) を参照)。
 
 ```bash
-staticlm serve outputs/lm_static --backend onnx --quantize output --port 8000
+staticlms serve outputs/lm_static --backend onnx --quantize output --port 8000
 curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
     -d '{"prompt": "The history of", "max_tokens": 64}'
 ```
@@ -25,7 +25,7 @@ curl localhost:8000/v1/completions -H 'Content-Type: application/json' \
 }
 ```
 
-OpenAI の Python クライアントからは `base_url='http://localhost:8000/v1'` と任意の `api_key` を指定して呼び出せます。全引数の一覧は `staticlm serve --help` で確認でき、`staticlm train` と同じく設定ファイルでも渡せます(JSON Schema は `staticlm schema serve` で出力できます)。backend 関係の引数は `staticlm eval --backend` と共通です。
+OpenAI の Python クライアントからは `base_url='http://localhost:8000/v1'` と任意の `api_key` を指定して呼び出せます。全引数の一覧は `staticlms serve --help` で確認でき、`staticlms train` と同じく設定ファイルでも渡せます(JSON Schema は `staticlms schema serve` で出力できます)。backend 関係の引数は `staticlms eval --backend` と共通です。
 
 ## API
 
@@ -76,17 +76,17 @@ def sentence_case(prompt: str, completion: str) -> str:
 
 ```bash
 export PYTHONPATH=.
-staticlm serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
+staticlms serve outputs/lm_static --preprocess my_processors:as_question --postprocess my_processors:sentence_case
 ```
 
 サーバはモデルの読み込みより前、引数を解析する段階でこれらを import します。指定が `module:function` の形式でない場合(モジュール直下の関数名のみ指定でき、クラスの属性は指定できません)、モジュールの検索や import に失敗した場合、または対象が関数でない場合は、引数名を示して起動を中止します。サーバはカレントディレクトリを自動では検索しないため、モジュールの置き場所を `PYTHONPATH` に追加してください。既定の `max_running_requests` でも複数スレッドから同時に呼ばれるため、スレッドセーフに実装する必要があります。
 
 import されたモジュールはサーバと同じプロセス・同じ権限で実行されるため、信頼できるコードだけを指定してください(リクエスト側から関数は指定・変更できません)。`usage.prompt_tokens` が数えるのは前処理後の prompt トークン数と開始トークンです。関数が例外を送出するか `str` 以外を返すと、そのリクエストは 500 になりサーバのログに原因が出力されます。未指定(既定)の場合は前節のとおりトークン化と decode のみを行います。
 
-大文字・小文字を区別しないモデル向けに、大文字を復元する後処理 `staticlm.truecasing:restore_case` が同梱されています(メモリ使用量・処理時間・復元範囲は [大文字を戻す](generation.md#大文字を戻す) を参照)。これを指定すると、引数検証の段階で言語モデルの読み込みや最初のリクエストより前に統計モデル(約 0.9 秒、約 520 MB)が読み込まれます。`truecase` extra が入っていない場合は、`postprocess` と必要なパッケージ名を示すエラーを出して起動を止めます。
+大文字・小文字を区別しないモデル向けに、大文字を復元する後処理 `staticlms.truecasing:restore_case` が同梱されています(メモリ使用量・処理時間・復元範囲は [大文字を戻す](generation.md#大文字を戻す) を参照)。これを指定すると、引数検証の段階で言語モデルの読み込みや最初のリクエストより前に統計モデル(約 0.9 秒、約 520 MB)が読み込まれます。`truecase` extra が入っていない場合は、`postprocess` と必要なパッケージ名を示すエラーを出して起動を止めます。
 
 ```bash
-staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
+staticlms serve outputs/lm_static --postprocess staticlms.truecasing:restore_case
 ```
 
 ## 同時のリクエスト

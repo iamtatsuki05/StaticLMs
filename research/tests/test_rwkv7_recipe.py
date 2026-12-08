@@ -13,11 +13,11 @@ import yaml
 from torch.utils.flop_counter import FlopCounterMode
 from transformers import AutoConfig
 
-from staticlm import StaticLMForCausalLM
-from staticlm.models.mixer_body import modeling_mixer_body
-from staticlm.optimization import parameter_components
-from staticlm_research.export import flag_values
-from staticlm_research.scaling import (
+from staticlms import StaticLMForCausalLM
+from staticlms.models.mixer_body import modeling_mixer_body
+from staticlms.optimization import parameter_components
+from staticlms_research.export import flag_values
+from staticlms_research.scaling import (
     ARCH2_CONFIG,
     SIZE,
     SIZES,
@@ -31,7 +31,7 @@ from staticlm_research.scaling import (
     lr_sweep_grid,
     main,
 )
-from staticlm_research.sweep import expand
+from staticlms_research.sweep import expand
 
 ROOT = Path(__file__).resolve().parents[2]
 RECIPE = Recipe(body='rwkv7', schedule='cosine:0.1', context=2048, static_input='static')
@@ -39,7 +39,7 @@ FIT = {law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}
 
 
 def _model(flags: str, device: str = 'meta') -> StaticLMForCausalLM:
-    """The model of a run's flags, its config read as `staticlm`'s `build_model` reads it, with a random table."""
+    """The model of a run's flags, its config read as `staticlms`'s `build_model` reads it, with a random table."""
     values = flag_values(flags)
     config = AutoConfig.from_pretrained(ROOT / values['config_name'].removeprefix('code/'))
     config.update_from_string(values['config_overrides'])
@@ -84,7 +84,7 @@ def test_a_column_names_the_rwkv7_configs_the_kernel_the_input_and_warms_up_on_t
 def test_every_grid_of_the_recipe_trains_with_the_kernel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     table = {'directories': [{'name': f'flagship_{i:03d}', 'blocks': 1_400_000} for i in range(700)]}
     (tmp_path / 'table.json').write_text(json.dumps(table))
-    monkeypatch.setattr('staticlm_research.scaling.FLAGSHIP_TABLE', tmp_path / 'table.json')
+    monkeypatch.setattr('staticlms_research.scaling.FLAGSHIP_TABLE', tmp_path / 'table.json')
     grids = [lr_sweep_grid(recipe=RECIPE), flagship_grid(FIT, RECIPE), canary_grid(['static', 'twin'], recipe=RECIPE)]
     for grid in grids:
         for run in expand(grid):
@@ -291,7 +291,7 @@ def test_the_ordinary_model_at_half_a_trillion_reads_every_flagship_directory_on
             ['grid', 'flagship', '--lr_fit', str(fit), '--families', 'twin', '--sizes', 'S2', '--gpus', gpus, *recipe]
         )
         out = capsys.readouterr().out
-        assert out.startswith(f'# Written by python -m staticlm_research.scaling grid flagship --gpus {gpus} ')
+        assert out.startswith(f'# Written by python -m staticlms_research.scaling grid flagship --gpus {gpus} ')
         (run,) = expand(yaml.safe_load(out))
         flags[gpus] = run.flags
     blocks = flags['2'].split('--train_blocks ')[1].split(' --')[0].split()

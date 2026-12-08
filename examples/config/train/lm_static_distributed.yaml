@@ -2,7 +2,7 @@
 # GPUs, so adding GPUs reduces per-GPU batch size and step time while keeping optimization dynamics unchanged
 # (see docs/en/guides/distributed.md).
 # Launch one process per GPU:
-#   torchrun --standalone --nproc_per_node=<GPUs> --no-python staticlm train \
+#   torchrun --standalone --nproc_per_node=<GPUs> --no-python staticlms train \
 #       examples/config/train/lm_static_distributed.yaml
 config_name: examples/config/model/lm_static.json
 static_model_name_or_path: minishlab/potion-base-8M

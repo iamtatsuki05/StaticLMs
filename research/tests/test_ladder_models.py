@@ -4,8 +4,8 @@ from types import ModuleType
 
 import pytest
 
-from staticlm import StaticLMForCausalLM
-from staticlm_research.scaling import FAMILIES, SIZE
+from staticlms import StaticLMForCausalLM
+from staticlms_research.scaling import FAMILIES, SIZE
 from tests.text_data import save_tokenizer
 
 

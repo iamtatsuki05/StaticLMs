@@ -18,8 +18,8 @@ from typing import Any
 
 from transformers import Trainer
 
-from staticlm.cli.arguments import ParsedArguments, parse_arguments
-from staticlm.cli.train import build_trainer, end_distributed
+from staticlms.cli.arguments import ParsedArguments, parse_arguments
+from staticlms.cli.train import build_trainer, end_distributed
 
 
 def main(
@@ -45,7 +45,7 @@ def main(
         'log_history': trainer.state.log_history,
     }
     (Path(out_dir) / f'rank{rank}.json').write_text(json.dumps(result))
-    end_distributed()  # as staticlm train does
+    end_distributed()  # as staticlms train does
 
 
 def run_workers(

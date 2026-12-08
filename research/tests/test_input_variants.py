@@ -1,4 +1,4 @@
-"""The input variants of `staticlm_research.input_variants`: learned rows of other widths, or for some tokens only."""
+"""The input variants of `staticlms_research.input_variants`: learned rows of other widths, or for some tokens only."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,14 +9,14 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
 
-from staticlm.cli.arguments import TokenizeArguments
-from staticlm.cli.tokenize import tokenize
-from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMForCausalLM
-from staticlm_research import input_variants
-from staticlm_research.export import parameters_by_part
-from staticlm_research.input_variants import INPUT_VARIANTS, PartlyLearnedInput
-from staticlm_research.train import main
+from staticlms.cli.arguments import TokenizeArguments
+from staticlms.cli.tokenize import tokenize
+from staticlms.models.static_lm.configuration_static_lm import StaticLMConfig
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMForCausalLM
+from staticlms_research import input_variants
+from staticlms_research.export import parameters_by_part
+from staticlms_research.input_variants import INPUT_VARIANTS, PartlyLearnedInput
+from staticlms_research.train import main
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 
@@ -189,7 +189,7 @@ def test_the_package_subsets_are_those_of_potion_base_8m() -> None:
     assert all(max(ids) < 29528 for ids in subsets.values())
 
 
-def test_register_adds_the_variants_to_staticlm_inputs(registry: None) -> None:
+def test_register_adds_the_variants_to_staticlms_inputs(registry: None) -> None:
     with pytest.raises(StrictDataclassClassValidationError, match='input_embedding must be one of'):
         StaticLMConfig(input_embedding='static_small16')
 
@@ -202,7 +202,7 @@ def test_register_adds_the_variants_to_staticlm_inputs(registry: None) -> None:
 def _train_variant(
     train_config: dict[str, Any], parse: Parse, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    """Train `static_small_row_lt_0.5` for two steps through `python -m staticlm_research.train`, which registers
+    """Train `static_small_row_lt_0.5` for two steps through `python -m staticlms_research.train`, which registers
     the variants itself, and return the saved model's directory."""
     for key in ('custom_lr_scheduler', 'decay_all_parameters'):
         train_config.pop(key)
@@ -213,7 +213,7 @@ def _train_variant(
         max_steps=2,
     )
     parse(train_config)  # writes tmp_path / 'train.yaml'
-    monkeypatch.setattr('sys.argv', ['staticlm-research-train', str(tmp_path / 'train.yaml')])
+    monkeypatch.setattr('sys.argv', ['staticlms-research-train', str(tmp_path / 'train.yaml')])
     main()
     return Path(train_config['output_dir'])
 

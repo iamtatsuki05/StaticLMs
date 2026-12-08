@@ -24,9 +24,9 @@ from pathlib import Path
 import torch
 from transformers import AutoConfig
 
-import staticlm_research  # noqa: F401 (registers the research bodies)
-from staticlm import StaticLMForCausalLM
-from staticlm_research import input_variants
+import staticlms_research  # noqa: F401 (registers the research bodies)
+from staticlms import StaticLMForCausalLM
+from staticlms_research import input_variants
 
 VOCAB, STATIC_DIM, BATCH, BLOCK = 29528, 256, 128, 512
 

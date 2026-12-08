@@ -5,14 +5,14 @@ import pytest
 import torch
 from huggingface_hub import ModelCard
 
-from staticlm import (
+from staticlms import (
     StaticLMConfig,
     StaticLMForCausalLM,
     StaticLMForMaskedLM,
     StaticLMForSequenceClassification,
     StaticLMModel,
 )
-from staticlm.model_card import MARKER, PLACEHOLDER, write_model_card
+from staticlms.model_card import MARKER, PLACEHOLDER, write_model_card
 from tests.hub import FakeHub
 from tests.text_configs import SMALL_GPT2
 
@@ -50,16 +50,16 @@ def _model(model_class: type[Any], **fields: Any) -> Any:
         (StaticLMForSequenceClassification, 'text-classification'),
     ],
 )
-def test_save_pretrained_writes_a_card_that_names_staticlm(tmp_path: Path, model_class: Any, task: str) -> None:
+def test_save_pretrained_writes_a_card_that_names_staticlms(tmp_path: Path, model_class: Any, task: str) -> None:
     _model(model_class).save_pretrained(tmp_path)
 
     card = ModelCard.load(tmp_path / 'README.md')
-    assert card.data.library_name == 'staticlm'
+    assert card.data.library_name == 'staticlms'
     assert card.data.pipeline_tag == task
-    assert card.data.tags == ['staticlm', 'static-embeddings', task]
+    assert card.data.tags == ['staticlms', 'static-embeddings', task]
     # Without the import, transformers does not know the architecture; without the task, the pipeline stops.
-    assert 'pip install git+https://github.com/iamtatsuki05/staticlm' in card.text
-    assert 'import staticlm' in card.text and f"pipeline('{task}'" in card.text
+    assert 'pip install git+https://github.com/iamtatsuki05/StaticLMs' in card.text
+    assert 'import staticlms' in card.text and f"pipeline('{task}'" in card.text
     assert ('SentenceTransformer' in card.text) == (model_class is StaticLMForMaskedLM)
     assert ("StaticLMGenerator.from_pretrained('<hub id or directory>', backend='onnx')" in card.text) == (
         model_class is StaticLMForCausalLM
@@ -179,7 +179,7 @@ def test_the_card_names_no_directory_it_cannot_take_from_its_last_name(
     assert f"model='{PLACEHOLDER}'" in text and f'Replace `{PLACEHOLDER}`' in text
 
 
-def test_saving_another_model_rewrites_the_card_staticlm_wrote(tmp_path: Path) -> None:
+def test_saving_another_model_rewrites_the_card_staticlms_wrote(tmp_path: Path) -> None:
     _model(StaticLMForCausalLM).save_pretrained(tmp_path)
 
     _model(StaticLMForMaskedLM).save_pretrained(tmp_path)
@@ -195,12 +195,12 @@ def test_a_trainer_checkpoint_gets_no_card(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('model_class', [StaticLMForCausalLM, StaticLMModel])
-def test_push_to_hub_uploads_the_staticlm_card_naming_the_repository(hub: FakeHub, model_class: Any) -> None:
+def test_push_to_hub_uploads_the_staticlms_card_naming_the_repository(hub: FakeHub, model_class: Any) -> None:
     _model(model_class).push_to_hub('user/tiny', tags=['mine'])
 
     card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
-    assert MARKER in card.content and card.data.library_name == 'staticlm'
-    assert card.data.tags == ['staticlm', 'static-embeddings', model_class.card_pipeline_tag, 'mine']
+    assert MARKER in card.content and card.data.library_name == 'staticlms'
+    assert card.data.tags == ['staticlms', 'static-embeddings', model_class.card_pipeline_tag, 'mine']
     assert '# user/tiny' in card.text and PLACEHOLDER not in card.text
     assert hub.files('user/tiny') == [
         'README.md',
@@ -210,23 +210,23 @@ def test_push_to_hub_uploads_the_staticlm_card_naming_the_repository(hub: FakeHu
     ]
 
 
-def test_save_pretrained_with_push_to_hub_uploads_the_staticlm_card_it_keeps(hub: FakeHub, tmp_path: Path) -> None:
+def test_save_pretrained_with_push_to_hub_uploads_the_staticlms_card_it_keeps(hub: FakeHub, tmp_path: Path) -> None:
     _model(StaticLMForCausalLM).save_pretrained(tmp_path / 'tiny', push_to_hub=True, repo_id='user/tiny')
 
     card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
-    assert MARKER in card.content and card.data.library_name == 'staticlm'
+    assert MARKER in card.content and card.data.library_name == 'staticlms'
     assert "model='user/tiny'" in card.text
     assert (tmp_path / 'tiny' / 'README.md').read_text() == hub.text('user/tiny')
 
 
-def test_push_to_hub_keeps_a_hub_card_staticlm_did_not_write_and_adds_the_tags(hub: FakeHub) -> None:
+def test_push_to_hub_keeps_a_hub_card_staticlms_did_not_write_and_adds_the_tags(hub: FakeHub) -> None:
     hub.repos['user/tiny'] = {'README.md': b'---\nlicense: mit\ntags:\n- mine\n---\n\nMy own words.\n'}
 
     _model(StaticLMForCausalLM).push_to_hub('user/tiny')
 
     card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
     assert card.text.strip() == 'My own words.'
-    assert card.data.license == 'mit' and card.data.tags == ['mine', 'staticlm']
+    assert card.data.license == 'mit' and card.data.tags == ['mine', 'staticlms']
 
 
 def test_push_to_hub_keeps_a_card_the_trainer_wrote(hub: FakeHub, tmp_path: Path) -> None:
@@ -239,7 +239,7 @@ def test_push_to_hub_keeps_a_card_the_trainer_wrote(hub: FakeHub, tmp_path: Path
 
     card = ModelCard.load(hub.downloads_of('user/tiny') / 'README.md')
     assert MARKER in card.content and card.data.license == 'mit' and '- learning_rate: 0.002' in card.text
-    assert card.data.tags == ['staticlm', 'static-embeddings', 'text-generation', 'mine']
+    assert card.data.tags == ['staticlms', 'static-embeddings', 'text-generation', 'mine']
 
 
 def test_rwkv7_card_includes_onnx_section_and_recorded_start_token(tmp_path: Path) -> None:

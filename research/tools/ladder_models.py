@@ -1,5 +1,5 @@
 """Write models of the scaling grid's sizes with random weights, for the analyses of time and memory, which do not
-depend on what the weights hold (`staticlm_research.analyses` latency, prefill, throughput, memory, profile).
+depend on what the weights hold (`staticlms_research.analyses` latency, prefill, throughput, memory, profile).
 
     python research/tools/ladder_models.py OUT --tokenizer RUN_DIR [--bodies lfm2 llama] [--families static twin]
         [--sizes S0 ... S7]
@@ -17,11 +17,11 @@ from typing import Any
 import torch
 from transformers import AutoTokenizer
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.scaling import FAMILIES, GRID_FAMILIES, INPUTS, SIZE, Size
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms_research.scaling import FAMILIES, GRID_FAMILIES, INPUTS, SIZE, Size
 
 BODIES = ('lfm2', 'llama')
-"""The bodies the analyses export to ONNX (`staticlm.export_onnx_model`); not the recipe's `rwkv7`, whose mixer body
+"""The bodies the analyses export to ONNX (`staticlms.export_onnx_model`); not the recipe's `rwkv7`, whose mixer body
 the export refuses."""
 
 LLAMA_CONFIG = Path(__file__).parents[1] / 'config' / 'model' / 'lm_llama.json'

@@ -11,7 +11,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForMaskedLM
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 
 CONFIG_DIR = Path(__file__).parents[2] / 'examples' / 'config' / 'model'
 LM_CONFIGS = [p for p in sorted(CONFIG_DIR.glob('*.json')) if json.loads(p.read_text())['model_type'] == 'static_lm']

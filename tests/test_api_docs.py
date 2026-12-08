@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-import staticlm
+import staticlms
 
 API_PAGES = Path(__file__).resolve().parents[1] / 'docs' / 'en' / 'api'
 # Only directives in an {eval-rst} block are rendered; one in another code block or an HTML comment is not.
@@ -20,4 +20,4 @@ def test_every_public_name_is_documented_once() -> None:
         for block in EVAL_RST.findall(COMMENT.sub('', page.read_text()))
     ]
     documented = Counter(name for block in blocks for name in DIRECTIVE.findall(block))
-    assert documented == Counter(f'staticlm.{name}' for name in staticlm.__all__)
+    assert documented == Counter(f'staticlms.{name}' for name in staticlms.__all__)

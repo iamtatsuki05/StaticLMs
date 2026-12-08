@@ -14,9 +14,9 @@ import torch
 from safetensors.numpy import save_file
 from transformers import AutoConfig
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM
-from staticlm_research.export import RUN_FAMILY
-from staticlm_research.scaling import (
+from staticlms import StaticLMConfig, StaticLMForCausalLM
+from staticlms_research.export import RUN_FAMILY
+from staticlms_research.scaling import (
     ABLATION_FAMILIES,
     INIT_FAMILIES,
     SIZE,
@@ -24,10 +24,10 @@ from staticlm_research.scaling import (
     Recipe,
     column_grid,
 )
-from staticlm_research.sweep import expand
-from staticlm_research.train import IDENTITY, build_trainer, run_identity, train
-from staticlm_research.training_args import ResearchTrainingArguments
-from staticlm_research.transplant import transplant_first_layer
+from staticlms_research.sweep import expand
+from staticlms_research.train import IDENTITY, build_trainer, run_identity, train
+from staticlms_research.training_args import ResearchTrainingArguments
+from staticlms_research.transplant import transplant_first_layer
 from tests.cli.conftest import Parse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -250,7 +250,7 @@ SIZES_AND_TABLES = [('S0', '8m'), ('S2', '8m'), ('S7', '8m'), ('S2', '2m'), ('S2
 
 
 @pytest.mark.parametrize(('size', 'table'), SIZES_AND_TABLES)
-def test_the_init_families_are_staticlm_with_another_start(size: str, table: str) -> None:
+def test_the_init_families_are_staticlms_with_another_start(size: str, table: str) -> None:
     # They follow the recipe's table as StaticLM does: its model, revision, tokenizer and token directories.
     runs = _runs(['static', 'init-table', 'init-random'], (size,), table)
     runs |= _runs(['transplant-frozen', 'transplant-trained'], (size,), table, donor='outputs/p1_d5.65_S2')
@@ -459,7 +459,7 @@ def test_transplant_first_layer_copies_gpt2_and_bert_layer_zero_and_rejects_zero
     layer0_prefix: str,
     layer1_prefix: str,
 ) -> None:
-    from staticlm import StaticLMForMaskedLM
+    from staticlms import StaticLMForMaskedLM
 
     model_cls = StaticLMForCausalLM if cls_name == 'causal' else StaticLMForMaskedLM
     table = torch.randn(40, 8, generator=torch.Generator().manual_seed(1))

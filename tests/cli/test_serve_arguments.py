@@ -1,4 +1,4 @@
-"""`staticlm serve`'s arguments, its help and its message without the serve extra, none of which need the extra."""
+"""`staticlms serve`'s arguments, its help and its message without the serve extra, none of which need the extra."""
 
 import dataclasses
 import json
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from staticlm.cli import SERVE_INSTALL, main
-from staticlm.cli.arguments import ArgumentsError, ServeArguments, parse_serve_arguments
+from staticlms.cli import SERVE_INSTALL, main
+from staticlms.cli.arguments import ArgumentsError, ServeArguments, parse_serve_arguments
 from tests.config_files import write_config
 
 
@@ -18,7 +18,7 @@ def test_the_help_shows_the_model_as_the_first_argument(capsys: pytest.CaptureFi
 
     assert exit_info.value.code == 0
     out = capsys.readouterr().out
-    assert out.startswith('Usage: staticlm serve [MODEL | CONFIG] [--flag value ...]\n')
+    assert out.startswith('Usage: staticlms serve [MODEL | CONFIG] [--flag value ...]\n')
     assert '--max_running_requests' in out
     assert 'no authentication' in ' '.join(out.split())
 
@@ -95,13 +95,13 @@ def test_without_the_extra_the_command_says_how_to_install_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setitem(sys.modules, 'fastapi', None)
-    monkeypatch.delitem(sys.modules, 'staticlm.cli.serve', raising=False)
+    monkeypatch.delitem(sys.modules, 'staticlms.cli.serve', raising=False)
 
     with pytest.raises(SystemExit) as exit_info:
         main(['serve', 'model'])
 
     assert exit_info.value.code == f'error: {SERVE_INSTALL}'
-    assert SERVE_INSTALL == "staticlm serve needs FastAPI and Uvicorn: pip install 'staticlm[serve]'"
+    assert SERVE_INSTALL == "staticlms serve needs FastAPI and Uvicorn: pip install 'staticlms[serve]'"
 
 
 def test_the_schema_of_a_config_file_lists_every_argument(capsys: pytest.CaptureFixture[str]) -> None:

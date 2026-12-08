@@ -44,7 +44,7 @@ import torch
 from transformers import AutoConfig, AutoModel, HfArgumentParser, PreTrainedModel
 from transformers.hf_argparser import DataClassType
 
-import staticlm_research  # noqa: F401  # registers the models with AutoConfig / AutoModel
+import staticlms_research  # noqa: F401  # registers the models with AutoConfig / AutoModel
 
 VOCAB_SIZE, STATIC_DIM, HIDDEN_SIZE, LENGTH, BATCH = 37, 12, 16, 8, 4
 
@@ -74,7 +74,7 @@ def backbone_rules(prelim: str, target: str) -> KeyRules:
     ]
 
 
-# Prelim parameter name -> staticlm name. Keys not listed (Eu, gk, Wo, log_s, Ecz in `Span`, and the
+# Prelim parameter name -> staticlms name. Keys not listed (Eu, gk, Wo, log_s, Ecz in `Span`, and the
 # unused position embedding of a zero-layer stack) have no counterpart and are dropped.
 RESCAN_RULES: KeyRules = [
     (r'^Ec$', 'static_table'),

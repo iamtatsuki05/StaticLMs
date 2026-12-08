@@ -6,8 +6,8 @@ import torch.nn.functional as F
 from huggingface_hub.errors import StrictDataclassClassValidationError
 from transformers import AutoModelForSequenceClassification
 
-from staticlm import StaticLMConfig, StaticLMForSequenceClassification
-from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+from staticlms import StaticLMConfig, StaticLMForSequenceClassification
+from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from tests.models.static_lm.test_masked_lm import BODIES, D, T, V, make_model
 
 

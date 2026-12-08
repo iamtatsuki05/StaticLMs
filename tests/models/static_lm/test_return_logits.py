@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from staticlm import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
+from staticlms import StaticLMConfig, StaticLMForCausalLM, StaticLMForMaskedLM
 from tests.text_configs import SMALL_GPT2
 
 V, D = 23, 8
