@@ -73,7 +73,7 @@ logging の挙動は `run_clm.py` に揃えてあります。主プロセスで�
 - Data(`DataTrainingArguments`): 名前と既定値を transformers の `run_clm.py` および `run_mlm.py`(v4.55.0)に揃えた引数
 - Training(`StaticLMTrainingArguments`): `transformers.TrainingArguments` に `global_batch_size`、`use_muon`、`muon_learning_rate`、`muon_momentum` を加えた引数
 
-`staticlms schema train` を実行すると同じ引数を JSON Schema として出力できます([後述](#設定ファイルの-schemastaticlm-schema))。各機能の詳細な仕様は次のページで解説しています。
+`staticlms schema train` を実行すると同じ引数を JSON Schema として出力できます([後述](#設定ファイルの-schemastaticlms-schema))。各機能の詳細な仕様は次のページで解説しています。
 
 | 内容 | 参照先 |
 |---|---|

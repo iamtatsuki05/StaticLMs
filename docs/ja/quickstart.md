@@ -38,7 +38,7 @@ staticlms eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosi
 staticlms train path/to/train.yaml
 ```
 
-`staticlms train --help` と `staticlms eval --help` で全引数をグループごとに確認できます。`staticlms schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](guides/configuration.md#設定ファイルの-schemastaticlm-schema) を参照)。
+`staticlms train --help` と `staticlms eval --help` で全引数をグループごとに確認できます。`staticlms schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](guides/configuration.md#設定ファイルの-schemastaticlms-schema) を参照)。
 
 設定ファイルを使わず、以下の Python API から直接扱うことも可能です。
 

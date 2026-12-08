@@ -98,7 +98,7 @@ staticlms eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosi
 staticlms train path/to/train.yaml
 ```
 
-`staticlms train --help` と `staticlms eval --help` で全引数をグループごとに確認できます。`staticlms schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](https://iamtatsuki05.github.io/StaticLMs/ja/guides/configuration.html#設定ファイルの-schemastaticlm-schema) を参照)。
+`staticlms train --help` と `staticlms eval --help` で全引数をグループごとに確認できます。`staticlms schema train` は学習設定ファイルの JSON Schema を出力するため、エディタでの入力補完や検証に使えます([設定](https://iamtatsuki05.github.io/StaticLMs/ja/guides/configuration.html#設定ファイルの-schemastaticlms-schema) を参照)。
 
 `pip install 'staticlms[serve]'` でインストールすれば、`staticlms serve outputs/lm_static` で学習済みの因果言語モデルを OpenAI 互換の completions API として `127.0.0.1:8000` に公開できます([HTTP での公開](https://iamtatsuki05.github.io/StaticLMs/ja/guides/serving.html) を参照)。
 
