@@ -246,7 +246,7 @@ class StaticLMTrainingArguments(TrainingArguments):
         tensor_parallel = autotp_size(load_deepspeed_config(self.deepspeed))
         if tensor_parallel != 1:
             raise ValueError(
-                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) is not supported by StaticLMs '
+                f'DeepSpeed AutoTP (tensor_parallel.autotp_size {tensor_parallel}) is not supported by StaticLM '
                 'models; set parallelism_config.tp_size instead, without deepspeed'
             )
         return 1 if self.parallelism_config is None else self.parallelism_config.tp_size

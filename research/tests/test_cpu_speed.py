@@ -126,7 +126,7 @@ def test_models_built_at_a_size_train_the_counts_of_the_grid_and_keep_the_table(
 
 def test_a_template_of_another_body_or_input_is_refused(tmp_path: Path) -> None:
     saved = templates(tmp_path)
-    with pytest.raises(ValueError, match='template of staticlms'):
+    with pytest.raises(ValueError, match='template of staticlm'):
         cpu_speed.model_config(json.loads((saved['rwkv7'] / 'config.json').read_text()), 'staticlm', 'S2')
 
 
