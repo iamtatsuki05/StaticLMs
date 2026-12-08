@@ -42,6 +42,7 @@ from staticlm.models.static_lm.modeling_static_lm import (
     StaticLMForMaskedLM,
     StaticLMModel,
     StaticLMPreTrainedModel,
+    _uses_attention_functions,
 )
 from staticlm.optimization import (
     MUON,
@@ -176,6 +177,19 @@ def reseed(generator: torch.Generator, *key: int) -> torch.Generator:
     return generator.manual_seed(int(np.random.SeedSequence(key).generate_state(1, np.uint64)[0]))
 
 
+class MicroBatchCounter:
+    """Per-step zero-based micro-batch index counter that resets whenever `global_step` advances."""
+
+    def __init__(self) -> None:
+        self._step = -1
+        self._index = 0
+
+    def next(self, global_step: int) -> int:
+        self._index = self._index + 1 if global_step == self._step else 0
+        self._step = global_step
+        return self._index
+
+
 def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
     """The attention a training run takes: the attention implementation by the name a user selects it with (`eager`,
     `sdpa`, ...), and whether a batch of full blocks reaches it without a mask, which lets SDPA take its flash kernel
@@ -195,15 +209,6 @@ def attention_record(model: nn.Module) -> dict[str, str | bool | None]:
         'attn_implementation': 'sdpa' if implementation == FULL_BLOCK_SDPA else implementation,
         'full_blocks_without_mask': implementation in (FULL_BLOCK_SDPA, 'flash_attention_2'),
     }
-
-
-def _uses_attention_functions(text_model: nn.Module) -> bool:
-    # The transformers class the Transformer is or derives from (a research body may subclass one, as the position
-    # variants of Llama and LFM2 do), judged by transformers' own reading of its module.
-    for cls in type(text_model).__mro__:
-        if cls.__module__.startswith('transformers.models.') and issubclass(cls, PreTrainedModel):
-            return bool(cls._can_set_attn_implementation())
-    return False
 
 
 class AttentionRecord(TrainerCallback):
@@ -403,7 +408,7 @@ class StaticLMTrainer(Trainer):
         self.card_datasets = card_datasets
         self._unmasked: tuple[Callable[..., Any], DataCollatorForLanguageModeling] | None = None
         self.mask_generator = torch.Generator(device=self.args.device)
-        self._micro_batch_step, self._micro_batch = -1, 0
+        self._micro_batches = MicroBatchCounter()
         self._rng_state_after_first_batches: str | None = None
         self.token_counter = InputTokenCounter()
         self.add_callback(self.token_counter)
@@ -706,10 +711,7 @@ class StaticLMTrainer(Trainer):
     ) -> torch.Tensor:
         if self.args.include_num_input_tokens_seen == 'no':
             self.token_counter.add(inputs)
-        step = self.state.global_step
-        self._micro_batch = self._micro_batch + 1 if step == self._micro_batch_step else 0
-        self._micro_batch_step = step
-        self._reseed_masks(self._micro_batch, 1)
+        self._reseed_masks(self._micro_batches.next(self.state.global_step), 1)
         return super().training_step(model, inputs, num_items_in_batch)
 
     def _save_checkpoint(self, model: nn.Module, trial: Any) -> None:

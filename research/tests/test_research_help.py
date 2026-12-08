@@ -7,7 +7,7 @@ import pytest
 
 from staticlm.cli.arguments import EVAL_GROUPS, TRAIN_GROUPS
 from staticlm_research import evaluate, train
-from staticlm_research.evaluation import ResearchEvalArguments
+from staticlm_research.eval_metrics import ResearchEvalArguments
 from staticlm_research.training_args import ResearchTrainingArguments
 from tests.cli.test_help import check_help_lists_every_argument_with_its_description
 

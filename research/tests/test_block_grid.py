@@ -128,3 +128,17 @@ def test_a_refit_of_the_rates_a_preset_reads_renames_its_runs() -> None:
 
     assert not names & {run.name for run in expand(grid('q1', refit, RECIPE))}
     assert names == {run.name for run in expand(grid('q1', unread, RECIPE))}
+
+
+def test_unseen_blocks_uses_scaling_train_files_shard_count_and_checks_remaining(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from staticlm_research.block_grid import unseen_blocks
+    from staticlm_research.scaling import TRAIN_FILES
+
+    with pytest.raises(ValueError, match='leaves 0 training files after its 74'):
+        unseen_blocks('--train_blocks data/token_blocks/fineweb_000', '45.2')
+
+    monkeypatch.setattr('staticlm_research.block_grid.TRAIN_FILES', (*TRAIN_FILES, 'extra_074'))
+    shifted = unseen_blocks('--train_blocks data/token_blocks/fineweb_000 --seed 0', '45.2')
+    assert shifted == '--train_blocks data/token_blocks/fineweb_extra_074 --seed 0'

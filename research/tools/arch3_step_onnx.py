@@ -11,7 +11,7 @@ looped body as `loop_body.unrolled`, the plain Llama body of 8 layers whose laye
 that its graph holds each weight once. The N-gram step is staticlm's Llama step with the input layer reading a window
 of the two tokens before the new one besides it (`input_ids` `(B, 3)`), which the runner keeps.
 
-Checks: every float graph, fed 40 random tokens one at a time, gives the PyTorch model's logits of the whole sequence
+Checks: every float graph, fed 66 random tokens one at a time, gives the PyTorch model's logits of the whole sequence
 within 1e-4 (exit 1 otherwise). Counts, from each float graph: multiply-adds per token in the matrices (every MatMul
 or Gemm with a weight runs once per decoded token), the attention's per earlier token, and the bytes of its weights
 (each stored tensor once). Timing as round 2's `mixer_step_onnx.py`: one pass of 512 random tokens from the empty
@@ -30,9 +30,7 @@ from typing import Any
 
 import numpy as np
 import onnx
-import onnxruntime as ort
 import torch
-from mixer_step_onnx import RANGES, node_count
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
 import staticlm_research  # noqa: F401 (registers the looped body)
@@ -42,7 +40,8 @@ from staticlm.backend.quantize import _output_layer
 from staticlm_research import input_variants
 from staticlm_research.input_variants import NgramInput
 from staticlm_research.loop_body import unrolled
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
+from staticlm_research.onnx_step import BLOCK, RANGES, node_count, ort_session
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
 CONFIGS = Path(__file__).parents[1] / 'config' / 'model'
 LLAMA_S2 = {'hidden_size': 256, 'num_hidden_layers': 4, 'num_attention_heads': 4, 'num_key_value_heads': 4}
@@ -52,7 +51,7 @@ MODELS: dict[str, tuple[str, dict[str, Any]]] = {
     'llama-loop2': ('arch3/lm_llama_loop2.json', {}),
     'ngram': ('lm_llama.json', {'input_embedding': 'static_small_ngram_frozen'}),
 }
-BLOCK, CHECK_TOKENS, TOLERANCE = 512, 40, 1e-4
+CHECK_TOKENS, TOLERANCE = 66, 1e-4
 
 
 def build(name: str) -> StaticLMForCausalLM:
@@ -243,9 +242,12 @@ def counts(path: Path) -> dict[str, int]:
     }
 
 
-def check(model: StaticLMForCausalLM, backend: OnnxBackend, length: int = CHECK_TOKENS) -> float:
-    """The largest difference between the graph's logits, fed `length` random tokens one at a time, and the model's
-    on the whole sequence."""
+def check(model: StaticLMForCausalLM, backend: OnnxBackend, length: int | None = None) -> float:
+    """The largest difference between the graph's logits, fed `length` random tokens one at a time (`CHECK_TOKENS`
+    capped by `max_position_embeddings` by default), and the model's on the whole sequence."""
+    if length is None:
+        limit = getattr(model.config.get_text_config(), 'max_position_embeddings', None)
+        length = CHECK_TOKENS if limit is None else min(CHECK_TOKENS, limit)
     ids = torch.randint(0, model.config.vocab_size, (2, length), generator=torch.Generator().manual_seed(1))
     with torch.no_grad():
         expected = model(ids).logits.numpy()
@@ -258,7 +260,7 @@ def check(model: StaticLMForCausalLM, backend: OnnxBackend, length: int = CHECK_
 
 
 def open_backend(name: str, path: Path, threads: int, vocab_size: int) -> OnnxBackend:
-    session = ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
+    session = ort_session(path, threads)
     return WindowBackend(session, vocab_size) if name == 'ngram' else OnnxBackend(session)
 
 

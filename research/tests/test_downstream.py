@@ -302,3 +302,10 @@ def test_main_loads_an_input_variant_without_its_registration_by_the_caller(
 
     assert loaded[0].config.input_embedding == 'static_small16'
     assert loaded[0].model.input_embedding.small.weight.shape == (V, 16)
+
+
+def test_eot_token_id_falls_back_to_text_boundary_end(model_and_tokenizer: Pair) -> None:
+    model, tokenizer = model_and_tokenizer
+    assert tokenizer.eos_token_id is None
+    harness = StaticLMHarnessModel(model, tokenizer, batch_size=4)
+    assert harness.eot_token_id == tokenizer.sep_token_id == 3

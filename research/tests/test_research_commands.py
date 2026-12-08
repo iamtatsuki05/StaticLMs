@@ -12,13 +12,16 @@ import torch
 
 from staticlm.data import DataArguments
 from staticlm_research import ReScanConfig, ReScanDecoder
+from staticlm_research.eval_metrics import ResearchEvalArguments
 from staticlm_research.evaluate import evaluate
-from staticlm_research.evaluation import ResearchEvalArguments
 from tests.config_files import write_config
 from tests.slow_parquet import REPO_ROOT, write_parquet
 from tests.text_data import save_tokenizer
 
-ENV = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / 'research')])}
+ENV = {
+    **os.environ,
+    'PYTHONPATH': os.pathsep.join([str(REPO_ROOT / 'src'), str(REPO_ROOT), str(REPO_ROOT / 'research')]),
+}
 
 
 def test_train_command_logs_the_model_and_where_it_saved_it(train_config: dict[str, Any], tmp_path: Path) -> None:

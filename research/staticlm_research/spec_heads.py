@@ -38,6 +38,7 @@ from torch import nn
 
 from staticlm.backend.onnx import OnnxBackend
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm_research import input_variants
 
 
 def softmax64(scores: np.ndarray) -> np.ndarray:
@@ -193,8 +194,9 @@ class SpecHeads(nn.Module):
 
     def __init__(self, model: StaticLMForCausalLM, k: int) -> None:
         super().__init__()
-        text = model.config.get_text_config()
-        self.heads = nn.ModuleList(SwiGLUHead(text.hidden_size, text.intermediate_size) for _ in range(k))
+        tc = model.config.get_text_config()
+        width = getattr(tc, 'intermediate_size', None) or getattr(tc, 'n_inner', None) or 4 * tc.hidden_size
+        self.heads = nn.ModuleList(SwiGLUHead(tc.hidden_size, width) for _ in range(k))
 
     def scores(self, model: StaticLMForCausalLM, states: torch.Tensor, k: int | None = None) -> torch.Tensor:
         """`(k, ..., V)` scores of the first `k` heads (all by default) at `states` `(..., H)`."""
@@ -205,6 +207,11 @@ class SpecHeads(nn.Module):
 def head_loss(model: StaticLMForCausalLM, heads: SpecHeads, input_ids: torch.Tensor) -> torch.Tensor:
     """Mean over heads of the token cross-entropy of head i at position t against token t + 1 + i, over the positions
     that have one. The trunk runs without gradient."""
+    k = len(heads.heads)
+    if k < 1:
+        raise ValueError('head_loss needs at least 1 head')
+    if input_ids.shape[1] <= k + 1:
+        raise ValueError(f'head_loss with {k} heads needs sequence length T > {k + 1}, got T={input_ids.shape[1]}')
     with torch.no_grad():
         states = model.model(input_ids, use_cache=False).last_hidden_state
     losses = []
@@ -251,6 +258,8 @@ def heads_generate(
     all k + 1 positions as in design section 1.3 (here only the one that is kept is scored).
     """
     k = len(heads.heads) if k is None else k
+    if not 1 <= k <= len(heads.heads):
+        raise ValueError(f'heads_generate needs 1 <= k <= {len(heads.heads)}, got {k}')
     seq = [int(t) for t in prompt]
     drafts = np.empty(0, dtype=np.int64)
     draft_probs = np.empty((0, 0))
@@ -313,6 +322,7 @@ def main(argv: list[str] | None = None) -> None:
     command.add_argument('--backend', choices=('torch', 'onnx'), default='torch')
     command.add_argument('--seed', type=int, default=0)
     args = parser.parse_args(argv)
+    input_variants.register()
     prompts = np.load(args.prompts)['prompts'][: args.count]
 
     def scorer(path: str) -> Scorer:

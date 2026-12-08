@@ -437,6 +437,52 @@ def test_reads_are_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(sources.SourceDataError, match='bad data'):  # what the data is: not tried again
         sources._retried('a unit', lambda: (_ for _ in ()).throw(sources.SourceDataError('bad data')))
 
+    json_calls = 0
+
+    def flaky_json() -> int:
+        nonlocal json_calls
+        json_calls += 1
+        if json_calls == 1:
+            json.loads('<html>502</html>')
+        return 9
+
+    assert sources._retried('hub metadata', flaky_json) == 9 and json_calls == 2
+
+    arrow_calls = 0
+
+    def flaky_arrow() -> int:
+        nonlocal arrow_calls
+        arrow_calls += 1
+        if arrow_calls == 1:
+            raise ConnectionError('reset before range read')
+        if arrow_calls == 2:
+            raise pa.ArrowInvalid('truncated range read')
+        return 11
+
+    assert sources._retried('range read', flaky_arrow) == 11 and arrow_calls == 3
+
+    bad_arrow_calls = 0
+
+    def corrupt_arrow() -> int:
+        nonlocal bad_arrow_calls
+        bad_arrow_calls += 1
+        raise pa.ArrowInvalid('not a parquet file')
+
+    with pytest.raises(pa.ArrowInvalid, match='not a parquet file'):
+        sources._retried('corrupt file', corrupt_arrow)
+    assert bad_arrow_calls == 2
+
+
+def test_exclude_accepts_string_view_and_dictionary_id_columns(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    for name, id_array in (
+        ('view', pa.array(['drop', 'keep'], type=pa.string_view())),
+        ('dict', pa.DictionaryArray.from_arrays(pa.array([0, 1], type=pa.int8()), pa.array(['drop', 'keep']))),
+    ):
+        path = tmp_path / f'{name}.parquet'
+        pq.write_table(pa.table({'text': ['w5 w6 w7 w8', 'w9 w10 w11 w12'], 'id': id_array}), path)
+        blocks = sources.tokenize_rows(str(path), 0, tokenizer, 5, True, exclude=frozenset({'drop'}))
+        assert blocks.tolist() == [tokenizer('w9 w10 w11 w12')['input_ids'][:5]]
+
 
 def test_many_sources_resume_each_at_its_block(tmp_path: Path, tokenizer: BertTokenizer) -> None:
     rng = np.random.default_rng(11)

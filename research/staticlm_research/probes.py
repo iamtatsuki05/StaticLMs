@@ -15,7 +15,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from datasets import load_dataset
-from scipy.stats import spearmanr
 from transformers import (
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -25,6 +24,8 @@ from transformers import (
     TrainerState,
     TrainingArguments,
 )
+
+from staticlm_research.glue import spearman
 
 logger = logging.getLogger(__name__)
 
@@ -101,14 +102,13 @@ def probe_scores(encoder: PreTrainedModel, tokenizer: PreTrainedTokenizerBase) -
     cosine = F.cosine_similarity(
         mean_pooled(encoder, tokenizer, stsb['sentence1']), mean_pooled(encoder, tokenizer, stsb['sentence2'])
     )
-    spearman = float(spearmanr(cosine.numpy(), np.asarray(stsb['label'])).statistic)
-    return {'sst2_probe_acc': accuracy, 'stsb_cosine_spearman': spearman}
+    return {'sst2_probe_acc': accuracy, 'stsb_cosine_spearman': spearman(cosine.numpy(), np.asarray(stsb['label']))}
 
 
 class EncoderProbeCallback(TrainerCallback):
     """Run `probe_scores` on the body (`model.model`) of the masked language model being trained after the dev-loss
     evaluation of every `every_steps`-th step and of the last step, and log `eval_probe/<name>` (W&B:
-    `eval/probe/<name>`) with `eval_probe_seconds`. Only the main process scores."""
+    `eval/probe/<name>`) with `eval_probe_seconds`. Only the main process scores; every process enters `log`."""
 
     def __init__(self, trainer: Trainer, every_steps: int) -> None:
         self.trainer = trainer
@@ -121,15 +121,17 @@ class EncoderProbeCallback(TrainerCallback):
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
     ) -> None:
         last = state.global_step == state.max_steps
-        if not state.is_world_process_zero or (state.global_step % self.every_steps and not last):
+        if state.global_step % self.every_steps and not last:
             return
-        model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
-        tokenizer = self.trainer.processing_class
-        assert isinstance(tokenizer, PreTrainedTokenizerBase)
         start = time.perf_counter()
-        try:
-            scores = probe_scores(model.model, tokenizer)
-        finally:
-            model.train()
-        logs = {f'eval_probe/{name}': value for name, value in scores.items()}
+        logs: dict[str, float] = {}
+        if state.is_world_process_zero:
+            model = self.trainer.accelerator.unwrap_model(self.trainer.model, keep_torch_compile=False)
+            tokenizer = self.trainer.processing_class
+            assert isinstance(tokenizer, PreTrainedTokenizerBase)
+            try:
+                scores = probe_scores(model.model, tokenizer)
+            finally:
+                model.train()
+            logs = {f'eval_probe/{name}': value for name, value in scores.items()}
         self.trainer.log(logs | {'eval_probe_seconds': time.perf_counter() - start})

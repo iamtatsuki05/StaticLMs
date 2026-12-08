@@ -4,14 +4,12 @@ import time
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
-from staticlm.backend.onnx import OnnxBackend
-from staticlm.backend.recurrent_onnx import RecurrentOnnxBackend
 from staticlm.cli.arguments import EvalArguments
 from staticlm.data import DataArguments, load_blocks, resolve_block_size
 from staticlm.data_collator import PackedCausalLMCollator
@@ -26,7 +24,7 @@ from staticlm.evaluation import (
     score_blocks,
     token_cross_entropy,
 )
-from staticlm.generator import GenerationBackend, StaticLMGenerator, TorchBackend
+from staticlm.generator import GenerationBackend, StaticLMGenerator, _make_model_cache
 from staticlm.models.static_lm.configuration_static_lm import StaticLMConfig
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, require_packing_support
 
@@ -43,17 +41,20 @@ def _lm_generation(
     prefix_length, max_new_tokens = args.prefix_length, args.max_new_tokens
     yield from continuation_metrics('gold', batch, batch, evaluator, prefix_length, max_new_tokens)
     for temperature in args.temperatures:
-        # Sample from the full softmax (top_k=0 disables transformers' default top_k=50) and generate all
-        # max_new_tokens: the reference slice continues past [SEP] into the next text, so stopping early at
-        # eos_token_id would score padding.
-        tokens = model.generate(
-            batch[:, :prefix_length],
-            max_new_tokens=max_new_tokens,
-            do_sample=True,
-            temperature=temperature,
-            top_k=0,
-            eos_token_id=None,
-        )
+        # Sample from the full softmax and generate all max_new_tokens: the reference slice continues past [SEP]
+        # into the next text, so stopping early at eos_token_id would score padding.
+        cache = _make_model_cache(model)
+        tokens = batch[:, :prefix_length]
+        step_input = tokens
+        with torch.no_grad():
+            for _ in range(max_new_tokens):
+                scores = model(
+                    step_input if cache is not None else tokens,
+                    cache=cache,
+                    use_cache=cache is not None,
+                ).logits[:, -1]
+                step_input = torch.multinomial(torch.softmax(scores.float() / temperature, dim=-1), 1)
+                tokens = torch.cat([tokens, step_input], dim=1)
         yield from continuation_metrics(
             f'sample_t{temperature}', tokens, batch, evaluator, prefix_length, max_new_tokens
         )
@@ -184,14 +185,6 @@ def _backend_metrics(backend: GenerationBackend, input_ids: torch.Tensor) -> Per
     yield 'decode_step_ms', torch.tensor([1000 * float(np.mean(seconds[1:]))])
 
 
-THREAD_COUNTS: dict[type[GenerationBackend], Callable[[Any], int]] = {
-    TorchBackend: lambda backend: torch.get_num_threads(),
-    OnnxBackend: lambda backend: backend.session.get_session_options().intra_op_num_threads,
-    RecurrentOnnxBackend: lambda backend: backend.sessions['step'].get_session_options().intra_op_num_threads,
-}
-"""Backend class -> the thread count a loaded backend runs with, which `staticlm eval --backend` records."""
-
-
 def _evaluate_backend(
     backend: str,
     args: EvalArguments,
@@ -228,8 +221,6 @@ def _evaluate_backend(
             if not (name == 'decode_step_ms' and smaller):
                 yield name, values
 
-    threads = THREAD_COUNTS.get(type(generator.backend))
-
     def score(dataset: Rows) -> EvaluationResult:
         result = score_blocks(
             dataset,
@@ -245,7 +236,7 @@ def _evaluate_backend(
                 'backend': backend,
                 'backend_settings': settings,
                 'backend_batch_size': args.per_device_eval_batch_size,
-                'backend_num_threads': None if threads is None else threads(generator.backend),
+                'backend_num_threads': getattr(generator.backend, 'num_threads', None),
             }
         )
 

@@ -56,7 +56,7 @@ print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 
 `preprocess` と `postprocess` を省略した場合の出力はページ冒頭の `AutoTokenizer` と `StaticLMGenerator.generate` の組み合わせを同じ手順で decode した結果と一致します。両関数とも `str` を 1 つ受け取って `str` を 1 つ返す関数です(別の型を返すと関数名を含む `TypeError` が送出されます)。呼び出し時には `generate` と同じ生成引数(`do_sample`、`temperature`、`top_k`、`top_p`、`eos_token_id`、`seed`)を渡せ、トークン長が等しい prompt は HTTP サーバと同様に 1 つの batch にまとめて生成されます。
 
-先頭に置く開始トークンは `staticlm train` がモデルの `config.json` に `text_start_token_id` として記録しており(特殊トークンなしなら `null`)、`StaticLMTextGenerator` と `staticlm serve` はこの値に従います。`add_start_token=True` または `False`(サーバでは `--add_start_token true` または `false`)を渡すと `config.json` の記録を上書きできます。この項目が導入される前に学習したモデルや `python -m staticlm_research.train` で学習したモデルには `text_start_token_id` が記録されていないため、どちらかを明示するまで受け付けません。`add_special_tokens: true` で学習したモデル(本プロジェクトの FineWeb モデルを含む)には `True`、`false` で学習したモデルには `False` を指定してください。なお、トークン ID を直接渡す `StaticLMGenerator.generate` と `model.generate` は渡された ID 列をそのまま使います。
+先頭に置く開始トークンは `staticlm train` がモデルの `config.json` に `text_start_token_id` として記録しており(特殊トークンなしなら `null`)、`StaticLMTextGenerator` と `staticlm serve` はこの値に従います。`add_start_token=True` または `False`(サーバでは `--add_start_token true` または `false`)を渡すと `config.json` の記録を上書きできます。この項目が導入される前に学習したモデル、`python -m staticlm_research.train` で学習したモデル、Python から `StaticLMTrainer` を直接呼んで保存したモデルには `text_start_token_id` が記録されていないため、どちらかを明示するまで受け付けません。`add_special_tokens: true` で学習したモデル(本プロジェクトの FineWeb モデルを含む)には `True`、`false` で学習したモデルには `False` を指定してください。なお、トークン ID を直接渡す `StaticLMGenerator.generate` と `model.generate` は渡された ID 列をそのまま使います。
 
 `preprocess` と `postprocess` を使う際は次の 4 点に注意してください。
 
@@ -67,7 +67,7 @@ print(text_generator(['What is the capital of France?'], max_new_tokens=32))
 
 ### 大文字を戻す
 
-小文字の出力に大文字を戻す方法は 2 通りあり、メモリ使用量と固有名詞の復元範囲が異なります。上の `sentence_case` に単独の `i` → `I` 置換を足した規則ベースの処理は、追加パッケージ不要で計算負荷もほぼありません。一方 `staticlm.truecasing.restore_case` は [truecase](https://pypi.org/project/truecase/) パッケージの統計的 truecaser を使って人名・地名・略語の大文字も復元します。利用には `pip install 'staticlm[truecase]'` が必要です(truecase 0.0.14 と nltk 3.10.4 で動作確認済み)。**メモリを約 520 MB 消費し、読み込みに約 0.9 秒かかります。** 本ライブラリの多くの言語モデル本体より大きいため注意してください。統計モデルは `staticlm.truecasing` を import した時点で読み込まれ、プロセス終了まで保持されます。
+小文字の出力に大文字を戻す方法は 2 通りあり、メモリ使用量と固有名詞の復元範囲が異なります。上の `sentence_case` に単独の `i` → `I` 置換を足した規則ベースの処理は、追加パッケージ不要で計算負荷もほぼありません。一方 `staticlm.truecasing.restore_case` は [truecase](https://pypi.org/project/truecase/) パッケージの統計的 truecaser を使って人名・地名・略語の大文字も復元します。利用には `pip install 'staticlm[truecase]'` が必要です(truecase 0.0.14 と nltk 3.10.4 で動作確認済み)。**メモリを約 520 MB 消費し、読み込みに約 0.9 秒かかります。** 本ライブラリの多くの言語モデル本体より大きいため注意してください。統計モデルは初回の `restore_case` 呼び出し時(`staticlm serve` では起動時の引数検証時)に読み込まれ、プロセス終了まで保持されます。
 
 ```python
 from staticlm.truecasing import restore_case
@@ -83,13 +83,13 @@ FineWeb 検証用ファイル(ファイル 007)の 300 文書(約 12 万語)で�
 | 規則: 文頭と `i` → `I` | 88.0% | 88.3% | 0% | 0% | 100% | 99.98% | 1.5 |
 | `restore_case` | 90.9% | 89.6% | 34.0% | 27.1% | 100% | 98.9% | 16.8 |
 
-`restore_case` の処理時間は 1,000 語あたり 16.8 ms です。1 語は約 1.2〜1.4 トークンにあたるため、1 トークン 1 ms で decode するモデルに組み合わせた場合のオーバーヘッドは約 1.2〜1.7% に収まります。変更するのはアルファベットの大文字・小文字のみです。各文の先頭語を大文字にし、completion の先頭語については prompt が空か文末記号(`.`、`!`、`?`)で終わっているときだけ大文字にします。それ以外では prompt 末尾の語を文脈として参照します。HTTP サーバでは複数スレッドから同時に呼ばれますが、`TrueCaser.get_true_case_from_tokens` は頻度表を参照するだけで書き込みを行わないためスレッドセーフです(並列呼び出しのテストでも検証しています)。
+`restore_case` の処理時間は 1,000 語あたり 16.8 ms です。1 語は約 1.2〜1.4 トークンにあたるため、1 トークン 1 ms で decode するモデルに組み合わせた場合のオーバーヘッドは約 1.2〜1.7% に収まります。変更するのはアルファベットの大文字・小文字のみです。各文の先頭語を大文字にし、completion の先頭語については prompt が空か文末(`.`、`!`、`?`。ただし下掲の一覧の略語と小数点は除く)で終わっているときだけ大文字にします。それ以外では prompt 末尾の語を文脈として参照します。HTTP サーバでは複数スレッドから同時に呼ばれますが、`TrueCaser.get_true_case_from_tokens` は頻度表を参照するだけで書き込みを行わないためスレッドセーフです(並列呼び出しのテストでも検証しています)。
 
 `restore_case` には次の制約があります。
 
 - truecaser の学習コーパスにない未知語は、入力文字列で大文字になっていても小文字で出力されます。前後の文脈から一般名詞とも読める固有名詞も小文字のまま残ります。
 - tokenizer が落としたアクセント記号は復元されません(`Zürich` は `zurich` のままになります)。
-- 略語内のピリオド(`e. g.` など)は文末と判定されて直後が大文字になりますが、数字に挟まれた小数点(`2. 0`)は文末扱いになりません。
+- 後ろの語にかかる略語(`Mr.`、`Mrs.`、`Ms.`、`Dr.`、`Prof.`、`vs.`、`e.g.`、`i.e.`。`e. g.` のような WordPiece の空白入り表記を含む)と数字に挟まれた小数点(`2. 0`)は文末扱いになりません。`etc.`、`U.S.`、`Jr.`、`Sr.` のピリオドでは直後の語を文頭として大文字にします。小文字のテキストからは文末かどうかを判別できないため、略語が文の途中にある場合(`the U.S. Economy`)も同じ扱いになります。数字の後の単位 `ms`(表記は `Ms.` になることがあります)と、一覧外の略語(`fig.` など)のピリオドも文末として扱い、直後を大文字にします。
 - 第 1 引数の prompt には `preprocess` 適用前の文字列が渡ります。
 - 英語専用です。他言語の文字列には英語の統計が適用されるか、そのまま返ります。
 - decode 後の文字列には改行や見出し記号が残らないため、ピリオドで終わらない見出しや箇条書きの先頭は文頭と判定されません。
@@ -160,7 +160,7 @@ backend 側は 64 位置単位で拡張するバッファにキャッシュを�
 - 双方向 attention(`is_causal: false`)や局所ウィンドウ attention(`sliding_window`、または LFM2 の `conv` を除き `full_attention` 以外を含む `layer_types`)。
 - 入力長に応じて周波数が変化する `rope_type: 'dynamic'` の rotary embedding。
 
-ファイル保存の直前に、4 トークンの prompt と 1 トークンずつ 3 step の入力を ONNX グラフに渡し、PyTorch モデルの `forward` が出すスコアと照合します。最大スコア(1 未満なら 1)の `1e-3` 倍を超える差が出た場合は `ValueError` で中断するため、グラフ側で未対応の Transformer 設定があっても誤ったスコアのまま保存されることはありません。正常に書き出されたモデルの誤差は最大スコアの `2e-6` 倍以下でした(Apple M1 Max で 4 層モデルを書き出した際の所要時間 4.5 秒のうち、この検証は 0.07 秒でした)。
+ファイル保存の直前に、62 トークンの prompt と 1 トークンずつ 4 step の入力を ONNX グラフに渡し、PyTorch モデルの `forward` が出すスコアと照合します。最大スコア(1 未満なら 1)の `1e-3` 倍を超える差が出た場合は `ValueError` で中断するため、グラフ側で未対応の Transformer 設定があっても誤ったスコアのまま保存されることはありません。正常に書き出されたモデルの誤差は最大スコアの `2e-6` 倍以下でした(Apple M1 Max で 4 層モデルを書き出した際の所要時間 4.5 秒のうち、この検証は 0.07 秒でした)。
 
 2 つの attention bias は行ごとに参照可能な位置を `0`、マスクする位置を負の無限大で表し、キャッシュバッファ用 `(batch, buffer の長さ)` と新規トークン間用 `(batch, 新規トークン数, 新規トークン数)` に分かれています。これにより batch 内の行ごとに履歴長が異なっていても処理できます。`OnnxBackend.logits(input_ids, position_ids, attention_mask)` に新規トークンの `attention_mask`(実トークン `1`、padding `0`)を渡すと、padding 位置もキャッシュ内のスロットを 1 つ使いますが、後続位置からは参照されません。ただし短い畳み込みを持つ LFM2 は行内の全位置を畳み込むため、padding を含むマスクを渡すと `ValueError` になります(長さが異なる行は 1 行ずつ採点してください)。`StaticLMGenerator` は全行の長さが等しいためマスクを渡しません。
 

@@ -252,3 +252,48 @@ def test_the_holdout_split_of_a_dataset_on_disk_gives_fixed_rows(
 
     assert scored[''].cache_files and scored['']['sentence'] == ['s11', 's27', 's4', 's24']
     assert len(train) == 36 and not set(train['sentence']) & set(scored['']['sentence'])
+
+
+def test_correlations_return_zero_on_constant_or_short_inputs() -> None:
+    constant = np.array([2.0, 2.0, 2.0, 2.0])
+    varied = np.array([1.0, 2.0, 3.0, 4.0])
+    for fn in (glue.pearson, glue.spearman):
+        assert fn(constant, varied) == 0.0
+        assert fn(varied, constant) == 0.0
+        assert fn(np.array([1.0]), np.array([2.0])) == 0.0
+
+
+def test_glue_main_registers_input_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
+    from staticlm_research.input_variants import INPUT_VARIANTS
+
+    monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
+    torch.manual_seed(0)
+    config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static_small16', text_config=BERT)
+    model_dir = tmp_path / 'variant_encoder'
+    StaticLMForMaskedLM(config, torch.randn(V, D)).save_pretrained(model_dir)
+    save_tokenizer(model_dir, V)
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')
+
+    rng = np.random.default_rng(0)
+    monkeypatch.setattr(glue, 'load_task', lambda task: toy_task(task, rng))
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / 'out'
+    glue.main(
+        [
+            'cbow',
+            'variant_encoder',
+            '--features',
+            'encoder',
+            '--tasks',
+            'stsb',
+            '--seeds',
+            '0',
+            '--output_dir',
+            str(out),
+            '--device',
+            'cpu',
+        ]
+    )
+    record = json.loads((out / 'stsb_cbow-encoder_lr0.001_s0.json').read_text())
+    assert all(math.isfinite(value) for value in record['metrics'].values())

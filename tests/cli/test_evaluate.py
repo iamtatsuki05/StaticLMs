@@ -201,7 +201,7 @@ def _assert_samples_of_the_full_softmax(
 ) -> torch.Tensor:
     """Check `_lm_generation` against `max_new_tokens` draws from the softmax, and return the last temperature's."""
     prefix = new = 8
-    args = EvalArguments('unused', 'unused', prefix_length=prefix, max_new_tokens=new)
+    args = EvalArguments('unused', 'unused', evaluator_name_or_path='unused', prefix_length=prefix, max_new_tokens=new)
 
     torch.manual_seed(0)
     metrics = dict(_lm_generation(model, evaluator, batch, args))
@@ -374,3 +374,22 @@ def test_the_command_names_the_block_size_when_the_data_holds_no_block(tmp_path:
     write_text(tmp_path / 'valid.txt', [[5, 6, 7]])  # 3 tokens, fewer than one block of 16
     with pytest.raises(ValueError, match='the validation data holds no block of 16 tokens'):
         evaluate(args, data)
+
+
+def test_evaluator_scores_continuations_generated_from_a_rwkv7_mixer_body(tmp_path: Path) -> None:
+    from tests.text_configs import SMALL_RWKV7
+
+    args, data = _generation_arguments(tmp_path)
+    rwkv = SMALL_RWKV7 | {'max_position_embeddings': 16}
+    torch.manual_seed(0)
+    StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=20, embedding_size=4, input_embedding='static', text_config=rwkv),
+        torch.randn(20, 4),
+    ).save_pretrained(args.model_name_or_path)
+    save_tokenizer(Path(args.model_name_or_path), 20)
+
+    result = evaluate(args, data)
+
+    labels = ['gold', 'sample_t1.0', 'sample_t0.7']
+    expected = {'ce'} | {f'{label}/{m}' for label in labels for m in ('nll', 'distinct', 'match_gold')}
+    assert set(result.metrics) == expected - {'gold/match_gold'}

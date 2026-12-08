@@ -8,7 +8,7 @@ token recurrent updates (`MixerStep` / `MixerCache`).
 """
 
 from collections.abc import Callable
-from typing import Any, Protocol, cast
+from typing import Any, ClassVar, Protocol, cast
 
 import torch
 import torch.nn.functional as F
@@ -99,11 +99,13 @@ class MixerBodyConfig(PreTrainedConfig):
             raise ValueError(f'ffn must be one of {sorted(FFNS)}, got {self.ffn!r}')
         if self.rwkv7_kernel not in RWKV7_KERNELS:
             raise ValueError(f'rwkv7_kernel must be one of {sorted(RWKV7_KERNELS)}, got {self.rwkv7_kernel!r}')
-        if self.hidden_size % self.head_dim:
-            raise ValueError(f'hidden_size {self.hidden_size} is not a multiple of head_dim {self.head_dim}')
-        for name in ('hidden_size', 'intermediate_size', 'head_dim', 'conv_kernel', 'lora_rank'):
+        for name in ('hidden_size', 'intermediate_size', 'conv_kernel', 'lora_rank'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be positive, got {getattr(self, name)}')
+        if self.head_dim < 2:
+            raise ValueError(f'head_dim must be at least 2, got {self.head_dim}')
+        if self.hidden_size % self.head_dim:
+            raise ValueError(f'hidden_size {self.hidden_size} is not a multiple of head_dim {self.head_dim}')
 
 
 def token_shift(x: torch.Tensor) -> torch.Tensor:
@@ -125,10 +127,14 @@ def shifted(x: torch.Tensor, previous: torch.Tensor) -> torch.Tensor:
 def dplr_step(state: torch.Tensor, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Tensor,
               a: torch.Tensor, b: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:  # fmt: skip
     """One position: `state` `(B, heads, d_v, d_k)`, the rest `(B, heads, d)`; returns o_t and S_t."""
-    # Products with the state as MatMul: one graph node each in the exported step.
-    sa = state @ a[..., None]
-    state = state * log_w.exp()[..., None, :] + sa * b[..., None, :] + v[..., :, None] * k[..., None, :]
-    return (state @ q[..., None])[..., 0], state
+    dtype = torch.promote_types(q.dtype, torch.float32)
+    with torch.autocast(q.device.type, enabled=False):
+        state = state.to(dtype)
+        q, k, v, log_w, a, b = (t.to(dtype) for t in (q, k, v, log_w, a, b))
+        # Products with the state as MatMul: one graph node each in the exported step.
+        sa = state @ a[..., None]
+        state = state * log_w.exp()[..., None, :] + sa * b[..., None, :] + v[..., :, None] * k[..., None, :]
+        return (state @ q[..., None])[..., 0], state
 
 
 def dplr_chunked(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, log_w: torch.Tensor, a: torch.Tensor,
@@ -145,6 +151,7 @@ def dplr_chunked_from(
     log_w: torch.Tensor,
     a: torch.Tensor,
     b: torch.Tensor,
+    use_triangular_solve: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The outputs o_t of a sequence from the state `state` `(B, heads, d_v, d_k)` (`None` for S_0 = 0), in chunks
     of `CHUNK` positions, and the state after its last position (both float32). The positions that pad the length
@@ -152,30 +159,49 @@ def dplr_chunked_from(
 
     Within a chunk, with G_t the cumulative log decay from the chunk's start, the unknowns x_t = S_{t-1} a_t solve a
     unit lower-triangular system (the WY form of the delta rule): x = (I - L)^-1 (A S_0^T + M v), L_ts = <a~_t, b~_s>
-    and M_ts = <a~_t, k~_s> for s < t, where a~ = a e^{G_{t-1}}, b~ = b e^{-G_s}, k~ = k e^{-G_s}. The outputs and the
-    chunk's last state follow from x by matrix products. Only the carry of S from chunk to chunk is a loop.
+    and M_ts = <a~_t, k~_s> for s < t, where a~ = a e^{G_{t-1}}, b~ = b e^{-G_s}, k~ = k e^{-G_s}. When
+    `use_triangular_solve=False`, `(I - L)^-1` is computed via `(I + L)(I + L^2)(I + L^4)...` for ONNX export. The
+    outputs and the chunk's last state follow from x by matrix products. Only the carry of S from chunk to chunk is a
+    loop.
     """
-    batch, heads, length, _ = q.shape
+    batch, heads_count, length, _ = q.shape
     pad = -length % CHUNK
+    dtype = torch.promote_types(q.dtype, torch.float32)
     with torch.autocast(q.device.type, enabled=False):
-        q, k, v, log_w, a, b = (F.pad(t.float(), (0, 0, 0, pad)) for t in (q, k, v, log_w, a, b))
+        state = (
+            q.new_zeros(batch, heads_count, v.shape[-1], k.shape[-1], dtype=dtype)
+            if state is None
+            else state.to(dtype)
+        )
+        if length == 0:
+            return q.new_zeros(batch, heads_count, 0, v.shape[-1], dtype=dtype), state
+        inputs = (t.to(dtype) for t in (q, k, v, log_w, a, b))
+        if pad:
+            inputs = (F.pad(t, (0, 0, 0, pad)) for t in inputs)
         n = (length + pad) // CHUNK
-        q, k, v, log_w, a, b = (t.unflatten(2, (n, CHUNK)) for t in (q, k, v, log_w, a, b))
+        q, k, v, log_w, a, b = (t.unflatten(2, (n, CHUNK)) for t in inputs)
         g = log_w.cumsum(-2)
         g_last = g[..., -1:, :]
         a_t, q_t = a * (g - log_w).exp(), q * g.exp()
         b_t, k_t = b * (-g).exp(), k * (-g).exp()
         strict_lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool, device=q.device).tril(-1)
         lower = torch.ones(CHUNK, CHUNK, dtype=torch.bool, device=q.device).tril()
-        eye = torch.eye(CHUNK, device=q.device)
-        system = eye - (a_t @ b_t.transpose(-1, -2)).masked_fill(~strict_lower, 0)
-        solve = torch.linalg.solve_triangular(system, eye.expand_as(system).contiguous(), upper=False)
+        eye = torch.eye(CHUNK, dtype=dtype, device=q.device)
+        ab = (a_t @ b_t.transpose(-1, -2)).masked_fill(~strict_lower, 0)
+        if use_triangular_solve:
+            solve = torch.linalg.solve_triangular(eye - ab, eye.expand_as(ab).contiguous(), upper=False)
+        else:
+            assert CHUNK & (CHUNK - 1) == 0, 'the product form of the inverse needs a power of two'
+            power = ab
+            solve = eye + power
+            for _ in range(CHUNK.bit_length() - 2):
+                power = power @ power
+                solve = solve @ (eye + power)
         x_v = solve @ ((a_t @ k_t.transpose(-1, -2)).masked_fill(~strict_lower, 0) @ v)
         x_s = solve @ a_t  # x = x_v + x_s S_0^T
         qb = (q_t @ b_t.transpose(-1, -2)).masked_fill(~lower, 0)
         qk = (q_t @ k_t.transpose(-1, -2)).masked_fill(~lower, 0)
         b_end, k_end = b * (g_last - g).exp(), k * (g_last - g).exp()
-        state = q.new_zeros(batch, heads, v.shape[-1], k.shape[-1]) if state is None else state.float()
         outputs = []
         for i in range(n):
             x = x_v[:, :, i] + x_s[:, :, i] @ state.transpose(-1, -2)
@@ -185,7 +211,8 @@ def dplr_chunked_from(
                 + x.transpose(-1, -2) @ b_end[:, :, i]
                 + v[:, :, i].transpose(-1, -2) @ k_end[:, :, i]
             )
-        return torch.stack(outputs, 2).flatten(2, 3)[:, :, :length], state
+        out = torch.stack(outputs, 2).flatten(2, 3)
+        return (out[:, :, :length] if pad else out), state
 
 
 Recurrence = Callable[..., tuple[torch.Tensor, torch.Tensor]]
@@ -231,18 +258,23 @@ def merge(x: torch.Tensor) -> torch.Tensor:
     return x.transpose(1, 2).flatten(2) if x.dim() == 4 else x.flatten(1)
 
 
+def _channel_zigzag(width: int, head_dim: int) -> torch.Tensor:
+    n = torch.arange(width, dtype=torch.float32)
+    zigzag = ((n % head_dim) - (head_dim - 1) / 2) / ((head_dim - 1) / 2)
+    return zigzag * zigzag.abs()
+
+
 def decay_init(width: int, head_dim: int, depth: float) -> torch.Tensor:
     """RWKV-7's initial decay bias w0 (from the official `RWKV_Tmix_x070`): slow to fast across the channels, a zigzag
     within each head, slower in later layers (`depth` from 0 to 1)."""
     n = torch.arange(width, dtype=torch.float32)
-    zigzag = ((n % head_dim) - (head_dim - 1) / 2) / ((head_dim - 1) / 2)
-    zigzag = zigzag * zigzag.abs()
-    return -6 + 6 * (n / (width - 1)) ** (1 + depth**0.3) + 0.5 + zigzag * 2.5
+    return -6 + 6 * (n / (width - 1)) ** (1 + depth**0.3) + 0.5 + _channel_zigzag(width, head_dim) * 2.5
 
 
 def log_decay(w: torch.Tensor) -> torch.Tensor:
     """RWKV-7's decay, log w = -exp(-0.5) sigmoid(.), written as the official code soft-clamps it, in (-0.607, 0)."""
-    return -torch.exp(-F.softplus(-w.float()) - 0.5)
+    dtype = torch.promote_types(w.dtype, torch.float32)
+    return -torch.exp(-F.softplus(-w.to(dtype)) - 0.5)
 
 
 class LowRank(nn.Module):
@@ -302,8 +334,7 @@ class RWKV7(nn.Module):
         depth, remaining = self.depth
         n = torch.arange(d, dtype=torch.float32)
         ddd, linear = n / d, n / (d - 1) - 0.5
-        zigzag = ((n % self.head_dim) - (self.head_dim - 1) / 2) / ((self.head_dim - 1) / 2)
-        zigzag = zigzag * zigzag.abs()
+        zigzag = _channel_zigzag(d, self.head_dim)
         with torch.no_grad():
             for row, power in enumerate((0.2, 0.9, 0.7, 0.7, 0.9, 0.2)):
                 self.mu[row] = 1.0 - ddd ** (power * remaining)
@@ -339,14 +370,26 @@ class RWKV7(nn.Module):
     def _output(
         self, out: torch.Tensor, r: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor
     ) -> torch.Tensor:
-        out = self.norm(out.flatten(0, -2)).view_as(out).to(r.dtype)
+        gn_dtype = torch.promote_types(r.dtype, torch.float32)
+        out = (
+            F.group_norm(
+                out.flatten(0, -2).to(gn_dtype),
+                self.heads,
+                self.norm.weight.to(gn_dtype),
+                self.norm.bias.to(gn_dtype),
+                self.norm.eps,
+            )
+            .view_as(out)
+            .to(r.dtype)
+        )
         per_head = ((r * k).unflatten(-1, (self.heads, -1)) * self.r_k).sum(-1, keepdim=True)
         bonus = (per_head * v.unflatten(-1, (self.heads, -1))).flatten(-2)
         return self.output((out + bonus) * g)
 
     def initial_state(self, x: torch.Tensor) -> State:
         b, d = x.shape
-        return (x.new_zeros(b, d), x.new_zeros(b, self.heads, self.head_dim, self.head_dim))
+        s_dtype = torch.promote_types(x.dtype, torch.float32)
+        return (x.new_zeros(b, d), x.new_zeros(b, self.heads, self.head_dim, self.head_dim, dtype=s_dtype))
 
     def forward(self, x: torch.Tensor, shared: Shared) -> torch.Tensor:
         r, k, v, log_w, a, b, g = self._inputs(x, token_shift(x), shared)
@@ -499,6 +542,7 @@ class MixerBody(PreTrainedModel):
 
     config_class = MixerBodyConfig
     config: MixerBodyConfig
+    layer_kinds_attr: ClassVar[str] = 'mixers'
 
     def __init__(self, config: MixerBodyConfig) -> None:
         super().__init__(config)
@@ -508,6 +552,15 @@ class MixerBody(PreTrainedModel):
         self.layers = nn.ModuleList(MixerLayer(config, index) for index in range(len(config.mixers)))
         self.norm = nn.RMSNorm(config.hidden_size, eps=1e-5)
         self.post_init()
+
+    def make_cache(self) -> MixerCache | None:
+        if all(isinstance(cast(MixerLayer, layer).mixer, RWKV7) for layer in self.layers):
+            return MixerCache()
+        return None
+
+    @classmethod
+    def _can_set_attn_implementation(cls) -> bool:
+        return False
 
     @classmethod
     def is_custom_code(cls) -> bool:
@@ -568,12 +621,16 @@ class MixerBody(PreTrainedModel):
             raise ValueError('the mixer body reads every position; padding is not supported')
         x, shared = inputs_embeds, cast(Shared, {})
         if cache is None:
+            if x.shape[1] == 0:
+                return BaseModelOutputWithPast(last_hidden_state=self.norm(x))
             for layer in self.layers:
                 x = layer(x, shared)
             return BaseModelOutputWithPast(last_hidden_state=self.norm(x))
         layers = cast(list[MixerLayer], list(self.layers))
         if any(not isinstance(layer.mixer, RWKV7) for layer in layers):
             raise ValueError(f'a MixerCache carries the state of rwkv7 mixers only, not of {self.config.mixers}')
+        if x.shape[1] == 0:
+            return BaseModelOutputWithPast(last_hidden_state=self.norm(x))
         states = cache.states or [layer.initial_state(x[:, 0]) for layer in layers]
         new = []
         for layer, state in zip(layers, states, strict=True):

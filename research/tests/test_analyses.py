@@ -406,3 +406,104 @@ def test_the_static_graph_needs_calibration_and_a_subset_of_graphs_exports_only_
         'model.onnx',
         'model_qint8_output.onnx',
     ]
+
+
+def test_tokens_analysis_handles_tokenizer_without_unk_token_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bpe_root = tmp_path / 'bpe_run'
+    bpe_root.mkdir()
+    run = make_model(bpe_root, positions=BLOCK)
+    tok = AutoTokenizer.from_pretrained(run)
+    monkeypatch.setattr(type(tok), 'unk_token_id', property(lambda self: None), raising=False)
+    assert tok.unk_token_id is None
+    valid = write_text(tmp_path / 'valid.txt', [list(range(FIRST_WORD_ID, V)) * 15] * 4)
+    train_blocks_dir = write_blocks(tmp_path, run, [list(range(FIRST_WORD_ID, FIRST_WORD_ID + 16)) * 32] * 4)
+    monkeypatch.setattr(analyses.AutoTokenizer, 'from_pretrained', lambda *args, **kwargs: tok)
+
+    main(['tokens', str(run), '--validation_file', str(valid), '--train_blocks', str(train_blocks_dir)])
+    result = json.loads((run / 'analysis_tokens.json').read_text())
+    assert result['applies'] is True
+    assert result['metrics']['unk_share'] == 0.0
+
+
+def test_ort_probe_decodes_recurrent_step_and_hymba_mixer_step_and_rejects_unknown_graphs(tmp_path: Path) -> None:
+    ort = pytest.importorskip('onnxruntime')
+    onnx = pytest.importorskip('onnx')
+    pytest.importorskip('onnxscript')
+
+    from staticlm import StaticLMConfig
+    from staticlm.models.mixer_body import MixerStep
+    from staticlm_research.recurrent_body import RecurrentStep
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+    import mixer_step_onnx
+    import recurrent_step_onnx
+
+    torch.manual_seed(0)
+    rnn_cfg = StaticLMConfig(
+        vocab_size=24,
+        embedding_size=8,
+        input_embedding='static_small',
+        output_embedding='learned',
+        text_config={'model_type': 'recurrent_body', 'cell': 'gru', 'hidden_size': 16, 'num_hidden_layers': 2},
+    )
+    rnn_model = StaticLMForCausalLM(rnn_cfg, torch.randn(24, 8)).eval()
+    rnn_step = RecurrentStep(rnn_model).eval()
+    rnn_path = tmp_path / 'rnn_step.onnx'
+    recurrent_step_onnx.export(rnn_step, rnn_path)
+
+    ids = np.random.default_rng(0).integers(0, 24, (2, 10), dtype=np.int64)
+    last_logits, cache_bytes = ort_probe.decode(
+        ort.InferenceSession(str(rnn_path), providers=['CPUExecutionProvider']), ids
+    )
+    runner = recurrent_step_onnx.RnnStepRunner(
+        ort.InferenceSession(str(rnn_path), providers=['CPUExecutionProvider']),
+        rnn_step.initial_states(2).numpy(),
+    )
+    for t in range(ids.shape[1]):
+        expected_rnn = runner.logits(ids[:, t : t + 1])
+    np.testing.assert_allclose(last_logits, expected_rnn, rtol=1e-5, atol=1e-5)
+    assert cache_bytes == 2 * 1 * 2 * 16 * 4
+
+    hymba_cfg = StaticLMConfig(
+        vocab_size=24,
+        embedding_size=8,
+        input_embedding='static_small',
+        output_embedding='learned',
+        text_config={
+            'model_type': 'mixer_body',
+            'hidden_size': 16,
+            'intermediate_size': 32,
+            'head_dim': 8,
+            'max_position_embeddings': 32,
+            'mixers': ['hymba', 'rwkv7'],
+            'conv_kernel': 3,
+        },
+    )
+    hymba_model = StaticLMForCausalLM(hymba_cfg, torch.randn(24, 8)).eval()
+    hymba_step = MixerStep(hymba_model).eval()
+    hymba_path = tmp_path / 'hymba_step.onnx'
+    mixer_step_onnx.export_step(hymba_step, hymba_path)
+    hymba_logits, hymba_cache = ort_probe.decode(
+        ort.InferenceSession(str(hymba_path), providers=['CPUExecutionProvider']), ids
+    )
+    mrunner = mixer_step_onnx.MixerRunner(
+        ort.InferenceSession(str(hymba_path), providers=['CPUExecutionProvider']), hymba_step, 2
+    )
+    for t in range(ids.shape[1]):
+        expected_hymba = mrunner.logits(ids[:, t : t + 1])
+    np.testing.assert_allclose(hymba_logits, expected_hymba, rtol=1e-5, atol=1e-5)
+    assert hymba_cache > 0
+
+    bad_graph = onnx.helper.make_graph(
+        [onnx.helper.make_node('Identity', ['mystery_in'], ['logits'])],
+        'bad',
+        [onnx.helper.make_tensor_value_info('mystery_in', onnx.TensorProto.INT64, [1, 1])],
+        [onnx.helper.make_tensor_value_info('logits', onnx.TensorProto.INT64, [1, 1])],
+    )
+    bad_model = onnx.helper.make_model(bad_graph, opset_imports=[onnx.helper.make_opsetid('', 18)])
+    bad_path = tmp_path / 'bad.onnx'
+    onnx.save(bad_model, bad_path)
+    with pytest.raises(ValueError, match='unrecognized ONNX step graph inputs'):
+        ort_probe.decode(ort.InferenceSession(str(bad_path), providers=['CPUExecutionProvider']), ids)

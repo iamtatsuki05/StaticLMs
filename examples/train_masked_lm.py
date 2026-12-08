@@ -58,6 +58,7 @@ bert = {
 }
 model = StaticLMForMaskedLM.from_model2vec(args.model_name_or_path, input_embedding='static_small', text_config=bert)
 tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
+model.config.text_start_token_id = tokenizer.cls_token_id
 
 if args.train_file:
     train = load_dataset('text', data_files=args.train_file, split='train')
@@ -87,7 +88,8 @@ trainer = StaticLMTrainer(
     data_collator=DataCollatorForLanguageModeling(tokenizer, mlm_probability=0.15),
 )
 trainer.train()
-trainer.save_model()  # writes weights, tokenizer, and model card to output_dir
+trainer.save_model()
+trainer.create_model_card()
 
 # sentence-transformers' Transformer module loads StaticLMModel via AutoModel (logging the unused MLM head weights
 # as UNEXPECTED). Pass max_seq_length explicitly because the potion-base-8M tokenizer sets model_max_length to 1M,

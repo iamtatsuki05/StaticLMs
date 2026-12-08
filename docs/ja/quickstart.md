@@ -32,7 +32,7 @@ staticlm eval examples/config/eval/lm.yaml --model_name_or_path outputs/l4_cosin
     --output_file outputs/l4_cosine/eval.json
 ```
 
-`pip` のみでインストールした場合は、YAML・JSON・TOML のいずれかで設定ファイルを用意してそのパスを渡します(書式は [設定](guides/configuration.md) を参照)。[examples/config/](https://github.com/iamtatsuki05/staticlm/tree/main/examples/config/) のテンプレートをコピーして書き換えるのが手軽です。学習なら [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/examples/config/train/lm_static.yaml) をコピーし、`config_name` をローカルにコピーした `lm_static.json` のパスに変更したうえで、`dataset_name` と `dataset_config_name` を手元の dataset に合わせるか、ファイル入力(`.txt`、`.csv`、`.json`、`.parquet`)なら `train_file` と `validation_file` に置き換えてください。`minishlab/potion-base-8M` 以外の model2vec モデルを使う場合は `static_model_name_or_path` も変更します。
+`pip` のみでインストールした場合は、YAML・JSON・TOML のいずれかで設定ファイルを用意してそのパスを渡します(書式は [設定](guides/configuration.md) を参照)。[examples/config/](https://github.com/iamtatsuki05/staticlm/tree/main/examples/config/) のテンプレートをコピーして書き換えるのが手軽です。学習なら [examples/config/train/lm_static.yaml](https://github.com/iamtatsuki05/staticlm/blob/main/examples/config/train/lm_static.yaml) をコピーし、`config_name` をローカルにコピーした `lm_static.json` のパスに変更したうえで、`dataset_name` と `dataset_config_name` を手元の dataset に合わせるか、ファイル入力(`.txt`、`.csv`、`.json`、`.jsonl`、`.parquet`)なら `train_file` と `validation_file` に置き換えてください。`minishlab/potion-base-8M` 以外の model2vec モデルを使う場合は `static_model_name_or_path` も変更します。
 
 ```bash
 staticlm train path/to/train.yaml

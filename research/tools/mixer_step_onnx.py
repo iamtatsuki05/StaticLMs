@@ -34,22 +34,21 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import onnx
 import onnxruntime as ort
 import pyarrow.parquet as pq
 import torch
-from recurrent_step_onnx import dev_blocks, quantize_output
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
 
 import staticlm_research  # noqa: F401 (registers the research bodies)
 from staticlm import StaticLMForCausalLM
 from staticlm.backend.onnx import ONNX_OPSET, OnnxBackend
 from staticlm.models.mixer_body import MixerBody, MixerStep
+from staticlm_research import input_variants
 from staticlm_research.analyses import export_graphs, graph_file
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
-
-BLOCK = 512
-RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511), 'ctx1-510': (1, 511)}
+from staticlm_research.onnx_step import BLOCK, RANGES, dev_blocks, node_count
+from staticlm_research.onnx_step import ort_session as session
+from staticlm_research.onnx_step import quantize_output_onnx as quantize_output
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
 
 def ranges(length: int) -> dict[str, tuple[int, int]]:
@@ -138,14 +137,6 @@ class MixerRunner:
         return out[0]
 
 
-def session(path: Path, threads: int) -> ort.InferenceSession:
-    return ort.InferenceSession(str(path), session_options(threads), providers=['CPUExecutionProvider'])
-
-
-def node_count(path: Path) -> int:
-    return len(onnx.load(str(path)).graph.node)
-
-
 def check(
     model: StaticLMForCausalLM, step: MixerStep, path: Path, blocks: np.ndarray, alone: bool = False
 ) -> tuple[float, float]:
@@ -193,6 +184,7 @@ def main() -> None:
     parser.add_argument('--length', type=int, default=BLOCK, help='Positions decoded per timed pass.')
     parser.add_argument('--output')
     args = parser.parse_args()
+    input_variants.register()
 
     texts = pq.read_table(args.data, columns=['text']).column('text').to_pylist()
     status = 0
@@ -211,7 +203,8 @@ def main() -> None:
                 step = MixerStep(model).eval()
                 graphs = {'float': directory / 'step.onnx', 'int8-output': directory / 'step_qint8_output.onnx'}
                 export_step(step, graphs['float'])
-                quantize_output(graphs['float'], graphs['int8-output'], model.config.vocab_size)
+                node, shape = quantize_output(graphs['float'], graphs['int8-output'], model.config.vocab_size)
+                print(f'quantized node {node}, int8 matrix {shape}')
                 if args.check_blocks:
                     blocks = dev_blocks(tokenizer, texts, args.check_blocks)
                     for graph, path in graphs.items():

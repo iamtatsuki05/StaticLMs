@@ -209,6 +209,7 @@ def test_the_bound_estimator_is_unbiased_for_the_u01_nelbo(tmp_path: Path) -> No
     assert estimate.item() == pytest.approx(nelbo, rel=0.03)
 
 
+@pytest.mark.timeout(300)
 def test_the_loss_falls_on_a_toy_corpus(tmp_path: Path) -> None:
     model = tiny(tmp_path, 'lfm2').train()
     # A repeating sequence: each token decides the next.

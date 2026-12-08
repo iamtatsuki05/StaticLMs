@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +8,7 @@ import pytest
 from safetensors.numpy import save_file
 
 from staticlm.cli.arguments import ParsedArguments
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
 from staticlm_research.train import parse_arguments
 from tests.cli.conftest import Parse, plain_wide_help  # noqa: F401 (autouse: the help of the entry points)
 from tests.config_files import write_config
@@ -26,6 +28,15 @@ def datasets_cache(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest
     monkeypatch.setattr(datasets.config, 'HF_DATASETS_CACHE', cache)
     monkeypatch.setenv('HF_DATASETS_CACHE', str(cache))
     return cache
+
+
+@pytest.fixture(autouse=True)
+def restore_input_embeddings() -> Iterator[None]:
+    """Restore `INPUT_EMBEDDINGS` after tests whose entry points call `input_variants.register()`."""
+    saved = dict(INPUT_EMBEDDINGS)
+    yield
+    INPUT_EMBEDDINGS.clear()
+    INPUT_EMBEDDINGS.update(saved)
 
 
 @pytest.fixture(autouse=True)

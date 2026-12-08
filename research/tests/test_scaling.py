@@ -752,3 +752,29 @@ def test_the_grids_that_compare_with_the_first_input_refuse_another(
         assert message in capsys.readouterr().err
     main(['grid', 'canary', '--families', 'static', '--static_input', 'static'])  # a grid that takes it
     assert 'input_embedding=static,' in capsys.readouterr().out
+
+
+def test_flops_per_token_scales_with_context_and_recipe_validates_int_warmup_and_flagship_sizes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s0 = SIZE['S0']
+    short = s0.flops_per_token('llama', 'static')
+    long = s0.flops_per_token('llama', 'static', context=2048)
+    assert long - short == 6 * s0.n_layer * s0.d_model * (2048 - 512)
+    long_recipe = Recipe(body='llama', context=2048)
+    assert long_recipe.flops_per_token(s0, 'static') == long
+
+    assert Recipe(warmup=200).warmup == '200'
+    with pytest.raises(TypeError, match='bool'):
+        Recipe(warmup=True)
+    with pytest.raises(ValueError, match='positive number of optimizer steps'):
+        Recipe(warmup=0)
+
+    with pytest.raises(ValueError, match='model_config, size_overrides'):
+        scaling._fitted_rate({'recipe_tag': 'r000000', 'static': {'slope': -0.3, 'intercept': -1.0}}, Recipe())
+
+    fit = tmp_path / 'fit.json'
+    fit.write_text(json.dumps({law: {'slope': -0.36, 'intercept': -1.0} for law in ('static', 'twin')}))
+    with pytest.raises(SystemExit):
+        main(['grid', 'flagship', '--lr_fit', str(fit), '--sizes', 'S2', 'S5'])
+    assert 'flagship runs one size' in capsys.readouterr().err

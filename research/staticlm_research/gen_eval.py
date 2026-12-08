@@ -23,6 +23,12 @@ are scored the same way. Means with 95% bootstrap intervals over prompts, and th
 alike; the scores on tokens do not change. The JSON records the function and what the judge read under `postprocess`;
 without the option it has no such key. Scores with a function are not comparable with scores without one, nor with
 another function's.
+
+The judge reads the token its tokenizer puts before a text (if any), the prompt and the continuation, with no other
+special token. For a judge whose tokenizer adds a token to a text (`[CLS]` and `[SEP]` of a BERT tokenizer, the BOS of
+a Llama one), the JSON records this under `judge_sequence`; earlier versions scored such a judge on the prompt and the
+continuation each wrapped in those tokens, so its `judge_nll` is not comparable with theirs. For a judge whose
+tokenizer adds none (GPT-2) the key is absent and the judge reads the sequence earlier versions read.
 """
 
 import argparse
@@ -37,10 +43,13 @@ from datasets import load_from_disk
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
 from staticlm.cli.arguments import import_function
+from staticlm.data import TOKEN_BLOCKS_INFO
 from staticlm.evaluation import bootstrap_interval
 from staticlm.generator import Postprocess, TorchBackend
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
 from staticlm.special_tokens import text_boundary_tokens
+from staticlm_research import input_variants
+from staticlm_research.block_likelihood import slice_blocks
 from staticlm_research.block_sampler import Commit, TorchDenoiser, ar_generate, block_generate
 
 
@@ -72,8 +81,11 @@ def ngrams(row: np.ndarray, n: int) -> list[tuple[int, ...]]:
 
 
 def distinct_n(tokens: np.ndarray, n: int) -> np.ndarray:
-    """`(B,)` distinct n-grams / n-grams of each row."""
-    return np.array([len(set(grams)) / len(grams) for grams in (ngrams(row, n) for row in tokens)])
+    """`(B,)` distinct n-grams / n-grams of each row (0.0 when a row holds no n-gram)."""
+    return np.array(
+        [len(set(grams)) / len(grams) if grams else 0.0 for grams in (ngrams(row, n) for row in tokens)],
+        dtype=np.float64,
+    )
 
 
 def seq_rep_n(tokens: np.ndarray, n: int = 4) -> np.ndarray:
@@ -86,14 +98,20 @@ def judge_nll(
     model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, prompts: list[str], continuations: list[str]
 ) -> np.ndarray:
     """`(B,)` mean NLL per judge token of each continuation after its prompt, one text at a time."""
+    start_id = text_boundary_tokens(tokenizer).start
+    prefix = [] if start_id is None else [start_id]
     out = []
     for prompt, continuation in zip(prompts, continuations, strict=True):
-        context = tokenizer(prompt)['input_ids']
-        new = tokenizer(continuation)['input_ids']
+        context = prefix + tokenizer(prompt, add_special_tokens=False)['input_ids']
+        new = tokenizer(continuation, add_special_tokens=False)['input_ids']
+        if not new or (not context and len(new) == 1):
+            out.append(0.0)
+            continue
         ids = torch.tensor([context + new], device=model.device)
-        logits = model(ids).logits[0, len(context) - 1 : -1].float()
-        out.append(torch.nn.functional.cross_entropy(logits, ids[0, len(context) :]).item())
-    return np.array(out)
+        first = len(context) if context else 1
+        logits = model(ids).logits[0, first - 1 : -1].float()
+        out.append(torch.nn.functional.cross_entropy(logits, ids[0, first:]).item())
+    return np.array(out, dtype=np.float64)
 
 
 @torch.no_grad()
@@ -221,6 +239,11 @@ def score(args: argparse.Namespace) -> None:
     scores = {name: text_scores(rows, prompt) for name, rows in systems.items()}
     if args.judge:
         judge_tokenizer = AutoTokenizer.from_pretrained(args.judge)
+        judge_start, judge_end = text_boundary_tokens(judge_tokenizer)
+        if judge_start is not None or judge_end is not None:
+            # Earlier versions scored such a judge on the prompt and the continuation each wrapped in its special
+            # tokens; for a judge whose tokenizer adds none (GPT-2) the sequence, and so the output, is as before.
+            out['judge_sequence'] = 'prompt continuation' if judge_start is None else 'start prompt continuation'
         judge = AutoModelForCausalLM.from_pretrained(args.judge).eval().to(args.device)
         for name, rows in systems.items():
             scores[name]['judge_nll'] = judge_nll(judge, judge_tokenizer, *texts(tokenizer, rows, prompt, postprocess))
@@ -235,9 +258,13 @@ def score(args: argparse.Namespace) -> None:
         out['mauve'] = None
     else:
         sample_texts, reference_texts = (texts(tokenizer, rows, prompt, postprocess)[1] for rows in systems.values())
-        device = 0 if args.device.startswith('cuda') else -1
+        dev = torch.device(args.device)
+        device = (dev.index or 0) if dev.type == 'cuda' else -1
         result = mauve.compute_mauve(
-            p_text=sample_texts, q_text=reference_texts, featurize_model_name=args.judge, device_id=device
+            p_text=sample_texts,
+            q_text=reference_texts,
+            featurize_model_name=args.judge or 'gpt2-large',
+            device_id=device,
         )
         out['mauve'] = float(result.mauve)
     json.dump(out, sys.stdout)
@@ -247,12 +274,18 @@ def score(args: argparse.Namespace) -> None:
 def prompts(args: argparse.Namespace) -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
     blocks = load_from_disk(args.blocks).with_format('numpy')
-    start = args.start if args.start >= 0 else len(blocks) + args.start
-    rows = np.asarray(blocks[start:]['input_ids'])
+    start, rows = slice_blocks(blocks, args.start)
     opening, end = text_boundary_tokens(tokenizer)
     if opening is None:
         raise SystemExit(f'the tokenizer {type(tokenizer).__name__} puts no token before a text to find documents by')
-    windows = document_windows(rows, opening, set() if end is None else {end}, args.prompt + args.new)
+    info_path = Path(args.blocks) / TOKEN_BLOCKS_INFO
+    appended_eos = (
+        tokenizer.eos_token_id
+        if info_path.is_file() and json.loads(info_path.read_text()).get('append_eos_token')
+        else None
+    )
+    boundaries = {tok for tok in (end, appended_eos) if tok is not None and tok != opening}
+    windows = document_windows(rows, opening, boundaries, args.prompt + args.new)
     if len(windows) < args.count:
         raise SystemExit(f'only {len(windows)} windows of {args.prompt + args.new} tokens from block {start} on')
     windows = windows[: args.count]
@@ -300,6 +333,7 @@ def main(argv: list[str] | None = None) -> None:
         'not change. Scores with a function are not comparable with scores without one.',
     )
     args = parser.parse_args(argv)
+    input_variants.register()
     {'prompts': prompts, 'sample': sample, 'score': score}[args.command](args)
 
 

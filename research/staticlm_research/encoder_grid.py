@@ -33,18 +33,20 @@ from staticlm_research.scaling import (
     BATCH,
     BLOCKS,
     BUDGETS,
+    LR_MULTIPLIERS,
     MICRO_BATCH,
     SIZES,
     SMALL_DIM,
     STATIC_DIM,
     STATIC_REVISION,
     TOKENS_PER_STEP,
-    TRAIN_FILES,
     VOCAB,
     Size,
-    best_lr,
+    fit_family_lr,
     steps,
+    train_files,
 )
+from staticlm_research.scaling import schedule_flags as scaling_schedule_flags
 
 GROUP = 'p2-pilot'
 SCHEDULES = ('cosine', 'wsd:0.3')
@@ -54,12 +56,10 @@ over that share of the steps, P1's schedule (2026-12-03), checked against cosine
 
 def schedule_flags(schedule: str, total_steps: int) -> str:
     if schedule == 'cosine':
-        return '--lr_scheduler_type cosine_with_min_lr --lr_scheduler_kwargs {"min_lr_rate":0.1}'
-    kind, _, share = schedule.partition(':')
-    if kind != 'wsd':
+        return scaling_schedule_flags('cosine:0.1', total_steps)
+    if not schedule.startswith('wsd:'):
         raise ValueError(f'schedule must be cosine or wsd:<share>, got {schedule!r}')
-    kwargs = f'{{"num_decay_steps":{round(float(share) * total_steps)},"decay_type":"linear","min_lr_ratio":0.0}}'
-    return f'--lr_scheduler_type warmup_stable_decay --lr_scheduler_kwargs {kwargs}'
+    return scaling_schedule_flags(schedule, total_steps)
 
 
 def schedule_tag(schedule: str) -> str:
@@ -148,7 +148,7 @@ def run_flags(size: Size, budget: str, lr: float, body: str = 'eurobert', schedu
     if size.name not in spec.sizes:
         raise ValueError(f'{body} is written for sizes {spec.sizes}, not {size.name}')
     total = steps(budget)
-    files = TRAIN_FILES[: max(1, math.ceil(BUDGETS[budget]))]
+    files = train_files(total * BATCH)
     eval_steps = max(1, math.ceil(total / 20))
     micro = MICRO_BATCH.get(size.name, BATCH)
     flags = [
@@ -255,7 +255,6 @@ def schedule_grid(lr: float, schedule: str, budget: str = '0.353') -> dict[str, 
 
 
 SIZE_NAMES = tuple(size.name for size in SIZES)
-LR_MULTIPLIERS = {'x0.5': 0.5, 'x0.71': 0.71, 'x1': 1.0, 'x1.41': 1.41, 'x2': 2.0}
 
 
 def lr_sweep_grid(
@@ -285,8 +284,6 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353', schedule: str = 'c
     them, from the export rows (`run`, `learning_rate`, `dev_ce`, `params_trainable`) of
     `lr_sweep_grid(budget, schedule=schedule)`.
     Sizes whose sweep lacks a rate are left out and named; fewer than three complete sizes is an error."""
-    import numpy as np
-
     result: dict[str, Any] = {}
     for family in FAMILIES:
         points: dict[str, list[tuple[float, float]]] = {}
@@ -299,25 +296,7 @@ def fit_lr(rows: list[dict[str, str]], budget: str = '0.353', schedule: str = 'c
                 params[size] = int(row['params_trainable'])
         if not points:
             continue
-        missing = sorted(size for size, p in points.items() if len(p) < len(LR_MULTIPLIERS))
-        complete = {size: p for size, p in points.items() if size not in missing}
-        if len(complete) < 3:
-            raise ValueError(
-                f'{family}: {len(complete)} sizes have a complete sweep, the fit needs 3; incomplete: {missing}'
-            )
-        best = {size: best_lr(sorted(p)) for size, p in complete.items()}
-        slope, intercept = np.polyfit(
-            np.log([params[size] for size in sorted(best)]), np.log([best[size][0] for size in sorted(best)]), 1
-        )
-        result[family] = {
-            'slope': float(slope),
-            'intercept': float(intercept),
-            'incomplete_sizes': missing,
-            'best': {
-                size: {'lr': lr, 'at_edge': edge, 'params_trainable': params[size]}
-                for size, (lr, edge) in best.items()
-            },
-        }
+        result[family] = fit_family_lr(family, points, params)
     return result
 
 
@@ -351,7 +330,7 @@ def main(argv: list[str] | None = None) -> None:
         '--lr', nargs='+', default=[], help='pp1: body=rate for each body and twin=rate; schedule: eurobert=rate.'
     )
     grid.add_argument('--schedule', default='cosine', help='pp1, schedule, lr_sweep: cosine or wsd:<share>.')
-    grid.add_argument('--sizes', nargs='+', default=list(SIZE_NAMES), help='lr_sweep: the sizes.')
+    grid.add_argument('--sizes', nargs='+', choices=SIZE_NAMES, help='lr_sweep: the sizes.')
     grid.add_argument(
         '--code', default='code', help="The run root's link to the checkout the runs read their configs from."
     )
@@ -377,6 +356,8 @@ def main(argv: list[str] | None = None) -> None:
             json.dump(fit_lr(list(csv.DictReader(table)), args.budget, args.schedule), sys.stdout, indent=2)
         print()
         return
+    if args.sizes is not None and args.kind != 'lr_sweep':
+        parser.error(f'grid {args.kind} does not take --sizes')
     if args.kind == 'canary':
         out = canary_grid(args.budget or '0.706')
     elif args.kind == 'pp2':
@@ -386,7 +367,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.kind == 'schedule':
         out = schedule_grid(_rates(args.lr, ('eurobert',))['eurobert'], args.schedule, args.budget or '0.353')
     else:
-        out = lr_sweep_grid(args.budget or '0.353', tuple(args.sizes), args.schedule)
+        out = lr_sweep_grid(args.budget or '0.353', tuple(args.sizes or SIZE_NAMES), args.schedule)
     print(f'# Written by python -m staticlm_research.encoder_grid {" ".join(sys.argv[1:] if argv is None else argv)}')
     print(yaml.safe_dump(in_checkout(out, args.code), sort_keys=False, width=1000), end='')
 

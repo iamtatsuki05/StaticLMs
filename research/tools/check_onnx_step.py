@@ -27,26 +27,24 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 import torch
-from transformers import AutoTokenizer, PreTrainedTokenizerBase
+from transformers import AutoTokenizer
 
-from staticlm import StaticLMForCausalLM, StaticLMGenerator, export_dynamic_quantized_onnx_model, export_onnx_model
+for _root in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / 'src'):
+    if _root.is_dir() and str(_root) not in sys.path:
+        sys.path.insert(0, str(_root))
+
+import staticlm_research  # noqa: F401 (registers the research bodies)
+from staticlm import (
+    StaticLMForCausalLM,
+    StaticLMGenerator,
+    export_dynamic_quantized_onnx_model,
+    export_onnx_model,
+)
 from staticlm.backend.onnx import OnnxBackend, QuantizedLayers
+from staticlm_research import input_variants
+from staticlm_research.onnx_step import BLOCK, dev_blocks
 
-BLOCK = 512
 TOLERANCE = 1e-4
-
-
-def dev_blocks(tokenizer: PreTrainedTokenizerBase, texts: list[str], count: int) -> np.ndarray:
-    # As staticlm eval with add_special_tokens true: the non-empty texts tokenized; the ids of each batch of 1,000
-    # tokenized texts concatenated and cut into blocks, without the batch's last partial block (group_texts).
-    ids = tokenizer([t for t in texts if t.strip()], add_special_tokens=True, return_attention_mask=False)['input_ids']
-    blocks: list[np.ndarray] = []
-    for start in range(0, len(ids), 1000):
-        tokens = np.concatenate([np.asarray(row, dtype=np.int64) for row in ids[start : start + 1000]])
-        blocks += list(tokens[: len(tokens) // BLOCK * BLOCK].reshape(-1, BLOCK))
-        if len(blocks) >= count:
-            return np.stack(blocks[:count])
-    raise ValueError(f'the data has only {len(blocks)} blocks of {BLOCK}')
 
 
 def onnx_ce(backend: OnnxBackend, blocks: np.ndarray) -> float:
@@ -68,10 +66,11 @@ def main() -> None:
     parser.add_argument('--prompts', type=int, nargs='+', default=[1, 16, 128, 448])
     parser.add_argument('--new_tokens', type=int, default=32)
     args = parser.parse_args()
+    input_variants.register()
     status = 0
     with tempfile.TemporaryDirectory() as directory:
         for path in Path(args.model).iterdir():
-            if path.suffix == '.json' or path.name == 'model.safetensors':
+            if path.suffix in {'.json', '.safetensors'}:
                 shutil.copy(path, directory)
         export_onnx_model(directory)
         export_dynamic_quantized_onnx_model(directory, layers='output')
@@ -83,8 +82,12 @@ def main() -> None:
         }
 
         longest = max(args.prompts)
-        row = next(ids for ids in (tokenizer(t, add_special_tokens=False)['input_ids'] for t in texts)
-                   if len(ids) >= longest)  # fmt: skip
+        candidates = (
+            tokenizer(t, add_special_tokens=False)['input_ids'] for t in texts if isinstance(t, str) and t.strip()
+        )
+        row = next((ids for ids in candidates if len(ids) >= longest), None)
+        if row is None:
+            raise SystemExit(f'no text of {args.data} has {longest} tokens for the greedy check')
         for length in args.prompts:
             ids = np.asarray([row[:length]], dtype=np.int64)
             tokens = {name: g.generate(ids, max_new_tokens=args.new_tokens) for name, g in generators.items()}

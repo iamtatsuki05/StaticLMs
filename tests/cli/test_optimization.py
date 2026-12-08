@@ -7,10 +7,11 @@ from torch import nn
 from transformers import get_linear_schedule_with_warmup
 from transformers.pytorch_utils import Conv1D
 
+from staticlm import StaticLMConfig, StaticLMForSequenceClassification
 from staticlm.cli.arguments import ParsedArguments
 from staticlm.cli.train import build_trainer
 from staticlm.optimization import ChainedOptimizer, build_muon_optimizer, muon_parameter_names
-from staticlm.trainer import optimizer_state_metrics
+from staticlm.trainer import MicroBatchCounter, optimizer_state_metrics
 from tests.cli.conftest import Parse
 from tests.text_configs import small_gpt2_overrides
 
@@ -206,3 +207,41 @@ def test_muon_runs_with_schedules_that_read_optimizer_defaults(
     trainer.train()
     logs = [e for e in trainer.state.log_history if 'loss' in e]
     assert len(logs) == 3 and all(('muon_learning_rate' in e) == (scheduler == 'polynomial') for e in logs)
+
+
+def test_muon_excludes_the_sequence_classification_head() -> None:
+    bert = {
+        'model_type': 'bert',
+        'hidden_size': 16,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'intermediate_size': 32,
+        'max_position_embeddings': 16,
+        'vocab_size': 1,
+        'hidden_dropout_prob': 0.0,
+        'attention_probs_dropout_prob': 0.0,
+    }
+    config = StaticLMConfig(
+        vocab_size=20,
+        embedding_size=8,
+        input_embedding='static',
+        text_config=bert,
+    )
+    config.num_labels = 1
+    model = StaticLMForSequenceClassification(config, torch.randn(20, 8))
+
+    names = muon_parameter_names(model)
+    assert 'classifier.weight' not in names
+    assert 'model.input_embedding.proj.weight' in names
+    assert 'model.text_model.encoder.layer.0.attention.self.query.weight' in names
+
+    optimizer = build_muon_optimizer(model, torch.optim.AdamW, {'lr': 1e-3}, [], 0.01, 0.02, 0.95)
+    adam_ids = {id(p) for g in optimizer.optimizers['adam'].param_groups for p in g['params']}
+    muon_ids = {id(p) for g in optimizer.optimizers['muon'].param_groups for p in g['params']}
+    assert id(model.classifier.weight) in adam_ids and id(model.classifier.bias) in adam_ids
+    assert id(model.classifier.weight) not in muon_ids
+
+
+def test_micro_batch_counter_tracks_step_and_resets_on_new_global_step() -> None:
+    counter = MicroBatchCounter()
+    assert [counter.next(step) for step in (0, 0, 1, 1, 5, 5, 6)] == [0, 1, 0, 1, 0, 1, 0]

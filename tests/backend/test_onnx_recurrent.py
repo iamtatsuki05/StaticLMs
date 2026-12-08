@@ -353,3 +353,67 @@ def test_int8_graphs_are_made_from_a_hub_export_of_the_float_graphs(
     np.testing.assert_array_equal(backend.logits(ids, ids), expected)
     assert 'No int8 graphs found' in caplog.text and 'No ONNX export found' not in caplog.text
     assert "export_dynamic_quantized_onnx_model('someone/rwkv7', layers='output', push_to_hub=True" in caplog.text
+
+
+def test_dplr_chunks_runs_on_accelerator_when_available() -> None:
+    device = (
+        torch.device('cuda')
+        if torch.cuda.is_available()
+        else torch.device('mps')
+        if torch.backends.mps.is_available()
+        else None
+    )
+    if device is None:
+        pytest.skip('no CUDA or MPS accelerator available')
+    generator = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, CHUNK, 8, generator=generator)
+    k = torch.randn(1, 2, CHUNK, 8, generator=generator) / 8**0.5
+    v = torch.randn(1, 2, CHUNK, 8, generator=generator)
+    log_w = -0.5 * torch.sigmoid(torch.randn(1, 2, CHUNK, 8, generator=generator))
+    removal = torch.nn.functional.normalize(torch.randn(1, 2, CHUNK, 8, generator=generator), dim=-1)
+    a, b = -removal, removal * 0.5
+    state = torch.zeros(1, 2, 8, 8)
+
+    cpu_out, cpu_state = dplr_chunks(state, q, k, v, log_w, a, b)
+    acc_out, acc_state = dplr_chunks(*(t.to(device) for t in (state, q, k, v, log_w, a, b)))
+
+    assert acc_out.device.type == device.type
+    torch.testing.assert_close(acc_out.cpu(), cpu_out, rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(acc_state.cpu(), cpu_state, rtol=1e-4, atol=1e-4)
+
+
+def test_recurrent_export_leaves_caller_model_untouched_and_backend_validates_inputs(
+    exported: Path, tmp_path: Path
+) -> None:
+    from staticlm.backend import onnx_export_refusal, onnx_family
+    from staticlm.backend.recurrent_onnx import export_recurrent
+
+    model = StaticLMForCausalLM.from_pretrained(exported).to(dtype=torch.bfloat16).train()
+    export_recurrent(model, tmp_path / 'out', None)
+    assert model.training is True
+    assert next(model.parameters()).dtype == torch.bfloat16
+
+    assert onnx_family(model.config).backend_cls is RecurrentOnnxBackend
+    assert onnx_export_refusal(model.config) is None
+    assert onnx_export_refusal({'model_type': 'mixer_body', 'mixers': ['rwkv7']}) is None
+    assert (
+        onnx_export_refusal(
+            {'model_type': 'static_lm', 'text_config': {'model_type': 'mixer_body', 'mixers': ['rwkv7']}}
+        )
+        is None
+    )
+    assert onnx_export_refusal({'model_type': 'gpt2'}) is None
+    assert 'rwkv7 mixers only' in (onnx_export_refusal({'model_type': 'mixer_body', 'mixers': ['other']}) or '')
+    assert "not 'unknown'" in (onnx_export_refusal({'model_type': 'unknown'}) or '')
+
+    with pytest.raises(ValueError, match='file_name=.*4-graph set'):
+        StaticLMGenerator.from_pretrained(str(exported), backend='onnx', model_kwargs={'file_name': 'custom.onnx'})
+
+    backend = RecurrentOnnxBackend.from_pretrained(str(exported), num_threads=2)
+    assert backend.num_threads == 2
+    for bad in (np.empty((2, 0), dtype=np.int64), np.empty((0, 3), dtype=np.int64), np.array([1, 2])):
+        with pytest.raises(ValueError, match='non-empty'):
+            backend.logits(bad, np.empty((0, 0), dtype=np.int64))
+    backend.logits(prompt(4, batch=2), np.empty((2, 0), dtype=np.int64))
+    with pytest.raises(ValueError, match='batch size 3 differs from cached batch size 2'):
+        backend.logits(prompt(1, batch=3), np.empty((3, 0), dtype=np.int64))

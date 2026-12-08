@@ -27,10 +27,17 @@ class SynchronousParquet(Parquet):
             # datasets replaces this module's `open` with its streaming `xopen`, as for its own builders.
             with open(file, 'rb') as f, pq.ParquetFile(f, pre_buffer=False) as parquet_file:
                 groups = range(parquet_file.num_row_groups) if row_groups is None else row_groups
-                if not groups:
+                batch_size = next(
+                    (
+                        parquet_file.metadata.row_group(g).num_rows
+                        for g in groups
+                        if parquet_file.metadata.row_group(g).num_rows > 0
+                    ),
+                    0,
+                )
+                if batch_size == 0:
                     continue
                 # One row group at a time, as datasets' scan cuts its batches.
-                batch_size = parquet_file.metadata.row_group(groups[0]).num_rows
                 batches = chain.from_iterable(
                     parquet_file.iter_batches(batch_size=batch_size, row_groups=[group], use_threads=False)
                     for group in groups

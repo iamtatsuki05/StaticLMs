@@ -56,6 +56,10 @@ def sample_rows(
 def nucleus_weights(logits: np.ndarray, temperature: float = 1.0, top_p: float = 1.0) -> np.ndarray:
     """`(R, V)` float64 weights of the distribution `sample_rows` samples: `exp((logit - max) / temperature)`, 0
     outside the nucleus. The most probable token's weight is 1."""
+    if not (math.isfinite(temperature) and temperature > 0):
+        raise ValueError(f'temperature must be positive, got {temperature}')
+    if not (math.isfinite(top_p) and 0 < top_p <= 1.0):
+        raise ValueError(f'top_p must be in (0, 1], got {top_p}')
     scores = logits.astype(np.float64) / temperature
     weights = np.exp(scores - scores.max(axis=1, keepdims=True))
     if top_p < 1:

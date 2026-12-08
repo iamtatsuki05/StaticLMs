@@ -1,18 +1,30 @@
 """The test bound and the continuation bound of `staticlm_research.block_likelihood`."""
 
 import itertools
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from datasets import Dataset
 
-from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM
+from staticlm.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS, StaticLMConfig, StaticLMForCausalLM
 from staticlm_research.block_diffusion import weighted_loss
-from staticlm_research.block_likelihood import blocks_bound, continuation_nll, harness_class, recorded
+from staticlm_research.block_likelihood import (
+    block_diffusion_spec,
+    blocks_bound,
+    continuation_nll,
+    harness_class,
+    is_greedy,
+    main,
+    slice_blocks,
+)
+from staticlm_research.input_variants import INPUT_VARIANTS
 from tests.backend.models import save_model
 from tests.text_data import FIRST_WORD_ID, save_tokenizer
 
@@ -76,7 +88,7 @@ def test_the_continuation_bound_is_unbiased_and_never_masks_the_context(tmp_path
 
 def test_a_model_without_a_recorded_block_size_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match='not a block-diffusion model'):
-        recorded(save_model(tmp_path, 'lfm2'))
+        block_diffusion_spec(save_model(tmp_path, 'lfm2'))
 
 
 def test_the_harness_returns_minus_the_continuation_bound(tmp_path: Path) -> None:
@@ -129,6 +141,11 @@ def test_the_harness_keeps_no_context_when_the_continuation_fills_the_trained_le
     ((loglikelihood, _),) = harness.loglikelihood([SimpleNamespace(args=('w2 w3', ' w4 w5'))])
 
     assert loglikelihood == pytest.approx(-sum(next_token_nll(model, [9, 10])), abs=1e-4)
+    assert harness.pairs == 1 and harness.truncated == 1
+
+    ((empty_ll, _),) = harness.loglikelihood([SimpleNamespace(args=('', 'w4'))])
+    assert empty_ll == pytest.approx(-next_token_nll(model, [2, 9])[1], abs=1e-4)
+    assert harness.pairs == 2 and harness.truncated == 1
 
 
 def test_the_harness_refuses_a_continuation_longer_than_the_trained_length(tmp_path: Path) -> None:
@@ -138,3 +155,62 @@ def test_the_harness_refuses_a_continuation_longer_than_the_trained_length(tmp_p
 
     with pytest.raises(ValueError, match='longer than the 1 positions'):
         harness.loglikelihood([SimpleNamespace(args=('w2 w3', ' w4 w5'))])
+
+
+def test_slice_blocks_and_main_validate_bounds_and_register_input_variants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dataset = Dataset.from_dict({'input_ids': [[5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]]})
+    dataset.save_to_disk(tmp_path / 'blocks')
+    for start, count in ((-10, 2), (2, 2), (0, 0), (3, None)):
+        with pytest.raises(ValueError, match='out of range'):
+            slice_blocks(dataset, start, count)
+
+    monkeypatch.setitem(INPUT_EMBEDDINGS, 'static_small16', INPUT_VARIANTS['static_small16'])
+    base = block_model(tmp_path / 'base', 2)
+    cfg = StaticLMConfig.from_dict(base.config.to_dict())
+    cfg.input_embedding = 'static_small16'
+    cfg.block_diffusion_size, cfg.mask_token_id = 2, MASK
+    StaticLMForCausalLM(cfg, torch.randn(cfg.vocab_size, cfg.embedding_size)).save_pretrained(tmp_path / 'variant_bd')
+    monkeypatch.delitem(INPUT_EMBEDDINGS, 'static_small16')
+
+    with pytest.raises(ValueError, match='out of range'):
+        main(['bound', str(tmp_path / 'variant_bd'), str(tmp_path / 'blocks'), '--start', '-10', '--count', '2'])
+
+    main(
+        [
+            'bound',
+            str(tmp_path / 'variant_bd'),
+            str(tmp_path / 'blocks'),
+            '--start',
+            '-2',
+            '--count',
+            '2',
+            '--draws',
+            '2',
+        ]
+    )
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed['blocks'] == 2 and math.isfinite(parsed['nats_per_token'])
+
+
+def test_is_greedy_pads_partial_tail_blocks_with_mask_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    model = block_model(tmp_path, 4)
+    seen_lengths: list[int] = []
+    original_forward = model.forward
+
+    def spy_forward(input_ids: torch.Tensor, **kwargs: Any) -> Any:
+        seen_lengths.append(int(input_ids.shape[1]))
+        assert int(input_ids[0, -1]) == MASK
+        return original_forward(input_ids=input_ids, **kwargs)
+
+    monkeypatch.setattr(model, 'forward', spy_forward)
+    with torch.no_grad():
+        logits = original_forward(torch.tensor([[2, 7, MASK, MASK]])).logits
+    assert logits is not None
+    padded_scores = logits[0, 2].clone()
+    padded_scores[MASK] = -torch.inf
+    greedy_token = int(padded_scores.argmax())
+
+    assert is_greedy(model, [2, 7], [greedy_token]) is True
+    assert seen_lengths == [4]

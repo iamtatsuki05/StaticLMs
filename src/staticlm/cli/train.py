@@ -1,6 +1,5 @@
 import copy
 import logging
-import os
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
@@ -20,6 +19,7 @@ from transformers import (
 )
 from transformers.trainer_pt_utils import AcceleratorConfig
 
+from staticlm.backend import usable_cpus
 from staticlm.cli.arguments import (
     DataTrainingArguments,
     ModelArguments,
@@ -253,6 +253,17 @@ def check_global_batch_size(trainer: StaticLMTrainer) -> None:
         )
 
 
+def record_text_boundary_tokens(model: PreTrainedModel, inputs: TrainingInputs) -> None:
+    """Record training start and end boundary token IDs on `model`'s config and generation config."""
+    generation_config = getattr(model, 'generation_config', None)
+    if inputs.end_token is not None and generation_config is not None:
+        # Every text of the training data ends in this token, so generate stops where the model writes one.
+        generation_config.eos_token_id = inputs.end_token
+    if model.can_generate():
+        # What a prompt starts with at generation (prompt_start_ids): null where the texts began with no token.
+        setattr(model.config, TEXT_START_TOKEN_ID, inputs.start_token)
+
+
 def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     """Build the model, datasets and trainer described by `arguments`.
 
@@ -268,12 +279,7 @@ def build_trainer(arguments: ParsedArguments) -> StaticLMTrainer:
     if args.tensor_parallel_size() > 1:
         model = shard_model(model, args.tensor_parallel_size(), args.device)
     inputs = build_training_inputs(model, model_args, data_args, args)
-    if inputs.end_token is not None:
-        # Every text of the training data ends in this token, so generate stops where the model writes one.
-        model.generation_config.eos_token_id = inputs.end_token
-    if model.can_generate():
-        # What a prompt starts with at generation (prompt_start_ids): null where the texts began with no token.
-        setattr(model.config, TEXT_START_TOKEN_ID, inputs.start_token)
+    record_text_boundary_tokens(model, inputs)
     trainer = StaticLMTrainer(
         model=model,
         args=args,
@@ -315,7 +321,6 @@ def build_train_stream(
             f'train_sources tokenizes in processes of its own (source_workers), so dataloader_num_workers must be 0, '
             f'not {args.dataloader_num_workers}'
         )
-    usable = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 2
     return SourceStream(
         build_sources(data_args.train_sources, data_args.train_source_weights),
         tokenizer,
@@ -324,7 +329,7 @@ def build_train_stream(
         seed=args.seed if args.data_seed is None else args.data_seed,
         total_blocks=data_args.max_train_samples,
         record_dir=None if args.output_dir is None else Path(args.output_dir) / 'data_sources',
-        workers=data_args.source_workers or max(1, usable - 1),
+        workers=data_args.source_workers or max(1, usable_cpus() - 1),
         cache_dir=None if data_args.source_cache_dir is None else Path(data_args.source_cache_dir),
         on_exhausted=data_args.source_exhausted,
         exclude_ids=read_exclude_ids(data_args.source_exclude_ids),

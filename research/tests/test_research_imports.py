@@ -9,7 +9,10 @@ RESEARCH_DIR = Path(__file__).parents[1]
 def _run(code: str) -> str:
     # A separate process: the imports must not be those of an earlier test. staticlm_research is not installed, so
     # the process reads it from research/ as pytest's pythonpath does.
-    env = {**os.environ, 'PYTHONPATH': str(RESEARCH_DIR)}
+    env = {
+        **os.environ,
+        'PYTHONPATH': os.pathsep.join([str(RESEARCH_DIR.parent / 'src'), str(RESEARCH_DIR)]),
+    }
     run = subprocess.run([sys.executable, '-c', code], check=True, capture_output=True, text=True, env=env)
     return run.stdout.strip()
 

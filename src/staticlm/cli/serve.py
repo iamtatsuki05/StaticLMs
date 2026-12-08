@@ -6,6 +6,7 @@
 
 import asyncio
 import collections
+import contextlib
 import copy
 import ipaddress
 import queue
@@ -13,6 +14,7 @@ import socket
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -25,8 +27,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from transformers import AutoTokenizer, PreTrainedTokenizerBase
+from transformers import AutoConfig, AutoTokenizer, PreTrainedTokenizerBase
 
+from staticlm.backend import onnx_family
 from staticlm.backend.onnx import DecodeBatch, OnnxBackend
 from staticlm.cli.arguments import ServeArguments
 from staticlm.generator import Decoding, StaticLMGenerator, StaticLMTextGenerator, by_length, until_end
@@ -188,15 +191,20 @@ class Engine:
         self._eos_ids = generator.end_ids()
         self._held = 0  # changed only on the event loop's thread
 
-    async def submit(self, generation: Generation) -> list[np.ndarray]:
-        """The new tokens of each row of `generation`, ending at its end token if it reached one."""
+    @contextlib.contextmanager
+    def _hold_slot(self) -> Iterator[None]:
         if self._held >= self.max_concurrent_requests:
             raise Overloaded(f'the server holds {self._held} requests, its max_concurrent_requests')
         self._held += 1
         try:
-            return await asyncio.wrap_future(self._executor.submit(self._run, generation))
+            yield
         finally:
             self._held -= 1
+
+    async def submit(self, generation: Generation) -> list[np.ndarray]:
+        """The new tokens of each row of `generation`, ending at its end token if it reached one."""
+        with self._hold_slot():
+            return await asyncio.wrap_future(self._executor.submit(self._run, generation))
 
     def _run(self, generation: Generation) -> list[np.ndarray]:
         generator = getattr(self._local, 'generator', None)
@@ -288,10 +296,7 @@ class BatchingEngine(Engine):
         threading.Thread(target=self._decode, name='staticlm-batch', daemon=True).start()
 
     async def submit(self, generation: Generation) -> list[np.ndarray]:
-        if self._held >= self.max_concurrent_requests:
-            raise Overloaded(f'the server holds {self._held} requests, its max_concurrent_requests')
-        self._held += 1
-        try:
+        with self._hold_slot():
             loop = asyncio.get_running_loop()
             jobs = []
             for indices in by_length(generation.rows).values():
@@ -317,8 +322,6 @@ class BatchingEngine(Engine):
                 for index, tokens in zip(indices, outcome):
                     new[index] = until_end(tokens, self._eos_ids)
             return new
-        finally:
-            self._held -= 1
 
     def _decode(self) -> None:
         batch = DecodeBatch(cast(OnnxBackend, self.generator.backend))
@@ -339,10 +342,15 @@ class BatchingEngine(Engine):
                 except queue.Empty:
                     break
             try:
-                while waiting and len(batch) + len(waiting[0].ids) <= self.max_batch_size:
+                _evict_cancelled(batch, running)
+                while waiting:
+                    if waiting[0].done.cancelled():
+                        waiting.popleft()
+                        continue
+                    if len(batch) + len(waiting[0].ids) > self.max_batch_size:
+                        break
                     job = waiting.popleft()
-                    # A request whose client went away is not started.
-                    if not job.done.cancelled() and self._start(job, batch):
+                    if self._start(job, batch):
                         running.append(job)
                 if running:
                     self._step(batch, running)
@@ -373,12 +381,19 @@ class BatchingEngine(Engine):
         return True
 
     def _step(self, batch: DecodeBatch, running: list[_Job]) -> None:
-        """Decode one token for every row of the batch, and take the finished jobs' rows out of it."""
+        """Decode one token for every row of the batch, and take finished or cancelled jobs' rows out of it."""
+        _evict_cancelled(batch, running)
+        if not running:
+            return
         scores = batch.step(np.concatenate([job.last for job in running if job.last is not None]))
         start, leaving = 0, []
         for job in list(running):
             rows = np.arange(start, start + len(job.ids))
             start += len(job.ids)
+            if job.done.cancelled():
+                running.remove(job)
+                leaving.append(rows)
+                continue
             job.last = job.decoding.pick(scores[rows])
             if job.decoding.finished:
                 job.settle(job.decoding.tokens())
@@ -386,6 +401,19 @@ class BatchingEngine(Engine):
                 leaving.append(rows)
         if leaving:
             batch.remove(np.concatenate(leaving))
+
+
+def _evict_cancelled(batch: DecodeBatch, running: list[_Job]) -> None:
+    """Remove any cancelled jobs from `running` and drop their rows from `batch`."""
+    start, leaving = 0, []
+    for job in list(running):
+        rows = np.arange(start, start + len(job.ids))
+        start += len(job.ids)
+        if job.done.cancelled():
+            running.remove(job)
+            leaving.append(rows)
+    if leaving:
+        batch.remove(np.concatenate(leaving))
 
 
 class _RequestError(HTTPException):
@@ -586,6 +614,15 @@ def build_app(generator: StaticLMGenerator, tokenizer: PreTrainedTokenizerBase, 
 
 def serve(args: ServeArguments) -> None:
     """Load the model and its tokenizer and serve them with Uvicorn until the process is stopped."""
+    if args.continuous_batching:
+        config = AutoConfig.from_pretrained(args.model_name_or_path)
+        family = onnx_family(config)
+        if not family.supports_continuous_batching:
+            model_type = config.get_text_config().model_type
+            raise ValueError(
+                f'continuous_batching is not supported for {model_type} models on backend={args.backend} '
+                f'({family.backend_cls.__name__}); serve without --continuous_batching'
+            )
     tokenizer = AutoTokenizer.from_pretrained(args.model_name_or_path)
     generator = StaticLMGenerator.from_pretrained(
         args.model_name_or_path, backend=args.backend, model_kwargs=args.backend_settings()

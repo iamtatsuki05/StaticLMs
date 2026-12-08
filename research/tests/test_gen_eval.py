@@ -56,18 +56,35 @@ def test_a_window_starts_at_a_document_and_holds_no_boundary() -> None:
 
 
 def test_the_judge_nll_is_the_forward_over_prompt_and_continuation(tmp_path: Path) -> None:
-    tokenizer = save_tokenizer(tmp_path, 40)
+    tokenizer = tokenizer_families.save('llama', tmp_path)
     torch.manual_seed(0)
-    judge = GPT2LMHeadModel(GPT2Config(vocab_size=40, n_embd=16, n_layer=1, n_head=2)).eval()
+    judge = GPT2LMHeadModel(GPT2Config(vocab_size=len(tokenizer), n_embd=16, n_layer=1, n_head=2)).eval()
 
     nll = judge_nll(judge, tokenizer, ['w1 w2'], ['w3 w4 w5'])
 
-    # The judge's tokenizer adds [CLS] ... [SEP] around each text: prompt [CLS] w1 w2 [SEP], continuation the same.
-    ids = torch.tensor([[2, 6, 7, 3, 2, 8, 9, 10, 3]])
+    # The prompt carries the leading BOS; the continuation is tokenized with add_special_tokens=False (no second BOS).
+    context = tokenizer('w1 w2')['input_ids']
+    continuation = tokenizer('w3 w4 w5', add_special_tokens=False)['input_ids']
+    assert context[0] == tokenizer.bos_token_id and tokenizer.bos_token_id not in continuation
+    ids = torch.tensor([context + continuation])
     with torch.no_grad():
         logits = judge(ids).logits[0]
-    expected = torch.nn.functional.cross_entropy(logits[3:-1], ids[0, 4:]).item()
+    expected = torch.nn.functional.cross_entropy(logits[len(context) - 1 : -1], ids[0, len(context) :]).item()
     assert nll[0] == pytest.approx(expected, rel=1e-6)
+
+
+def test_a_judge_with_a_bert_tokenizer_scores_its_start_token_the_prompt_and_the_continuation(tmp_path: Path) -> None:
+    tokenizer = save_tokenizer(tmp_path, 40)
+    torch.manual_seed(0)
+    judge = GPT2LMHeadModel(GPT2Config(vocab_size=40, n_embd=16, n_layer=1, n_head=2)).eval()
+    read: list[list[int]] = []
+    judge.register_forward_pre_hook(lambda _module, args: read.append(args[0][0].tolist()))
+
+    nll = judge_nll(judge, tokenizer, ['w1 w2'], ['w3 w4 w5'])
+
+    # [CLS] w1 w2 w3 w4 w5; earlier versions read [CLS] w1 w2 [SEP] [CLS] w3 w4 w5 [SEP] and gave 3.7242.
+    assert read == [[CLS, 6, 7, 8, 9, 10]]
+    assert nll[0] == pytest.approx(3.6480, abs=1e-4)
 
 
 def test_the_continuation_text_is_what_the_row_adds_after_its_prompt(tmp_path: Path) -> None:
@@ -221,12 +238,14 @@ def test_a_postprocess_changes_the_text_the_judge_and_mauve_read_and_no_score_on
             assert after.endswith(']' + before.upper()) and after.startswith('[')
 
 
-def test_without_postprocess_there_is_no_new_key_and_the_judge_reads_the_decoded_text(
+def test_without_postprocess_there_is_no_postprocess_key_and_the_judge_reads_the_decoded_text(
     scored: Any, tmp_path: Path
 ) -> None:
     plain, read = scored()
 
-    assert list(plain) == ['setting', 'samples', 'sample', 'reference', 'mauve']
+    # The judge's tokenizer is a BERT one, which puts [CLS] and [SEP] around a text.
+    assert list(plain) == ['setting', 'samples', 'judge_sequence', 'sample', 'reference', 'mauve']
+    assert plain['judge_sequence'] == 'start prompt continuation'
     tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'model')
     judge_tokenizer = AutoTokenizer.from_pretrained(tmp_path / 'judge')
     judge = GPT2LMHeadModel.from_pretrained(tmp_path / 'judge').eval()
@@ -269,3 +288,59 @@ def test_prompts_need_a_token_before_every_text(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit, match='puts no token before a text'):
         main(['prompts', str(tmp_path / 'blocks'), str(tmp_path / 'tokenizer'), '--start', '0', '--out', 'x.npz'])
+
+
+def test_distinct_n_and_judge_nll_handle_short_and_empty_continuations(tmp_path: Path) -> None:
+    np.testing.assert_array_equal(distinct_n(np.array([[5, 6], [7, 8]]), 3), [0.0, 0.0])
+    torch.manual_seed(0)
+    judge = GPT2LMHeadModel(GPT2Config(vocab_size=60, n_embd=16, n_layer=1, n_head=2)).eval()
+    tokenizer = save_tokenizer(tmp_path / 'tok', 60)
+    nlls = judge_nll(judge, tokenizer, ['w2 w3', 'w2'], ['', ' w4'])
+    assert nlls[0] == 0.0 and math.isfinite(float(nlls[1])) and nlls[1] > 0.0
+
+    llama_eos = tokenizer_families.save('llama_eos', tmp_path / 'llama_eos')
+    seen_ids: list[list[int]] = []
+    handle = judge.register_forward_pre_hook(lambda _mod, args: seen_ids.append(args[0][0].tolist()))
+    try:
+        _ = judge_nll(judge, llama_eos, ['w1 w2'], ['w3 w4'])
+    finally:
+        handle.remove()
+    assert llama_eos.eos_token_id not in seen_ids[0]
+    assert seen_ids[0][0] == llama_eos.bos_token_id
+
+
+def test_score_passes_default_featurizer_and_cuda_index_and_prompts_validate_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_tokenizer(tmp_path / 'tok', 60)
+    tokens = np.random.default_rng(0).integers(5, 60, (4, 12))
+    np.savez(tmp_path / 'samples.npz', tokens=tokens, references=tokens, prompt=4, setting='{}')
+
+    calls: list[dict[str, Any]] = []
+
+    def compute_mauve(**kwargs: Any) -> SimpleNamespace:
+        calls.append(kwargs)
+        return SimpleNamespace(mauve=0.75)
+
+    monkeypatch.setitem(sys.modules, 'mauve', SimpleNamespace(compute_mauve=compute_mauve))
+    for device in ('cpu', 'cuda', 'cuda:2'):
+        main(['score', str(tmp_path / 'samples.npz'), str(tmp_path / 'tok'), '--device', device])
+        parsed = json.loads(capsys.readouterr().out)
+        assert parsed['mauve'] == 0.75
+
+    assert [c['featurize_model_name'] for c in calls] == ['gpt2-large'] * 3
+    assert [c['device_id'] for c in calls] == [-1, 0, 2]
+
+    Dataset.from_dict({'input_ids': [[2, 7, 8, 3], [2, 9, 10, 3]]}).save_to_disk(tmp_path / 'blocks')
+    with pytest.raises(ValueError, match='out of range'):
+        main(
+            [
+                'prompts',
+                str(tmp_path / 'blocks'),
+                str(tmp_path / 'tok'),
+                '--start',
+                '-5',
+                '--out',
+                str(tmp_path / 'p.npz'),
+            ]
+        )

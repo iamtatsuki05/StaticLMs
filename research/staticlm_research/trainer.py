@@ -13,7 +13,7 @@ from torch import nn
 from transformers import PreTrainedModel
 
 from staticlm.models.static_lm.modeling_static_lm import StaticLMForCausalLM, StaticLMHeadModel
-from staticlm.trainer import StaticLMTrainer
+from staticlm.trainer import MicroBatchCounter, StaticLMTrainer
 from staticlm_research.block_diffusion import block_bound, block_diffusion_loss, check_body
 from staticlm_research.objectives import mask_inputs, next_chunk_loss, next_chunk_targets
 from staticlm_research.schedulers import build_custom_scheduler
@@ -132,7 +132,7 @@ class ResearchTrainer(StaticLMTrainer):
             model.config.mask_token_id = mask_token_id
             self.mask_token_id = mask_token_id
             self.bound_generator = torch.Generator(device=self.args.device)
-            self._micro, self._micro_step = 0, -1
+            self._bd_micro_batches = MicroBatchCounter()
 
     def _build_accelerator_args(self, **kwargs: Any) -> dict[str, Any]:
         args = super()._build_accelerator_args(**kwargs)
@@ -232,6 +232,10 @@ class ResearchTrainer(StaticLMTrainer):
         num_items_in_batch: torch.Tensor | int | None = None,
     ) -> Any:
         if self.args.block_diffusion_size is not None:
+            if 'document_ids' in inputs:
+                raise ValueError(
+                    'block_diffusion_size reads whole blocks without packed documents; set packing: false'
+                )
             return self._block_diffusion_loss(inputs['input_ids'], return_outputs)
         if not model.training:
             return super().compute_loss(model, inputs, return_outputs, num_items_in_batch)
@@ -264,11 +268,15 @@ class ResearchTrainer(StaticLMTrainer):
         with self.accelerator.autocast():
             if model.training:
                 # Seeded by the step and the micro-batch, so that a run split into jobs draws the masks an unsplit
-                # run draws.
+                # run draws; existing block-diffusion checkpoints depend on these prime multipliers on resume.
+                _bd_seed_mult, _bd_step_mult = 1_000_003, 1_009
                 step = self.state.global_step
-                self._micro = self._micro + 1 if step == self._micro_step else 0
-                self._micro_step = step
-                self.mask_generator.manual_seed(self.args.seed * 1_000_003 + step * 1_009 + self._micro)
+                micro = self._bd_micro_batches.next(step)
+                if micro >= _bd_step_mult:
+                    raise ValueError(
+                        f'gradient_accumulation_steps above {_bd_step_mult - 1} reuses block-diffusion mask seeds'
+                    )
+                self.mask_generator.manual_seed(self.args.seed * _bd_seed_mult + step * _bd_step_mult + micro)
                 rates = self.args.block_diffusion_rates
                 loss = block_diffusion_loss(
                     model,

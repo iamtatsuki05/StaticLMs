@@ -180,3 +180,16 @@ def test_a_model_without_the_record_is_refused_and_told_what_to_pass(tmp_path: P
 
     with pytest.raises(ValueError, match='config records no text_start_token_id.*pass add_start_token true'):
         _text_generator(tokenizer, None)
+
+
+def test_an_empty_prompt_list_returns_empty_without_calling_the_tokenizer_or_hooks(model: Path) -> None:
+    calls: list[str] = []
+    text_generator = StaticLMTextGenerator.from_pretrained(
+        str(model),
+        preprocess=lambda p: calls.append(p) or p,  # type: ignore[func-returns-value]
+        postprocess=lambda p, c: calls.append(c) or c,  # type: ignore[func-returns-value]
+    )
+
+    assert text_generator.encode([]) == []
+    assert text_generator([], max_new_tokens=4) == []
+    assert calls == []

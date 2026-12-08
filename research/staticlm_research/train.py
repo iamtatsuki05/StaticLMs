@@ -331,6 +331,8 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
         if args.next_chunk_loss_weight is not None:
             # A packed row holds several documents and padding, which a chunk would read across.
             raise ValueError('next_chunk_loss_weight reads chunks of whole blocks; set packing: false')
+        if args.block_diffusion_size is not None:
+            raise ValueError('block_diffusion_size reads whole blocks without packed documents; set packing: false')
         require_packing_support(model, StaticLMHeadModel)
     check_autotp(model, load_deepspeed_config(args.deepspeed))
     log_model(model, logger)

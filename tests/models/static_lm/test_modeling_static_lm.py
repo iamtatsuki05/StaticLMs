@@ -1316,3 +1316,48 @@ def test_a_tied_model_trains_the_untied_ones_parameters_without_the_output_matri
 def test_a_tied_output_needs_the_learned_input(input_embedding: str) -> None:
     with pytest.raises(StrictDataclassClassValidationError, match='needs input_embedding=learned'):
         make_config(input_embedding, 'tied')
+
+
+def test_make_cache_dispatches_across_transformer_mixer_and_own_cache_bodies() -> None:
+    from transformers.cache_utils import DynamicCache
+
+    from staticlm.models.mixer_body import MixerCache
+    from tests.text_configs import SMALL_RWKV7
+
+    gpt_model = make_model('static')
+    assert isinstance(gpt_model.model.make_cache(), DynamicCache)
+
+    mixer_model = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7),
+        torch.randn(V, D),
+    )
+    assert isinstance(mixer_model.model.make_cache(), MixerCache)
+
+    rwkv_config = {
+        'model_type': 'rwkv',
+        'hidden_size': H,
+        'num_hidden_layers': 2,
+        'intermediate_size': 2 * H,
+        'context_length': 16,
+        'vocab_size': 1,
+        'bos_token_id': None,
+        'eos_token_id': None,
+    }
+    own_cache_model = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=rwkv_config),
+        torch.randn(V, D),
+    )
+    assert own_cache_model.model.make_cache() is None
+
+
+def test_component_modules_reads_layer_kinds_attr_from_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    from staticlm.models.static_lm.modeling_static_lm import BODY_LAYER_KINDS
+    from tests.text_configs import SMALL_RWKV7
+
+    monkeypatch.delitem(BODY_LAYER_KINDS, 'mixer_body', raising=False)
+    model = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7),
+        torch.randn(V, D),
+    )
+    assert model.component_modules()['body.rwkv7'] == ('model.text_model.layers.0', 'model.text_model.layers.1')
+    assert model.model.component_modules()['body.rwkv7'] == ('text_model.layers.0', 'text_model.layers.1')

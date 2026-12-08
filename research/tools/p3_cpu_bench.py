@@ -59,6 +59,7 @@ import torch
 
 from staticlm import StaticLMConfig, StaticLMForCausalLM, export_dynamic_quantized_onnx_model, export_onnx_model
 from staticlm.backend.onnx import OnnxBackend
+from staticlm_research import input_variants
 from staticlm_research.block_sampler import Commit, OnnxDenoiser, ar_generate, block_generate, sample_rows
 from staticlm_research.scaling import SIZE, Size
 
@@ -227,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--work', type=Path)
     parser.add_argument('--batch', nargs='+', type=int, help='Sequences decoded at once; writes p3batch.csv.')
     args = parser.parse_args(argv)
+    input_variants.register()
     if args.batch and (min(args.batch) < 1 or len(set(args.batch)) != len(args.batch)):
         parser.error(f'--batch takes distinct positive numbers, not {args.batch}')
     sources = {size: size for size in args.sizes} | dict(item.split('=', 1) for item in args.model)

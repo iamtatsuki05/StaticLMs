@@ -14,6 +14,7 @@ from safetensors.numpy import save_file
 from transformers import AutoModel, BertTokenizer
 
 from staticlm import StaticLMForCausalLM
+from staticlm.special_tokens import TEXT_START_TOKEN_ID
 from staticlm_research import ReScanDecoder, SpanLM
 from staticlm_research.train import build_trainer, check_whole_spans, fit_sample, main, train
 from staticlm_research.trainer import ResearchTrainer
@@ -62,6 +63,7 @@ def test_a_research_model_records_no_end_token_as_before(train_config: dict[str,
 
     assert isinstance(trainer.model, StaticLMForCausalLM) and trainer.model.generation_config is not None
     assert trainer.model.generation_config.eos_token_id is None
+    assert not hasattr(trainer.model.config, TEXT_START_TOKEN_ID)
 
 
 def test_tiny_training_loss_goes_down(train_config: dict[str, Any], parse: Parse) -> None:
@@ -368,3 +370,48 @@ def test_a_budget_larger_than_the_training_data_is_refused(train_config: dict[st
     # The training text cuts into 999 blocks of 8.
     with pytest.raises(ValueError, match='max_train_samples is 5000 blocks, but the training data hold 999'):
         build_trainer(parse(train_config | {'max_train_samples': 5000}))
+
+
+def test_block_diffusion_rejects_packed_documents(train_config: dict[str, Any], parse: Parse, tmp_path: Path) -> None:
+    llama_cfg = {
+        'model_type': 'static_lm',
+        'vocab_size': 40,
+        'embedding_size': 8,
+        'input_embedding': 'learned',
+        'output_embedding': 'learned',
+        'text_config': {
+            'model_type': 'llama',
+            'hidden_size': 32,
+            'num_hidden_layers': 2,
+            'num_attention_heads': 2,
+            'num_key_value_heads': 2,
+            'intermediate_size': 64,
+            'max_position_embeddings': 8,
+            'vocab_size': 1,
+            'pad_token_id': None,
+            'bos_token_id': None,
+            'eos_token_id': None,
+            'attention_dropout': 0.0,
+        },
+    }
+    cfg_path = tmp_path / 'llama_bd.json'
+    cfg_path.write_text(json.dumps(llama_cfg))
+    base = {k: v for k, v in train_config.items() if k not in ('model_type', 'config_overrides')}
+    bd_config = base | {
+        'config_name': str(cfg_path),
+        'block_diffusion_size': 4,
+        'max_steps': 1,
+        'custom_lr_scheduler': None,
+    }
+    with pytest.raises(ValueError, match='block_diffusion_size reads whole blocks without packed documents'):
+        build_trainer(parse(bd_config | {'packing': True}))
+
+    trainer = build_trainer(parse(bd_config))
+    assert trainer.model is not None
+    inputs = {
+        'input_ids': torch.ones((2, 8), dtype=torch.long),
+        'labels': torch.ones((2, 8), dtype=torch.long),
+        'document_ids': torch.zeros((2, 8), dtype=torch.long),
+    }
+    with pytest.raises(ValueError, match='block_diffusion_size reads whole blocks without packed documents'):
+        trainer.compute_loss(trainer.model, inputs)

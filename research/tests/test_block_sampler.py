@@ -263,3 +263,15 @@ def test_the_decoder_never_commits_the_mask_token(by: Literal['sample', 'max']) 
     )
 
     assert (tokens[:, 2:] != MASK).all()
+
+
+@pytest.mark.parametrize(
+    ('temperature', 'top_p'),
+    [(0.0, 1.0), (-0.5, 1.0), (float('nan'), 1.0), (1.0, 0.0), (1.0, -0.1), (1.0, 1.1), (1.0, float('nan'))],
+)
+def test_sampler_rejects_invalid_temperature_and_top_p(temperature: float, top_p: float) -> None:
+    logits = np.array([[1.0, 2.0, 3.0]], dtype=np.float32)
+    with pytest.raises(ValueError, match='temperature|top_p'):
+        sample_rows(logits, np.array([0.5]), temperature=temperature, top_p=top_p)
+    with pytest.raises(ValueError, match='temperature|top_p'):
+        max_probability(logits, temperature=temperature, top_p=top_p)

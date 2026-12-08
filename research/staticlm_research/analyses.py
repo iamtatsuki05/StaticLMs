@@ -92,15 +92,15 @@ from staticlm.data import DataArguments, load_blocks, load_raw_dataset, read_tok
 from staticlm.evaluation import bootstrap_interval, token_cross_entropy
 from staticlm.models.static_lm.modeling_static_lm import ProjectedInput
 from staticlm_research import input_variants, ort_probe
-from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians, session_options
+from staticlm_research.onnx_step import BLOCK, RANGES, check_finite_scores, ort_session
+from staticlm_research.step_time import CONDITIONS, alternate, decode_pass, range_medians
 
-BLOCK = 512
 DEV_BLOCKS = 4033
 """The dev set of the grid: the first 4,033 blocks of 512 of `fineweb-007-first3000.parquet` (its 3,000 texts)."""
 RANK_EDGES = (10, 100, 1000, 10000)
 """The frequency buckets: token ranks 1-10, 11-100, 101-1,000, 1,001-10,000 and the rest, ranked by the counts of the
 training blocks (ties to the smaller id). Fixed so that every cell is cut the same way."""
-STEP_RANGES = {'ctx1-64': (1, 65), 'ctx65-272': (65, 273), 'ctx448-510': (448, 511)}
+STEP_RANGES = {label: span for label, span in RANGES.items() if label != 'ctx1-510'}
 """Context lengths whose decode steps are averaged, as in the earlier CPU jobs (`bench_step.py`)."""
 THREADS = (1, 4)
 REPS = 4
@@ -394,12 +394,7 @@ def export_graphs(
 
 def open_backend(directory: Path, graph: str, threads: int = 1, options: Any = None) -> OnnxBackend:
     """A backend on the graph, with `threads` intra-op threads unless `options` (`onnxruntime.SessionOptions`)."""
-    import onnxruntime as ort
-
-    if options is None:
-        options = session_options(threads)
-    path = str(graph_file(directory, graph))
-    return OnnxBackend(ort.InferenceSession(path, options, providers=['CPUExecutionProvider']))
+    return OnnxBackend(ort_session(graph_file(directory, graph), threads, options=options))
 
 
 def weights_mb(path: Path) -> float:
@@ -411,12 +406,6 @@ def weights_mb(path: Path) -> float:
 
 
 # --- timing -----------------------------------------------------------------------------------------------------
-
-
-def checked(scores: np.ndarray) -> np.ndarray:
-    if not np.isfinite(scores).all():
-        raise ValueError('the graph gave a score that is not finite')
-    return scores
 
 
 def backend_pass(backend: OnnxBackend, ids: np.ndarray) -> list[float]:
@@ -436,7 +425,7 @@ def prefill_round(backend: OnnxBackend, ids: np.ndarray) -> dict[str, float]:
             backend.reset()
             scores = backend.logits(ids[:, :prompt], positions)
         result[f'ttft{prompt}'] = 1000 * (time.perf_counter() - start) / PROMPT_CALLS
-        checked(scores)
+        check_finite_scores(scores)
     return result
 
 
@@ -701,8 +690,8 @@ def run(analysis: str, run_dir: Path, validation_file: str, train_blocks: str | 
                 counts = train_token_counts(train_blocks, tokenizer)
                 conditions |= {'train_blocks': Path(train_blocks).name, 'train_tokens': int(counts.sum())}
                 conditions['rank_edges'] = list(RANK_EDGES)
-                assert tokenizer.unk_token_id is not None
-                metrics = tokens_metrics(model, blocks, losses, counts, tokenizer.unk_token_id)
+                unk_id = -1 if tokenizer.unk_token_id is None else tokenizer.unk_token_id
+                metrics = tokens_metrics(model, blocks, losses, counts, unk_id)
     conditions |= {'load_end': os.getloadavg()[0], 'seconds': time.time() - started}
     return {'analysis': analysis, 'applies': applies, 'metrics': metrics, 'conditions': conditions}
 

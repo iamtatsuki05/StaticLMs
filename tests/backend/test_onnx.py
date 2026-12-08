@@ -887,3 +887,71 @@ def test_export_without_create_pr_uploads_a_plain_commit(tmp_path: Path, monkeyp
     export_onnx_model(str(tmp_path), push_to_hub=True)
 
     assert [u['create_pr'] for u in uploads] == [False]
+
+
+def test_decode_step_refusal_for_mixer_body_points_to_recurrent_onnx_without_contradicting_itself() -> None:
+    from staticlm import StaticLMConfig
+    from staticlm.backend.onnx import _DecodeStep
+    from tests.text_configs import SMALL_RWKV7
+
+    config = StaticLMConfig(vocab_size=16, embedding_size=4, input_embedding='static', text_config=SMALL_RWKV7)
+    model = StaticLMForCausalLM(config, torch.randn(16, 4))
+
+    with pytest.raises(ValueError, match='RecurrentOnnxBackend') as error:
+        _DecodeStep(model)
+    assert 'run this model with the torch backend' not in str(error.value)
+
+
+def test_export_leaves_a_bfloat16_training_model_untouched(tmp_path: Path) -> None:
+    model = save_model(tmp_path / 'src').bfloat16().train()
+
+    onnx_backend._export(model, tmp_path / 'out', None)
+
+    assert model.training is True
+    assert next(model.parameters()).dtype == torch.bfloat16
+    assert (tmp_path / 'out' / 'onnx' / 'model.onnx').is_file()
+
+
+def test_logits_and_score_coerce_dtypes_and_reject_empty_or_mismatched_inputs(tmp_path: Path) -> None:
+    save_model(tmp_path)
+    export_onnx_model(str(tmp_path), scores='chosen')
+    backend = OnnxBackend.from_pretrained(str(tmp_path), num_threads=2)
+    assert backend.num_threads == 2
+
+    int32_ids = np.array([[1, 2, 3]], dtype=np.int32)
+    int32_pos = np.array([[0, 1, 2]], dtype=np.int32)
+    expected = backend.logits(int32_ids.astype(np.int64), int32_pos.astype(np.int64))
+    backend.reset()
+    np.testing.assert_allclose(backend.logits(int32_ids, int32_pos), expected, rtol=0, atol=0)
+
+    backend.reset()
+    f64_bias = np.where(np.tri(3, dtype=bool), 0.0, -np.inf)[None]
+    scored = backend.score(int32_ids, int32_pos, positions=np.array([[0, 2]], dtype=np.int32), new_bias=f64_bias)
+    assert scored.shape == (1, 2, 60)
+
+    with pytest.raises(ValueError, match='batch size 2 differs from cached batch size 1'):
+        backend.logits(np.ones((2, 1), dtype=np.int64), np.zeros((2, 1), dtype=np.int64))
+    backend.reset()
+    for bad in (np.empty((1, 0), dtype=np.int64), np.empty((0, 2), dtype=np.int64), np.array([1, 2])):
+        with pytest.raises(ValueError, match='non-empty'):
+            backend.logits(bad, bad)
+        with pytest.raises(ValueError, match='non-empty'):
+            backend.score(bad, bad)
+    with pytest.raises(ValueError, match='position_ids shape'):
+        backend.logits(np.ones((1, 2), dtype=np.int64), np.zeros((1, 3), dtype=np.int64))
+    with pytest.raises(ValueError, match='attention_mask shape'):
+        backend.logits(
+            np.ones((2, 3), dtype=np.int64),
+            np.zeros((2, 3), dtype=np.int64),
+            attention_mask=np.ones((1, 3), dtype=np.int64),
+        )
+    with pytest.raises(ValueError, match='new_bias must have shape'):
+        backend.score(
+            np.ones((2, 4), dtype=np.int64),
+            np.zeros((2, 4), dtype=np.int64),
+            new_bias=np.zeros((2, 2, 2), dtype=np.float32),
+            commit=2,
+        )
+    for bad_commit in (True, 1.5):
+        with pytest.raises(ValueError, match='commit must be an integer'):
+            backend.score(np.ones((1, 2), dtype=np.int64), np.zeros((1, 2), dtype=np.int64), commit=bad_commit)  # type: ignore[arg-type]

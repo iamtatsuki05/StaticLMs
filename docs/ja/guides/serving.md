@@ -83,7 +83,7 @@ staticlm serve outputs/lm_static --preprocess my_processors:as_question --postpr
 
 import されたモジュールはサーバと同じプロセス・同じ権限で実行されるため、信頼できるコードだけを指定してください(リクエスト側から関数は指定・変更できません)。`usage.prompt_tokens` が数えるのは前処理後の prompt トークン数と開始トークンです。関数が例外を送出するか `str` 以外を返すと、そのリクエストは 500 になりサーバのログに原因が出力されます。未指定(既定)の場合は前節のとおりトークン化と decode のみを行います。
 
-大文字・小文字を区別しないモデル向けに、大文字を復元する後処理 `staticlm.truecasing:restore_case` が同梱されています(メモリ使用量・処理時間・復元範囲は [大文字を戻す](generation.md#大文字を戻す) を参照)。引数解析時に import されるため、言語モデルの読み込みや最初のリクエストより前に統計モデル(約 0.9 秒、約 520 MB)が読み込まれます。`truecase` extra が入っていない場合は、`postprocess` と必要なパッケージ名を示すエラーを出して起動を止めます。
+大文字・小文字を区別しないモデル向けに、大文字を復元する後処理 `staticlm.truecasing:restore_case` が同梱されています(メモリ使用量・処理時間・復元範囲は [大文字を戻す](generation.md#大文字を戻す) を参照)。これを指定すると、引数検証の段階で言語モデルの読み込みや最初のリクエストより前に統計モデル(約 0.9 秒、約 520 MB)が読み込まれます。`truecase` extra が入っていない場合は、`postprocess` と必要なパッケージ名を示すエラーを出して起動を止めます。
 
 ```bash
 staticlm serve outputs/lm_static --postprocess staticlm.truecasing:restore_case
