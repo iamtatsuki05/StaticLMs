@@ -304,7 +304,8 @@ class DownstreamEvalCallback(TrainerCallback):
             finally:
                 model.train()
             logs = {f'eval_{key}': value for key, value in flat_scores(scores).items()}
-        # Every process logs: the Trainer's log sums the token count over processes, a collective operation.
+        # Every process logs: the Trainer's log sums the token count over processes, a collective operation
+        # (under DDP, ddp_timeout must exceed rank 0's evaluation time; full suites p1/p1_fewshot require raising it).
         self.trainer.log(logs | {'eval_downstream_seconds': time.perf_counter() - start})
 
 

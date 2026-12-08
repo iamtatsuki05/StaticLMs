@@ -139,7 +139,11 @@ def span_metrics(model: SpanLM, batch: torch.Tensor, args: ResearchEvalArguments
 def flow_generation(
     model: SpanLM, evaluator: StaticLMForCausalLM, batch: torch.Tensor, args: ResearchEvalArguments
 ) -> PerBlockMetrics:
-    """Text sampled with each of `flow_steps`, and decoded from the true span vectors (`oracle`)."""
+    """Text sampled with each of `flow_steps`, and decoded from the true span vectors (`oracle`).
+
+    Each `steps` entry runs under its own forked RNG seeded from a per-batch draw plus `steps`, so `flow{steps}/*`
+    metrics do not depend on the ordering or subset of `args.flow_steps`.
+    """
     K, D = model.config.span_length, model.config.embedding_size
     prefix_length, max_new_tokens = args.prefix_length, args.max_new_tokens
     if model.plan_source != PlanSource.FLOW or max_new_tokens % K or prefix_length % K:
@@ -152,8 +156,12 @@ def flow_generation(
     end = prefix_length + max_new_tokens
     prompt = batch[:, :prefix_length]
     true_codes = model.target_code(model.span_codes(batch[:, :end].view(batch.shape[0], -1, K)))[:, first:]
+    batch_seed = int(torch.randint(0, 2**31 - 1, (1,)).item())
+    fork_devices = [prompt.device] if prompt.is_cuda else []
     for steps in args.flow_steps:
-        tokens, samples = model.generate(prompt, count, steps)
+        with torch.random.fork_rng(devices=fork_devices):
+            torch.manual_seed(batch_seed + steps)
+            tokens, samples = model.generate(prompt, count, steps)
         yield from continuation_metrics(f'flow{steps}', tokens, batch, evaluator, prefix_length, max_new_tokens)
         yield f'flow{steps}/cos_to_gold_code', F.cosine_similarity(samples, true_codes, dim=-1).mean(dim=1)
         # How far the decoded span is from the vector it was decoded from.

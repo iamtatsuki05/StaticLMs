@@ -118,6 +118,33 @@ def test_flow_generation_scores_samples_and_the_oracle(tmp_path: Path) -> None:
     oracle = {f'oracle/{m}' for m in ('nll', 'distinct', 'match_gold')}
     assert set(result.metrics) == {'ce', 'gold/nll', 'gold/distinct'} | flow | oracle
 
+    reordered = evaluate(
+        *_arguments(
+            tmp_path,
+            max_eval_samples=6,
+            evaluator_name_or_path=str(tmp_path / 'evaluator'),
+            prefix_length=8,
+            max_new_tokens=8,
+            flow_steps=[2, 4],
+            output_file=str(tmp_path / 'eval_reordered.json'),
+        )
+    )
+    single = evaluate(
+        *_arguments(
+            tmp_path,
+            max_eval_samples=6,
+            evaluator_name_or_path=str(tmp_path / 'evaluator'),
+            prefix_length=8,
+            max_new_tokens=8,
+            flow_steps=[2],
+            output_file=str(tmp_path / 'eval_single.json'),
+        )
+    )
+    for key, stats in single.metrics.items():
+        if key.startswith('flow2/'):
+            assert result.metrics[key]['mean'] == pytest.approx(stats['mean'])
+            assert reordered.metrics[key]['mean'] == pytest.approx(stats['mean'])
+
 
 @pytest.mark.parametrize('overrides', [{'plan': 'joint'}, {}])
 def test_flow_generation_needs_a_flow_plan_and_whole_spans(tmp_path: Path, overrides: dict[str, Any]) -> None:
