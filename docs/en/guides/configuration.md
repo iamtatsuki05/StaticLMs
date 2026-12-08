@@ -77,7 +77,7 @@ Sample training configs live under `examples/config/train/`: `lm_baseline.yaml`,
 
 | Topic | Guide |
 |---|---|
-| Model config fields (`config_name`): `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size`, `output_static_unit`, `text_config` | [`StaticLMConfig`](../api/models.md#staticlmsconfig) in the API reference, and [architecture.md](../conceptual/architecture.md#language-model) |
+| Model config fields (`config_name`): `input_embedding`, `output_embedding`, `output_small_size`, `output_embedding_size`, `output_static_unit`, `text_config` | [`StaticLMConfig`](../api/models.md#staticlmconfig) in the API reference, and [architecture.md](../conceptual/architecture.md#language-model) |
 | Tokenization into fixed-length blocks and differences from `run_clm.py` | [training.md](training.md#data) |
 | `datasets` cache and running on offline nodes (including static models) | [training.md](training.md#cache-and-offline-nodes) |
 | `train_blocks`, `validation_blocks`, and pre-tokenizing with `staticlms tokenize` | [training.md](training.md#token-block-directories) |

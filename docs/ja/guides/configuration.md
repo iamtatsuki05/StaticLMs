@@ -77,7 +77,7 @@ logging の挙動は `run_clm.py` に揃えてあります。主プロセスで�
 
 | 内容 | 参照先 |
 |---|---|
-| モデル設定ファイル(`config_name`)の項目: `input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`、`output_static_unit`、`text_config` | 英語版 API リファレンスの <a href="../../en/api/models.html#staticlmsconfig" hreflang="en"><code>StaticLMConfig</code></a>、および各方式の計算内容をまとめた [architecture.md](../conceptual/architecture.md#言語モデル) |
+| モデル設定ファイル(`config_name`)の項目: `input_embedding`、`output_embedding`、`output_small_size`、`output_embedding_size`、`output_static_unit`、`text_config` | 英語版 API リファレンスの <a href="../../en/api/models.html#staticlmconfig" hreflang="en"><code>StaticLMConfig</code></a>、および各方式の計算内容をまとめた [architecture.md](../conceptual/architecture.md#言語モデル) |
 | テキストからブロックを作る手順と `run_clm.py` との違い | [training.md](training.md#データ) |
 | `datasets` のキャッシュとオフライン環境での実行(static なモデルを含む) | [training.md](training.md#キャッシュとオフラインのノード) |
 | `train_blocks`・`validation_blocks` と、事前トークン化コマンド `staticlms tokenize` | [training.md](training.md#トークンブロックのディレクトリ) |
