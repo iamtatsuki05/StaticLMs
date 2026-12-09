@@ -106,9 +106,9 @@ class RecurrentBackbone(nn.Module):
         self.norm = nn.LayerNorm(hidden_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # cuDNN has no bfloat16 RNN kernels, so this part runs in float32 even under autocast.
+        # cuDNN has no bfloat16 RNN kernels under float32-weight autocast, so cast to the RNN weights' dtype.
         with torch.autocast(x.device.type, enabled=False):
-            return self.norm(self.rnn(x.float())[0])
+            return self.norm(self.rnn(x.to(next(self.rnn.parameters()).dtype))[0])
 
 
 BackboneFactory = Callable[[int, int, int, int], nn.Module]

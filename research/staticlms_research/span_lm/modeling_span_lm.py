@@ -121,7 +121,7 @@ class OrderConditioning(nn.Module):
         self.residual = Conditioning(config.conditioning) == Conditioning.RESIDUAL
         self.proj = nn.Linear(config.embedding_size, config.hidden_size, bias=False)
         if self.residual:
-            self.log_scale = nn.Parameter(-math.log(config.gamma) * torch.arange(config.span_length).float())
+            self.log_scale = nn.Parameter(-math.log(config.gamma) * torch.arange(config.span_length))
 
     def forward(self, order: torch.Tensor, weighted_rows: torch.Tensor) -> torch.Tensor:
         """Conditioning from the order part of the span vector.
@@ -169,11 +169,14 @@ class FlowHead(nn.Module):
     def velocity(self, z: torch.Tensor, context: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """Predicted velocity at `(z, t)`: `z` `(..., C)`, `context` `(..., H)`, `t` `(...)` in [0, 1]."""
         frequencies = torch.exp(
-            -math.log(1000.0) * torch.arange(FLOW_TIME_FREQUENCIES, device=z.device) / FLOW_TIME_FREQUENCIES
+            -math.log(1000.0)
+            * torch.arange(FLOW_TIME_FREQUENCIES, device=z.device, dtype=torch.float32)
+            / FLOW_TIME_FREQUENCIES
         )
-        angle = t[..., None] * 1000 * frequencies
+        angle = t.float()[..., None] * 1000 * frequencies
         time = torch.cat([torch.sin(angle), torch.cos(angle)], dim=-1)
-        y = self.inp(torch.cat([z, context, time.to(z.dtype)], dim=-1))
+        weight_dtype = self.inp.weight.dtype
+        y = self.inp(torch.cat([z.to(weight_dtype), context.to(weight_dtype), time.to(weight_dtype)], dim=-1))
         for block in self.blocks:
             y = y + block(y)
         return self.out(y)
@@ -265,7 +268,8 @@ class SpanLM(ExperimentalPreTrainedModel):
 
     def order_weights(self) -> torch.Tensor:
         """`(K,)` weights `gamma**k` of the order-weighted sum."""
-        return self.config.gamma ** torch.arange(self.config.span_length, device=self.static_table.device).float()
+        powers = torch.arange(self.config.span_length, device=self.static_table.device, dtype=torch.float32)
+        return (self.config.gamma**powers).to(self.static_table.dtype)
 
     def span_codes(self, spans: torch.Tensor) -> SpanCodes:
         """The true vectors of every span.
