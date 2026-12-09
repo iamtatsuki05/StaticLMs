@@ -663,6 +663,7 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
         self.window_units = window_units
         self.start_block = 0
         self.directories: dict[str, int] = {}
+        seen_remote: dict[str, str] = {}
         for source in self.sources:
             for path in source.files:
                 if is_block_directory(path):
@@ -671,6 +672,14 @@ class SourceStream(torch.utils.data.IterableDataset[dict[str, np.ndarray]]):
                     )
                 elif not path.endswith('.parquet'):
                     raise ValueError(f'source {source.name}: {path} is neither a .parquet file nor a token block dir')
+                elif self.download and _is_remote(path):
+                    if path in seen_remote:
+                        raise ValueError(
+                            f'source {source.name} repeats remote Parquet file {path} (already in '
+                            f'{seen_remote[path]}): Downloads keeps one local file per URL, so list each remote file '
+                            'once and weight sources with train_source_weights or Source.weight'
+                        )
+                    seen_remote[path] = source.name
         if self.exclude_ids and self.directories:
             raise ValueError('exclude_ids leaves out Parquet rows by id, but token block directories hold no ids')
         self.status = 'starting'
