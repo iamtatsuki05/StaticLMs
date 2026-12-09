@@ -522,3 +522,15 @@ def test_exclusion_is_refused_with_token_block_directories(tmp_path: Path, token
     directory = _block_dir(tmp_path, FIRST_WORD_ID, V)
     with pytest.raises(ValueError, match='hold no ids'):
         _stream(tokenizer, [Source('books', (directory,))], exclude_ids=frozenset({'x'}))
+
+
+def test_duplicate_remote_parquet_urls_are_refused_when_downloading(tmp_path: Path, tokenizer: BertTokenizer) -> None:
+    url = 'hf://datasets/org/repo/000.parquet'
+    with pytest.raises(ValueError, match=r'source web repeats remote Parquet file .* \(already in web\)'):
+        _stream(tokenizer, [Source('web', (url, url))])
+    with pytest.raises(ValueError, match=r'source news repeats remote Parquet file .* \(already in web\)'):
+        _stream(tokenizer, [Source('web', (url,)), Source('news', (url,))])
+    # Streaming range reads (`download=False`) and local Parquet paths never unlink input files.
+    assert _stream(tokenizer, [Source('web', (url, url))], download=False)
+    (local,) = _files(tmp_path, 1)
+    assert _stream(tokenizer, [Source('web', (local, local))])

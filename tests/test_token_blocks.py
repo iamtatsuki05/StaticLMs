@@ -311,14 +311,16 @@ def test_joined_blocks_are_the_text_cut_at_the_larger_size_except_at_the_seams(
     )
 
     assert len(joined) == len(stored) // 4
-    assert [row['input_ids'] for row in joined] == [_joined(stored[4 * i : 4 * i + 4]) for i in range(len(joined))]
-    assert all(type(token) is int for token in joined[0]['input_ids'])
+    assert [row['input_ids'].tolist() for row in joined] == [
+        _joined(stored[4 * i : 4 * i + 4]) for i in range(len(joined))
+    ]
+    assert isinstance(joined[0]['input_ids'], np.ndarray) and joined[0]['input_ids'].dtype == np.int64
 
     # Within the first batch of 1,000 texts, the blocks are those of the text cut at 16.
     batches = _batch_tokens(text, tokenizer)
     cut_at_16 = _text_blocks(text, tokenizer, block_size=16)
     first = len(batches[0]) // 16
-    assert [row['input_ids'] for row in joined[:first]] == cut_at_16[:first]
+    assert [row['input_ids'].tolist() for row in joined[:first]] == cut_at_16[:first]
 
     # Everywhere, a block is a run of the texts' tokens, except where it spans the end of a batch whose last
     # len % 4 tokens (fewer than a stored block, the last text's [SEP] among them) were dropped.
@@ -334,7 +336,7 @@ def test_joined_blocks_are_the_text_cut_at_the_larger_size_except_at_the_seams(
     seams = []
     for i, row in enumerate(joined):
         positions = kept[16 * i : 16 * i + 16]
-        assert row['input_ids'] == [stream[p] for p in positions]
+        assert row['input_ids'].tolist() == [stream[p] for p in positions]
         gaps = [j for j in range(1, 16) if positions[j] != positions[j - 1] + 1]
         if gaps:
             (gap,) = gaps
@@ -355,7 +357,7 @@ def test_each_directory_gives_the_floor_of_its_blocks_over_k_and_no_block_spans_
     assert all(len(blocks) % 4 for blocks in stored)  # each directory leaves blocks out
 
     def read(count: int | None) -> list[list[int]]:
-        return [row['input_ids'] for row in read_joined_token_blocks(directories, tokenizer, 16, True, count)]
+        return [row['input_ids'].tolist() for row in read_joined_token_blocks(directories, tokenizer, 16, True, count)]
 
     expected = [_joined(blocks[4 * i : 4 * i + 4]) for blocks in stored for i in range(len(blocks) // 4)]
     assert len(expected) == len(stored[0]) // 4 + len(stored[1]) // 4
@@ -371,7 +373,7 @@ def test_joined_blocks_pickle_without_their_data(tmp_path: Path, tokenizer: Bert
     data = pickle.dumps(blocks)
     assert len(data) < 16 * len(blocks) / 4  # a dataloader worker gets the memory map, not a copy
     copy = pickle.loads(data)
-    assert len(copy) == len(blocks) and copy[len(blocks) - 1] == blocks[-1]
+    assert len(copy) == len(blocks) and np.array_equal(copy[len(blocks) - 1]['input_ids'], blocks[-1]['input_ids'])
     with pytest.raises(IndexError):
         blocks[len(blocks)]
 

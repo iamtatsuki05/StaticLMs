@@ -122,7 +122,7 @@ class ReScanDecoder(ExperimentalPreTrainedModel):
         """
         B, T = input_ids.shape
         target_rows = self.static_table[input_ids]
-        z = target_rows.sum(dim=1) if sentence_embedding is None else sentence_embedding.float()
+        z = target_rows.sum(dim=1) if sentence_embedding is None else sentence_embedding.to(target_rows.dtype)
         if noise_std > 0:
             z = add_relative_noise(z, noise_std)
         shifted = torch.cat([input_ids.new_full((B, 1), self.bos_token_id), input_ids[:, :-1]], dim=1)
