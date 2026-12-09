@@ -738,9 +738,9 @@ def read_token_blocks(
     return blocks
 
 
-class JoinedBlocks(TorchDataset[dict[str, list[int]]]):
+class JoinedBlocks(TorchDataset[dict[str, np.ndarray]]):
     """Blocks of `per` consecutive stored blocks each, read from `stored` (the blocks of one or more token block
-    directories, concatenated) when asked for, without a copy of the data.
+    directories, concatenated) as `int64` NumPy arrays when asked for, without a copy of the directory on disk.
 
     No block spans two directories: a directory of `n` stored blocks gives the first `n // per` blocks, and its last
     `n % per` stored blocks are not read. Pickled for a dataloader worker, it carries the memory-mapped `stored` and
@@ -764,15 +764,21 @@ class JoinedBlocks(TorchDataset[dict[str, list[int]]]):
         before = int(self.ends[directory - 1]) if directory else 0
         return int(self.firsts[directory]) + (index - before) * self.per
 
-    def __getitem__(self, index: int) -> dict[str, list[int]]:
+    def __getitem__(self, index: int) -> dict[str, np.ndarray]:
         if not -len(self) <= index < len(self):
             raise IndexError(f'block {index} of {len(self)}')
         start = self.first_row(index % len(self))
-        return {
-            'input_ids': [token for block in self.stored[start : start + self.per]['input_ids'] for token in block]
-        }
+        tokens = (
+            self.stored.data.slice(start, self.per)
+            .column('input_ids')
+            .combine_chunks()
+            .flatten()
+            .to_numpy(zero_copy_only=False)
+            .astype(np.int64, copy=False)
+        )
+        return {'input_ids': tokens}
 
-    def __iter__(self) -> Iterator[dict[str, list[int]]]:
+    def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
         return (self[index] for index in range(len(self)))
 
 
