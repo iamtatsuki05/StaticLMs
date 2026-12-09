@@ -115,15 +115,15 @@ def build_collator(tokenizer: PreTrainedTokenizerBase, data_args: DataTrainingAr
     return causal_lm_collator
 
 
-def log_output_cost(model: PreTrainedModel) -> None:
+def log_output_cost(model: PreTrainedModel, log: logging.Logger = logger) -> None:
     """Log what the output layer of a `static_lm` model costs (`StaticLMHeadModel.output_cost`), or that it has no
     `cost()`, as an output layer registered outside StaticLMs may not."""
     if not isinstance(model, StaticLMHeadModel):
         return
     try:
-        logger.info(f'output layer: {model.output_cost()}')
+        log.info(f'output layer: {model.output_cost()}')
     except NotImplementedError:
-        logger.info(f'output layer: {type(model.lm_head).__name__} has no cost()')
+        log.info(f'output layer: {type(model.lm_head).__name__} has no cost()')
 
 
 class TrainingInputs(NamedTuple):
@@ -144,7 +144,7 @@ def log_model(model: PreTrainedModel, log: logging.Logger = logger) -> None:
     """Log the model's trainable parameters and its output layer's cost with `log`."""
     num_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     log.info(f'{model.config.model_type}: {num_parameters} trainable parameters')
-    log_output_cost(model)
+    log_output_cost(model, log)
 
 
 def build_training_inputs(
