@@ -326,7 +326,7 @@ def test_both_entry_points_train_an_output_layer_without_cost(
         text_config_overrides=small_gpt2_overrides(n_embd=32, n_positions=8),
         max_steps=2,
     )
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.INFO, logger='staticlms' if entry == 'staticlms' else 'staticlms_research'):
         if entry == 'staticlms':
             trainer = build_staticlms_trainer(parse_staticlms([str(write_config(tmp_path / 'lm.yaml', train_config))]))
         else:

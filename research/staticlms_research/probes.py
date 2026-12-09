@@ -108,7 +108,8 @@ def probe_scores(encoder: PreTrainedModel, tokenizer: PreTrainedTokenizerBase) -
 class EncoderProbeCallback(TrainerCallback):
     """Run `probe_scores` on the body (`model.model`) of the masked language model being trained after the dev-loss
     evaluation of every `every_steps`-th step and of the last step, and log `eval_probe/<name>` (W&B:
-    `eval/probe/<name>`) with `eval_probe_seconds`. Only the main process scores; every process enters `log`."""
+    `eval/probe/<name>`) with `eval_probe_seconds`. Only the main process scores; every process enters `log` (under
+    DDP, `ddp_timeout` must exceed rank 0's probe time)."""
 
     def __init__(self, trainer: Trainer, every_steps: int) -> None:
         self.trainer = trainer

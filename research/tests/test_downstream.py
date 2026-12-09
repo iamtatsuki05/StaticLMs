@@ -309,3 +309,20 @@ def test_eot_token_id_falls_back_to_text_boundary_end(model_and_tokenizer: Pair)
     assert tokenizer.eos_token_id is None
     harness = StaticLMHarnessModel(model, tokenizer, batch_size=4)
     assert harness.eot_token_id == tokenizer.sep_token_id == 3
+
+
+def test_full_downstream_suites_require_elevated_ddp_timeout_under_multi_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from staticlms_research.training_args import ResearchTrainingArguments
+
+    monkeypatch.setattr(ResearchTrainingArguments, 'world_size', property(lambda self: 2))
+    with pytest.raises(ValueError, match='ddp_timeout=1800s; use training or training_wide'):
+        ResearchTrainingArguments(output_dir=str(tmp_path), downstream_eval_suite='p1')
+    with pytest.raises(ValueError, match='ddp_timeout=1800s; use training or training_wide'):
+        ResearchTrainingArguments(output_dir=str(tmp_path), downstream_eval_suite='p1_fewshot')
+
+    elevated = ResearchTrainingArguments(output_dir=str(tmp_path), downstream_eval_suite='p1', ddp_timeout=7200)
+    assert elevated.ddp_timeout == 7200
+    cheap = ResearchTrainingArguments(output_dir=str(tmp_path), downstream_eval_suite='training_wide')
+    assert cheap.downstream_eval_suite == 'training_wide'

@@ -280,6 +280,12 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 raise ValueError(
                     f'downstream_eval_first_step must be at least 1, got {self.downstream_eval_first_step}'
                 )
+        if self.downstream_eval_suite in ('p1', 'p1_fewshot') and self.world_size > 1 and self.ddp_timeout <= 1800:
+            raise ValueError(
+                f'downstream_eval_suite={self.downstream_eval_suite!r} scores full benchmarks on rank 0 while other '
+                f'DDP ranks wait at ddp_timeout={self.ddp_timeout}s; use training or training_wide during training, '
+                'or raise ddp_timeout'
+            )
         if self.encoder_probe_steps is not None and self.encoder_probe_steps < 1:
             raise ValueError(f'encoder_probe_steps must be at least 1, got {self.encoder_probe_steps}')
         if self.custom_lr_scheduler is None:

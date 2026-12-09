@@ -247,3 +247,101 @@ def test_research_uncached_bodies_implement_make_cache_and_model_card_and_lm_gen
             check=False,
         )
         assert proc.returncode == 0, f'{rel} failed: {proc.stderr}'
+
+
+def test_ort_probe_decode_dispatches_recurrent_and_hybrid_state_graphs_and_refuses_unknown() -> None:
+    from staticlms_research import ort_probe
+
+    class FakeInput:
+        def __init__(self, name: str, shape: list[Any]) -> None:
+            self.name = name
+            self.shape = shape
+
+    class FakeRecurrentSession:
+        def get_inputs(self) -> list[FakeInput]:
+            return [FakeInput('input_ids', ['batch', 1]), FakeInput('states', [2, 1, 'batch', 4])]
+
+        def run(self, _: Any, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            next_states = feed['states'] + 1.0
+            scores = np.full((feed['input_ids'].shape[0], 6), float(next_states.sum()), dtype=np.float32)
+            return [scores, next_states]
+
+    ids = np.array([[1, 2, 3]], dtype=np.int64)
+    scores, state_bytes = ort_probe.decode(FakeRecurrentSession(), ids)
+    assert scores.shape == (1, 6) and state_bytes == 2 * 1 * 1 * 4 * 4
+
+    class FakeHybridStateSession:
+        def __init__(self) -> None:
+            self.biases: list[np.ndarray] = []
+
+        def get_inputs(self) -> list[FakeInput]:
+            return [
+                FakeInput('input_ids', ['batch', 1]),
+                FakeInput('past_bias', ['batch', 'capacity']),
+                FakeInput('state.0', ['batch', 2, 'capacity', 4]),
+                FakeInput('state.1', ['batch', 4]),
+            ]
+
+        def run(self, _: Any, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            self.biases.append(feed['past_bias'].copy())
+            kv_step = np.ones((feed['input_ids'].shape[0], 2, 1, 4), dtype=np.float32)
+            rec_step = feed['state.1'] + 0.5
+            out = np.zeros((feed['input_ids'].shape[0], 5), dtype=np.float32)
+            return [out, kv_step, rec_step]
+
+    hybrid = FakeHybridStateSession()
+    h_scores, h_bytes = ort_probe.decode(hybrid, ids)
+    assert h_scores.shape == (1, 5)
+    assert h_bytes == (1 * 2 * 3 * 4 + 1 * 4) * 4
+    assert np.isneginf(hybrid.biases[0]).all()
+    assert hybrid.biases[2][0, :2].tolist() == [0.0, 0.0] and np.isneginf(hybrid.biases[2][0, 2])
+
+    class FakeUnknownSession:
+        def get_inputs(self) -> list[FakeInput]:
+            return [FakeInput('tokens', ['batch', 1])]
+
+    with pytest.raises(ValueError, match='unrecognized ONNX step graph inputs'):
+        ort_probe.decode(FakeUnknownSession(), ids)
+
+
+def test_library_parity_first_block_prompt_skips_null_rows_and_frontconv_torch_backend_refusal(
+    tmp_path: Path,
+) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import staticlms_research  # noqa: F401
+    from staticlms.generator import TorchBackend
+
+    parity_tool = _load_tool('library_parity')
+    save_tokenizer(tmp_path / 'model', 40)
+    parquet_path = tmp_path / 'sample.parquet'
+    pq.write_table(
+        pa.table({'text': pa.array([None, '   ', 'w1 w2 w3', 'w4 w5 w6'], type=pa.string())}),
+        parquet_path,
+    )
+    prompt = parity_tool.first_block_prompt(str(parquet_path), tmp_path / 'model', length=5)
+    assert prompt.shape == (1, 5) and prompt.dtype == np.int64
+
+    with pytest.raises(ValueError, match='the data holds fewer than 50 tokens'):
+        parity_tool.first_block_prompt(str(parquet_path), tmp_path / 'model', length=50)
+
+    frontconv_cfg = {
+        'model_type': 'llama_frontconv',
+        'hidden_size': 16,
+        'intermediate_size': 32,
+        'num_hidden_layers': 1,
+        'num_attention_heads': 2,
+        'num_key_value_heads': 2,
+        'max_position_embeddings': 16,
+        'vocab_size': 1,
+        'bos_token_id': None,
+        'eos_token_id': None,
+    }
+    model = StaticLMForCausalLM(
+        StaticLMConfig(vocab_size=32, embedding_size=8, input_embedding='static_small', text_config=frontconv_cfg),
+        torch.randn(32, 8),
+    ).eval()
+    backend = TorchBackend(model)
+    with pytest.raises(ValueError, match='has no decoding cache StaticLMGenerator can build'):
+        backend.logits(np.array([[2, 4, 5]], dtype=np.int64), np.array([[0, 1, 2]], dtype=np.int64))

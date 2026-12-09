@@ -261,8 +261,12 @@ def test_the_text_generator_needs_add_start_token_for_a_model_of_the_research_tr
     assert text_generator('w1 w2', max_new_tokens=6)[0] == _guide(tmp_path, 'w1 w2', 6)[1]
 
 
+@pytest.mark.parametrize(
+    'device',
+    ['cpu', *(['mps'] if torch.backends.mps.is_available() else []), *(['cuda'] if torch.cuda.is_available() else [])],
+)
 @pytest.mark.parametrize('dtype', [torch.bfloat16, torch.float16], ids=str)
-def test_half_precision_runs_forward_prefill_step_and_mixer_step(dtype: torch.dtype) -> None:
+def test_half_precision_runs_forward_prefill_step_and_mixer_step(dtype: torch.dtype, device: str) -> None:
     torch.manual_seed(0)
     config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding='static', text_config=SMALL_RWKV7)
     reference = StaticLMForCausalLM(config, torch.randn(V, D)).eval()
@@ -275,11 +279,12 @@ def test_half_precision_runs_forward_prefill_step_and_mixer_step(dtype: torch.dt
     with torch.no_grad():
         for p in half.parameters():
             p.add_(torch.randn_like(p) * 0.1)
-    torch.nn.Module.to(half, dtype)
-    ids = torch.randint(0, V, (2, 19), generator=torch.Generator().manual_seed(4))
+    torch.nn.Module.to(half, device=device, dtype=dtype)
+    ids_cpu = torch.randint(0, V, (2, 19), generator=torch.Generator().manual_seed(4))
+    ids = ids_cpu.to(device)
 
     with torch.no_grad():
-        expected = reference(ids).logits
+        expected = reference(ids_cpu).logits
         uncached = half(ids).logits
         cache = half.model.make_cache()
         assert isinstance(cache, MixerCache)
@@ -301,12 +306,12 @@ def test_half_precision_runs_forward_prefill_step_and_mixer_step(dtype: torch.dt
     assert cache.states is not None
     assert all(state[1].dtype == torch.float32 for state in cache.states)
     assert [s.dtype for s in states if s.ndim == 4] == [torch.float32] * len(cache.states)
-    torch.testing.assert_close(carried, uncached, rtol=1e-3, atol=1e-3)
-    torch.testing.assert_close(stepped_logits, uncached, rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(carried.cpu(), uncached.cpu(), rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(stepped_logits.cpu(), uncached.cpu(), rtol=1e-3, atol=1e-3)
     tol = 5e-2 if dtype == torch.bfloat16 else 1e-2
-    torch.testing.assert_close(uncached.float(), expected, rtol=tol, atol=tol)
-    torch.testing.assert_close(carried.float(), expected, rtol=tol, atol=tol)
-    torch.testing.assert_close(stepped_logits.float(), expected, rtol=tol, atol=tol)
+    torch.testing.assert_close(uncached.cpu().float(), expected, rtol=tol, atol=tol)
+    torch.testing.assert_close(carried.cpu().float(), expected, rtol=tol, atol=tol)
+    torch.testing.assert_close(stepped_logits.cpu().float(), expected, rtol=tol, atol=tol)
 
 
 def test_empty_inputs_leave_a_carried_state_unchanged() -> None:
