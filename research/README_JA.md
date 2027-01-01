@@ -28,6 +28,14 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlms_r
 
 `pyproject.toml` の `pythonpath` に `research` が入っているため、`uv run pytest` と `uv run tox` では StaticLMs 本体のテストと一緒に `research/tests` も実行されます。
 
+### 通常のトークンの行だけを入れ替える
+
+トークンと表の行の対応がどれだけ重要かを調べるには、`--bins` の代わりに `--derange_non_special` を指定します。通常のトークンはすべて別の行を参照し、`tokenizer.json` で特殊トークンと指定されたものは元の行を使います。同じトークナイザーとシードを使えば、表の幅が違っても同じ順序に並べ替えられます。対応表とトークナイザーのハッシュは `stratified_table.json` に記録されます。出力先には新規または空のディレクトリを指定してください。
+
+```bash
+PYTHONPATH=research uv run python -m staticlms_research.stratified_table --static_model input_table --derange_non_special --seed 42 shuffled_table
+```
+
 ## 予備実験の再現
 
 StaticLMs は 1 ファイルの試作コード `sd.py` から切り出した実装です。試作コードは `flow.py`、補助スクリプト、seq2seq 実験 `s2s/` とともに `main` から外し、タグ `archive/prelim-2026-12-04` の `research/prelim/` に保存しました。試作との整合は重みに対する logits・コーパスからのトークン列・学習後の dev CE の 3 点で確認しています。

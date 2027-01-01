@@ -5,7 +5,10 @@ The tokens are sorted by the length of their row (scaled as the model reads it, 
 into `--bins` strata of equal token count (`numpy.array_split`: the first strata take one token more when the count
 does not divide). Within each stratum, the rows are shuffled among its tokens with `--seed`: token `t` reads the row of
 token `permutation[t]`, a token of its own stratum. So every token keeps a row of about its own length, as the uniform
-shuffle does not, and loses the row's content.
+shuffle does not. A random shuffle can leave some rows in place.
+
+Use `--derange_non_special` instead of `--bins` to shuffle across all ordinary token IDs, regardless of row length.
+Special tokens in `tokenizer.json` keep their rows. Every other ID gets a different row index.
 
 The output is a model2vec directory: the static model's files, with `model.safetensors` holding the permuted rows as
 `embeddings`, plus `stratified_table.json` (the source, its commit and SHA-256, the bins, the seed and the
@@ -25,8 +28,9 @@ from pathlib import Path
 import numpy as np
 from huggingface_hub import snapshot_download
 from safetensors.numpy import save_file
+from tokenizers import Tokenizer
 
-from staticlms.static_table import read_static_table, static_model_file
+from staticlms.static_table import file_sha256, read_static_table, static_model_file
 
 
 def stratified_permutation(lengths: np.ndarray, bins: int, seed: int) -> np.ndarray:
@@ -49,15 +53,39 @@ def strata(lengths: np.ndarray, bins: int) -> list[np.ndarray]:
     return np.array_split(np.lexsort((np.arange(len(lengths)), lengths)), bins)
 
 
-def write(static_model: str, revision: str | None, bins: int, seed: int, output_dir: Path) -> np.ndarray:
+def derangement(size: int, special_ids: list[int], seed: int) -> np.ndarray:
+    """Sample a uniform permutation of ordinary token IDs conditioned on moving every one."""
+    ids = np.arange(size)
+    ordinary = np.delete(ids, special_ids)
+    if len(ordinary) < 2:
+        raise ValueError('derangement needs at least two ordinary tokens')
+    rng = np.random.default_rng(seed)
+    while True:
+        shuffled = rng.permutation(ordinary)
+        if np.all(shuffled != ordinary):
+            ids[ordinary] = shuffled
+            return ids
+
+
+def write(static_model: str, revision: str | None, bins: int | None, seed: int, output_dir: Path) -> np.ndarray:
     """Write the permuted static model (a Hub id at `revision`, or a local directory) to `output_dir` and return the
-    permutation."""
+    permutation. With `bins=None`, move every non-special ID instead of stratifying by norm."""
     source = static_model_file(static_model, revision)
     table = read_static_table(source.path).numpy()
-    permutation = stratified_permutation(np.linalg.norm(table, axis=1), bins, seed)
-    output_dir.mkdir(parents=True, exist_ok=True)
     local = Path(static_model)
     snapshot = local if local.is_dir() else Path(snapshot_download(static_model, revision=source.revision))
+    if bins is None:
+        if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
+            raise ValueError('choose a new or empty output directory for the shuffled table')
+        path = snapshot / 'tokenizer.json'
+        tokenizer = Tokenizer.from_file(str(path))
+        if set(tokenizer.get_vocab().values()) != set(range(len(table))):
+            raise ValueError('token IDs must match the rows of the static table')
+        special_ids = sorted(i for i, token in tokenizer.get_added_tokens_decoder().items() if token.special)
+        permutation = derangement(len(table), special_ids, seed)
+    else:
+        permutation = stratified_permutation(np.linalg.norm(table, axis=1), bins, seed)
+    output_dir.mkdir(parents=True, exist_ok=True)
     for file in snapshot.iterdir():
         if file.is_file() and file.name != 'model.safetensors':
             shutil.copyfile(file, output_dir / file.name)
@@ -71,6 +99,8 @@ def write(static_model: str, revision: str | None, bins: int, seed: int, output_
         'seed': seed,
         'permutation': permutation.tolist(),
     }
+    if bins is None:
+        record.update(special_ids=special_ids, tokenizer_sha256=file_sha256(path))
     (output_dir / 'stratified_table.json').write_text(json.dumps(record) + '\n')
     return permutation
 
@@ -80,12 +110,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('output_dir', type=Path)
     parser.add_argument('--static_model', required=True)
     parser.add_argument('--revision', help='The commit of a Hub model; none for a local directory.')
-    parser.add_argument('--bins', type=int, default=20)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--bins', type=int, default=20)
+    mode.add_argument(
+        '--derange_non_special', action='store_true', help='Move every non-special row across the vocabulary.'
+    )
     parser.add_argument('--seed', type=int, default=0)
     args = parser.parse_args(argv)
-    permutation = write(args.static_model, args.revision, args.bins, args.seed, args.output_dir)
+    bins = None if args.derange_non_special else args.bins
+    permutation = write(args.static_model, args.revision, bins, args.seed, args.output_dir)
     moved = int((permutation != np.arange(len(permutation))).sum())
-    print(f"{len(permutation)} tokens in {args.bins} strata; {moved} read another token's row")
+    groups = '' if bins is None else f' in {bins} strata'
+    print(f"{len(permutation)} tokens{groups}; {moved} read another token's row")
 
 
 if __name__ == '__main__':

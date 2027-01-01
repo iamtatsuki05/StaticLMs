@@ -28,6 +28,14 @@ PYTHONPATH=research torchrun --standalone --nproc_per_node=<GPUs> -m staticlms_r
 
 `pyproject.toml` adds `research` to pytest's `pythonpath`, so `uv run pytest` and `uv run tox` run `research/tests` alongside StaticLMs' main tests.
 
+### Shuffle ordinary token rows
+
+To test whether the mapping from tokens to rows matters, use `--derange_non_special` instead of `--bins`. Each ordinary token gets a different row index. Tokens marked special in `tokenizer.json` keep their original rows. For a fixed tokenizer and seed, tables of different widths get the same permutation. See `stratified_table.json` for the mapping and the tokenizer digest. Choose a new or empty output directory.
+
+```bash
+PYTHONPATH=research uv run python -m staticlms_research.stratified_table --static_model input_table --derange_non_special --seed 42 shuffled_table
+```
+
 ## Reproducing the preliminary experiment
 
 StaticLMs grew out of a single-file prototype, `sd.py`, archived together with `flow.py`, helper scripts, and the seq2seq experiment `s2s/` under `research/prelim/` at tag `archive/prelim-2026-12-04`. Three checks verify parity with the prototype: identical weights produce identical logits, identical corpora produce identical token sequences, and identical training settings match validation cross-entropy.
