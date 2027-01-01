@@ -377,7 +377,11 @@ def build_trainer(arguments: ParsedArguments) -> ResearchTrainer:
 
         trainer.add_callback(
             DownstreamEvalCallback(
-                trainer, downstream_specs, args.downstream_eval_steps or 1, first_step=args.downstream_eval_first_step
+                trainer,
+                downstream_specs,
+                args.downstream_eval_steps or 1,
+                batch_size=64 if args.downstream_eval_batch_size is None else args.downstream_eval_batch_size,
+                first_step=args.downstream_eval_first_step,
             )
         )
     check_global_batch_size(trainer)

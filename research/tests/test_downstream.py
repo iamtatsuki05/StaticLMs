@@ -326,3 +326,25 @@ def test_full_downstream_suites_require_elevated_ddp_timeout_under_multi_process
     assert elevated.ddp_timeout == 7200
     cheap = ResearchTrainingArguments(output_dir=str(tmp_path), downstream_eval_suite='training_wide')
     assert cheap.downstream_eval_suite == 'training_wide'
+
+
+@pytest.mark.parametrize(('options', 'expected'), [({}, 64), ({'downstream_eval_batch_size': 3}, 3)])
+def test_downstream_batch_size_is_independent_of_dev(
+    train_config: dict[str, Any], parse: Parse, options: dict[str, int], expected: int
+) -> None:
+    config = train_config | {'downstream_eval_suite': 'training', 'per_device_eval_batch_size': 5}
+    trainer = build_trainer(parse(config | options))
+    (callback,) = (c for c in trainer.callback_handler.callbacks if isinstance(c, downstream.DownstreamEvalCallback))
+    assert callback.batch_size == expected
+    assert trainer.args.per_device_eval_batch_size == 5
+
+
+@pytest.mark.parametrize('size', [0, -1])
+def test_downstream_batch_size_must_be_positive(train_config: dict[str, Any], parse: Parse, size: int) -> None:
+    with pytest.raises(ValueError, match='downstream_eval_batch_size must be'):
+        parse(train_config | {'downstream_eval_suite': 'training', 'downstream_eval_batch_size': size})
+
+
+def test_downstream_batch_size_requires_a_suite(train_config: dict[str, Any], parse: Parse) -> None:
+    with pytest.raises(ValueError, match='downstream_eval_batch_size applies only'):
+        parse(train_config | {'downstream_eval_batch_size': 4})

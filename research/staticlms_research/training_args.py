@@ -218,6 +218,11 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
         },
     )
 
+    downstream_eval_batch_size: int | None = field(
+        default=None,
+        metadata={'help': 'Examples per batch for downstream_eval_suite only (default 64).'},
+    )
+
     def __post_init__(self) -> None:
         if (self.freeze_transplant or self.transplant_layer_only) and self.transplant_from is None:
             raise ValueError('freeze_transplant and transplant_layer_only apply only with transplant_from')
@@ -266,6 +271,11 @@ class ResearchTrainingArguments(StaticLMTrainingArguments):
                 raise ValueError('checkpoint_hours saves checkpoints to resume from, which needs max_train_hours')
             if self.checkpoint_hours <= 0:
                 raise ValueError(f'checkpoint_hours must be positive, got {self.checkpoint_hours}')
+        if self.downstream_eval_batch_size is not None:
+            if self.downstream_eval_suite is None:
+                raise ValueError('downstream_eval_batch_size applies only with downstream_eval_suite')
+            if self.downstream_eval_batch_size < 1:
+                raise ValueError('downstream_eval_batch_size must be at least 1')
         if self.downstream_eval_steps is not None:
             if self.downstream_eval_suite is None:
                 raise ValueError('downstream_eval_steps applies only with downstream_eval_suite')

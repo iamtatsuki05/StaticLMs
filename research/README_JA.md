@@ -366,6 +366,7 @@ research/staticlms_research/
 | `kept_checkpoint_fractions` | `null` | run 全体の指定割合の step(記録 step に切り下げ)で checkpoint の複製を `output_dir/kept-checkpoint-<step>` に残し、別 `output_dir` の後続 run が `--resume_from_checkpoint` でそこから継続できるようにする |
 | `ddp_bf16_gradients` | `false` | DDP で勾配の all-reduce を bf16 で行う |
 | `downstream_eval_suite` | `null` | dev loss 評価の直後に `staticlms_research.downstream.SUITES`(`training`、`training_wide`)を採点し、スコアを `eval_<task>_<shots>shot/<metric>`、モデルの最大長に切り詰めた文脈の割合を `eval_<task>_<shots>shot/truncated_share`(W&B では `eval/...`)として `eval_downstream_seconds` とともに記録する。extra `downstream` が必要 |
+| `downstream_eval_batch_size` | `null` | 下流評価だけに使うバッチサイズ（既定は64）。評価中にメモリが不足するときに小さくします。学習や開発データの損失計算のバッチサイズは変わりません。 |
 | `downstream_eval_steps` | `null` | step がこの値の倍数にあたる評価時のみ suite を採点する。未指定なら毎回の評価で採点する |
 | `downstream_eval_first_step` | `null` | `downstream_eval_steps` の代わりに、指定 step とその約 1.41 倍ごとの step(dev loss も同時に評価)および最終 step で採点し、log token 軸上で等間隔かつ同一開始 step の run 間で揃った評価点を取る |
 | `input_lr_multiplier` | `null` | 入力層パラメータ(`model.input_embedding.*`)を専用 parameter group に分け、主スケジュールと同じ減衰比を保ったまま学習率をこの倍率にする。対象は比較用の学習可能埋め込みモデル(`twin` family)の埋め込み表、`static_small` の射影と小さな学習表、および入出力で表を共有する `tied` の両層。`use_muon` やパラメータ名が変わる FSDP とは併用できない。内部で StaticLMs の `learning_rate_multipliers: {input: m}` を同じ parameter group 構成で設定するため、`optim` は `adamw_torch`、`adamw_torch_fused`、`adafactor`、`sgd` のいずれかに限られる。新規 run では `learning_rate_multipliers` を直接指定できる |
