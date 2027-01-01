@@ -66,7 +66,7 @@ def make_config(
 ) -> StaticLMConfig:
     return StaticLMConfig(
         vocab_size=V,
-        embedding_size=D,
+        embedding_size=H if input_embedding == 'static_direct' else D,
         input_embedding=input_embedding,
         output_embedding=output_embedding,
         text_config=gpt2() if text_config is None else text_config,
@@ -81,7 +81,7 @@ def make_model(
 ) -> StaticLMForCausalLM:
     torch.manual_seed(0)
     config = make_config(input_embedding, output_embedding, gpt2(num_hidden_layers))
-    return StaticLMForCausalLM(config, torch.randn(V, D) if table is None else table).eval()
+    return StaticLMForCausalLM(config, torch.randn(V, config.embedding_size) if table is None else table).eval()
 
 
 def make_output_model(
@@ -141,7 +141,7 @@ MODES = [
     (input_embedding, output_embedding, fields)
     for input_embedding in sorted(INPUT_EMBEDDINGS)
     for output_embedding, spec in sorted(OUTPUT_EMBEDDINGS.items())
-    if not spec.tied or input_embedding == 'learned'
+    if not spec.tied or input_embedding in ('learned', 'learned_proj')
     for fields in [{'output_small_size': S} if spec.small else {}]
     for fields in [fields, fields | {'output_embedding_size': D_OUT}][: 1 if spec.table is TableUse.NONE else 2]
 ]
@@ -154,14 +154,14 @@ def make_mode_model(input_embedding: str, output_embedding: str, fields: dict[st
     torch.manual_seed(0)
     config = StaticLMConfig(
         vocab_size=V,
-        embedding_size=D,
+        embedding_size=H if input_embedding == 'static_direct' else D,
         input_embedding=input_embedding,
         output_embedding=output_embedding,
         text_config=gpt2(),
         **fields,
     )
     tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in fields else {}
-    return StaticLMForCausalLM(config, torch.randn(V, D), **tables).eval()
+    return StaticLMForCausalLM(config, torch.randn(V, config.embedding_size), **tables).eval()
 
 
 @pytest.mark.parametrize(('input_embedding', 'output_embedding', 'fields'), MODES, ids=MODE_IDS)
@@ -275,11 +275,11 @@ def test_trained_copies_start_from_their_table_and_training_leaves_the_read_tabl
     input_embedding: str, output_embedding: str, fields: dict[str, Any]
 ) -> None:
     torch.manual_seed(0)
-    table, output_table = torch.randn(V, D), torch.randn(V, D_OUT)
+    table, output_table = torch.randn(V, H if input_embedding == 'static_direct' else D), torch.randn(V, D_OUT)
     separate = 'output_embedding_size' in fields
     config = StaticLMConfig(
         vocab_size=V,
-        embedding_size=D,
+        embedding_size=H if input_embedding == 'static_direct' else D,
         input_embedding=input_embedding,
         output_embedding=output_embedding,
         text_config=gpt2(),

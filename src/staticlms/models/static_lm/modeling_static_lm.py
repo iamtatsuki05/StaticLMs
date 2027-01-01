@@ -201,6 +201,32 @@ class LearnedInput(nn.Module):
         return self.embedding(input_ids)
 
 
+class ProjectedLearnedInput(LearnedInput):
+    """Project the learned input rows while keeping the raw table available for output tying."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int) -> None:
+        super().__init__(vocab_size, embedding_size, hidden_size)
+        self.proj = nn.Linear(hidden_size, hidden_size)
+
+    def forward(self, input_ids: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        """Return projected token vectors."""
+        return self.proj(super().forward(input_ids, static_table))
+
+
+class StaticDirectInput(nn.Module):
+    """Read frozen rows at their stored scale without a projection."""
+
+    def __init__(self, vocab_size: int, embedding_size: int, hidden_size: int) -> None:
+        super().__init__()
+        # Consume the same random draws as the projected model up through post_init, then discard this layer.
+        self.proj = nn.Linear(embedding_size, hidden_size)
+
+    def forward(self, input_ids: torch.Tensor, static_table: torch.Tensor | None) -> torch.Tensor:
+        """Return the selected rows."""
+        assert static_table is not None
+        return static_table[input_ids]
+
+
 class ProjectedInput(nn.Module):
     """Static rows, a small learned table, or both, projected to the model width.
 
@@ -386,6 +412,8 @@ class ProjectedOutput(nn.Module):
 
 INPUT_EMBEDDINGS: dict[str, InputSpec] = {
     'learned': InputSpec(TableUse.NONE, LearnedInput),
+    'learned_proj': InputSpec(TableUse.NONE, ProjectedLearnedInput),
+    'static_direct': InputSpec(TableUse.READ, StaticDirectInput),
     'static': InputSpec(TableUse.READ, partial(ProjectedInput, rows='scaled', small=False)),
     'static_small': InputSpec(TableUse.READ, partial(ProjectedInput, rows='scaled', small=True)),
     'static_unit': InputSpec(TableUse.READ, partial(ProjectedInput, rows='unit', small=False)),
@@ -948,9 +976,7 @@ class StaticLMPreTrainedModel(PreTrainedModel):
         assert isinstance(model, StaticLMModel)
         ids = torch.arange(self.config.vocab_size, device=model.device)
         with torch.no_grad():
-            rows = torch.cat(
-                [model.input_embedding(batch[None], model.input_table)[0] for batch in ids.split(EXPORT_ROWS)]
-            )
+            rows = torch.cat([model.embed_input_ids(batch[None])[0] for batch in ids.split(EXPORT_ROWS)])
         return StaticModel(rows.float().cpu().numpy(), tokenizer.backend_tokenizer, normalize=normalize)
 
     def resize_token_embeddings(
@@ -1013,8 +1039,8 @@ class StaticLMModel(StaticLMPreTrainedModel):
     """Body model without a task head: maps `input_ids` through `input_embedding` and `text_model`.
 
     Replaces the backbone's native token embedding table with the mode selected by `config.input_embedding` (`learned`,
-    `static`, `static_small`, `static_unit`, `static_init`, or `small_only`) and feeds the resulting embeddings into
-    the `config.text_config` backbone via `inputs_embeds`.
+    `learned_proj`, `static`, `static_direct`, `static_small`, `static_unit`, `static_init`, or `small_only`)
+    and feeds the resulting embeddings into the `config.text_config` backbone via `inputs_embeds`.
 
     Args:
         config (`StaticLMConfig`):
@@ -1046,6 +1072,13 @@ class StaticLMModel(StaticLMPreTrainedModel):
         held = check_table_shape(config, static_table, TableSlot.INPUT) if plan.body_holds_table else None
         self.register_buffer('static_table', held)
         text_config = config.get_text_config()
+        if (
+            config.input_embedding == 'static_direct'
+            or (config.input_embedding == 'static' and config.input_proj_init == 'identity')
+        ) and config.embedding_size != text_config.hidden_size:
+            raise ValueError(
+                f'Input table width {config.embedding_size} must equal model width {text_config.hidden_size}'
+            )
         spec = INPUT_EMBEDDINGS[config.input_embedding]
         self.input_embedding = spec.build(config.vocab_size, config.embedding_size, text_config.hidden_size)
         if plan.input is TableUse.INIT:
@@ -1073,6 +1106,22 @@ class StaticLMModel(StaticLMPreTrainedModel):
         # that never gets a gradient, which DDP rejects.
         self.text_model.set_input_embeddings(None)
         self.post_init()
+
+        if isinstance(self.input_embedding, StaticDirectInput):
+            del self.input_embedding.proj
+        elif config.input_proj_init == 'identity':
+            assert isinstance(self.input_embedding, (ProjectedInput, ProjectedLearnedInput))
+            proj = self.input_embedding.proj
+            if not proj.weight.is_meta:
+                nn.init.eye_(proj.weight)
+                nn.init.zeros_(proj.bias)
+
+    def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """Embed ids for the backbone, whose parameters may have lower precision than the frozen buffer."""
+        x: torch.Tensor = self.input_embedding(input_ids, self.input_table)
+        if isinstance(self.input_embedding, StaticDirectInput):
+            return x.to(self.text_model.dtype)
+        return x
 
     def _apply_full_block_sdpa(self) -> None:
         if (
@@ -1206,7 +1255,7 @@ class StaticLMModel(StaticLMPreTrainedModel):
                 raise ValueError(
                     f'the input needs {positions} positions, but the Transformer has max_position_embeddings={limit}'
                 )
-        inputs_embeds = self.input_embedding(input_ids, self.input_table)
+        inputs_embeds = self.embed_input_ids(input_ids)
         if document_ids is not None:
             if cache is not None:
                 raise ValueError('document_ids are for packed training and scoring, not with a cache (generate)')

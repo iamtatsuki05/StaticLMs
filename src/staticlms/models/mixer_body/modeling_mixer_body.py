@@ -678,7 +678,7 @@ class MixerStep(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, *inputs: torch.Tensor) -> tuple[torch.Tensor, ...]:
         stem = self.model.model
-        x = stem.input_embedding(input_ids, stem.input_table)[:, 0]
+        x = stem.embed_input_ids(input_ids)[:, 0]
         shared: Shared = {}
         states = inputs
         if self.has_cache:

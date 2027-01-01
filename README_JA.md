@@ -202,7 +202,8 @@ print(generator('the history of', max_new_tokens=32)[0])
 | 設定 | 値 |
 |---|---|
 | `model_type` | `static_lm`(既定は因果言語モデル、`mlm: true` で学習すると masked language model) |
-| `input_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_unit`、`small_only`、`static_init` |
+| `input_embedding`(`static_lm`) | `learned`、`learned_proj`、`static`、`static_direct`、`static_small`、`static_unit`、`small_only`、`static_init` |
+| `input_proj_init` | `random`(既定値)。`static` と `learned_proj` の正方射影には `identity` も指定可能 |
 | `output_embedding`(`static_lm`) | `learned`、`static`、`static_small`、`static_init`、`small_only`、`tied` |
 | `lr_scheduler_type` | `warmup_stable_decay`(既定。`lr_scheduler_kwargs` 省略時は最後の 30% の step で線形減衰)、または transformers の任意の scheduler。省略時は WSD が使われるため、Trainer 既定の線形減衰を使う場合は `lr_scheduler_type: linear` を明示する |
 

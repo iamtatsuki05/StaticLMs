@@ -34,7 +34,10 @@ def by_hand(model: Any, input_embedding: str) -> np.ndarray:
     embedding = model.model.input_embedding
     if input_embedding == 'learned':
         return embedding.embedding.weight.detach().numpy()
+    if input_embedding == 'static_direct':
+        return model.static_table.detach().numpy()
     parts = {
+        'learned_proj': lambda: [embedding.embedding.weight.detach()],
         'static': lambda: [model.static_table.detach()],
         'static_unit': lambda: [F.normalize(model.static_table.detach(), dim=1)],
         'static_small': lambda: [model.static_table.detach(), embedding.small.weight.detach()],
@@ -47,8 +50,13 @@ def by_hand(model: Any, input_embedding: str) -> np.ndarray:
 
 def make_model(input_embedding: str, model_class: type[StaticLMPreTrainedModel], text_config: dict[str, Any]) -> Any:
     torch.manual_seed(0)
-    config = StaticLMConfig(vocab_size=V, embedding_size=D, input_embedding=input_embedding, text_config=text_config)
-    return model_class(config, torch.randn(V, D)).eval()
+    config = StaticLMConfig(
+        vocab_size=V,
+        embedding_size=H if input_embedding == 'static_direct' else D,
+        input_embedding=input_embedding,
+        text_config=text_config,
+    )
+    return model_class(config, torch.randn(V, config.embedding_size)).eval()
 
 
 @pytest.mark.parametrize(('model_class', 'text_config'), BODIES)

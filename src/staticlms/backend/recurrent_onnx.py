@@ -111,7 +111,7 @@ class _Graph(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, *states: torch.Tensor) -> tuple[torch.Tensor, ...]:
         stem = self.model.model
-        x = stem.input_embedding(input_ids, stem.input_table)
+        x = stem.embed_input_ids(input_ids)
         # One token stays (B, H) through the layers, as `MixerStep` steps it: a position axis taken off and put back
         # at every layer is two more nodes per layer in the graph that runs once per generated token.
         if self.tokens == 1:

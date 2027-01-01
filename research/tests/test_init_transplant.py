@@ -29,6 +29,7 @@ from staticlms_research.train import IDENTITY, build_trainer, run_identity, trai
 from staticlms_research.training_args import ResearchTrainingArguments
 from staticlms_research.transplant import transplant_first_layer
 from tests.cli.conftest import Parse
+from tests.models.static_lm.test_modeling_static_lm import H, V, gpt2
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYER0 = ('model.input_embedding.', 'model.text_model.layers.0.')
@@ -121,6 +122,22 @@ def test_the_receiver_takes_the_donors_map_and_first_layer_and_starts_the_rest_a
     assert taken and all(torch.equal(receiver[name], donor[name]) for name in taken)
     assert any(not torch.equal(donor[name], fresh[name]) for name in taken)
     assert all(torch.equal(receiver[name], fresh[name]) for name in receiver if name not in taken)
+
+
+def test_direct_input_transplant_requires_the_same_table_and_freezes_only_the_first_layer(tmp_path: Path) -> None:
+    config = StaticLMConfig(vocab_size=V, embedding_size=H, input_embedding='static_direct', text_config=gpt2())
+    table = torch.randn(V, H)
+    donor = StaticLMForCausalLM(config, table)
+    donor.save_pretrained(tmp_path)
+    receiver = StaticLMForCausalLM(config, table.clone())
+    taken = transplant_first_layer(receiver, str(tmp_path), freeze=True)
+    assert taken and all(name.startswith('model.text_model.h.0.') for name in taken)
+    for name, param in receiver.named_parameters():
+        assert param.requires_grad == (name not in taken)
+        if name in taken:
+            assert torch.equal(param, donor.get_parameter(name))
+    with pytest.raises(ValueError, match='another static table'):
+        transplant_first_layer(StaticLMForCausalLM(config, table + 1), str(tmp_path), freeze=False)
 
 
 def test_a_frozen_transplant_gets_no_gradient_and_is_not_in_the_optimizer(

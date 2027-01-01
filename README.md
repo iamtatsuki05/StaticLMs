@@ -202,7 +202,8 @@ Set `model_type`, `input_embedding`, and `output_embedding` in the model config 
 | Setting | Values |
 |---|---|
 | `model_type` | `static_lm` (causal language model by default, or masked language model when trained with `mlm: true`) |
-| `input_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_unit`, `small_only`, `static_init` |
+| `input_embedding` (`static_lm`) | `learned`, `learned_proj`, `static`, `static_direct`, `static_small`, `static_unit`, `small_only`, `static_init` |
+| `input_proj_init` | `random` (default) or `identity` for square projections in `static` and `learned_proj` |
 | `output_embedding` (`static_lm`) | `learned`, `static`, `static_small`, `static_init`, `small_only`, `tied` |
 | `lr_scheduler_type` | `warmup_stable_decay` (default; uses a linear decay over the last 30% of steps when `lr_scheduler_kwargs` is omitted) or any other transformers scheduler. Runs that omit `lr_scheduler_type` use WSD; set `lr_scheduler_type: linear` to use the Trainer's linear schedule |
 

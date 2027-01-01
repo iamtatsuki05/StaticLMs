@@ -59,11 +59,15 @@ transformers のモデルに加え、staticlms は独自のバックボーンと
 | 名前 | トークン `x` を読む位置の入力 | 学習するもの |
 |---|---|---|
 | `learned` | `W_e[x]`。トークンごとに学習する行(ベースライン) | 表全体 |
+| `learned_proj` | `P W_e[x]`。学習する表を入力側だけで射影 | `W_e`、`P` |
+| `static_direct` | `E[x]`。幅が `H` の固定表をそのまま参照 | なし |
 | `static` | `P E[x]` | `P` だけ |
 | `static_unit` | `P (E[x] / norm(E[x]))`。各行の長さを 1 に正規化 | `P` だけ |
 | `static_small` | `P [E[x]; S[x]]`。static な行と幅 64 の学習可能な行を連結 | `P`、`S` |
 | `small_only` | `P S[x]`。幅 64 の学習可能な行のみ(対照条件) | `P`、`S` |
 | `static_init` | `P E'[x]`。`E'` はモデル構築時に `E` から複製した学習可能な表 | `P`、`E'` |
+
+`static` と `learned_proj` は既定で射影をランダムに初期化します。入出力の幅が等しければ、`input_proj_init: identity` で重みを単位行列、バイアスをゼロに初期化できます。射影はその後も学習します。同じシードで `static` を `static_direct` に変えても、本体と出力層の初期値は変わりません。
 
 ここで `P` は `model.input_embedding.proj`(bias あり)、`S` は `model.input_embedding.small` です。固定方式では凍結された `static_table` を参照するため、学習中も行の値は変化しません。例外にあたるのが、`model.input_embedding.rows_table` に複製した表を学習する `static_init` です。学習開始時点(step 0)では `static` と同一の出力になるため、両者を比較することで「表を初期値として使う効果」と「固定し続ける制約の影響」を切り分けられます。なお `rows_table` には `learned` と同様に weight decay が適用されるため、`weight_decay > 0` の設定では学習に伴ってノルムが減衰します。
 
@@ -76,11 +80,11 @@ transformers のモデルに加え、staticlms は独自のバックボーンと
 | `static_small` | `[E / sqrt(2); S] (Q h) + b`。固定行の横に幅 `output_small_size` の学習可能な表 `S` を連結 | `Q`(`H` から `D + s` へ)、`S`、`b` |
 | `static_init` | `E' (Q h) + b`。`E'` はモデル構築時に `E` から複製した学習可能な表 | `Q`、`E'`、`b` |
 | `small_only` | `S (Q h) + b`。幅 `output_small_size` の学習可能な表のみ(ランク `r = output_small_size` の出力層) | `Q`(`H` から `r` へ)、`S`、`b` |
-| `tied` | `W h + b`。`input_embedding: learned` の `V x H` 行列 `W` を入出力で共有 | `b`(`W` は入力側で計上) |
+| `tied` | `W h + b`。`learned` または `learned_proj` の `V x H` 行列 `W` を入出力で共有 | `b`(`W` は入力側で計上) |
 
 `Q` は `lm_head.proj`、`S` は `lm_head.small`、`E'` は `lm_head.rows_table`、`b` はトークンごとの `lm_head.bias` です。logits のスケールは `Q` が担うため、独立した温度パラメータはありません。行ベクトルは保存されたノルムのまま計算に使われます(後述の `output_static_unit` で長さ 1 に正規化する場合を除く)。`static_small` は `Q h` を分割して `E (Q_E h) + S (Q_S h)` として計算するため、`V x (D + s)` の結合行列をメモリ上に展開しません。`small_only` は入力側の対照条件を出力側に置いたもので、次元 `r` と行の固定有無を切り分けて比較できます(`r = D` では `static` と同じ計算量で行を学習し、`static_init` はその初期値を `E` にした方式に対応します。`r = H` では低ランクではなく 2 行列の積で表した通常の出力層になります)。
 
-`tied` は `input_embedding: learned` との組み合わせのみ有効で、ほかの入力方式と組み合わせると設定の検証時にエラーになります。`lm_head` 自体は bias `b` のみを保持し、`output_table` が入力側の `model.input_embedding.embedding.weight` を参照するため、保存される `V x H` の表は 1 つになり、optimizer の 1 step で入出力が同時に更新されます。学習パラメータ数は入出力とも `learned` にした場合より `V x H` 個少なく、`output_cost()` で `lm_head` の学習パラメータに数えられるのは `b` のみです。
+`tied` は `learned` または `learned_proj` の射影前の表を出力側でも使います。`lm_head` が持つパラメータはバイアス `b` だけです。同じ入力方式で出力を `learned` にした場合に比べ、学習パラメータが `V x H` 個減ります。
 
 `output_small_size` は `static_small` と `small_only` では正の値が必須で、それ以外の方式では `0` にします。bias `b` と `Q` の bias は `static` に揃えて全方式で保持します(`Q` の bias はトークンごとの定数オフセットに相当し `b` に吸収可能ですが、要素数は `D + s` 個にとどまります)。
 

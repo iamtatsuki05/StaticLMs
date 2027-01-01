@@ -59,11 +59,15 @@ Following `transformers` conventions, StaticLMs splits the architecture into two
 | Name | Input at a position reading token `x` | Trained |
 |---|---|---|
 | `learned` | `W_e[x]`, a learned row per token (the baseline) | the whole table |
+| `learned_proj` | `P W_e[x]`, projecting a learned row on the input side only | `W_e`, `P` |
+| `static_direct` | `E[x]`, a frozen row of width `H` | none |
 | `static` | `P E[x]` | `P` only |
 | `static_unit` | `P (E[x] / norm(E[x]))`, each row scaled to length 1 | `P` only |
 | `static_small` | `P [E[x]; S[x]]`, the static row concatenated with a learned width-64 row | `P`, `S` |
 | `small_only` | `P S[x]`, the learned width-64 row alone (control) | `P`, `S` |
 | `static_init` | `P E'[x]`, where `E'` is a trainable copy of `E` created when building the model | `P`, `E'` |
+
+The projection in `static` and `learned_proj` starts with random weights by default. For equal input and output widths, `input_proj_init: identity` starts it with an identity matrix and zero bias. The projection remains trainable. With the same seed, switching from `static` to `static_direct` preserves the initial backbone and output weights.
 
 Here `P` is `model.input_embedding.proj` (with bias) and `S` is `model.input_embedding.small`. Frozen modes read `static_table` without updating it. The exception is `static_init`, which copies `E` into a trainable parameter `model.input_embedding.rows_table`. Because `static_init` computes the same values as `static` at step 0, comparing the two separates the benefit of static initialization from the effect of freezing the rows; like `learned`, `rows_table` receives weight decay and shrinks toward zero when `weight_decay > 0`.
 
@@ -76,11 +80,11 @@ Here `P` is `model.input_embedding.proj` (with bias) and `S` is `model.input_emb
 | `static_small` | `[E / sqrt(2); S] (Q h) + b`, fixed rows paired with a learned table `S` of width `output_small_size` | `Q` (`H` to `D + s`), `S`, `b` |
 | `static_init` | `E' (Q h) + b`, where `E'` is a trainable copy of `E` created when building the model | `Q`, `E'`, `b` |
 | `small_only` | `S (Q h) + b`, a learned table of width `output_small_size` alone (rank `r = output_small_size`) | `Q` (`H` to `r`), `S`, `b` |
-| `tied` | `W h + b`, sharing the `V x H` matrix `W` of `input_embedding: learned` | `b` (`W` counted on the input side) |
+| `tied` | `W h + b`, sharing the `V x H` matrix `W` of `learned` or `learned_proj` | `b` (`W` counted on the input side) |
 
 Here `Q` is `lm_head.proj`, `S` is `lm_head.small`, `E'` is `lm_head.rows_table`, and `b` is the per-token bias `lm_head.bias`. Because `Q` controls logit magnitude, no separate logit temperature parameter is needed. Rows keep their stored norms unless `output_static_unit: true` normalizes them (described below). `static_small` evaluates `E (Q_E h) + S (Q_S h)` by splitting `Q h`, avoiding materializing a combined `V x (D + s)` matrix. `small_only` mirrors the input control on the output side to separate row rank `r` from freezing: at `r = D` it matches the FLOPs of `static` with trainable rows (`static_init` starts those trainable rows from `E`), and at `r = H` it becomes a full-rank factored output layer.
 
-`tied` requires `input_embedding: learned`; combining it with any other input mode raises a config error. Under `tied`, `lm_head` stores only the bias `b` while `output_table` references `model.input_embedding.embedding.weight`, saving one `V x H` matrix in checkpoints, updating both layers together in each optimizer step, and reducing trainable parameters by `V x H` compared with `learned` + `learned` (`output_cost()` counts `b` as the head's trainable parameters).
+`tied` scores against the raw table of `learned` or `learned_proj`. Only the bias `b` belongs to `lm_head`. Compared with a `learned` output and the same input mode, tying saves `V x H` trainable parameters.
 
 `output_small_size` must be positive for `static_small` and `small_only` and `0` for all other output modes. Every mode retains both `b` and the bias of `Q` (`D + s` values, contributing a constant offset already expressible in `b`) for consistency with `static`.
 

@@ -108,7 +108,7 @@ def denoiser_hidden(
     ids = torch.cat([noisy, clean], dim=1) if with_clean else noisy
     positions = torch.arange(length, device=ids.device).repeat(2 if with_clean else 1)[None].expand(ids.shape[0], -1)
     base = model.model
-    x = base.input_embedding(ids, base.input_table)
+    x = base.embed_input_ids(ids)
     allowed = block_attention(length, block_size, with_clean).to(ids.device)
     mask = torch.zeros(allowed.shape, dtype=x.dtype, device=ids.device).masked_fill_(
         ~allowed, torch.finfo(x.dtype).min
