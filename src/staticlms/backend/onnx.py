@@ -273,7 +273,7 @@ class _Step(torch.nn.Module):
         past: tuple[torch.Tensor, ...],
     ) -> tuple[torch.Tensor, ...]:
         body = self.model.model
-        x = body.input_embedding(input_ids, body.input_table)
+        x = body.embed_input_ids(input_ids)
         text = body.text_model
         new: list[torch.Tensor] = []
         # Broadcast over the heads, and over the query heads of each kv head when there are fewer kv heads.

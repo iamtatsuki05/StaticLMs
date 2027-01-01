@@ -62,13 +62,13 @@ def save_model(directory: Path, body: str = 'gpt2', output: str = 'learned', **c
     fields = {key: value for key, value in OUTPUTS[output].items() if key not in config}
     model_config = StaticLMConfig(
         vocab_size=V,
-        embedding_size=D,
+        embedding_size=H if config.get('input_embedding') == 'static_direct' else D,
         text_config=BODIES[body],
         **fields,
         **({'input_embedding': 'static_small'} | config),
     )
     tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in fields else {}
-    model = StaticLMForCausalLM(model_config, torch.randn(V, D), **tables).eval()
+    model = StaticLMForCausalLM(model_config, torch.randn(V, model_config.embedding_size), **tables).eval()
     # As staticlms train records it for texts that began with [CLS] (id 2 of tests.text_data's tokenizer).
     model.config.text_start_token_id = 2
     model.save_pretrained(directory)

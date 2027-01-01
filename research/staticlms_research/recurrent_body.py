@@ -129,7 +129,7 @@ class RecurrentStep(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         stem = self.model.model
-        x = stem.input_embedding(input_ids, stem.input_table)[:, 0]
+        x = stem.embed_input_ids(input_ids)[:, 0]
         new_states = []
         for layer, state in zip(self.body.layers, states, strict=True):
             assert isinstance(layer, RecurrentLayer)

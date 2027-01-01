@@ -8,7 +8,7 @@ from transformers import AutoModelForSequenceClassification
 
 from staticlms import StaticLMConfig, StaticLMForSequenceClassification
 from staticlms.models.static_lm.modeling_static_lm import INPUT_EMBEDDINGS
-from tests.models.static_lm.test_masked_lm import BODIES, D, T, V, make_model
+from tests.models.static_lm.test_masked_lm import BODIES, D, H, T, V, make_model
 
 
 def make_classifier(
@@ -17,13 +17,13 @@ def make_classifier(
     torch.manual_seed(0)
     config = StaticLMConfig(
         vocab_size=V,
-        embedding_size=D,
+        embedding_size=H if input_embedding == 'static_direct' else D,
         input_embedding=input_embedding,
         text_config=BODIES[body],
         classifier_pooling=pooling,
     )
     config.num_labels = num_labels
-    return StaticLMForSequenceClassification(config, torch.randn(V, D)).eval()
+    return StaticLMForSequenceClassification(config, torch.randn(V, config.embedding_size)).eval()
 
 
 @pytest.mark.parametrize('body', sorted(BODIES))

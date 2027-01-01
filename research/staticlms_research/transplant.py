@@ -76,7 +76,9 @@ def transplant_first_layer(model: PreTrainedModel, donor: str, freeze: bool, lay
             f'could not resolve a unique first body layer in {type(model.model.text_model).__name__} '
             f'(checked {LAYER0_PARTS})'
         )
-    prefixes = (layer_prefixes[0],) if layer_only else (f'{base}.{INPUT_PART}', layer_prefixes[0])
+    # Direct inputs have no trainable map, but full transplants still require the identical frozen table.
+    copy_map = not layer_only and model.config.input_embedding != 'static_direct'
+    prefixes = (f'{base}.{INPUT_PART}', layer_prefixes[0]) if copy_map else (layer_prefixes[0],)
     for prefix in prefixes:
         if not any(name.startswith(prefix) for name in mine):
             raise ValueError(f'{prefix} matched no tensors in {type(model).__name__}')

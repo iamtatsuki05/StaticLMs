@@ -72,14 +72,14 @@ def make_model(
     output = OUTPUTS[output_embedding]
     config = StaticLMConfig(
         vocab_size=V,
-        embedding_size=D,
+        embedding_size=H if input_embedding == 'static_direct' else D,
         input_embedding=input_embedding,
         output_embedding=output_embedding.removesuffix('_2nd_table').removesuffix('_unit'),
         text_config=BODIES[body],
         **output,
     )
     tables = {'output_static_table': torch.randn(V, D_OUT)} if 'output_embedding_size' in output else {}
-    return StaticLMForMaskedLM(config, torch.randn(V, D), **tables).eval()
+    return StaticLMForMaskedLM(config, torch.randn(V, config.embedding_size), **tables).eval()
 
 
 def masked(x: torch.Tensor, positions: list[int]) -> tuple[torch.Tensor, torch.Tensor]:

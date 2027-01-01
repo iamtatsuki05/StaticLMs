@@ -65,12 +65,16 @@ class StaticLMConfig(PreTrainedConfig):
             rows projected to `hidden_size`), `'static_small'` (frozen static rows concatenated with a 64-dim learned
             table), `'static_unit'` (unit-normalized frozen static rows), `'small_only'` (64-dim learned table
             projected to `hidden_size`), or `'static_init'` (trainable copy initialized from the static table).
+            `'learned_proj'` projects a trainable table of model width. `'static_direct'` reads frozen rows
+            without a projection and requires the table width to match the model width.
+        input_proj_init (`str`, *optional*, defaults to `'random'`):
+            Set to `'identity'` for a square `'static'` or `'learned_proj'` projection with zero initial bias.
         output_embedding (`str`, *optional*, defaults to `'learned'`):
             Key in `OUTPUT_EMBEDDINGS`: `'learned'` (trainable linear head), `'static'` (linear projection scored
             against frozen static rows), `'static_small'` (scored against frozen static rows plus a learned table of
             width `output_small_size`), `'static_init'` (scored against a trainable copy initialized from the static
             rows), `'small_only'` (low-rank head of width `output_small_size` without static rows), or `'tied'` (shares
-            the trainable matrix of `input_embedding='learned'` plus a learned bias).
+            the unprojected matrix of `'learned'` or `'learned_proj'` plus a learned bias).
         static_model_id (`str`, *optional*):
             Hugging Face Hub repository ID of the source model2vec table, or `None` when loaded from a local directory
             (local paths are omitted so checkpoints never leak host paths). Provenance metadata only, set by
@@ -142,6 +146,7 @@ class StaticLMConfig(PreTrainedConfig):
     score_masked_only: bool = False
     classifier_pooling: str = 'mean'
     classifier_dropout: float = 0.0
+    input_proj_init: str = 'random'
 
     def __post_init__(self, **kwargs: Any) -> None:
         # transformers would keep a retired key as an attribute the model never reads, so that an old config would
@@ -211,10 +216,14 @@ class StaticLMConfig(PreTrainedConfig):
             )
         if not spec.small and self.output_small_size != 0:
             raise ValueError(f'output_small_size applies to output_embedding in {small}, not {output}')
-        if spec.tied and self.input_embedding != 'learned':
+        if self.input_proj_init not in ('random', 'identity'):
+            raise ValueError(f'input_proj_init must be random or identity, got {self.input_proj_init}')
+        if self.input_proj_init == 'identity' and self.input_embedding not in ('static', 'learned_proj'):
+            raise ValueError('input_proj_init=identity requires input_embedding=static or learned_proj')
+        if spec.tied and self.input_embedding not in ('learned', 'learned_proj'):
             raise ValueError(
                 f'output_embedding={output} scores against the learned input table, so it needs '
-                f'input_embedding=learned, not {self.input_embedding}'
+                f'input_embedding=learned or learned_proj, not {self.input_embedding}'
             )
         if self.output_static_unit and spec.table is not TableUse.READ:
             raise ValueError(
