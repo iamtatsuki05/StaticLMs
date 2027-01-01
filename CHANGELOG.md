@@ -187,6 +187,7 @@ The first version. It is a rewrite of a one-file research prototype as a library
 - `plan: flow` for `SpanLM` (experiment B): the realizer learns from the true span vector while a flow-matching head (`FlowHead`) learns to sample it from the planner's context; `SpanLM.generate` samples and decodes, `SpanLM.decode_spans` decodes given vectors, `flow_unconditional` drops the context. `StaticLMForCausalLM.generate` samples with a temperature. `staticlm eval` scores generated text under a separate language model, `evaluator_name_or_path` (NLL, distinct-token ratio, match with the reference, and for flow the cosines of the sampled vectors). `config/train/lm_flow.yaml`, `config/eval/lm_generation.yaml`, and parity with the prototype's `flow.py` in `check_prelim_parity.py`.
 - Sphinx documentation site with an API reference, GitHub Pages and PyPI Trusted Publishing workflows (not yet switched on), this changelog and `CONTRIBUTING.md`.
 - CI tests Python 3.12 to 3.15 and runs lint and the docs build as separate jobs; the package metadata lists those Python versions. A pull request template.
+- The research table shuffle can preserve special tokens and move every other row with `--derange_non_special`.
 
 ### Removed
 
